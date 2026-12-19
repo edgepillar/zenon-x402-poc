@@ -106,13 +106,16 @@ def prepare_fixture_funding(selection, *, selection_sha256, block_responses, rev
                             review_block_return, mark_stage=lambda _stage: None):
     """Build the private block return and commit plan from one retained synthetic response."""
     mark_stage("FIXTURE_FUNDING")
-    return _fixture_funding(selection, selection_sha256, _retained_block_reader(block_responses),
-                            review_unsigned, review_block_return, mark_stage)
+    read_block = _retained_block_reader(block_responses)
+    require(callable(review_block_return))
+    _, unsigned, projection_pin = _review_unsigned(selection, selection_sha256, review_unsigned, mark_stage)
+    return _collect_block(selection, selection_sha256, unsigned, projection_pin, read_block, review_block_return,
+                          mark_stage)
 
 
-def _fixture_funding(selection, selection_sha256, read_block, review_unsigned, review_block_return, mark_stage):
+def _review_unsigned(selection, selection_sha256, review_unsigned, mark_stage):
     require(type(selection) is bytes and 0 < len(selection) <= LIMIT)
-    require(callable(review_unsigned) and callable(review_block_return))
+    require(callable(review_unsigned))
     selected = CANDIDATE["read_selection"](io.BytesIO(selection), selection_sha256, mark_stage)
     mark_stage("UNSIGNED_BLOCK")
     projection = CANDIDATE["prepare_unsigned_block"](selected)
@@ -120,9 +123,11 @@ def _fixture_funding(selection, selection_sha256, read_block, review_unsigned, r
     mark_stage("UNSIGNED_REVIEW")
     approved = review_unsigned(projection)
     require(type(approved) is str and approved == projection_pin["sha256"])
+    return selected["scenario"], decode(projection)["originalUnsignedBlock"], projection_pin
 
+
+def _collect_block(selection, selection_sha256, unsigned, projection_pin, read_block, review_block_return, mark_stage):
     mark_stage("BLOCK_RESPONSE")
-    unsigned = decode(projection)["originalUnsignedBlock"]
     block_hash = bytes.fromhex(unsigned["hash"])
     response = _retained_signatures(read_block(block_hash), {block_hash})[block_hash]
     block = dict(unsigned, signature=base64.b64encode(response).decode("ascii"))
@@ -221,7 +226,7 @@ def prepare_clean_fixture_flow(selection, *, selection_sha256, request_id, obser
 
     return _prepare_clean_stage(
         selection, selection_sha256, request_id, observations, read_block=read_block,
-        read_lookup=read_lookup, read_signatures=read, retained_keys=None,
+        read_lookup=read_lookup, read_signatures=read, retained_keys=None, allow_position=True,
         review_unsigned=review_unsigned, review_block_return=review_block_return, review_commit_plan=review_commit_plan,
         review_lookup=review_lookup, review_observations=review_observations, review_before_read=review_observer,
         mark_stage=mark_stage)
@@ -229,12 +234,27 @@ def prepare_clean_fixture_flow(selection, *, selection_sha256, request_id, obser
 
 def _prepare_clean_stage(selection, selection_sha256, request_id, observations, *, read_block, read_lookup,
                          read_signatures, retained_keys, review_unsigned, review_block_return, review_commit_plan,
-                         review_lookup, review_observations, review_before_read, mark_stage):
+                         review_lookup, review_observations, review_before_read, mark_stage, allow_position=False):
     mark_stage("PURCHASE_OBSERVATIONS")
+    bind_position = allow_position and type(observations) is dict and "inclusionPosition" in observations
+    if bind_position:
+        require("inclusion" not in observations)
+        observations = observations.copy()
+        position = observations.pop("inclusionPosition")
+        require(type(position) is dict and set(position) == {"momentumHeight", "momentumHash"})
+        observations["inclusion"] = position
     observed = _snapshot_observations(observations)
     mark_stage("FIXTURE_FUNDING")
-    returned, plan = _fixture_funding(selection, selection_sha256, read_block, review_unsigned,
-                                      review_block_return, mark_stage)
+    scenario, unsigned, projection_pin = _review_unsigned(selection, selection_sha256, review_unsigned, mark_stage)
+    # Only a fresh position can acquire the approved transaction hash. Check
+    # the independent poll and pages before consuming the first response.
+    mark_stage("OBSERVER_PLAN")
+    if bind_position:
+        observed["inclusion"]["transactionHash"] = unsigned["hash"]
+    CANDIDATE["synthetic_observer_pages"](observed["observerPlan"], scenario, unsigned,
+                                           observed["inclusion"], observed["provider"])
+    returned, plan = _collect_block(selection, selection_sha256, unsigned, projection_pin, read_block,
+                                    review_block_return, mark_stage)
     mark_stage("COMMIT_REVIEW")
     commit_digest = review_commit_plan(plan)
     require(type(commit_digest) is str and commit_digest == pin(plan)["sha256"])

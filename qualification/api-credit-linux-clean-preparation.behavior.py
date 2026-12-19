@@ -2496,8 +2496,22 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         return original, inputs, options, request
 
     def test_fixture_flow_collects_each_response_once_after_review_and_reproduces_the_independent_v11_set(self):
+        self.check_fixture_flow(position_only=False)
+
+    def test_fixture_flow_builds_the_same_v11_set_without_a_precomputed_transaction_hash(self):
+        self.check_fixture_flow(position_only=True)
+
+    def check_fixture_flow(self, *, position_only):
         with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
             original, inputs, options, request = self.flow_inputs()
+            observations = inputs["observations"]
+            inclusion = observations["inclusion"]
+            if position_only:
+                position = dict(observations.pop("inclusion"))
+                tx = position.pop("transactionHash")
+                observations["inclusionPosition"] = position
+                self.assertNotIn(tx.encode(), original + encode(observations))
+            initial = encode(observations)
             channel, messages, observer, _, response, headers, expected = self.retained_channel_case(request)
             inputs["review_observer"].return_value = pin(observer)["sha256"]
             visits = Mock()
@@ -2505,6 +2519,11 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 if name.startswith(("read_", "review_")):
                     visits.attach_mock(callback, name)
             stage = GENERATOR["prepare_clean_fixture_flow"](original, **inputs)
+            self.assertEqual(encode(observations), initial)
+            reviewed = json.loads(inputs["review_observations"].call_args.args[0])
+            self.assertEqual(reviewed["inclusion"], inclusion)
+            self.assertNotIn("inclusionPosition", reviewed)
+            self.assertLess(obs.stages.index("OBSERVER_PLAN"), obs.stages.index("BLOCK_RESPONSE"))
             self.assertEqual([call[0] for call in visits.mock_calls], [
                 "review_unsigned", "read_block", "review_block_return", "review_commit_plan",
                 "review_lookup", "read_lookup", "review_observations"])
@@ -2545,6 +2564,74 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             with self.assertRaises(ValueError):
                 stage(self.task, **options)
             inputs["read_messages"].assert_called_once()
+
+    def test_fixture_flow_rejects_mixed_positions_and_never_infers_a_retained_identity(self):
+        with self.installed_task() as obs:
+            original, inputs, _, _ = self.flow_inputs()
+            observed = inputs["observations"]
+            complete = observed["inclusion"]
+            position = {k: v for k, v in complete.items() if k != "transactionHash"}
+            rest = {k: v for k, v in observed.items() if k != "inclusion"}
+            for invalid in (dict(observed, inclusionPosition=position), dict(rest, inclusionPosition=complete),
+                            dict(rest, inclusionPosition=None), dict(rest, inclusionPosition={}),
+                            dict(rest, inclusionPosition=dict(position, transactionHash=None))):
+                with self.subTest(fields=list(invalid)), self.assertRaises(ValueError):
+                    GENERATOR["prepare_clean_fixture_flow"](original, **dict(inputs, observations=invalid))
+                self.assertEqual(obs.stages[-1], "PURCHASE_OBSERVATIONS")
+            inputs["review_unsigned"].assert_not_called()
+            original, retained, _, _ = self.retained_owner_inputs()
+            retained.update(service_responses={bytes([i]): bytes(64) for i in range(100)},
+                            observer_responses={b"observer": bytes(64)}, review_observer=Mock(),
+                            observations=dict(rest, inclusionPosition=position))
+            with self.assertRaises(ValueError):
+                GENERATOR["prepare_retained_clean_fixtures"](original, **retained)
+            self.assertEqual(obs.stages[-1], "PURCHASE_OBSERVATIONS")
+            retained["review_unsigned"].assert_not_called()
+            self.task.write.assert_not_called()
+
+    def test_fixture_flow_checks_independent_inclusion_before_the_first_response(self):
+        with self.installed_task() as obs:
+            original, inputs, _, _ = self.flow_inputs()
+            observed = inputs["observations"]
+            inclusion = observed["inclusion"]
+            position = {k: v for k, v in inclusion.items() if k != "transactionHash"}
+            rest = {k: v for k, v in observed.items() if k != "inclusion"}
+            wrong_poll = json.loads(encode(dict(rest, inclusionPosition=position)))
+            wrong_poll["provider"]["pollPlan"]["confirmationDetail"]["numConfirmations"] += 1
+            for invalid in (dict(rest, inclusion=position),
+                            dict(rest, inclusion=dict(inclusion, transactionHash="0" * 64)),
+                            dict(rest, inclusionPosition=dict(position, momentumHeight=True)),
+                            dict(rest, inclusionPosition=dict(position, momentumHash="0" * 64)),
+                            wrong_poll):
+                with self.subTest(inclusion=invalid.get("inclusion")), self.assertRaises(ValueError):
+                    GENERATOR["prepare_clean_fixture_flow"](original, **dict(inputs, observations=invalid))
+                self.assertEqual(obs.stages[-1], "OBSERVER_PLAN")
+            for name in ("read_block", "read_lookup", "read_messages", "review_block_return", "review_observations"):
+                inputs[name].assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+
+    def test_fixture_flow_keeps_the_position_selected_before_unsigned_review(self):
+        with self.installed_task() as obs:
+            original, inputs, _, _ = self.flow_inputs()
+            observed = inputs["observations"]
+            inclusion = observed.pop("inclusion")
+            position = {k: v for k, v in inclusion.items() if k != "transactionHash"}
+            observed["inclusionPosition"] = position
+            review = inputs["review_unsigned"]
+
+            def change_after_snapshot(line):
+                position["momentumHeight"] += 1
+                observed["provider"]["pollPlan"]["confirmationDetail"]["numConfirmations"] += 1
+                return review(line)
+
+            stage = GENERATOR["prepare_clean_fixture_flow"](original, **dict(inputs, review_unsigned=change_after_snapshot))
+            self.assertTrue(callable(stage))
+            result = json.loads(inputs["review_observations"].call_args.args[0])
+            self.assertEqual(result["inclusion"], inclusion)
+            self.assertNotEqual(result["provider"], observed["provider"])
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
 
     def test_fixture_flow_rejects_incomplete_readers_unapproved_requests_and_unrelated_block_before_task(self):
         with self.installed_task() as obs:
