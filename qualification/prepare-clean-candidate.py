@@ -1467,15 +1467,61 @@ def _service_batches(source, grant, digest, batch_size):
         yield line, {row["requestId"]: row["maxCostUnits"] for row in group}
 
 
+def _reviewed_channel(request_input, channel_line, service_plan_sha256, mark_stage):
+    source, report = _channel_inputs(request_input, channel_line, service_plan_sha256, mark_stage)
+    rebuilt, _ = _project_service_requests(source, report["selectionSha256"], mark_stage, None, channel=True)
+    mark_stage("CHANNEL_REVIEW")
+    require(encode(rebuilt) == channel_line)
+    return source, report
+
+
+def _observer_message(templates, report, digest, issued, until, mark_stage):
+    """Project public attestation fields and the same funding interval used at staging."""
+    mark_stage("OBSERVER_WINDOW")
+    buyer, provider = (decode(templates[k]) for k in ("runProfile", "providerProfile"))
+    authority = decode(provider["funding"]["authorityRecord"])
+    require(type(issued) is int and type(until) is int and 0 <= issued < until <= 2**53 - 1
+            and until - issued <= authority["maximumValiditySeconds"])
+    timing = dict(issuedAt=issued, validUntil=until)
+    opens, closes = start_window(buyer, provider, encode(dict(attestation=dict(envelope=timing))))
+    require(opens < closes)
+    mark_stage("OBSERVER_MESSAGE")
+    request = decode(text_bytes(report["observerRequest"], OBSERVER_LIMIT))
+    require(request["keyId"] == authority["keyId"] and len(encode(request)) - 1 <= authority["maximumCanonicalBytes"])
+    fields = dict(envelopeVersion=1, attestationId=request["attestationId"], keyId=request["keyId"], **timing)
+    # Reserve the canonical unpadded width of the external signature.
+    require(len(encode(dict(fields, signature=""))) - 1 + 86 <= authority["maximumAttestationBytes"])
+    selected = dict(request=request, **timing)
+    payload = encode(dict(signaturePayloadVersion=1, algorithm="Ed25519", **selected))[:-1]
+    expected = base64.b64encode(b"zenon-x402:funding-provider-attestation-signature-v1\0" + payload).decode("ascii")
+    raw = node_line(("qualification/prepare-clean-purchase.mjs", "--observer-message"),
+                    encode(selected), 2 * OBSERVER_LIMIT)
+    require(raw == encode(expected))
+    return dict(version=1, channelSha256=digest, observerRevision=report["observerRevision"],
+                envelopeFields=fields, messageBase64=expected, authority="NONE", attestationVerification="NOT_ESTABLISHED",
+                fundingStartWindowMs=dict(opensAt=str(opens), closesBefore=str(closes)))
+
+
+def _returned_observer_envelope(templates, report, digest, reply, mark_stage):
+    """Bind the response to the entire exported line. No signature verification here."""
+    mark_stage("OBSERVER_RESPONSE")
+    require(type(reply) is dict and set(reply) == {"issuedAt", "validUntil", "messageSha256", "signature"})
+    signature = reply["signature"]
+    require(type(signature) is str and re.fullmatch(r"[A-Za-z0-9_-]{86}", signature))
+    decoded = base64.urlsafe_b64decode(signature + "==")
+    require(len(decoded) == 64 and base64.urlsafe_b64encode(decoded).decode("ascii") == signature + "==")
+    message = _observer_message(templates, report, digest, reply["issuedAt"], reply["validUntil"], mark_stage)
+    mark_stage("OBSERVER_RESPONSE")
+    require(reply["messageSha256"] == pin(encode(message))["sha256"])
+    return encode(dict(message["envelopeFields"], signature=signature))[:-1].decode("utf-8")
+
+
 def prepare_service_batches(request_input, channel_line, *, service_plan_sha256, batch_size,
                             mark_stage=lambda _stage: None):
     """Rebuild the entire reviewed plan before returning any unsigned request lines."""
     mark_stage("SERVICE_BATCHES")
     require(type(batch_size) is int and 1 <= batch_size <= REQUEST_COUNT)
-    source, report = _channel_inputs(request_input, channel_line, service_plan_sha256, mark_stage)
-    rebuilt, _ = _project_service_requests(source, report["selectionSha256"], mark_stage, None, channel=True)
-    mark_stage("CHANNEL_REVIEW")
-    require(encode(rebuilt) == channel_line)
+    source, report = _reviewed_channel(request_input, channel_line, service_plan_sha256, mark_stage)
     mark_stage("SERVICE_BATCHES")
     return tuple(line for line, _ in _service_batches(source, report["predictedGrantId"], service_plan_sha256, batch_size))
 
@@ -1527,15 +1573,15 @@ def _returned_proofs(source, grant, digest, returned):
 
 
 def _channel_supplement(request_input, channel_line, *, service_plan_sha256, observer_envelope, profile_limits,
-                        mark_stage, service_headers=None, service_header_batches=None, service_proof_batches=None):
+                        mark_stage, service_headers=None, service_header_batches=None, service_proof_batches=None,
+                        observer_response=None):
     """Bind the responses to the exact reviewed channel and its original request bytes."""
     source, report = _channel_inputs(request_input, channel_line, service_plan_sha256, mark_stage)
     fields = source["channelInput"]
-    text_bytes(observer_envelope, OBSERVER_LIMIT)
-    observer = dict(request=report["observerRequest"], envelope=observer_envelope)
-    if "observerReplies" in fields:
-        observer["replies"] = fields["observerReplies"]
-
+    if observer_response is None:
+        text_bytes(observer_envelope, OBSERVER_LIMIT)
+    else:
+        require(observer_envelope is None and service_proof_batches is not None)
     originals = service_workload(source["workload"])
     if service_proof_batches is not None:
         mark_stage("SERVICE_PROOF_BATCHES")
@@ -1553,6 +1599,13 @@ def _channel_supplement(request_input, channel_line, *, service_plan_sha256, obs
             RUNNER["require_service_proof_text"](header)
             by_id[row["requestId"]] = header
     templates = request_templates(source["bundleInput"], mark_stage)
+    if observer_response is not None:
+        observer_envelope = _returned_observer_envelope(templates, report, service_plan_sha256, observer_response,
+                                                       mark_stage)
+        text_bytes(observer_envelope, OBSERVER_LIMIT)
+    observer = dict(request=report["observerRequest"], envelope=observer_envelope)
+    if "observerReplies" in fields:
+        observer["replies"] = fields["observerReplies"]
     mark_stage("PROFILE_LIMITS")
     profile = clean_profile_plan(decode(templates["runProfile"]), originals, profile_limits)
     return dict(service_headers_by_id=by_id, profile_plan=profile, observer_input=observer)
@@ -1560,13 +1613,13 @@ def _channel_supplement(request_input, channel_line, *, service_plan_sha256, obs
 
 def plan_installed_from_channel(task, request_input, channel_line, *, service_plan_sha256,
                                 service_headers=None, service_header_batches=None, service_proof_batches=None,
-                                observer_envelope, profile_limits, bootstrap_ms, total_ms, parts,
+                                observer_envelope=None, observer_response=None, profile_limits, bootstrap_ms, total_ms, parts,
                                 mark_stage=lambda _stage: None):
     """Expand reviewed channel data into the ordinary v4 selection, then rebuild it before returning."""
     supplement = _channel_supplement(
         request_input, channel_line, service_plan_sha256=service_plan_sha256, service_headers=service_headers,
         service_header_batches=service_header_batches, service_proof_batches=service_proof_batches,
-        observer_envelope=observer_envelope,
+        observer_envelope=observer_envelope, observer_response=observer_response,
         profile_limits=profile_limits, mark_stage=mark_stage)
     return plan_installed_candidate(
         task, request_input, service_plan_sha256=service_plan_sha256, **supplement,
@@ -1642,8 +1695,7 @@ def _channel_candidate(request_input, *, service_plan_sha256, service_headers_by
     return raw, staging, manifest
 
 
-def assemble_task_channel(stream, channel_sha256, material_sha256, mark_stage=lambda _stage: None, *, refusal=False):
-    """Read two pinned lines and the exact request through EOF. No task handle or binary contents."""
+def _channel_lines(stream, channel_sha256, material_sha256, mark_stage):
     mark_stage("CHANNEL_REVIEW")
     channel = stream.readline(LIMIT + 1)
     require(0 < len(channel) <= LIMIT and channel.endswith(b"\n") and pin(channel)["sha256"] == channel_sha256)
@@ -1651,13 +1703,34 @@ def assemble_task_channel(stream, channel_sha256, material_sha256, mark_stage=la
     line = stream.readline(LIMIT + 1)
     require(0 < len(line) <= LIMIT and line.endswith(b"\n") and pin(line)["sha256"] == material_sha256)
     material = decode(line.decode("utf-8"))
-    require(type(material) is dict and type(material.get("version")) is int and material["version"] in (1, 2, 3))
-    header_field = {1: "serviceHeaders", 2: "serviceHeaderBatches", 3: "serviceProofBatches"}[material["version"]]
-    fields = {"version", header_field, "observerEnvelope", "profileLimits", "bootstrapMs", "totalMs", "privatePins"}
+    require(type(material) is dict and type(material.get("version")) is int)
+    return channel, material
+
+
+def prepare_observer_message(stream, channel_sha256, material_sha256, mark_stage=lambda _stage: None):
+    channel, timing = _channel_lines(stream, channel_sha256, material_sha256, mark_stage)
+    require(timing["version"] == 1 and set(timing) == {"version", "issuedAt", "validUntil"})
+    mark_stage("SELECTION")
+    source, report = _reviewed_channel(stream.read(LIMIT + 1), channel, channel_sha256, mark_stage)
+    templates = request_templates(source["bundleInput"], mark_stage)
+    return encode(_observer_message(templates, report, channel_sha256, timing["issuedAt"], timing["validUntil"],
+                                    mark_stage))
+
+
+def assemble_task_channel(stream, channel_sha256, material_sha256, mark_stage=lambda _stage: None, *, refusal=False):
+    """Read two pinned lines and the exact request through EOF. No task handle or binary contents."""
+    channel, material = _channel_lines(stream, channel_sha256, material_sha256, mark_stage)
+    version = material["version"]
+    require(version in (1, 2, 3, 4))
+    header_field = {1: "serviceHeaders", 2: "serviceHeaderBatches"}.get(version, "serviceProofBatches")
+    observer_field = "observerResponse" if version == 4 else "observerEnvelope"
+    fields = {"version", header_field, observer_field, "profileLimits", "bootstrapMs", "totalMs", "privatePins"}
     require(set(material) == fields)
-    if material["version"] == 2:
+    if version == 4:
+        require(type(material[observer_field]) is dict)
+    if version == 2:
         require(type(material[header_field]) is list)
-    elif material["version"] == 3:
+    elif version >= 3:
         require(type(material[header_field]) is dict)
     mark_stage("SELECTION")
     request = stream.read(LIMIT + 1)
@@ -1666,7 +1739,8 @@ def assemble_task_channel(stream, channel_sha256, material_sha256, mark_stage=la
         request, channel, service_plan_sha256=channel_sha256, service_headers=material.get("serviceHeaders"),
         service_header_batches=material.get("serviceHeaderBatches"),
         service_proof_batches=material.get("serviceProofBatches"),
-        observer_envelope=material["observerEnvelope"], profile_limits=material["profileLimits"], mark_stage=mark_stage)
+        observer_envelope=material.get("observerEnvelope"), observer_response=material.get("observerResponse"),
+        profile_limits=material["profileLimits"], mark_stage=mark_stage)
     return _channel_candidate(
         request, service_plan_sha256=channel_sha256, **supplement, bootstrap_ms=material["bootstrapMs"],
         total_ms=material["totalMs"], private_pins=material["privatePins"], task_scratch=None, mark_stage=mark_stage,
@@ -1892,13 +1966,17 @@ def main():
             output = b"".join(export(request, channel, service_plan_sha256=sys.argv[3],
                                      batch_size=size, mark_stage=mark_stage))
             require(len(output) <= LIMIT)
-        elif sys.argv[1:2] in (["--assemble-task-channel"], ["--assemble-handoff-refusal"]):
+        elif sys.argv[1:2] in (["--assemble-task-channel"], ["--assemble-handoff-refusal"],
+                               ["--prepare-observer-message"]):
             require(len(sys.argv) == 6 and sys.argv[2] == "--channel-sha256" and sys.argv[4] == "--material-sha256"
                     and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in (sys.argv[3], sys.argv[5])))
             stage = "PRIVATE_OUTPUT"
             require(not sys.stdout.buffer.isatty())
-            output = b"".join(assemble_task_channel(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage,
-                                                     refusal=sys.argv[1] == "--assemble-handoff-refusal"))
+            if sys.argv[1] == "--prepare-observer-message":
+                output = prepare_observer_message(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage)
+            else:
+                output = b"".join(assemble_task_channel(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage,
+                                                         refusal=sys.argv[1] == "--assemble-handoff-refusal"))
         else:
             require(len(sys.argv) >= 3 and sys.argv[1] == "--selection-sha256"
                     and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"],

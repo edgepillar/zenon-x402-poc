@@ -3163,6 +3163,9 @@ worked example, one page reaches revision 3 and two pages reach revision
 5. Both lead to the same grant but different request bytes. An incomplete
 observation or conflicting position produces no request.
 
+For a reviewed task channel, [prepare the observer message](#prepare-the-observer-message)
+to bind the exact request to its validity interval before returning an envelope.
+
 Keep the entire result private. It has no signature and grants no
 authority. The later fixture still requires the independently retained
 request and envelope. Application acceptance must compare the actual
@@ -4182,7 +4185,7 @@ cat -- "$CHANNEL_PLAN" "$ORIGINAL_REQUEST_INPUT" |
 Size 25 yields four lines covering the 100 originals in order. Each
 line retains the descriptor batch metadata and replaces `originalRequests`
 with `messages` and `batchSha256`. Each message contains `proofFields` and
-`messageBase64`. For version 3 assembly use the embedded `batchSha256`,
+`messageBase64`. For assembly versions 3 and 4 use the embedded `batchSha256`,
 which covers the original descriptor line including LF. Hashing the
 message line would identify a different batch. Exact replay reuses the
 first original and its existing proof.
@@ -4196,6 +4199,42 @@ UTF-8 request without a trailing LF. `proofFields` supplies `proofVersion`,
 also requires the matching externally supplied `publicKey` and `signature`.
 These commands never generate or verify a signature. The in-memory
 example uses inert stand-ins to check assembly and manifest equality.
+
+### Prepare the observer message
+
+Use the reviewed `TASK_CHANNEL_PLANNED` line and its original input.
+Keep the purchase, page boundaries and provider authority unchanged.
+The same predicted grant can have different attestation requests.
+
+Select `issuedAt` and `validUntil` in integer Unix seconds. Put just
+these two fields and `version` 1 in one private JSON line. For example,
+the in-memory fixture uses `{"version":1,"issuedAt":15,"validUntil":75}`.
+These times belong to the simulated clock. Review the SHA-256 of the
+line including LF and keep the output on a private pipe.
+
+```bash
+set -euo pipefail
+cat -- "$CHANNEL_PLAN" "$OBSERVER_TIMING_LINE" "$ORIGINAL_REQUEST_INPUT" |
+  python3 -I -S -B qualification/prepare-clean-candidate.py --prepare-observer-message \
+    --channel-sha256 "$REVIEWED_CHANNEL_SHA256" \
+    --material-sha256 "$REVIEWED_TIMING_SHA256" >&3
+```
+
+Require exit zero and one complete LF-terminated JSON line. The command
+rebuilds the channel and compares the application's message bytes with
+an independent encoding. The result binds `channelSha256` and
+`observerRevision`. `messageBase64` encodes the complete domain and
+payload in standard Base64. `envelopeFields` supplies all fields except
+the signature. Pin this entire output line including LF for the return.
+
+Review `fundingStartWindowMs` before collecting responses. `opensAt` is
+inclusive and `closesBefore` is exclusive. Both are decimal strings in
+milliseconds. They include the funding budget, maximum future skew,
+maximum initial age, attestation expiry and purchase expiry with its
+service pause. An empty interval or excessive validity stops at
+`OBSERVER_WINDOW`. The example allows starts from 10000 through 74499.
+The command never reads the current time. A nonempty interval can
+already have expired. Staging and runtime retain their own clock checks.
 
 ### Assemble the reviewed channel in one command
 
@@ -4241,6 +4280,27 @@ The declared public key must be the same across all 100 responses.
 Checking the key against the commitment and verifying signatures remain
 separate native preflight steps.
 
+For version 4, keep the version-3 service proof batches. Replace the
+entire `observerEnvelope` with the following response to the
+[observer message](#prepare-the-observer-message).
+
+```python
+material.pop("observerEnvelope")
+material.update(version=4, observerResponse=dict(
+    issuedAt=issued_at, validUntil=valid_until,
+    messageSha256=reviewed_observer_message_sha256, signature=returned_signature,
+))
+material_line = (json.dumps(material, separators=(",", ":")) + "\n").encode("utf-8")
+```
+
+Return the two original timestamps, the digest of the complete message
+line and the externally supplied 64-byte signature in canonical unpadded
+base64url. The assembler rebuilds the message, compares its digest and
+derives the envelope identifiers from the request. A stale message pin
+or malformed signature stops at `OBSERVER_RESPONSE`. Matching this pin
+checks the association only. Signature verification remains
+`NOT_ESTABLISHED` until separately performed by the acceptance preflight.
+
 For version 2, supply one to 100 nonempty arrays in `serviceHeaderBatches`.
 Each array holds the exact `ServiceCredit` header strings as returned.
 For example, four groups of 25 can arrive in any order. The assembler
@@ -4251,12 +4311,12 @@ stops assembly before output. The check does not verify signatures.
 
 Version 1 still takes `serviceHeaders`, a flat array of 100 strings in
 `originalRequests` order. Supply only the field for the selected version.
-Versions 1 and 2 preserve the exact header bytes. All three paths use
+Versions 1 and 2 preserve the exact header bytes. All four paths use
 the first **planned** request for replay and recovery. Changing group
 order changes the material pin. For the same headers and other inputs
 the three output lines agree.
 
-`observerEnvelope` is the independent canonical
+For versions 1 through 3, `observerEnvelope` is the independent canonical
 JSON string without LF. `privatePins` maps `credential`, `providerTls`
 and `rpcTls` to their respective `bytes` and `sha256` values. The command
 derives the [same profile checks](#prepare-a-candidate-on-the-selected-installation)
@@ -4540,7 +4600,10 @@ replace `service_headers=ordered_headers` with
 `service_header_batches=returned_batches`. The owner accepts lists or
 tuples for the groups and their contents. For raw proof objects, replace
 the header argument with `service_proof_batches=dict(batchSize=25, replies=returned_groups)`
-using version-3 lists as above. Supply only one form.
+using version-3 lists as above. With raw proof batches, the owner can
+replace `observer_envelope=observer_envelope_json` with
+`observer_response=material["observerResponse"]` as in version 4.
+Supply only one form of each input.
 
 The planner checks the reviewed line digest and its exact input digest.
 It maps the headers by ID, takes the observer request from the reviewed
