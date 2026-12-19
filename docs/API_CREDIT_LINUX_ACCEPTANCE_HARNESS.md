@@ -3599,8 +3599,59 @@ required. A changed frontier can change the hash. Never use the new
 projection to update an existing checkpoint.
 
 For a fresh compact purchase, retain the complete selection and output
-line. [Prepare the lookup from those bytes](#reuse-the-unsigned-selection-for-the-grant-lookup)
-to skip the next two manual steps.
+line. Once the commit pins have been reviewed, you can
+[prepare the lookup from those bytes](#reuse-the-unsigned-selection-for-the-grant-lookup)
+without manually assembling the checkpoint and query.
+
+### Review the synthetic commit pins before assembly
+
+Use this step only for a fresh non-DP fixture without a checkpoint.
+Never replace previously retained pins. The planner reproduces the
+unsigned block and projects the funding bytes separately from the
+payment encoder. It accepts neither a checkpoint nor expected digests.
+
+Prepare a private, single-line UTF-8 JSON object with exactly three fields.
+
+| Field | Value |
+| --- | --- |
+| `version` | Integer 1 |
+| `unsignedBlockPin` | `bytes` and lowercase `sha256` of the complete reviewed unsigned output including the final LF |
+| `accountBlock` | The same synthetic block with only the empty signature replaced by the existing 64-byte fixture value in canonical base64 |
+
+Review the SHA-256 of this line including its LF and the SHA-256 of
+the original unsigned selection separately. Each input must fit 16 MiB.
+Stream the line first, then the exact selection through EOF. Keep the
+output on a private pipe.
+
+```bash
+set -o pipefail
+cat -- "$BLOCK_RETURN_LINE" "$UNSIGNED_SELECTION" |
+  python3 -I -S -B qualification/prepare-clean-candidate.py \
+    --plan-commit-pins --selection-sha256 "$REVIEWED_UNSIGNED_SHA256" \
+    --material-sha256 "$REVIEWED_BLOCK_RETURN_SHA256" >&3
+```
+
+Require exit zero and one LF-terminated version-1 JSON object. Check
+`status` is `COMMIT_PINS_PLANNED` and compare `selectionSha256` and
+`materialSha256` with the two reviewed inputs. Review both parts of
+`candidatePins` independently.
+
+* Compare `binding` with the original request ID, context ID, unsigned
+  block hash and loopback HTTPS origin.
+* Check the four SHA-256 values in `digests`. They cover the empty POST
+  body, decoded context, exact decoded challenge header and payment
+  payload bytes. Preserve the original header order. The payload uses
+  sorted resource and requirement snapshots and the UserSend field order.
+  Reformatting the JSON can change these digests.
+
+The planner neither creates nor verifies signatures. Require `authority`
+to be `NONE` and `signatureValidation` to be `NOT_PERFORMED`. Retain
+the independently reviewed binding and digests as `expectedPins` for
+[payment assembly](#assemble-the-synthetic-original-payment) or the
+[compact lookup](#reuse-the-unsigned-selection-for-the-grant-lookup).
+For the compact lookup, add `expectedPins` and the chosen read `requestId`
+to the three-field line and pin that new five-field line separately.
+Stop on any disagreement with the encoder.
 
 ### Assemble the synthetic original payment
 
