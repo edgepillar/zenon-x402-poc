@@ -394,7 +394,9 @@ project checks](../test/issued-x402-project.test.mjs) also read the import
 helper, dependency contract and manifests. Only the demo suite reads the
 three demo references. Both use VM modules to parse imports without
 linking the selected application modules. The [catalog link suite](../qualification/full-package-link.behavior.mjs)
-links each role and the RPC server separately without evaluating the modules. It reads the
+links each role and the RPC server separately without evaluating the modules.
+It checks the package gates, launcher names and recovery imports against
+the selected source bytes, including cases with updated catalog pins. It reads the
 dependency contract and manifests but does not use the import helper.
 Its package cases use a small in-memory graph to check cycles, syntax,
 ESM and CommonJS resolutions, nested package copies, byte changes and
@@ -409,9 +411,9 @@ needed for the offline checks.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 143 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
-| Service ledger, provider admission and execution recovery | 4 | 150 |
+| Service ledger, provider admission and execution recovery | 4 | 152 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 46 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 56 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -698,30 +700,45 @@ node --no-addons --no-experimental-sqlite --experimental-vm-modules --permission
 Expect `APPLICATION_SOURCES_LINKED` and the following request counts.
 Modules shared by both roles count once per role.
 
-| Role | Source modules | Static relative | Static builtin | Static package | Deferred package |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Buyer | 181 | 485 | 336 | 5 | 4 |
-| Provider | 107 | 321 | 215 | 1 | 3 |
-| RPC server | 72 | 178 | 127 | 1 | Out of scope |
+| Role | Source modules | Static relative | Static builtin | Static package | Deferred package | Deferred local |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Buyer | 181 | 485 | 336 | 5 | 4 | 25 |
+| Provider | 107 | 321 | 215 | 1 | 3 | 3 |
+| RPC server | 72 | 178 | 127 | 1 | Out of scope | Out of scope |
 
 V8 links the checked source bytes in separate module maps without
-evaluating application code. Buyer and provider relative requests stay
-within the respective catalog. Package requests must match the declaring parent. The check uses
+evaluating application code. Static relative requests from each role stay
+within its catalog. Package requests must match the declaring parent. The check uses
 export names from selected Node builtins and stand-ins for SQLite
 (`DatabaseSync`) and the packages. The two x402 adapters bind four names
-that the installed probe checks later. Namespace imports do not establish
-that any particular export exists. This source check reads no installed
+that the installed probe checks later. Package namespace imports alone
+cannot establish that a particular export exists. This source check reads no installed
 bytes and cannot establish package admission.
 
 V8 reports only static requests. For each role the linker also checks the
 literal SDK, Ed25519 and SHA-512 imports in the payment module. The buyer
 has a second SDK import in the operator key module. Separate in-memory
 modules link the corresponding namespace imports and the named `sha512`
-import from each original caller. No dynamic import runs. The scanner
-accepts the reviewed declaration forms and skips literal relative calls.
-Changes to those forms need review. A failure at `deferred-N` identifies
+import from each original caller. The dynamic calls stay unevaluated.
+Changes to the declaration forms need review. A failure at `deferred-N` identifies
 the caller by source row. At `coverage`, check for unused catalog entries
 or a change in the number of deferred package imports.
+
+For each CLI, the first local call loads its own package gate. The gate
+pins its catalog, so the linker handles the gate and shared source guard
+separately at `bootstrap`. Their modules and static imports are outside
+the table totals. Only the corresponding CLI may reach that gate. All
+other deferred local targets must belong to the caller's catalog.
+
+At `local-N`, count literal relative calls from one in catalog and source
+order, including repeated targets. Check the target path and the linked
+export names for destructured bindings, aliases and direct namespace
+reads. The buyer's package entry load needs no export. At `local-coverage`,
+compare the ordered caller, specifier, whitespace-free binding and export
+reads against the reviewed selection. This catches a dropped call or a
+substitution even when the replacement name exists. These checks cover
+the selected declaration forms. They cannot establish runtime values,
+call order or a `READY` result.
 
 The [RPC server](../qualification/api-credit-linux-rpc-server.mjs) runs in
 a separate process during G1. The linker starts at that file and follows
@@ -783,7 +800,8 @@ without running them and parses 79 JSON files. It checks 414 static ESM requests
 to ES modules, 13 to CommonJS and 25 to builtins. Each request resolves
 from its own parent. The linker checks namespace keys at eight package
 entry points and binds the six static package imports and seven deferred
-probes across both catalogs to the selected ES modules. It also links the RPC
+probes across both catalogs to the selected ES modules. It repeats the
+28 local call checks and links the RPC
 server against the selected `ws` wrapper in place of the stand-in.
 The SDK entry requires
 16 export names shared with the runtime probe. A missing name stops at
