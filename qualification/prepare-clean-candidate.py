@@ -122,8 +122,6 @@ def scenario_fields(scenario):
                      "idleSocketDeadlineMs startDeadlineMs closeGraceMs")
     durations = [v for k, v in timing.items() if k not in ("client", "ingress")]
     require(all(type(v) is int and v > 0 for v in [*durations, *client.values(), *ingress.values()]))
-    # The stopped recovery reader admits a smaller timeout than the provider.
-    require(timing["busyTimeoutMs"] <= 5000)
     return ports, buyer, provider, timing, client, ingress
 
 

@@ -418,6 +418,8 @@ def _fixture_inputs(workload, batch_size, profile_limits, bootstrap_ms, runtime_
 def _profile_window(scenario, originals, profile_limits, total_ms, issued_at, valid_until, mark_stage):
     mark_stage("PROFILE_LIMITS")
     templates = CANDIDATE["task_profile_templates"](scenario)
+    # The stopped recovery reader admits a smaller timeout than the provider.
+    require(scenario["timing"]["busyTimeoutMs"] <= 5000)
     buyer = decode(templates["runProfile"])
     CANDIDATE["clean_profile_plan"](buyer, originals, profile_limits)
     funding_ms = buyer["configuration"]["fundingOptions"]["deadlineMs"]
