@@ -3319,6 +3319,62 @@ record. Diagnostics name the last stage without echoing the input.
 `HOST_INPUTS` covers the receipt and profile bindings. `STAGING_CAPACITY`
 indicates that the declared headroom cannot hold all fourteen texts.
 
+### Try a custom G1 workload in memory
+
+From the repository root, use Node 24 and Python 3.10 or later. This
+example selects `batch.0` through `batch.99` with a three-unit ceiling.
+The first request also selects replay and recovery. The digest covers
+the UTF-8 JSON and the final LF.
+
+```sh
+printf '%s\n' '{"firstRequestId":"batch.0","remainingIdPrefix":"batch.","maxCostUnits":3}' |
+  python3 -I -S -B qualification/check-clean-preparation.py --candidate \
+    --workload-sha256 ab876a6988e45f76a728a435e49609fe2a3e71d961bf0d7940385607c07d87b9
+```
+
+For another selection, supply either [workload form](#plan-service-requests-from-the-task-templates)
+directly on stdin. Use synthetic IDs. Pin the exact bytes again after
+any edit. The limit is 65,536 bytes including whitespace. Invalid inputs
+and mismatched digests stop before any DATA producer starts.
+
+The command prints a single summary. For a custom workload it measures
+the 106 commands and 105 reply templates against the byte counts in the
+channel plan. The service headers use runs of dots for the key and
+signature fields to match the expected widths without encoding valid
+values. `buyerChannelBytes.input` and `.output` include the line endings.
+`longestLine` excludes LF. `stagingBytes` counts the logical bytes of all
+18 example files, including the local manifest and three placeholders.
+This count cannot size a real installation or its TLS material.
+
+To inspect the bytes directly, use the Python helper. It returns the
+summary and a mapping from each planned filename to its bytes. This
+example uses a different cost ceiling for every original.
+
+```sh
+python3 -I -S -B - <<'PY'
+import json
+import runpy
+
+example = runpy.run_path("qualification/check-clean-preparation.py")
+workload = {"originals": [
+    {"requestId": f"job.{i:02d}", "maxCostUnits": i + 1} for i in range(100)
+]}
+summary, files = example["build_example_fixtures"](workload)
+manifest = json.loads(files["manifest.private.json"])
+assert manifest["version"] == 11 and len(manifest["fixturePins"]) == 17
+assert sum(map(len, files.values())) == summary["stagingBytes"]
+commands = [json.loads(line) for line in files["run-commands.jsonl"].splitlines()]
+assert commands[104]["input"] == commands[4]["input"]
+assert json.loads(files["recovery-profile.json"])["requestKey"]["requestId"] == "job.00"
+print(summary["buyerChannelBytes"])
+PY
+```
+
+Keep the mapping private. The manifest contains the checkout path.
+The example uses a simulated host, an all-zero credential and invalid
+TLS frames. It accepts no keys or payment data. Never stage its outputs.
+For an installed target, start with the [managed preparation procedure](#prepare-a-candidate-on-the-selected-installation).
+
 ### Derive storage paths for a fresh task
 
 For a version-3 selection the managed owner can build the ordinary host

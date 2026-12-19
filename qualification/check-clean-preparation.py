@@ -1,6 +1,6 @@
 """Check the offline clean transcript or the complete synthetic candidate in memory."""
 import io
-from base64 import urlsafe_b64decode
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from functools import partial
 import json
 import os
@@ -11,6 +11,7 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
+WORKLOAD_LIMIT = 65536
 NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
         "--allow-fs-read=src", "--allow-fs-read=qualification")
 EXAMPLE = """
@@ -269,10 +270,46 @@ def example_planned_candidate(selection, request_input, projected, candidate):
                 serviceHeadersById=by_id, bundleInput=supplemental, **remaining)
 
 
-def check_candidate():
+def _select_example_workload(candidate, inputs, originals, limits):
+    """Use only the fixed example grant and visibly invalid, full-width DATA fields."""
+    encode = candidate["encode"]
+    grant = json.loads(inputs["requestPlan"])["selectedGrantId"]
+    headers = []
+    for row in originals:
+        # Dots cannot encode a key or signature in base64url. Match the
+        # planner's byte budget without importing or generating either one.
+        inert = dict(row, proofVersion=1, grantId=grant, publicKey="." * 43, signature="." * 86)
+        token = urlsafe_b64encode(encode(inert)[:-1]).rstrip(b"=").decode("ascii")
+        headers.append("ServiceCredit " + token)
+    inputs["requestPlan"] = encode(dict(selectedGrantId=grant, originals=originals))[:-1].decode()
+    inputs["serviceAuthorizations"] = encode(headers)[:-1].decode()
+    inputs["profilePlan"] = candidate["clean_profile_plan"](json.loads(inputs["runProfile"]), originals, limits)
+
+
+def _example_files(runner, manifest, pins, data, review):
+    """Match every planned write in order, using only fixed placeholders for the private parts."""
+    contents = dict(manifest=manifest, **data, **runner["_synthetic_binary_inputs"](example_binary_parts()))
+    names = dict(manifest="manifest.private.json", **runner["FILES"])
+    expected = dict(manifest=review["manifestPin"], **pins)
+    files = {}
+    for row in review["writes"]:
+        role = row["role"]
+        value = contents.pop(role)
+        runner["require"](row == dict(role=role, name=names[role], **expected[role])
+                          and runner["pin"](value) == expected[role])
+        files[names[role]] = value
+    runner["require"](not contents and len(files) == 18 and sum(map(len, files.values())) == review["stagingBytes"])
+    return files
+
+
+def build_example_fixtures(workload=None):
+    """Return the checked summary and named bytes in memory. No task, signer or target executable."""
     candidate = runpy.run_path(str(ROOT / "qualification/prepare-clean-candidate.py"))
     runner = candidate["RUNNER"]
     encode, pin, require = runner["canonical_line"], runner["pin"], runner["require"]
+    # Validate and copy the entire workload before invoking a DATA producer.
+    rows = candidate["service_workload"](workload) if workload is not None else None
+    limits = dict(recoveryDeadlineMs=500, journalOperationBudgetMs=1000, maximumUnresolvedAgeDays=1)
 
     def prepare(option, selected, limit):
         raw = encode(selected)
@@ -287,6 +324,9 @@ def check_candidate():
     task_host = partial(candidate["task_host_selection"], scratch)
     selection = example_selection(runner, task_host=task_host)
     request = example_request_selection(selection, encode, channel=True)
+    if rows is not None:
+        request["workload"] = dict(originals=rows)
+        _select_example_workload(candidate, selection["bundleInput"], rows, limits)
     reference = request["channelInput"]
     request["channelInput"] = dict(fundingPlan=example_funding_plan(reference, encode),
                                    rpcCycle=example_poll_cycle(reference["rpcCycle"], encode),
@@ -377,7 +417,7 @@ def check_candidate():
     material = encode(dict(
         version=3, serviceProofBatches=dict(batchSize=25, replies=batches[::-1]),
         observerEnvelope=selection["observerInput"]["envelope"],
-        profileLimits=dict(recoveryDeadlineMs=500, journalOperationBudgetMs=1000, maximumUnresolvedAgeDays=1),
+        profileLimits=limits,
         bootstrapMs=selection["bootstrapMs"], totalMs=selection["totalMs"], privatePins=selection["privatePins"]))
     command = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
                "--assemble-task-channel", "--channel-sha256", pin(channel_line)["sha256"],
@@ -396,13 +436,8 @@ def check_candidate():
     require(plan["version"] == 11 and len(pins) == 17 and plan["sourcePins"] == runner["source_pin_plan"](ROOT))
     writes = review["writes"]
     require(review["version"] == 2 and len(writes) == review["stagingFiles"] == 18)
-    require(writes[0] == dict(name="manifest.private.json", role="manifest", **pin(manifest)))
-    require(writes[-1]["role"] == "credential" and {row["role"] for row in writes[1:]} == set(pins))
-    for row in writes[1:]:
-        role = row["role"]
-        require(row == dict(role=role, name=runner["FILES"][role], **pins[role]))
-    require(sum(row["bytes"] for row in writes) == review["stagingBytes"] ==
-            int(review["requiredBeforeStagingBytes"]) - int(review["requiredAfterStagingBytes"]))
+    require(writes[0]["role"] == "manifest" and writes[-1]["role"] == "credential")
+    require(review["stagingBytes"] == int(review["requiredBeforeStagingBytes"]) - int(review["requiredAfterStagingBytes"]))
     require(projected["taskProfilePins"] == {name: pins[name] for name in ("runProfile", "providerProfile")})
     require(all(pins[k] == value for k, value in selection["privatePins"].items()))
     receipt = runner["read_clean_receipt"](inputs["prepared"])
@@ -427,20 +462,44 @@ def check_candidate():
     revisions.append(observer["attestation"]["observerRevision"])
     require(projected["observerRevision"] == revisions[-1])
     require(revisions == [0, 3, 5] and (len(data), len(commands), len(replies), len(history)) == (14, 106, 105, 100))
-    return dict(status="CLEAN_CANDIDATE_DATA_MATCHED", manifestVersion=plan["version"], textFiles=len(data),
-                placeholderPrivatePins=len(selection["privatePins"]), plannedWrites=len(writes),
-                stagedFiles=0, host="SIMULATED", commands=len(commands),
-                replies=len(replies), originals=len(history), exactReplays=len(replays), observerRevisions=revisions,
-                serviceBatches=len(batches), signaturesVerified=0,
-                sourcePins=len(plan["sourcePins"]), installedPackagesChecked=0,
-                attestationVerification="NOT_ESTABLISHED", nativeExecutions=0, G1="OPEN")
+    summary = dict(status="CLEAN_CANDIDATE_DATA_MATCHED", manifestVersion=plan["version"], textFiles=len(data),
+                   placeholderPrivatePins=len(selection["privatePins"]), plannedWrites=len(writes),
+                   stagedFiles=0, host="SIMULATED", commands=len(commands),
+                   replies=len(replies), originals=len(history), exactReplays=len(replays), observerRevisions=revisions,
+                   serviceBatches=len(batches), signaturesVerified=0,
+                   sourcePins=len(plan["sourcePins"]), installedPackagesChecked=0,
+                   attestationVerification="NOT_ESTABLISHED", nativeExecutions=0, G1="OPEN")
+    if rows is not None:
+        measured = dict(input=len(data["commands"]), output=len(data["runReplies"]),
+                        longestLine=max(map(len, commands + replies)) - 1)
+        require(measured == projected["buyerChannelBytes"])
+        summary.update(buyerChannelBytes=measured, stagingBytes=review["stagingBytes"])
+    return summary, _example_files(runner, manifest, pins, data, review)
+
+
+def check_candidate():
+    return build_example_fixtures()[0]
+
+
+def run_example(args, stream):
+    if not args:
+        return check()
+    if args == ["--candidate"]:
+        return check_candidate()
+    if len(args) != 3 or args[:2] != ["--candidate", "--workload-sha256"]:
+        raise ValueError()
+    runner = runpy.run_path(str(ROOT / "qualification/api-credit-linux-acceptance.py"))
+    raw = stream.read(WORKLOAD_LIMIT + 1)
+    runner["require"](0 < len(raw) <= WORKLOAD_LIMIT and runner["pin"](raw)["sha256"] == args[2])
+    workload = json.loads(raw.decode("utf-8"), object_pairs_hook=runner["unique_json_members"],
+                          parse_constant=runner["reject_json_constant"])
+    runner["require"](type(workload) is dict)
+    return build_example_fixtures(workload)[0]
 
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1:] not in ([], ["--candidate"]):
-            raise ValueError()
-        print(json.dumps(check_candidate() if sys.argv[1:] else check()))
+        print(json.dumps(run_example(sys.argv[1:], sys.stdin.buffer)))
     except Exception:
         print("CLEAN_PREPARATION_DATA_UNKNOWN", file=sys.stderr)
         sys.exit(1)

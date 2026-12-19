@@ -1,5 +1,5 @@
 """Exercise the real DATA producer, manifest builder and owner with a memory-only task."""
-from base64 import b64decode, b64encode, urlsafe_b64encode
+from base64 import b64decode, b64encode, urlsafe_b64decode, urlsafe_b64encode
 from contextlib import contextmanager, redirect_stdout
 import io
 from functools import partial
@@ -65,6 +65,91 @@ try {
     bundle = node(("qualification/api-credit-linux-acceptance-preflight.mjs", "--prepare-clean-bundle"),
                   encode(compact), limit)
     return selection, prepared, observer, plan, bundle, compact
+
+
+class WorkloadExample(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+
+    def test_all_named_files_match_and_use_the_selected_order(self):
+        rows = [dict(requestId=f"job:{(i + 71) % 100:02d}", maxCostUnits=i + 2) for i in range(100)]
+        rows[0]["requestId"] = "acceptance.tampered"
+        rows[1]["requestId"] = "acceptance.tampered.1"
+        rows[-1] = dict(requestId="x" * 128, maxCostUnits=2**53 - 1)
+        report, files = self.example["build_example_fixtures"](dict(originals=rows))
+        self.assertEqual(set(files), {"manifest.private.json", *RUNNER["FILES"].values()})
+        self.assertEqual(list(files)[-3:], ["provider-tls.bin", "rpc-tls.bin", "credential.bin"])
+        self.assertEqual(report["stagingBytes"], sum(map(len, files.values())))
+        manifest = json.loads(files["manifest.private.json"])
+        self.assertEqual(manifest["version"], 11)
+        self.assertEqual(manifest["fixturePins"], {k: pin(files[name]) for k, name in RUNNER["FILES"].items()})
+        self.assertEqual(files["credential.bin"], bytes(32))
+        for role in ("provider", "rpc"):
+            binary = files[role + "-tls.bin"]
+            self.assertEqual(binary[:8], RUNNER["TLS_LENGTHS"].pack(len(role), len(role + " placeholder")))
+            self.assertEqual(binary[8:], (role + role + " placeholder").encode())
+        commands = [json.loads(line) for line in files["run-commands.jsonl"].splitlines()]
+        originals = [call["input"] for call in commands if call["operation"] == "submitService"]
+        self.assertEqual(len(originals), 100)
+        for expected, original in zip(rows, originals, strict=True):
+            descriptor = json.loads(original["originalRequestJson"])
+            self.assertEqual({k: descriptor[k] for k in expected}, expected)
+            token = original["authorizationHeader"].removeprefix("ServiceCredit ")
+            data = json.loads(urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+            self.assertEqual(data, dict(expected, grantId=original["grantId"], proofVersion=1,
+                                        publicKey="." * 43, signature="." * 86))
+        self.assertEqual(commands[104]["input"], originals[0])
+        recovery = json.loads(files["recovery-profile.json"])
+        self.assertEqual(recovery["requestKey"]["requestId"], rows[0]["requestId"])
+        self.assertEqual(recovery["authorizationHeader"], originals[0]["authorizationHeader"])
+        negative = json.loads(files["negative-profile.json"])
+        self.assertEqual((negative["changedRequestId"], negative["changedMaxCostUnits"]), ("acceptance.tampered.2", 1))
+        sent, received = files["run-commands.jsonl"], files["run-replies.jsonl"]
+        self.assertEqual(report["buyerChannelBytes"], dict(
+            input=len(sent), output=len(received), longestLine=max(map(len, sent.splitlines() + received.splitlines()))))
+
+    def test_compact_cli_prints_only_the_simulated_summary(self):
+        spec = dict(firstRequestId="private.first", remainingIdPrefix="private.job.", maxCostUnits=4)
+        raw = json.dumps(spec, indent=1).encode() + b"\n"
+        cmd = (self.example["sys"].executable, "-I", "-S", "-B", "qualification/check-clean-preparation.py",
+               "--candidate", "--workload-sha256", pin(raw)["sha256"])
+        status, output = self.example["_capture"](cmd, raw, 2048)
+        self.assertEqual((status, output.count(b"\n")), (0, 1))
+        report = json.loads(output)
+        self.assertEqual((report["status"], report["host"], report["G1"]),
+                         ("CLEAN_CANDIDATE_DATA_MATCHED", "SIMULATED", "OPEN"))
+        self.assertEqual((report["originals"], report["exactReplays"], report["plannedWrites"]), (100, 1, 18))
+        for key in ("nativeExecutions", "signaturesVerified", "stagedFiles", "installedPackagesChecked"):
+            self.assertEqual(report[key], 0)
+        for value in (b"private.", b"ServiceCredit", b"manifest.private", b"credential", b"/"):
+            self.assertNotIn(value, output)
+
+    def test_invalid_workloads_stop_before_starting_any_producer(self):
+        run = self.example["run_example"]
+        valid = encode(dict(firstRequestId="one", remainingIdPrefix="item.", maxCostUnits=1))
+        with patch.dict(run.__globals__, _capture=Mock(side_effect=AssertionError)) as env:
+            def invoke(raw, digest=None):
+                return run(["--candidate", "--workload-sha256", digest or pin(raw)["sha256"]], io.BytesIO(raw))
+
+            for raw in (b"", b"null", b'{"originals":[]}', valid.replace(b"{", b'{"firstRequestId":"two",'),
+                        valid.replace(b'"one"', b'"item.1"'), valid.replace(b":1", b":true"),
+                        valid.replace(b"{", b'{"credential":"private",'), valid.ljust(65537)):
+                with self.subTest(length=len(raw)), self.assertRaises(ValueError):
+                    invoke(raw)
+            with self.assertRaises(ValueError):
+                invoke(valid, pin(valid.rstrip())["sha256"])
+            with self.assertRaises(ValueError):
+                run(["--workload-sha256", pin(valid)["sha256"]], io.BytesIO(valid))
+            env["_capture"].assert_not_called()
+
+    def test_custom_cli_refuses_truncated_or_repinned_invalid_selections_without_output(self):
+        cmd = (self.example["sys"].executable, "-I", "-S", "-B", "qualification/check-clean-preparation.py",
+               "--candidate", "--workload-sha256")
+        raw = encode(dict(firstRequestId="one", remainingIdPrefix="r.", maxCostUnits=1))
+        digest = pin(raw)["sha256"]
+        for data, selected in ((raw[:-1], digest), (b"null", pin(b"null")["sha256"]), (raw, digest.upper())):
+            self.assertEqual(self.example["_capture"]((*cmd, selected), data, 2048), (1, b""))
 
 
 class CleanPreparation(unittest.TestCase):

@@ -52,6 +52,15 @@ with its `all` mode. It checks the published observation and candidate
 imports before running both groups. The [integration guide](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#check-an-integration-revision-offline)
 describes revision and PR parent selection.
 
+### Generate the G1 example in memory
+
+Run `python3 -I -S -B qualification/check-clean-preparation.py --candidate`
+to assemble the 17 synthetic inputs and v11 manifest without installing
+packages or writing files. The [workload example](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#try-a-custom-g1-workload-in-memory)
+shows how to supply your own 100 request IDs and cost limits, inspect
+the resulting bytes and check replay and recovery. The example uses
+invalid credentials and proofs. Linux acceptance remains open.
+
 ### Capacity checks and runtime dependencies
 
 Use `npm ci --ignore-scripts` when working on code that needs the locked runtime
