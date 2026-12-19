@@ -12,7 +12,7 @@ import time
 
 
 if __name__ == "__main__":
-    raise SystemExit("Load generate_clean_fixtures from the managed task owner.")
+    raise SystemExit("Load the selected fixture generator from the managed task owner.")
 
 
 CANDIDATE = runpy.run_path(str(Path(__file__).resolve().with_name("prepare-clean-candidate.py")))
@@ -53,7 +53,7 @@ def _retained_signatures(signatures, expected):
 def prepare_fixture_purchase(selection, block_return, *, selection_sha256, block_return_sha256,
                              commit_plan_sha256, request_id, observations, review_lookup, read_lookup,
                              mark_stage=lambda _stage: None):
-    """Prepare the two private lines for generate_clean_fixtures before opening a task."""
+    """Prepare the two private lines for either generator before opening a task."""
     mark_stage("PURCHASE_OBSERVATIONS")
     require(callable(review_lookup) and callable(read_lookup))
     CANDIDATE["check_purchase_observations"](observations)
@@ -111,13 +111,23 @@ def _service_responses(services, observer, public_key, read_signatures):
     return dict(batchSize=batches[0]["batchSize"], replies=replies), response
 
 
-def generate_clean_fixtures(task, stream, *, selection_sha256, material_sha256, observations_sha256,
-                            node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
-                            workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
-                            parts, review_channel, review_staging, read_responses=None, read_signatures=None,
-                            provision_layout=False,
-                            mark_stage=lambda _stage: None):
-    """Use the compact purchase stream, two independent reviews and retained synthetic responses.
+def generate_clean_fixtures(task, stream, **options):
+    """Prepare the positive v11 candidate with channel and staging reviews."""
+    return _generate_fixtures(task, stream, review_refusal=None, **options)
+
+
+def generate_handoff_refusal_fixtures(task, stream, *, review_handoff_refusal, **options):
+    """Prepare v12 in a separate task. Review the canonical selector bytes without a trailing LF."""
+    require(callable(review_handoff_refusal))
+    return _generate_fixtures(task, stream, review_refusal=review_handoff_refusal, **options)
+
+
+def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, observations_sha256,
+                       node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
+                       workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
+                       parts, review_channel, review_staging, review_refusal, read_responses=None, read_signatures=None,
+                       provision_layout=False, mark_stage=lambda _stage: None):
+    """Use the compact purchase stream, independent reviews and retained synthetic responses.
 
     Select exactly one reader. read_responses receives service batch lines,
     read_signatures receives the original message bytes in request order.
@@ -193,12 +203,20 @@ def generate_clean_fixtures(task, stream, *, selection_sha256, material_sha256, 
     selection, staging = CANDIDATE["plan_installed_from_channel"](
         task, request, channel, service_plan_sha256=channel_digest, service_proof_batches=batches,
         observer_response=response, profile_limits=profile_limits, bootstrap_ms=bootstrap_ms, total_ms=total_ms,
-        parts=parts, mark_stage=mark_stage)
+        parts=parts, refusal=review_refusal is not None, mark_stage=mark_stage)
     check_owner()
     mark_stage("STAGING_REVIEW")
-    require(decode(staging)["fundingStartWindowMs"] == window)
+    plan = decode(staging)
+    require(plan["fundingStartWindowMs"] == window)
     staging_digest = review_staging(selection, staging)
     require(type(staging_digest) is str and staging_digest == pin(staging)["sha256"])
     check_owner()
+    if review_refusal is not None:
+        mark_stage("HANDOFF_REVIEW")
+        selector_digest = review_refusal(encode(plan["handoffRefusal"])[:-1])
+        check_owner()
+        return CANDIDATE["stage_and_check_handoff_refusal"](
+            task, selection, staging, staging_sha256=staging_digest, handoff_refusal_sha256=selector_digest,
+            parts=parts, mark_stage=mark_stage)
     return CANDIDATE["stage_and_check_installation"](
         task, selection, staging, staging_sha256=staging_digest, parts=parts, mark_stage=mark_stage)

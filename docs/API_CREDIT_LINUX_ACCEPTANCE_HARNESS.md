@@ -2843,6 +2843,10 @@ a run.
 
 ### Assemble and stage a separate handoff refusal
 
+For compact purchase inputs, use the
+[managed refusal generator](#generate-a-handoff-refusal-in-its-own-managed-task).
+The following route accepts a separately captured channel assembly.
+
 Start with a fresh managed task dedicated to this case. Prepare its own
 [channel inputs](#assemble-the-reviewed-channel-in-one-command) and private response
 material. Keep the ordinary positive reference for this task in memory.
@@ -4638,9 +4642,52 @@ metadata for the three private files. Check `fundingWindowFitsAtCheck`
 and `spendingCapacityFitsAtCheck` separately. Even a match with both flags
 true leaves signature verification and native acceptance unestablished.
 
+#### Generate a handoff refusal in its own managed task
+
+Choose this entry point for the different-payment case. Start a fresh
+task with its own inputs, host observations and reviews. Never reuse a
+staged positive task. Supply the same keyword arguments as in the
+[managed example](#generate-the-complete-fixture-set-in-one-managed-task),
+including exactly one response reader. Keep the version-11 reference
+in memory. Only the version-12 manifest and its 17 fixtures are staged.
+
+```python
+import io
+import runpy
+
+def review_handoff_refusal(selector):
+    if selector != approved_selector_bytes:
+        raise ValueError("The handoff selection changed")
+    return approved_selector_sha256
+
+generate = runpy.run_path(str(repo / "qualification/generate-clean-fixtures.py"))[
+    "generate_handoff_refusal_fixtures"]
+receipt, file_check = generate(
+    refusal_task, io.BytesIO(observations_line + purchase_material_line + unsigned_selection),
+    review_handoff_refusal=review_handoff_refusal, **refusal_task_options,
+)
+```
+
+In `refusal_task_options`, have `review_staging` check the version-3
+`HANDOFF_REFUSAL_STAGING_PLANNED` line, including `referenceManifestPin`
+for v11, `manifestPin` for v12 and the space required by the larger
+manifest. Its digest includes the final LF. The additional callback
+receives only the [canonical selector](#bind-the-refusal-to-the-complete-reference)
+bytes **without** a final LF. Compare them with the independently
+reviewed bytes for this task and return their approved lowercase SHA-256.
+The alternative expects four commands, four replies, a payment hash
+mismatch and zero provider activation commands.
+
+After review the generator rechecks the task, private parts and time
+window. It rebuilds the selection before the first fixture write.
+Expect `HANDOFF_REFUSAL_CANDIDATE_STAGED` and a file check selecting
+`--execute-handoff-refusal` with the reviewed digest. The 106 command
+and 105 reply frames in that check describe the positive reference.
+No buyer refusal or provider inactivity has been observed at this point.
+
 #### Assemble service proofs from retained message responses
 
-In the managed call above, replace `read_responses=read_responses` with
+In either generator's options, replace `read_responses=read_responses` with
 `read_signatures=read_signatures` to reuse the lookup's public key for
 all 100 originals. Supply exactly one reader. This option builds every
 proof and batch from the reviewed channel, including a short final batch.

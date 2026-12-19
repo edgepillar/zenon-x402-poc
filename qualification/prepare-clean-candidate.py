@@ -1667,7 +1667,7 @@ def _channel_supplement(request_input, channel_line, *, service_plan_sha256, obs
 def plan_installed_from_channel(task, request_input, channel_line, *, service_plan_sha256,
                                 service_headers=None, service_header_batches=None, service_proof_batches=None,
                                 observer_envelope=None, observer_response=None, profile_limits, bootstrap_ms, total_ms, parts,
-                                mark_stage=lambda _stage: None):
+                                refusal=False, mark_stage=lambda _stage: None):
     """Expand reviewed channel data into the ordinary v4 selection, then rebuild it before returning."""
     supplement = _channel_supplement(
         request_input, channel_line, service_plan_sha256=service_plan_sha256, service_headers=service_headers,
@@ -1676,19 +1676,21 @@ def plan_installed_from_channel(task, request_input, channel_line, *, service_pl
         profile_limits=profile_limits, mark_stage=mark_stage)
     return plan_installed_candidate(
         task, request_input, service_plan_sha256=service_plan_sha256, **supplement,
-        bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts, mark_stage=mark_stage)
+        bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts, refusal=refusal, mark_stage=mark_stage)
 
 
 def plan_installed_candidate(task, request_input, *, service_plan_sha256, service_headers_by_id,
-                             profile_plan, observer_input, bootstrap_ms, total_ms, parts, mark_stage=lambda _stage: None):
+                             profile_plan, observer_input, bootstrap_ms, total_ms, parts,
+                             refusal=False, mark_stage=lambda _stage: None):
     """Keep binary contents in the owner process. Only their pins enter the version 4 selection."""
     mark_stage("SERVICE_PLAN")
-    require(type(request_input) is bytes and 0 < len(request_input) <= LIMIT)
+    require(type(refusal) is bool and type(request_input) is bytes and 0 < len(request_input) <= LIMIT)
     mark_stage("PRIVATE_PINS")
     raw, staging, _ = _channel_candidate(
         request_input, service_plan_sha256=service_plan_sha256, service_headers_by_id=service_headers_by_id,
         profile_plan=profile_plan, observer_input=observer_input, bootstrap_ms=bootstrap_ms, total_ms=total_ms,
-        private_pins=RUNNER["synthetic_fixture_pins"](parts), task_scratch=task.scratch, mark_stage=mark_stage)
+        private_pins=RUNNER["synthetic_fixture_pins"](parts), task_scratch=task.scratch,
+        refusal=refusal, mark_stage=mark_stage)
     return raw, staging
 
 
@@ -1826,6 +1828,12 @@ def _reviewed_plan(selection_bytes, staging_line, staging_sha256, mark_stage, *,
     return reviewed
 
 
+def _check_handoff_review(plan, digest, mark_stage):
+    mark_stage("HANDOFF_REVIEW")
+    require(type(digest) is str and plan["handoffRefusalSha256"] == digest
+            and pin(encode(plan["handoffRefusal"])[:-1])["sha256"] == digest)
+
+
 def _read_channel_capture(output, assembly_exit, staging_sha256, parts, mark_stage, *, refusal_digest=None):
     """Consume one complete private CLI result before accessing the task or running any planners."""
     mark_stage("CHANNEL_CAPTURE")
@@ -1844,9 +1852,8 @@ def _read_channel_capture(output, assembly_exit, staging_sha256, parts, mark_sta
     version = RUNNER["REFUSAL_MANIFEST_VERSION"] if refusal else RUNNER["MANIFEST_VERSION"]
     require(actual == expected and encode(document) == manifest and document["version"] == version)
     if refusal:
-        mark_stage("HANDOFF_REVIEW")
-        require(document["handoffRefusalSha256"] == reviewed["handoffRefusalSha256"] == refusal_digest
-                and pin(encode(reviewed["handoffRefusal"])[:-1])["sha256"] == refusal_digest)
+        _check_handoff_review(reviewed, refusal_digest, mark_stage)
+        require(document["handoffRefusalSha256"] == refusal_digest)
         reference = dict(document, version=RUNNER["MANIFEST_VERSION"])
         del reference["handoffRefusalSha256"]
         require(encode(pin(encode(reference))) == encode(reviewed["referenceManifestPin"]))
@@ -1916,6 +1923,14 @@ def stage_and_check_installation(task, selection_bytes, staging_line, *, staging
                                  mark_stage=lambda _stage: None):
     """Stage once, then read the finished files through the acceptance runner without executing them."""
     plan = _reviewed_plan(selection_bytes, staging_line, staging_sha256, mark_stage)
+    return _stage_and_check(task, selection_bytes, plan, parts, mark_stage)
+
+
+def stage_and_check_handoff_refusal(task, selection_bytes, staging_line, *, staging_sha256,
+                                    handoff_refusal_sha256, parts, mark_stage=lambda _stage: None):
+    """Rebuild both manifests from the approved plan and stage only the separately reviewed refusal."""
+    plan = _reviewed_plan(selection_bytes, staging_line, staging_sha256, mark_stage, refusal=True)
+    _check_handoff_review(plan, handoff_refusal_sha256, mark_stage)
     return _stage_and_check(task, selection_bytes, plan, parts, mark_stage)
 
 

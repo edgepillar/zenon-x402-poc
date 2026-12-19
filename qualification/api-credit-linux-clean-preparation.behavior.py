@@ -2140,10 +2140,16 @@ try {
         return line + material + original, inputs, encode(compact)
 
     def test_fixture_generator_stages_all_files_from_a_compact_purchase_in_one_fresh_task(self):
+        self.check_managed_generation(refusal=False)
+
+    def test_fixture_generator_stages_only_the_separately_reviewed_handoff_refusal_in_a_fresh_task(self):
+        self.check_managed_generation(refusal=True)
+
+    def check_managed_generation(self, *, refusal):
         with self.installed_task() as obs, ExitStack() as reads, ExitStack() as registration:
             raw, args, request = self.generator_inputs()
             channel = encode(self.plan_cli(request, "--plan-task-channel"))
-            reference = self.channel_cli(channel, self.response_line(channel), request)
+            reference = self.channel_cli(channel, self.response_line(channel), request, refusal=refusal)
             expected = self.service_batch_cli(channel, request, 33, messages=True)
             expected_observer = encode(self.observer_message_cli(channel, request))
             layout = registration.enter_context(self.fresh_layout())
@@ -2182,16 +2188,90 @@ try {
                 reads.enter_context(self.staged_files(obs))
                 return pin(reference[1])["sha256"]
 
-            receipt, report = GENERATOR["generate_clean_fixtures"](
+            def review_handoff(selector):
+                calls.append("handoff")
+                self.task.write.assert_not_called()
+                self.assertEqual(selector, encode(json.loads(reference[1])["handoffRefusal"])[:-1])
+                return json.loads(reference[2])["handoffRefusalSha256"]
+
+            generate = GENERATOR["generate_clean_fixtures"]
+            if refusal:
+                generate = GENERATOR["generate_handoff_refusal_fixtures"]
+                args["review_handoff_refusal"] = review_handoff
+            receipt, report = generate(
                 self.task, io.BytesIO(raw), **args, provision_layout=True, review_channel=review_channel,
                 read_responses=responses, review_staging=review_staging)
-            self.assertEqual(calls, ["channel", "responses", "staging"])
+            self.assertEqual(calls, ["channel", "responses", "staging"] + (["handoff"] if refusal else []))
             self.assertEqual(self.files["manifest.private.json"], reference[2])
-            self.assertEqual(receipt["files"], self.task.write.call_count)
+            self.assertEqual((receipt["files"], self.task.write.call_count), (18, 18))
             self.assertEqual((len(self.files), report["buyerCommandFrames"], report["buyerReplyFrames"],
                               report["applicationProgramsExecuted"]), (18, 106, 105, 0))
             self.assertEqual(json.loads(reference[2])["fixturePins"],
                              {k: pin(self.files[name]) for k, name in RUNNER["FILES"].items()})
+            if refusal:
+                selected = json.loads(reference[1])["handoffRefusal"]
+                digest = json.loads(reference[2])["handoffRefusalSha256"]
+                self.assertEqual((receipt["status"], report["manifestVersion"], report["executionMode"]),
+                                 ("HANDOFF_REFUSAL_CANDIDATE_STAGED", 12, RUNNER["REFUSAL_MODE"]))
+                self.assertEqual(report["handoffRefusalSha256"], digest)
+                self.assertNotIn("recordedHistoryInputPin", report)
+                inputs = [self.files[RUNNER["FILES"][k]] for k in ("runProfile", "commands", "runReplies")]
+                alternate, expected = RUNNER["check_prepared_handoff_refusal"](*inputs, selected, digest)
+                self.assertEqual((len(alternate), len(expected), selected["providerActivationCommands"]), (4, 4, 0))
+                self.assertEqual(json.loads(expected[3])["result"]["reason"], "PAYMENT_HASH_MISMATCH")
+            else:
+                self.assertEqual(report["manifestVersion"], 11)
+                self.assertNotIn("handoffRefusalSha256", report)
+
+    def test_fixture_generator_requires_a_distinct_handoff_review_before_any_fixture_write(self):
+        with self.installed_task() as obs:
+            raw, args, request = self.generator_inputs()
+            generate = GENERATOR["generate_handoff_refusal_fixtures"]
+            stopped = Mock(side_effect=AssertionError)
+            args.update(review_channel=stopped, read_responses=stopped, review_staging=stopped)
+            with self.assertRaises(ValueError):
+                generate(self.task, io.BytesIO(raw), **args, review_handoff_refusal=None)
+            with self.assertRaises(TypeError):
+                GENERATOR["generate_clean_fixtures"](self.task, io.BytesIO(raw), **args, review_handoff_refusal=stopped)
+            self.assertFalse(obs.packages)
+            stopped.assert_not_called()
+
+            channel = encode(self.plan_cli(request, "--plan-task-channel"))
+            selection, staging, _ = self.channel_cli(channel, self.response_line(channel), request, refusal=True)
+            plan = json.loads(staging)
+            selector = encode(plan["handoffRefusal"])[:-1]
+            observer = encode(self.observer_message_cli(channel, request))
+            args.update(review_channel=lambda *_: pin(channel)["sha256"],
+                        read_responses=lambda *_: (dict(batchSize=33), dict(messageSha256=pin(observer)["sha256"])),
+                        review_staging=lambda *_: pin(staging)["sha256"])
+
+            def change_owner(_):
+                obs.device += 1
+                return plan["handoffRefusalSha256"]
+
+            def expire(_):
+                obs.now = int(plan["fundingStartWindowMs"]["closesBefore"])
+                return plan["handoffRefusalSha256"]
+
+            with patch.dict(CANDIDATE, plan_installed_channel=Mock(return_value=(request, channel)),
+                            prepare_channel_messages=Mock(return_value=((), observer)),
+                            plan_installed_from_channel=Mock(return_value=(selection, staging)),
+                            stage_and_check_installation=stopped):
+                with self.assertRaises(ValueError):
+                    generate(self.task, io.BytesIO(raw), **dict(args, review_staging=lambda *_: None),
+                             review_handoff_refusal=stopped)
+                self.assertEqual(obs.stages[-1], "STAGING_REVIEW")
+                for review, stage in ((lambda _: None, "HANDOFF_REVIEW"),
+                                      (lambda _: pin(selector + b"\n")["sha256"], "HANDOFF_REVIEW"),
+                                      (lambda _: pin(staging)["sha256"], "HANDOFF_REVIEW"),
+                                      (change_owner, "FIXTURE_TASK"), (expire, "FUNDING_WINDOW")):
+                    callback = Mock(side_effect=review)
+                    with self.subTest(stage=stage), self.assertRaises(ValueError):
+                        generate(self.task, io.BytesIO(raw), **args, review_handoff_refusal=callback)
+                    callback.assert_called_once_with(selector)
+                    self.assertEqual(obs.stages[-1], stage)
+            self.task.write.assert_not_called()
+            stopped.assert_not_called()
 
     def message_inputs(self):
         # Select a different synthetic purchase. The all-zero bytes, including
@@ -3198,6 +3278,13 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         opts = dict(parts=self.parts, assembly_exit=0)
         with patch.dict(stage.__globals__, node_line=Mock(side_effect=AssertionError)):
             with self.assertRaises(ValueError):
+                CANDIDATE["stage_and_check_installation"](
+                    None, raw, staging, parts=self.parts, staging_sha256=pin(staging)["sha256"])
+            with self.assertRaises(ValueError):
+                CANDIDATE["stage_and_check_handoff_refusal"](
+                    None, *clean[:2], parts=self.parts, staging_sha256=pin(clean[1])["sha256"],
+                    handoff_refusal_sha256=digest)
+            with self.assertRaises(ValueError):
                 CANDIDATE["stage_assembled_channel"](None, raw + staging + manifest, **opts,
                                                       staging_sha256=pin(staging)["sha256"])
             with self.assertRaises(ValueError):
@@ -3230,6 +3317,12 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 handoff_refusal_sha256=digest, parts=self.parts, mark_stage=obs.stages.append)
         self.assertIn("HANDOFF_REFUSAL", obs.stages)
         self.assertEqual(obs.stages[-1], "CHANNEL_MANIFEST")
+        with self.installed_task() as obs, self.assertRaises(ValueError):
+            CANDIDATE["stage_and_check_handoff_refusal"](
+                self.task, raw, review, staging_sha256=pin(review)["sha256"],
+                handoff_refusal_sha256=digest, parts=self.parts, mark_stage=obs.stages.append)
+        self.assertIn("HANDOFF_REFUSAL", obs.stages)
+        self.assertEqual(obs.stages[-1], "STAGING_REVIEW")
         self.task.write.assert_not_called()
 
     def test_handoff_refusal_writer_requires_complete_fresh_inputs_and_exact_selection(self):
