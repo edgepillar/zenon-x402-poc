@@ -48,12 +48,12 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer response provenance | 108 |
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 139 |
 | Signer history | 39 |
-| Provider | 72 |
+| Provider | 75 |
 | Service negatives | 36 |
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 122 |
+| Simulated exchange | 125 |
 
 The ledger cases compare 100 distinct receipts and a replay with a stopped
 [provider grant read](API_CREDIT_FUNDING_INSPECTION.md#compare-stopped-receipts-using-a-local-provider-read).
@@ -881,9 +881,35 @@ private runner temporary directory. The public result contains only a
 fixed marker or a failure stage.
 
 This checks startup up to profile rejection. It does not exercise the
-changed-offer fixture or establish G1 acceptance. The provider returns
-`HELD` for several distinct startup failures, so that status cannot
-serve as equivalent evidence of provider profile decoding.
+changed-offer fixture or establish G1 acceptance.
+
+### Check the installed provider CLI before supplying TLS material
+
+The separate `provider_startup` input defaults to false. It selects
+the [same launcher](../qualification/installed-buyer-startup.py) with
+`--provider` in a fresh private directory. The manual hosted proposal
+would check the same executable, source and package pins before and
+after one provider process. The buyer option cannot select this step.
+
+The provider receives only the two public bytes `{}` and EOF. The TLS
+and command pipes are empty. The operator must reach the public profile
+decoder under its own package hooks. A decoder failure keeps exit 4 and
+the held state. Only the following ordered pair on stderr matches,
+optionally preceded by the child's exact SQLite warning.
+
+```text
+ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED
+ISSUED_PROVIDER_HELD
+```
+
+The result stream and stdout must both be empty. A generic hold, a
+package refusal, missing profile bytes or invalid UTF-8 cannot satisfy
+the check. A stop, a failed cleanup or lost package readiness suppresses
+the additional diagnostic. No input bytes or error text are printed.
+
+`PROVIDER_PACKAGE_STARTUP_DECODE_FAILURE_MATCHED` identifies only the
+observed failure stage. It cannot demonstrate valid profile startup,
+TLS, physical release or G1 acceptance. The proposal is inactive.
 
 ### Optional package test suites
 

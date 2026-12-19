@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 CHECKS = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts" / "test-linux-data.py"))
 LINUX_CASES = sum(minimum for minimum, _ in CHECKS["SUITES"].values())
-EXCHANGE_CASES = 116
+EXCHANGE_CASES = 125
 
 
 def data(name):
@@ -352,7 +352,7 @@ class ReceiptTests(unittest.TestCase):
                     self.assertEqual(report["suites"]["expired-funding-history"], 28)
                     self.assertEqual(report["suites"]["response-provenance"], 108)
                     self.assertEqual(report["suites"]["purchase-window"], 38)
-                    self.assertEqual(report["suites"]["provider"], 72)
+                    self.assertEqual(report["suites"]["provider"], 75)
                     self.assertEqual(report["suites"]["operator-channel"], 87)
                     paths = [call.args[0][-1] for call in run.call_args_list]
                     self.assertEqual(paths.count("qualification/recorded-response-provenance.behavior.mjs"), 1)

@@ -1,6 +1,6 @@
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { captureIssuedProviderCliInvocation } from './issued-provider-cli-invocation.js';
+import { captureIssuedProviderCliInvocation, issuedProviderRunDiagnostic } from './issued-provider-cli-invocation.js';
 
 const HELP='Issued API-credit provider source candidate; native/Linux acceptance is OPEN.\n'
  +'node src/issued-provider-cli.js --profile-fd 3 --tls-fd 4 --input-fd 5 --output-fd 6 --bootstrap-ms 1000\n'
@@ -18,7 +18,9 @@ export async function runIssuedProviderCli(argv){
    const result=await runNativeIssuedProviderJournalSetup(args,admission.readNativeIssuedProviderPackageAdmissionState);process.stderr.write(result.exitCode===0?'ISSUED_PROVIDER_JOURNAL_INITIALIZED\n':'ISSUED_PROVIDER_HELD\n');return result.exitCode;
   }
   const {runNativeIssuedProviderOperator}=await import('./issued-provider-native-operator.js');if(admission.readNativeIssuedProviderPackageAdmissionState()!=='READY')throw Error();
-  const result=await runNativeIssuedProviderOperator(args,admission.readNativeIssuedProviderPackageAdmissionState);process.stderr.write(result.exitCode===0?'ISSUED_PROVIDER_CLOSED\n':result.exitCode===1?'ISSUED_PROVIDER_INPUT_REFUSED\n':'ISSUED_PROVIDER_HELD\n');return result.exitCode;
+  const result = await runNativeIssuedProviderOperator(args, admission.readNativeIssuedProviderPackageAdmissionState);
+  process.stderr.write(issuedProviderRunDiagnostic(result));
+  return result.exitCode;
  }catch{process.stderr.write('ISSUED_PROVIDER_HELD\n');return 4;}
 }
 if(process.argv[1]!==undefined&&pathToFileURL(process.argv[1]).href===import.meta.url){try{process.exitCode=await runIssuedProviderCli(process.argv.slice(2));}catch{process.stderr.write('ISSUED_PROVIDER_ARGUMENTS_REFUSED\n');process.exitCode=1;}}

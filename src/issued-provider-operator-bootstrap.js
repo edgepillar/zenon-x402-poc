@@ -2,7 +2,7 @@ import { issuedProviderDatabasePaths, issuedProviderDirectoryFits } from './issu
 import { captureIssuedProviderExecutionSetup, ISSUED_RECEIPT_COST_POLICY,
   issuedExecutionReceiptCode, matchesIssuedReceiptRequest } from './issued-provider-execution-setup.js';
 import { Buffer } from 'node:buffer';
-import { types } from 'node:util';
+import { types, TextDecoder } from 'node:util';
 import { dirname,isAbsolute,resolve } from 'node:path';
 import { canonicalJson } from './canonical.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from './service-credit-original-funding-grant.js';
@@ -220,6 +220,18 @@ export function requireIssuedProviderOperatorFunding(prepared, authorityProfile,
   }, funding.terms.totalUnits);
   // Both limits include the same single grant between existing array brackets.
   requireStateCapacity(serviceStore.maxStateBytes, state.receiptSpace + grantBytes);
+}
+
+// Only a nonempty, decoded UTF-8 profile can report a decoder failure.
+// Missing bytes and invalid UTF-8 keep the generic startup failure.
+export function decodeIssuedProviderStartupProfile(raw) {
+  if (arguments.length !== 1 || !Buffer.isBuffer(raw) || raw.length === 0) fail();
+  const text = new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(raw);
+  try {
+    return decodeIssuedProviderOperatorBootstrap(text);
+  } catch {
+    return null;
+  }
 }
 
 /** Canonical public configuration; no file, key, clock, native store or user

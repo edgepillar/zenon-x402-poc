@@ -6,9 +6,9 @@ import process,{hrtime} from 'node:process';
 import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
 import { setTimeout,clearTimeout } from 'node:timers';
-import { types,TextDecoder } from 'node:util';
+import { types } from 'node:util';
 import { canonicalJson } from './canonical.js';
-import { decodeIssuedProviderOperatorBootstrap,readIssuedProviderOperatorBootstrap,bindIssuedProviderOperatorBootstrap,
+import { decodeIssuedProviderStartupProfile,readIssuedProviderOperatorBootstrap,bindIssuedProviderOperatorBootstrap,
   captureIssuedProviderTlsFrame,requireInitialIssuedProviderJournal,
   requireIssuedProviderOperatorFunding } from './issued-provider-operator-bootstrap.js';
 import { createIssuedProviderOperatorControl, observeIssuedProviderReceiptService,
@@ -41,7 +41,13 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
   const frame={receiptObservation:null,pipes:null,pipesEntered:false,prepared:null,config:null,tls:null,journal:null,roles:null,witness:null,witnessEntered:false,app:null,appEntered:false,
   channel:null,channelEntered:false,commandsEntered:false,observer:null,observerEntered:false,observerName:null,observerKey:null,observerClosed:false,auxEntered:false,auxClosed:false,auxHeld:false,control:null,deadline:null,pendingJournal:null};
   const now=F(()=>A(NOW,DATE,[])),clock=F(()=>A(CLOCK,hrtime,[]));
- function hold(){frame.auxHeld=true;FAILED.add(frame);}
+ const profileFailure = new TypeError('ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED');
+ let profileDecodeFailed = false;
+ function hold(){
+   // A later cleanup failure takes precedence over the historical stage.
+   profileDecodeFailed = false;
+   frame.auxHeld=true;FAILED.add(frame);
+ }
   function startDeadline(){if(frame.deadline===null)frame.deadline=clock()+BigInt(frame.prepared?.channelLimits.closeWaitMs??args.bootstrapMs)*1000000n;}
   const stopping=createIssuedProviderStartupStop(F(()=>{try{startDeadline();}catch{hold();}return frame.pipes===null?Promise.resolve():frame.pipes.close();}));
   const guard=F(()=>{stopping.check();if(readPackageState()!=='READY')fail();stopping.check();});
@@ -80,7 +86,15 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
    // subscribing so a partial subscription failure still owns its removal.
    for(const name of ['SIGINT','SIGTERM']){signals.push(name);process.on(name,onSignal);}
    guard();frame.pipesEntered=true;frame.pipes=createNativeIssuedProviderOperatorPipes(args);guard();
-   const raw=await frame.pipes.readProfile(guard,args.bootstrapMs);try{guard();frame.prepared=decodeIssuedProviderOperatorBootstrap(new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(raw));}finally{raw.fill(0);}guard();
+   const raw = await frame.pipes.readProfile(guard, args.bootstrapMs);
+   try {
+     guard();
+     frame.prepared = decodeIssuedProviderStartupProfile(raw);
+   } finally {
+     raw.fill(0);
+   }
+   guard();
+   if (frame.prepared === null) throw profileFailure;
   const c=frame.config=readIssuedProviderOperatorBootstrap(frame.prepared);
   // Older DATA decoders remain inspectable; native product startup needs explicit execution terms.
   if(c.providerBootstrapVersion!==3)throw new TypeError('ISSUED_PROVIDER_EXECUTION_SETUP_REQUIRED');
@@ -142,7 +156,11 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
     ...(frame.receiptObservation ? { receiptObservation: frame.receiptObservation } : {}) });
    stopping.attachControl(frame.control.close);guard();
   result=await frame.control.run();exitCode=result.exitCode;
- }catch{hold();exitCode=4;}
+ } catch (error) {
+   hold();
+   exitCode = 4;
+   profileDecodeFailed = error === profileFailure;
+ }
  finally{
   try{if(frame.tls!==null)frame.tls.release();}catch{hold();}
    try{startDeadline();}catch{hold();}
@@ -163,5 +181,10 @@ export async function runNativeIssuedProviderOperator(args,readPackageState){
    }}catch{hold();}
    if(frame.auxHeld||stopping.inspect().held)exitCode=4;
  }
- return F({providerOperatorResultVersion:1,status:exitCode===0?'CLOSED':exitCode===1?'INPUT_REFUSED':'HELD',exitCode,physicalRelease:'NOT_ESTABLISHED',nativeAcceptance:'NOT_ESTABLISHED'});
+ if (profileDecodeFailed) {
+   try { guard(); } catch { hold(); }
+ }
+ return F({providerOperatorResultVersion:1,status:exitCode===0?'CLOSED':exitCode===1?'INPUT_REFUSED':'HELD',exitCode,
+   ...(profileDecodeFailed ? { publicProfileDecodeFailed: true } : {}),
+   physicalRelease:'NOT_ESTABLISHED',nativeAcceptance:'NOT_ESTABLISHED'});
 }
