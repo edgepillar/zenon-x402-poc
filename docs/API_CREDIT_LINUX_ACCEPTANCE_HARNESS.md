@@ -695,14 +695,14 @@ node --no-addons --no-experimental-sqlite --experimental-vm-modules --permission
   qualification/full-package-smoke.mjs --link-sources
 ```
 
-Expect `APPLICATION_SOURCES_LINKED` and the following static request counts.
+Expect `APPLICATION_SOURCES_LINKED` and the following request counts.
 Modules shared by both roles count once per role.
 
-| Role | Source modules | Relative imports | Builtin imports | Package imports |
-| --- | ---: | ---: | ---: | ---: |
-| Buyer | 181 | 485 | 336 | 5 |
-| Provider | 107 | 321 | 215 | 1 |
-| RPC server | 72 | 178 | 127 | 1 |
+| Role | Source modules | Static relative | Static builtin | Static package | Deferred package |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Buyer | 181 | 485 | 336 | 5 | 4 |
+| Provider | 107 | 321 | 215 | 1 | 3 |
+| RPC server | 72 | 178 | 127 | 1 | Out of scope |
 
 V8 links the checked source bytes in separate module maps without
 evaluating application code. Buyer and provider relative requests stay
@@ -710,9 +710,18 @@ within the respective catalog. Package requests must match the declaring parent.
 export names from selected Node builtins and stand-ins for SQLite
 (`DatabaseSync`) and the packages. The two x402 adapters bind four names
 that the installed probe checks later. Namespace imports do not establish
-that any particular export exists. The check includes source files reached
-only after bootstrap but never follows a dynamic import. It checks no
-installed bytes and cannot establish package admission.
+that any particular export exists. This source check reads no installed
+bytes and cannot establish package admission.
+
+V8 reports only static requests. For each role the linker also checks the
+literal SDK, Ed25519 and SHA-512 imports in the payment module. The buyer
+has a second SDK import in the operator key module. Separate in-memory
+modules link the corresponding namespace imports and the named `sha512`
+import from each original caller. No dynamic import runs. The scanner
+accepts the reviewed declaration forms and skips literal relative calls.
+Changes to those forms need review. A failure at `deferred-N` identifies
+the caller by source row. At `coverage`, check for unused catalog entries
+or a change in the number of deferred package imports.
 
 The [RPC server](../qualification/api-credit-linux-rpc-server.mjs) runs in
 a separate process during G1. The linker starts at that file and follows
@@ -773,8 +782,8 @@ and digest again. It links 168 ES modules, compiles 157 CommonJS sources
 without running them and parses 79 JSON files. It checks 414 static ESM requests
 to ES modules, 13 to CommonJS and 25 to builtins. Each request resolves
 from its own parent. The linker checks namespace keys at eight package
-entry points and binds the six static package imports across both
-application catalogs to the selected ES modules. It also links the RPC
+entry points and binds the six static package imports and seven deferred
+probes across both catalogs to the selected ES modules. It also links the RPC
 server against the selected `ws` wrapper in place of the stand-in.
 The SDK entry requires
 16 export names shared with the runtime probe. A missing name stops at

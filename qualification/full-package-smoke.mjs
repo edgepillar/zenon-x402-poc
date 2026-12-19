@@ -98,7 +98,7 @@ const smokeImports = Object.freeze({
 
 // Source-only linking supplies these names. Namespace imports bind no names.
 const packageNames = new Map([
-  [smokeImports.sdk, []], [smokeImports.ed, []], [smokeImports.hashes, []],
+  [smokeImports.sdk, []], [smokeImports.ed, []], [smokeImports.hashes, ['sha512']],
   [smokeImports.client, ['x402Client', 'x402HTTPClient']],
   [smokeImports.server, ['x402ResourceServer', 'x402HTTPResourceServer']],
 ]);
@@ -123,7 +123,6 @@ const entryNames = new Map([
   ...packageNames,
   [smokeImports.sdk, new Set([...Object.keys(sdkClasses), ...Object.keys(sdkInstances), ...sdkFields.map(([name]) => name)])],
   [smokeImports.ed, ['verify', 'etc']],
-  [smokeImports.hashes, ['sha512']],
   [smokeImports.http, ['decodePaymentRequiredHeader']],
   [smokeImports.schemas, ['PaymentRequiredV2Schema']],
   [smokeImports.ws, ['WebSocketServer']],
@@ -134,9 +133,41 @@ const sourceBuiltins = new Set([
   'node:tls', 'node:url', 'node:util',
 ]);
 
+// V8 omits import() from moduleRequests. Recognize only the literal calls
+// in the reviewed catalogs. Leave local bootstrap imports to their owners.
+const deferredBindings = new Map([
+  [smokeImports.sdk, 'sdk'], [smokeImports.ed, 'ed'], [smokeImports.hashes, '{ sha512 }'],
+]);
+function deferredPackageProbe(identifier, source, context) {
+  const imports = [];
+  const start = /\bimport\s*(?:\(|\/[/*])/gu;
+  for (const match of source.matchAll(start)) {
+    const literal = /^import\('([@\w./-]+)'\)/.exec(source.slice(match.index));
+    assert.ok(literal);
+    const specifier = literal[1];
+    if (specifier.startsWith('./') || specifier.startsWith('../')) continue;
+    const binding = deferredBindings.get(specifier);
+    assert.ok(binding);
+    assert.ok(identifier === 'src/zenon-payment.js' ||
+      (identifier === 'src/zenon/native-api-credit-operator-key.js' && specifier === smokeImports.sdk));
+    const prefix = 'const ' + binding + ' = await ';
+    assert.ok(source.slice(0, match.index).endsWith(prefix));
+    assert.equal(source[match.index + literal[0].length], ';');
+    // The caller has already parsed. An inert match in a string or comment
+    // would still parse with a missing argument and must not count as a call.
+    const invalid = source.slice(0, match.index) + 'import(,)' + source.slice(match.index + literal[0].length);
+    assert.throws(() => new vm.SourceTextModule(invalid, { context }), { name: 'SyntaxError' });
+    const clause = binding.startsWith('{') ? binding : '* as ' + binding;
+    imports.push("import " + clause + " from '" + specifier + "';");
+  }
+  if (imports.length) return new vm.SourceTextModule(imports.join('\n'), { identifier, context });
+}
+
 async function linkRole(role, { modules, edges }, mark, packages) {
   const local = new Map(), external = new Map();
   const counts = { modules: 0, relativeImports: 0, builtinImports: 0, packageImports: 0 };
+  const unused = new Set(edges);
+  if (role !== 'rpc') counts.deferredPackageImports = 0;
   const context = packages?.context ?? vm.createContext();
   function parse(identifier) {
     if (!local.has(identifier)) {
@@ -158,7 +189,7 @@ async function linkRole(role, { modules, edges }, mark, packages) {
     }
     return external.get(specifier);
   }
-  async function resolve(parent, { specifier, phase, attributes }) {
+  async function resolve(parent, { specifier, phase, attributes }, deferred = false) {
     assert.equal(phase, 'evaluation');
     assert.equal(Object.keys(attributes).length, 0);
     if (role === 'rpc' && parent.identifier === RPC_SERVER && specifier === RPC_WS_IMPORT) {
@@ -186,9 +217,10 @@ async function linkRole(role, { modules, edges }, mark, packages) {
       return external.get(specifier) ?? boundary(specifier, Object.keys(await import(specifier)));
     }
     const edge = edges.find(item => item.parent === parent.identifier && item.specifier === specifier);
-    assert.ok(edge);
+    assert.ok(edge && unused.delete(edge));
     assert.ok(packageNames.has(specifier));
-    counts.packageImports++;
+    if (deferred) counts.deferredPackageImports++;
+    else counts.packageImports++;
     if (packages) {
       const target = packages.modules.get(edge.path);
       assert.ok(target);
@@ -210,11 +242,26 @@ async function linkRole(role, { modules, edges }, mark, packages) {
       if (role === 'rpc') mark(stage);
     }
     mod.linkRequests(imports);
+    if (role !== 'rpc') {
+      mark(role + '-deferred-' + counts.modules);
+      const probe = deferredPackageProbe(mod.identifier, modules.get(mod.identifier), context);
+      if (probe) {
+        const targets = [];
+        for (const request of probe.moduleRequests) targets.push(await resolve(mod, request, true));
+        probe.linkRequests(targets);
+        probe.instantiate();
+        assert.equal(probe.status, 'linked');
+      }
+    }
   }
   if (role === 'rpc') {
     mark('rpc-inputs');
     assert.ok(local.has(RPC_FIXTURE));
     assert.equal(counts.packageImports, 1);
+  } else {
+    mark(role + '-coverage');
+    assert.equal(unused.size, 0);
+    assert.equal(counts.deferredPackageImports, role === 'buyer' ? 4 : 3);
   }
   for (const [index, mod] of [...local.values()].entries()) {
     mark(role + '-link-' + (index + 1));
