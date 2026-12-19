@@ -406,7 +406,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 150 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project and full package selection | 2 | 16 |
+| Issued funding POST bridge, isolated project and full package selection | 2 | 20 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -702,7 +702,16 @@ shared package names must match their catalog targets from each caller.
 
 Before loading any package, this process also resolves its own seven
 imports against those same targets and the selected HTTP and schema files.
-It then checks the expected SDK, Noble and x402 functions, including the
+It then installs the [shared source guard](../src/api-credit-module-source-guard.js)
+with the smoke file as the caller, seven direct edges and the 404 shared
+package rows. It delegates resolution and loading to Node and checks the
+results, including transitive loads. Each direct target must have supplied
+matching bytes to the hook at least once. A target loaded earlier as a
+dependency counts. A cached namespace alone does not. A refusal caught by
+package code still fails the check. This process has its own reader and
+caller. It cannot establish that either CLI ran under its own hooks.
+
+The probe checks the expected SDK, Noble and x402 functions, including the
 HTTP client and server prototype methods used by the adapters. It calls no
 package method and constructs no client. Package imports can run module
 initializers. This step does not run a CLI, a wallet or a funding flow.
@@ -711,11 +720,13 @@ The catalogs pin selected modules, not every file installed by npm.
 The diagnostic stage `parent-url` indicates that the parent probe failed.
 `buyer-import-N` and `provider-import-N` count from one in the corresponding
 catalog's `edges` array. `smoke-import-N` uses the order of `smokeImports`
-in the [smoke tool](../qualification/full-package-smoke.mjs). A `load-`
-stage identifies the import and an `exports-` stage identifies an
-incomplete interface. The offline tests use simulated resolution and
-inert functions. Actual resolution, module loading and execution under
-the CLI hooks each require their own evidence.
+in the [smoke tool](../qualification/full-package-smoke.mjs). `guard-install`
+covers preflight and hook registration. A `load-` stage identifies the
+import in progress. A `guard-` stage after an import means the guard lost
+readiness or the target was unobserved. An `exports-` stage identifies an
+incomplete interface. `guard-final` checks readiness again after inspecting
+exports. The offline project tests use captured callbacks, a repository
+fixture and synthetic package bytes. They install no hook or package.
 
 The optional `official_interop` input defaults to false. It adds four
 official suites with 4, 3, 6 and 4 tests respectively. These use mock
