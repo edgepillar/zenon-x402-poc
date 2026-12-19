@@ -265,6 +265,21 @@ class Transcript:
         assert self.channels[name] == (fd, event)
         return payload
 
+    def delay_command_fragment(self, command, written, delayed):
+        if written:
+            at = self.steps.index(("command", command))
+            self.steps[at] = ("command", command[:written])
+            self.steps.insert(at + 1, ("command", command[written:]))
+        select = self.select
+
+        def delayed_select(timeout):
+            ready = select(timeout)
+            if self.steps[0] == ("command", command[written:]):
+                self.now = delayed
+            return ready
+
+        return patch.object(self, "select", side_effect=delayed_select)
+
     def write(self, fd, data):
         payload = self.transfer(fd, EVENT_WRITE)
         if payload is None:
@@ -1961,7 +1976,7 @@ class ExchangeTests(unittest.TestCase):
         write.assert_called_once()
         self.assertEqual(provider.report["commandsWritten"], 0)
         self.assertEqual(provider.report["serviceWindowRefusal"], dict(
-            stage="ACTIVATE", frameBytesWritten=3, requiredPauseMs=1050,
+            stage="ACTIVATE", frameBytesWritten=3, requiredPauseMs=1050, minimumRecoveryBootstrapMs=1002,
             purchaseTimeRefused=True, deadlineRefused=False))
         self.assertEqual(provider.report["status"], "UNKNOWN")
         ready.close.assert_called_once()
@@ -2506,6 +2521,8 @@ class ExchangeTests(unittest.TestCase):
                 peer = SimpleNamespace(activate=Mock(), require_running=lambda: None, watch=lambda _: None)
                 def checkpoint():
                     self.assertEqual(ports.steps.popleft(), ("checkpoint", b""))
+                    # This refusal path has no history reader to reserve time for.
+                    ports.now = 4.5
                 def run(frames):
                     return self.harness("node", Path("."), Path("."), "handoff-refusal", PROFILE, CREDENTIAL,
                                         frames, expected, 100, 5, {}, peer=peer, funding_window=FUNDING_WINDOW,
@@ -3727,7 +3744,7 @@ class ExchangeTests(unittest.TestCase):
                     activationReply=b"activated\n", closeReply=b"closed\n")
         command = plan["activationCommand"]
         for written in (0, 3):
-            for clock, cutoff in (("wall_ms", FUNDING_WINDOW["purchaseExpiresAtMs"] - 1050), ("now", 3.95)):
+            for clock, cutoff in (("wall_ms", FUNDING_WINDOW["purchaseExpiresAtMs"] - 1050), ("now", 3.0)):
                 with self.subTest(written=written, clock=clock):
                     provider = provider_type("node", Path("."), Path("."), plan, 100, 5, {})
                     ports = Transcript([("profile", PROFILE), ("tls", b"test"), ("output", plan["startupReply"]),
@@ -3753,7 +3770,7 @@ class ExchangeTests(unittest.TestCase):
                     self.assertEqual((report["commandsWritten"], report["repliesMatched"]), (0, 1))
                     self.assertEqual(report["status"], "UNKNOWN")
                     self.assertEqual(report["serviceWindowRefusal"], dict(
-                        stage="ACTIVATE", frameBytesWritten=written, requiredPauseMs=1050,
+                        stage="ACTIVATE", frameBytesWritten=written, requiredPauseMs=1050, minimumRecoveryBootstrapMs=1002,
                         purchaseTimeRefused=clock == "wall_ms", deadlineRefused=clock == "now"))
                     self.assertTrue(report["childObservedLive"])
                     self.assertEqual(ports.steps[0], selected)
@@ -4050,6 +4067,92 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual("submitFunding" in matched, index > 2)
                 self.assertNotIn("exactReplay", matched)
 
+    def test_submit_must_leave_whole_milliseconds_for_history_bootstrap(self):
+        commands, expected, replies, _, exchange_with = self.receipt_dialogue()
+        for written in (0, 3):
+            with self.subTest(sent=written):
+                ports, received = exchange_with(replies)
+                submit = commands[2]
+                delayed = 5 - (125 + 1050 + 1001.5) / 1000
+                with ports.delay_command_fragment(submit, written, delayed), self.assertRaises(ValueError):
+                    ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+                self.assertEqual(ports.steps[0], ("command", submit[written:]))
+                self.assertTrue(ports.report["fundingBudgetRefused"])
+                self.assertFalse(ports.report["fundingWindowRefused"])
+                self.assertEqual(ports.report["fundingSubmitBytesWritten"], written)
+                self.assertEqual((ports.observer_preparations, ports.activations), (0, 0))
+
+    def test_history_bootstrap_survives_both_batches_and_exact_replay(self):
+        commands, expected, replies, codes, exchange_with = self.receipt_dialogue()
+        # Only the first batch still needs the service pause. Either batch
+        # must leave at least 1,002 whole milliseconds for history bootstrap.
+        for index in (3, 4, 53, 54, 103, 104):
+            pause = 1050 if index < 54 else 0
+            for written in (0, 3):
+                with self.subTest(index=index, sent=written):
+                    delayed = 5 - (pause + 1001.5) / 1000
+                    schedule = [("service-pause", delayed + 1.05)] if pause else None
+                    ports, received = exchange_with(replies, schedule)
+                    command = commands[index]
+                    with ports.delay_command_fragment(command, written, delayed), self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+                    self.assertEqual(ports.steps[0], ("command", command[written:]))
+                    self.assertEqual(received, codes[:max(0, index - 4)])
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                    self.assertEqual(ports.report["commandsWritten"], index)
+                    self.assertEqual(ports.report["repliesMatched"], index)
+                    self.assertEqual(ports.report["serviceWindowRefusal"], dict(
+                        stage="HANDOFF" if index == 3 else "SERVICE", frameBytesWritten=written,
+                        requiredPauseMs=pause, minimumRecoveryBootstrapMs=1002,
+                        purchaseTimeRefused=False, deadlineRefused=True))
+                    self.assertFalse(ports.open_fds)
+
+        # Enough time for history but no second service pause. This allowance
+        # applies only to the deadline, even when the purchase is about to expire.
+        ports, received = exchange_with(replies)
+        select = ports.select
+
+        def near_deadline(timeout):
+            ready = select(timeout)
+            if ports.steps[0] == ("command", commands[54]):
+                ports.now = 5 - 1.0025
+                ports.wall_ms = FUNDING_WINDOW["purchaseExpiresAtMs"] - 1
+            return ready
+
+        with patch.object(ports, "select", side_effect=near_deadline):
+            result = ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+        self.assertEqual(result["status"], "PROCESS_PROTOCOL_PASS")
+        self.assertEqual(received, codes)
+
+    def test_history_allowance_is_checked_after_observation_and_before_the_batch_pause(self):
+        commands, expected, replies, _, exchange_with = self.receipt_dialogue()
+        for stage, index in (("ACTIVATE", 3), ("PAUSE", 54)):
+            with self.subTest(stage=stage):
+                ports, received = exchange_with(replies, [("service-pause", 3 + 1.05)])
+                select = ports.select
+
+                def prepare():
+                    ports.prepare_observer()
+                    if stage == "ACTIVATE":
+                        ports.now = 3
+
+                def slow_reply(timeout):
+                    ready = select(timeout)
+                    if stage == "PAUSE" and ports.steps[0] == ("output", replies[53]):
+                        ports.now = 3
+                    return ready
+
+                with patch.object(ports, "select", side_effect=slow_reply), self.assertRaises(ValueError):
+                    ports.exchange(self.harness, commands, expected, activate=True, receipts=received,
+                                   prepare_observer=prepare)
+                self.assertEqual(ports.activations, int(stage == "PAUSE"))
+                self.assertEqual(ports.report["commandsWritten"], index)
+                self.assertEqual(ports.report["repliesMatched"], index)
+                self.assertFalse(ports.report["serviceAdmissionPauseMatched"])
+                self.assertEqual(ports.report["serviceWindowRefusal"], dict(
+                    stage=stage, frameBytesWritten=0, requiredPauseMs=1050, minimumRecoveryBootstrapMs=1002,
+                    purchaseTimeRefused=False, deadlineRefused=True))
+
     def test_receipt_template_preserves_all_other_bytes_and_exact_replay(self):
         commands, expected, replies, codes, exchange_with = self.receipt_dialogue()
         pause_before = 54
@@ -4097,6 +4200,7 @@ class ExchangeTests(unittest.TestCase):
                     self.assertEqual(ports.steps[0], ("command", commands[index]))
                     self.assertEqual(ports.report["serviceWindowRefusal"], dict(
                         stage="HANDOFF" if index == 3 else "SERVICE", frameBytesWritten=0, requiredPauseMs=1050,
+                        minimumRecoveryBootstrapMs=1002,
                         purchaseTimeRefused=clock == "wall_ms", deadlineRefused=clock == "now"))
                     self.assertEqual(ports.report["status"], "UNKNOWN")
                     self.assertFalse(ports.open_fds)

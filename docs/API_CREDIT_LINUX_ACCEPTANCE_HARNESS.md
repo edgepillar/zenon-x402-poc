@@ -53,7 +53,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 130 |
+| Simulated exchange | 133 |
 
 The ledger cases compare 100 distinct receipts and a replay with a stopped
 [provider grant read](API_CREDIT_FUNDING_INSPECTION.md#compare-stopped-receipts-using-a-local-provider-read).
@@ -1626,13 +1626,28 @@ the separate recovery observations before interpreting the run.
 The parent checks the purchase expiry and the monotonic deadline after
 observer preparation and before each write of ACTIVATE, handoff and service
 commands. This includes each remaining fragment after a partial write.
-Through the first batch, both clocks must leave more than 1,050 ms for
-the mandatory pause. After that pause, the second batch and replay only
-require both windows to remain open. The check reserves no time for I/O.
+Through the first batch and at the start of the pause, the purchase must
+remain valid for more than 1,050 ms. The second batch and replay need
+an unexpired purchase. The monotonic deadline also has to cover the
+history reader's minimum bootstrap allowance. This leaves two thresholds
+for a run with recovery.
+
+| Write or transition | Minimum whole milliseconds left on the monotonic clock |
+| --- | ---: |
+| Each funding submission fragment | Funding allowance + 2,052 |
+| Activation, handoff, first batch and start of the pause | 2,052 |
+| Second batch and exact replay | 1,002 |
+
+The reader can request a 1,001 ms delay and its bootstrap limit must be
+strictly larger. A remaining 1,001.5 ms gives it only 1,001 whole milliseconds.
+The reader needs no live purchase. The separate handoff refusal run needs
+no history allowance. These checks reserve no time for I/O or process exit.
 If this check refuses a write, the process outcome stays UNKNOWN and the
 parent sends no more commands. The private `serviceWindowRefusal` entry
-records the stage, bytes already sent in this frame, required pause and
-which clock limits failed.
+records the stage, bytes already sent in this frame, required service pause,
+`minimumRecoveryBootstrapMs` and which clock limits failed. A refusal at
+the pause boundary uses stage `PAUSE` and zero frame bytes. Funding writes
+use the separate `fundingWindowRefused` and `fundingBudgetRefused` fields.
 
 Before opening the ledger, each probe derives the expected execution
 generation from the selected provider's ledger ID, policy and capacity.
@@ -5763,7 +5778,9 @@ permitted attestation age second counts in full.
 `startupDeadlineAllowanceMs` is the separate, exclusive limit at the
 start of the monotonic execution budget. It deducts the funding allowance,
 the service pause, any retained observation reservation and the history
-pause where applicable. Startup must satisfy both clocks. Only a matched
+pause where applicable. Execution with recovery must still leave at least
+one whole millisecond beyond these reservations at each startup check.
+Startup must satisfy both clocks. Only a matched
 retained observation releases its reservation. The file check reserves
 no time. Execution samples the clocks again before creating output, before
 Node preflight and before starting each peer and buyer. Preflight must
