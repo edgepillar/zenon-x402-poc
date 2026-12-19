@@ -9,6 +9,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { exerciseHolderOverlap } from '../qualification/service-credit-holder-isolation.fixture.mjs';
+import { exerciseLastUnitOverlap } from '../qualification/service-credit-last-unit.fixture.mjs';
+import { ISSUED_RECEIPT_COST_POLICY } from '../src/service-credit-execution-receipt.js';
 import { canonicalJson } from '../src/canonical.js';
 import {
   MockExactZenonClient,
@@ -101,7 +103,7 @@ function fundingRequirement() {
   };
 }
 
-function fundingIntent(storeOffer, holderId, capabilityCommitment) {
+function fundingIntent(storeOffer, holderId, capabilityCommitment, totalUnits = TOTAL_UNITS) {
   return Object.freeze({
     modelVersion: SERVICE_CREDIT_MODEL_VERSION,
     activationVersion: SERVICE_CREDIT_ACTIVATION_VERSION,
@@ -112,7 +114,7 @@ function fundingIntent(storeOffer, holderId, capabilityCommitment) {
     offerVersion: storeOffer.offerVersion,
     holderId,
     capabilityCommitment,
-    totalUnits: TOTAL_UNITS,
+    totalUnits,
     expiresAt: NOW + 60_000,
   });
 }
@@ -172,7 +174,7 @@ async function fundedLedger(t, options = {}) {
   const cleanConfiguration = {
     databasePath: join(directory, 'ledger.sqlite'),
     allowedRoot: directory,
-    deriveCost: () => COST_UNITS,
+    deriveCost: options.deriveCost ?? (() => COST_UNITS),
     now: () => clock.value,
   };
   const configuration = options.testHooks === undefined
@@ -188,7 +190,9 @@ async function fundedLedger(t, options = {}) {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  const registeredOffer = store.registerOffer(offer(options.label));
+  const selected = offer(options.label);
+  if (options.costPolicyId !== undefined) selected.costPolicyId = options.costPolicyId;
+  const registeredOffer = store.registerOffer(selected);
   const facilitator = new MockExactZenonFacilitator();
   let settlementCalls = 0;
   let activationCalls = 0;
@@ -213,6 +217,7 @@ async function fundedLedger(t, options = {}) {
       registeredOffer,
       client.address,
       deriveServiceCreditCapabilityCommitment({ publicKey: capability.publicKey }),
+      options.totalUnits,
     );
     const requirement = fundingRequirement();
     const prepared = activation.createFundingResource({
@@ -240,7 +245,7 @@ async function fundedLedger(t, options = {}) {
       policyVersion: 1,
       maxDurationMs: DURATION_MS,
     },
-    capacity: 8,
+    capacity: options.capacity ?? 8,
   });
 
   return {
@@ -948,6 +953,51 @@ test('two durable HTTP sessions converge an overlapping identical request throug
   await firstSession.close();
   await secondSession.close();
   secondStore.close();
+});
+
+test('distinct HTTP requests competing for the last unit preserve 100 exact charges after reopen', async t => {
+  let prices = 0;
+  const ledger = await fundedLedger(t, {
+    label: 'last-unit', totalUnits: 100, capacity: 101, costPolicyId: ISSUED_RECEIPT_COST_POLICY,
+    deriveCost() { prices++; return 1; },
+  });
+  const grantId = ledger.activated.grant.grantId;
+  const originals = new Map();
+  const replies = new Map();
+  await exerciseLastUnitOverlap({
+    store: ledger.store, open: ledger.open, prices: () => prices,
+    connect(store, execute) {
+      const session = createDurableServiceCreditHttpSession({
+        store, execute, admittedGrantId: grantId,
+        selectedDurationMs: DURATION_MS, deadlineRuntime: passiveDeadlineRuntime(),
+      });
+      return {
+        close: session.close,
+        async send(requestId, status) {
+          if (!originals.has(requestId)) {
+            originals.set(requestId, signedRequest(ledger.capability, grantId, requestId, { maxCostUnits: 1 }));
+          }
+          const response = await startDirectExchange(session.handle, originals.get(requestId).authorization).done;
+          assertPrivateJson(response);
+          if (status === 'RECOVERY_REQUIRED' || status === 'EXHAUSTED') {
+            assert.equal(response.statusCode, 503);
+            assert.deepEqual(parsed(response), { error: 'service_unavailable' });
+            return;
+          }
+          assert.equal(response.statusCode, 200);
+          const { resultCode } = store.getRequest({ grantId, requestId }).cachedResult;
+          assert.deepEqual(parsed(response), { ok: true, resultCode });
+          if (status === 'CACHED_SUCCESS') assert.deepEqual(response, replies.get(requestId));
+          else replies.set(requestId, response);
+        },
+      };
+    },
+  });
+  assert.equal(originals.size, 101);
+  assert.equal(replies.size, 100);
+  assert.equal(ledger.settlementCalls(), 1);
+  assert.equal(ledger.activationCalls(), 1);
+  assert.equal(ledger.facilitator.records.size, 1);
 });
 
 test('two holders sharing one request ID keep separate charges and private replay after reopen', async t => {

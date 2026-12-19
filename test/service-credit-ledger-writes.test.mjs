@@ -7,6 +7,7 @@ import { captureOriginalServiceRequestCustody } from '../src/service-credit-orig
 import { captureApiCreditRecordedResultInspection } from '../src/api-credit-recorded-result-inspection.js';
 import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
 import { exerciseHolderOverlap } from '../qualification/service-credit-holder-isolation.fixture.mjs';
+import { exerciseLastUnitOverlap } from '../qualification/service-credit-last-unit.fixture.mjs';
 import { Store, hashes, encodings, durableStore, ledgerState, configuration, storedEnvelope, useDatabase }
   from '../qualification/service-credit-ledger-memory.fixture.mjs';
 
@@ -1138,6 +1139,77 @@ test('live reads keep every request range across middle inserts, completion and 
     results.set(input.request, code);
     if (i >= 24) verifyAll();
   }
+});
+
+test('a previous execution owner cannot reclaim a grant after another writer spends a unit', async t => {
+  const { createDurableServiceCreditExecutionOwner } = await import('../src/service-credit-durable-execution-owner.js');
+  const { store, config, runInput, calls } = durableStore(t, 811n, {}, { receipt: true });
+  const peer = Store.openExisting(config);
+  t.after(() => peer.close());
+  const started = [];
+  function attach(connection) {
+    return createDurableServiceCreditExecutionOwner({
+      store: connection,
+      deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
+      execute({ executionId }) {
+        started.push(executionId);
+        return { resultCode: issuedExecutionReceiptCode(executionId) };
+      },
+    });
+  }
+  const first = attach(store);
+  const second = attach(peer);
+  try {
+    const original = await first.run(runInput(1));
+    assert.equal(original.status, 'SUCCEEDED');
+    assert.equal((await second.run(runInput(2))).status, 'SUCCEEDED');
+    const before = peer.getDurableLedgerSnapshot();
+    const held = { code: 'SERVICE_CREDIT_DURABLE_OWNER_QUARANTINED' };
+    await assert.rejects(first.run(runInput(3)), held);
+    await assert.rejects(first.run(runInput(1)), held);
+    assert.deepEqual(peer.getDurableLedgerSnapshot(), before);
+    assert.equal(started.length, 2);
+    assert.equal(calls.price, 2);
+    assert.deepEqual(await second.run(runInput(1)), { ...original, status: 'CACHED_SUCCESS' });
+    assert.equal((await second.run(runInput(3))).status, 'SUCCEEDED');
+    assert.equal(started.length, 3);
+    assert.equal(new Set(started).size, 3);
+    assert.equal(calls.price, 3);
+    const after = peer.getDurableLedgerSnapshot();
+    assert.equal(after.ledger.revision, before.ledger.revision + 3);
+    assert.equal(after.ledger.state.grants[0].consumedUnits, 3);
+    assert.equal(after.ledger.state.grants[0].availableUnits, 97);
+    assert.equal(after.ledger.state.grants[0].heldUnits, 0);
+  } finally { await Promise.all([first.close(), second.close()]); }
+});
+
+test('two owners competing for the last unit preserve 100 exact charges across reopen', async t => {
+  const { createDurableServiceCreditExecutionOwner } = await import('../src/service-credit-durable-execution-owner.js');
+  const { store, config, runInput, calls } = durableStore(t, 810n, {}, { receipt: true, capacity: 101 });
+  const { request, selectedDurationMs } = runInput('unit');
+  await exerciseLastUnitOverlap({
+    store, open: () => Store.openExisting(config), prices: () => calls.price,
+    connect(connection, execute) {
+      const owner = createDurableServiceCreditExecutionOwner({
+        store: connection, execute,
+        deadlineRuntime: { monotonicNowNs: () => 0n, schedule: wake => wake, cancel() {} },
+      });
+      return {
+        close: owner.close,
+        async send(requestId, status) {
+          const input = { request: { ...request, requestId }, selectedDurationMs };
+          if (status === 'EXHAUSTED') {
+            await assert.rejects(owner.run(input), { code: 'SERVICE_CREDIT_DURABLE_OWNER_OPERATION_FAILED' });
+            return;
+          }
+          const result = await owner.run(input);
+          assert.equal(result.status, status);
+          if (status === 'RECOVERY_REQUIRED') assert.equal(result.cachedResult, null);
+          else assert.deepEqual(result.cachedResult, connection.getRequest({ grantId: request.grantId, requestId }).cachedResult);
+        },
+      };
+    },
+  });
 });
 
 test('overlapping holders with the same request ID retry independently and replay only their own result', async t => {

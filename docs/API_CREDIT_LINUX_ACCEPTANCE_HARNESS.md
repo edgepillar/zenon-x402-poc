@@ -613,7 +613,7 @@ missing case.
 | SQLite store | Process exit before and after commit under the same restart test |
 | Execution owner | Contention on the same original and on distinct originals, restart after preparation, fencing and callback entry, and exact replay after durable completion |
 | HTTP session | Byte-identical replay without another debit |
-| HTTP integration | Disconnect before and after persistence, six commit boundaries, identical request overlap, two holders sharing a request ID, and replay with a competing writer |
+| HTTP integration | Disconnect before and after persistence, six commit boundaries, identical request overlap, contention for the last grant unit, two holders sharing a request ID, and replay with a competing writer |
 
 Each required top-level test must pass once. The contention, SQLite commit
 and disconnect tests must report their two children in the expected order.
@@ -622,6 +622,29 @@ preparation, fencing and completion, in that order. A second pass before
 completion cannot substitute for the lost acknowledgement after completion.
 The offline [reporter tests](../test/durable-integration-reporter.test.mjs)
 exercise this decision with in-memory events only.
+
+The [last-unit case](../qualification/service-credit-last-unit.fixture.mjs)
+uses one grant of 100 units with room for 101 executions. It closes the
+first writer after 50 successes and checks the complete snapshot on
+reopen. Each HTTP session stays within the 64-start admission window
+without waiting for a timer. At 99 successes the next callback holds the
+last unit. A different request ID must leave the snapshot unchanged and
+must not reach pricing or execution while that callback is pending.
+
+Once the callback commits, the competing ID reaches pricing but has
+insufficient credit. It must fail again on a fresh handle. The spare
+execution slot keeps this case distinct from a full history. The first
+and last original must replay without another pricing call, execution
+or revision. The [memory-backed writer suite](../test/service-credit-ledger-writes.test.mjs)
+also checks that an earlier writer stays quarantined after a peer commit.
+The current writer can replay the earlier result and accept new work.
+
+The proposed HTTP version uses direct handlers, one mock settlement and
+the same signed requests on retry. Both the in-flight and out-of-credit
+refusals must return the private 503 response. The pricing counts and
+ledger observations distinguish them. This schedule controls overlap at
+callback entry. Physical SQLite, signature checks, process contention and
+end-to-end G1 behavior still require separate execution evidence.
 
 The [two-holder case](../qualification/service-credit-holder-isolation.fixture.mjs)
 uses separate grants and the same request ID. It holds the first callback
