@@ -6,7 +6,7 @@ import durableSummary from '../qualification/durable-integration-reporter.mjs';
 const owner = 'durable-execution-owner';
 const suites = [
   ['sqlite-store', 150], [owner, 71], ['durable-http-session', 17],
-  ['durable-http-integration', 19], ['durable-loopback-demo', 48],
+  ['durable-http-integration', 20], ['durable-loopback-demo', 48],
   ['durable-local-load-pilot', 24], ['local-benchmark', 27],
 ];
 const path = suite => `test/service-credit-${suite}.test.js`;
@@ -37,6 +37,7 @@ const groups = new Map([
       'persistDurableExecutionFence-beforeCommit', 'persistDurableExecutionFence-afterCommit',
       'completeDurableExecution-beforeCommit', 'completeDurableExecution-afterCommit'],
     ['two durable HTTP sessions converge an overlapping identical request through cached replay'],
+    ['distinct HTTP requests competing for the last unit preserve 100 exact charges after reopen'],
     ['two holders sharing one request ID keep separate charges and private replay after reopen'],
     ['a fresh durable HTTP session replays the committed response during a peer writer reservation'],
   ]],
@@ -120,7 +121,7 @@ test('a matching HTTP count cannot cover a missing or duplicated commit boundary
   const suite = 'durable-http-integration';
   const target = 'completeDurableExecution-afterCommit';
   for (const replacement of ['completeDurableExecution-beforeCommit', 'other']) {
-    const events = stream(suite, 19);
+    const events = stream(suite, 20);
     for (const { data } of events) if (data.name === target) data.name = replacement;
     assert.deepEqual(await output(events), []);
   }

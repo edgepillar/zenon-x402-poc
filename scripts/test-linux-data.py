@@ -42,7 +42,7 @@ RECOVERY = {
     "test/service-credit-model-succeeded-original-reserve-replay-callback-boundary.test.js": 1,
     "test/service-credit-model-unknown-reconciliation-denial-recovery-once.test.js": 2,
     "test/service-credit-sqlite-read-only-ownership.test.mjs": 34,
-    "test/service-credit-ledger-writes.test.mjs": 63,
+    "test/service-credit-ledger-writes.test.mjs": 65,
     DEMO_SOURCE: 9,
     ISSUED_PROJECT: 24,
     PACKAGE_LINK: 18,

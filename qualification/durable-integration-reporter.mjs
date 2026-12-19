@@ -11,7 +11,7 @@ const MINIMUM = new Map([
   [SQLITE, 150],
   [OWNER, 71],
   [SESSION, 17],
-  [HTTP, 19],
+  [HTTP, 20],
   ['test/service-credit-durable-loopback-demo.test.js', 48],
   ['test/service-credit-durable-local-load-pilot.test.js', 24],
   ['test/service-credit-local-benchmark.test.js', 27],
@@ -39,6 +39,7 @@ const REQUIRED = new Map([
       .flatMap(operation => [operation + '-beforeCommit', operation + '-afterCommit']),
   }],
   ['two durable HTTP sessions converge an overlapping identical request through cached replay', { path: HTTP }],
+  ['distinct HTTP requests competing for the last unit preserve 100 exact charges after reopen', { path: HTTP }],
   ['two holders sharing one request ID keep separate charges and private replay after reopen', { path: HTTP }],
   ['a fresh durable HTTP session replays the committed response during a peer writer reservation', { path: HTTP }],
 ]);
