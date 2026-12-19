@@ -3121,6 +3121,113 @@ try {
         self.service_batch_cli(encode(plan), request, 1, failure="CHANNEL_REVIEW")
         self.task.write.assert_not_called()
 
+    def observer_message_cli(self, line, request, *, timing=None, digest=None, **kwargs):
+        if timing is None:
+            timing = encode(dict(version=1, issuedAt=15, validUntil=75))
+        args = ["prepare-clean-candidate.py", "--prepare-observer-message", "--channel-sha256",
+                pin(line)["sha256"], "--material-sha256", digest or pin(timing)["sha256"]]
+        return self.json_cli(args, line + timing + request, **kwargs)
+
+    def test_observer_message_uses_the_application_bytes_and_reproduces_the_full_envelope_path(self):
+        request = encode(self.purchase_channel()[0])
+        plan = self.plan_cli(request, "--plan-task-channel")
+        line = encode(plan)
+        message = self.observer_message_cli(line, request)
+        material = json.loads(self.response_line(line))
+        del material["serviceHeaders"]
+        replies = self.inert_replies(self.service_batch_cli(line, request, 30), 30)
+        material.update(version=3, serviceProofBatches=replies)
+        expected = self.channel_cli(line, encode(material), request)
+        fields = json.loads(material.pop("observerEnvelope"))
+        signature = fields.pop("signature")
+        unsigned = dict(signaturePayloadVersion=1, algorithm="Ed25519", request=json.loads(plan["observerRequest"]),
+                        issuedAt=15, validUntil=75)
+        content = b"zenon-x402:funding-provider-attestation-signature-v1\0" + encode(unsigned)[:-1]
+        window = dict(opensAt="10000", closesBefore="74500")
+        self.assertEqual(message, dict(version=1, channelSha256=pin(line)["sha256"], observerRevision=5,
+                                      envelopeFields=fields, messageBase64=b64encode(content).decode(),
+                                      authority="NONE", attestationVerification="NOT_ESTABLISHED",
+                                      fundingStartWindowMs=window))
+        reply = dict(issuedAt=15, validUntil=75, messageSha256=pin(encode(message))["sha256"], signature=signature)
+        material.update(version=4, observerResponse=reply)
+        self.assertEqual(self.channel_cli(line, encode(material), request), expected)
+        self.assertEqual(json.loads(expected[1])["fundingStartWindowMs"], window)
+        args = self.channel_material(line)
+        del args["service_headers"], args["observer_envelope"]
+        self.assertEqual(CANDIDATE["plan_installed_from_channel"](
+            self.task, request, line, service_proof_batches=replies, observer_response=reply, **args),
+            tuple(expected[:2]))
+        self.task.write.assert_not_called()
+
+    def test_observer_message_binds_page_boundaries_even_when_the_grant_matches(self):
+        split = self.page_channel()
+        single = json.loads(encode(split))
+        fields = json.loads(single["channelInput"]["observerPages"])
+        fields["pages"] = [fields["pages"][0] + fields["pages"][1]]
+        single["channelInput"]["observerPages"] = encode(fields)[:-1].decode()
+        raw = encode(single)
+        plan = self.plan_cli(raw, "--plan-task-channel")
+        line = encode(plan)
+        other = self.plan_cli(encode(split), "--plan-task-channel")
+        self.assertEqual(plan["predictedGrantId"], other["predictedGrantId"])
+        first = self.observer_message_cli(line, raw)
+        second = self.observer_message_cli(encode(other), encode(split))
+        self.assertEqual([first["observerRevision"], second["observerRevision"]], [3, 5])
+        self.assertNotEqual(first["messageBase64"], second["messageBase64"])
+        groups = self.service_batch_cli(line, raw, 25)
+        material = json.loads(self.response_line(line))
+        del material["serviceHeaders"], material["observerEnvelope"]
+        stale = dict(issuedAt=15, validUntil=75, messageSha256=pin(encode(second))["sha256"], signature="A" * 86)
+        material.update(version=4, serviceProofBatches=self.inert_replies(groups, 25), observerResponse=stale)
+        self.channel_cli(line, encode(material), raw, failure="OBSERVER_RESPONSE")
+        changed = encode(dict(plan, observerRequest=other["observerRequest"]))
+        self.observer_message_cli(changed, raw, failure="CHANNEL_REVIEW")
+        self.task.write.assert_not_called()
+
+    def test_observer_message_checks_review_and_time_limits_before_emission(self):
+        request = encode(self.observer_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        timing = dict(version=1, issuedAt=15, validUntil=75)
+        self.observer_message_cli(line, request, tty=True, failure="PRIVATE_OUTPUT")
+        self.observer_message_cli(line, request, digest="a" * 64, failure="CHANNEL_MATERIAL")
+        self.observer_message_cli(line, request + b" ", failure="SELECTION")
+        for change in (dict(version=True), dict(signature="unused"), dict(request={})):
+            self.observer_message_cli(line, request, timing=encode(dict(timing, **change)), failure="CHANNEL_MATERIAL")
+        # The inclusive maximum age expires earlier than the declared 300-second validity.
+        result = self.observer_message_cli(line, request, timing=encode(dict(timing, validUntil=315)))
+        self.assertEqual(result["fundingStartWindowMs"], dict(opensAt="10000", closesBefore="75500"))
+        for change in (dict(issuedAt=True), dict(issuedAt=-1), dict(validUntil=15), dict(validUntil=316),
+                       dict(issuedAt=2_000_000_020, validUntil=2_000_000_080)):
+            self.observer_message_cli(line, request, timing=encode(dict(timing, **change)), failure="OBSERVER_WINDOW")
+        self.task.write.assert_not_called()
+
+    def test_observer_message_rejects_mixed_returns_or_changed_response_without_partial_assembly(self):
+        request = encode(self.observer_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        message = encode(self.observer_message_cli(line, request))
+        reply = dict(issuedAt=15, validUntil=75, messageSha256=pin(message)["sha256"], signature="A" * 86)
+        material = json.loads(self.response_line(line))
+        del material["serviceHeaders"], material["observerEnvelope"]
+        groups = self.service_batch_cli(line, request, 25)
+        material.update(version=4, serviceProofBatches=self.inert_replies(groups, 25), observerResponse=reply)
+        for change in (dict(observerResponse=None), dict(observerEnvelope="{}"), dict(version=3)):
+            self.channel_cli(line, encode(dict(material, **change)), request, failure="CHANNEL_MATERIAL")
+        for change in (dict(signature="A" * 85 + "B"), dict(signature="A" * 86 + "=="), dict(keyId="other"),
+                       dict(messageSha256=pin(message[:-1])["sha256"]), dict(validUntil=76), dict(issuedAt=14)):
+            changed = dict(material, observerResponse=dict(reply, **change))
+            self.channel_cli(line, encode(changed), request, failure="OBSERVER_RESPONSE")
+        codec = CANDIDATE["node_line"]
+
+        def changed_codec(args, payload, limit):
+            if args[-1] == "--observer-message":
+                return encode("changed")
+            return codec(args, payload, limit)
+
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=changed_codec):
+            self.observer_message_cli(line, request, failure="OBSERVER_MESSAGE")
+            self.channel_cli(line, encode(material), request, failure="OBSERVER_MESSAGE")
+        self.task.write.assert_not_called()
+
     def test_proof_batches_emit_the_same_selection_review_and_manifest_as_ordered_headers(self):
         request = encode(self.observer_channel())
         plan = self.plan_cli(request, "--plan-task-channel")

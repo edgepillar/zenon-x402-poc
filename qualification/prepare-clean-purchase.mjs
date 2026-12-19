@@ -17,7 +17,8 @@ import { createZenonUserSendObservationInput } from '../src/zenon/transaction-pl
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
-import { projectStoredZenonFundingAuthorityProfile } from '../src/service-credit-zenon-funding-provider-attestation.js';
+import { createZenonFundingProviderAttestationSigningBytes,
+  projectStoredZenonFundingAuthorityProfile } from '../src/service-credit-zenon-funding-provider-attestation.js';
 
 function fundingInput({ funding, expectedAddress }, holderId, resourceUrl, paymentRequired, paymentRequiredHeader) {
   const { originalRequest, compiledSporkIds, policy, runtimeContextDigest } = funding;
@@ -149,7 +150,7 @@ async function prepare() {
   const mode = process.argv[2];
   if (process.stdout.isTTY || (process.argv.length !== 2
       && (process.argv.length !== 3 || !['--grant-query', '--original-payment', '--unsigned-block',
-        '--capability-messages'].includes(mode)))) throw new TypeError();
+        '--capability-messages', '--observer-message'].includes(mode)))) throw new TypeError();
   const chunks = [];
   let bytes = 0;
   for await (const chunk of process.stdin) {
@@ -158,10 +159,12 @@ async function prepare() {
     chunks.push(chunk);
   }
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks, bytes));
-  if (mode === '--capability-messages') {
-    const requests = JSON.parse(text);
-    if (canonicalJson(requests) + '\n' !== text) throw new TypeError();
-    process.stdout.write(canonicalJson(capabilityMessages(requests)) + '\n');
+  if (mode === '--capability-messages' || mode === '--observer-message') {
+    const input = JSON.parse(text);
+    if (canonicalJson(input) + '\n' !== text) throw new TypeError();
+    const messages = mode === '--capability-messages' ? capabilityMessages(input)
+      : createZenonFundingProviderAttestationSigningBytes(input).toString('base64');
+    process.stdout.write(canonicalJson(messages) + '\n');
     return;
   }
   const { httpsPort, offer, selection, terms, authorityRecord, purchaseExpectation, lookup, candidate } = JSON.parse(text);

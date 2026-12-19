@@ -438,6 +438,18 @@ def build_example_fixtures(workload=None):
                                                        task_scratch=scratch, require_channel=True)
     review = candidate["staging_report"](manifest, frames, pin(raw)["sha256"], complete=True)
     channel_line = encode(projected)
+    # Reproduce the independent envelope from just the time selection and the inert response.
+    reference_envelope = candidate["decode"](selection["observerInput"]["envelope"])
+    timing = {key: reference_envelope[key] for key in ("issuedAt", "validUntil")}
+    timing_line = encode(dict(version=1, **timing))
+    export = (*cli, "--prepare-observer-message", "--channel-sha256", pin(channel_line)["sha256"],
+              "--material-sha256", pin(timing_line)["sha256"])
+    status, message = _capture(export, channel_line + timing_line + request_input, candidate["LIMIT"])
+    require(status == 0)
+    observer = candidate["decode"](message)
+    require(message == encode(observer) and observer["fundingStartWindowMs"] == review["fundingStartWindowMs"])
+    require(dict(observer["envelopeFields"], signature=reference_envelope["signature"]) == reference_envelope)
+    response = dict(**timing, messageSha256=pin(message)["sha256"], signature=reference_envelope["signature"])
     # Rebuild the original batch pins independently and return the replay target last.
     export = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
               "--prepare-service-messages", "--channel-sha256", pin(channel_line)["sha256"], "--batch-size", "25")
@@ -461,8 +473,7 @@ def build_example_fixtures(workload=None):
             proofs.append(example_proof(message, json.loads(text), inert))
         batches.append(dict(batchSha256=digest, proofs=proofs[::-1]))
     material = encode(dict(
-        version=3, serviceProofBatches=dict(batchSize=25, replies=batches[::-1]),
-        observerEnvelope=selection["observerInput"]["envelope"],
+        version=4, serviceProofBatches=dict(batchSize=25, replies=batches[::-1]), observerResponse=response,
         profileLimits=limits,
         bootstrapMs=selection["bootstrapMs"], totalMs=selection["totalMs"], privatePins=selection["privatePins"]))
     command = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
