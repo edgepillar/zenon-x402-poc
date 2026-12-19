@@ -3069,11 +3069,12 @@ restrictions as the offline example. It never executes the target path
 supplied in the selection. It does not measure the machine again or read
 installed packages, credential bytes or TLS files.
 
-Try the complete preparation in memory first. The example uses the
-[reviewed channel](#prepare-a-candidate-on-the-selected-installation)
-to build a version-4 selection. It compares the entire selection with
-the explicit example and checks the complete staging plan against a
-second assembly. Both reviews are simulated.
+Try the complete preparation in memory first. The example builds the
+expected selection, staging plan and manifest from an explicit example.
+It then runs [the channel assembler](#assemble-the-reviewed-channel-in-one-command)
+in a separate process. The same reader used for staging checks the
+bounded output against the expected review. All three lines must match
+byte for byte. Both reviews are simulated. The example writes no files.
 
 ```sh
 python3 -I -S -B qualification/check-clean-preparation.py --candidate
@@ -3449,10 +3450,40 @@ other two. Preserve any failed capture separately from usable inputs.
 
 Compare the first line's SHA-256 with `selectionSha256` and the third
 line's length and SHA-256 with `manifestPin`. Review the second line
-independently before supplying the first two lines and the reviewed
-staging digest to [the managed owner](#prepare-a-candidate-on-the-selected-installation).
-The command writes no task files, checks no live installation, and
-neither generates nor verifies signatures.
+independently and keep the complete capture intact for
+[staging](#stage-the-complete-channel-output). The command writes no
+task files, checks no live installation and neither generates nor
+verifies signatures.
+
+### Stage the complete channel output
+
+The owner of the original managed task can pass all three lines in one
+byte string. Bound the private capture to 16 MiB plus two 256 KiB lines.
+Require success from every pipeline step and retain the assembler's
+observed integer exit code. Follow the [installation review](#prepare-a-candidate-on-the-selected-installation)
+for the entire staging plan. Supply its independently approved SHA-256
+including the final LF. Never derive this approval from the capture at
+write time. Keep the [three synthetic inputs](#assemble-all-seventeen-synthetic-inputs-and-the-manifest)
+in the owner's private `parts` object.
+
+```python
+import runpy
+
+candidate = runpy.run_path(str(repo / "qualification/prepare-clean-candidate.py"))
+receipt, file_check = candidate["stage_assembled_channel"](
+    task, captured_output, assembly_exit=assembler_exit,
+    staging_sha256=reviewed_staging_sha256, parts=parts,
+)
+```
+
+The reader rejects a nonzero exit, incomplete or extra lines and
+mismatched selection, manifest or binary pins before accessing the task.
+The owner then rebuilds the manifest and staging plan and requires an
+exact match before writing. The installation, time and capacity checks
+and the file readback are the same as for `stage_and_check_installation`.
+The manifest goes first and the credential last. Readback checks only
+metadata for the three binary files. Preserve any partial writes or
+failed readback in the task and never retry in place.
 
 ### Assemble a candidate from a reviewed service plan
 
@@ -3558,6 +3589,10 @@ This path leaves the credential and both TLS inputs separate. For an
 already registered manifest use the existing three-frame path below.
 
 ### Prepare a candidate on the selected installation
+
+If the task already has a complete reviewed command capture, use
+[`stage_assembled_channel`](#stage-the-complete-channel-output) for the
+final call. The review and receipt requirements below apply to both paths.
 
 An authorized Linux task owner can use the following three Python calls
 with one fresh managed task. They produce ordinary version-3 planning

@@ -7,7 +7,6 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
-from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,14 +39,19 @@ try {
 """
 
 
-def node_line(args, payload, limit):
+def _capture(command, payload, limit):
     env = {name: os.environ[name] for name in ("PATH", "LANG") if name in os.environ}
-    with subprocess.Popen((*NODE, *args), cwd=ROOT, env=env, stdin=subprocess.PIPE,
+    with subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
         child.stdin.write(payload)
         child.stdin.close()
         raw = child.stdout.read(limit + 1)
-    if (child.returncode or not 0 < len(raw) <= limit or not raw.endswith(b"\n")
+    return child.returncode, raw
+
+
+def node_line(args, payload, limit):
+    status, raw = _capture((*NODE, *args), payload, limit)
+    if (status or not 0 < len(raw) <= limit or not raw.endswith(b"\n")
             or raw.count(b"\n") != 1 or b"\r" in raw):
         raise ValueError()
     return raw
@@ -225,8 +229,8 @@ def check_candidate():
     candidate = runpy.run_path(str(ROOT / "qualification/prepare-clean-candidate.py"))
     runner = candidate["RUNNER"]
     encode, pin, require = runner["canonical_line"], runner["pin"], runner["require"]
-    task = SimpleNamespace(scratch=Path("/simulated/new-task"))
-    task_host = partial(candidate["task_host_selection"], task.scratch)
+    scratch = Path("/simulated/new-task")
+    task_host = partial(candidate["task_host_selection"], scratch)
     selection = example_selection(runner, task_host=task_host)
     request = example_request_selection(selection, encode, channel=True)
     reference = request["channelInput"]
@@ -243,19 +247,27 @@ def check_candidate():
     require(projected["status"] == "TASK_CHANNEL_PLANNED" and projected["expectationsOnly"] is True)
     require(projected["requestPlan"] == selection["bundleInput"]["requestPlan"])
     require(projected["observerRequest"] == selection["observerInput"]["request"])
-    # This example models both review steps in memory. A real owner supplies
-    # the independent digest of the approved line and the corresponding inputs.
-    channel_line = encode(projected)
-    raw, staging = candidate["plan_installed_from_channel"](
-        task, request_input, channel_line,
-        service_plan_sha256=pin(channel_line)["sha256"],
-        service_headers=json.loads(selection["bundleInput"]["serviceAuthorizations"]),
-        observer_envelope=selection["observerInput"]["envelope"],
-        profile_limits=dict(recoveryDeadlineMs=500, journalOperationBudgetMs=1000, maximumUnresolvedAgeDays=1),
-        bootstrap_ms=selection["bootstrapMs"], total_ms=selection["totalMs"], parts=example_binary_parts())
-    require(raw == encode(example_planned_candidate(selection, request_input, projected, candidate)))
+    # Derive the expected review from the explicit selection, independently
+    # of the CLI capture. A real owner supplies the approved plan digest.
+    raw = encode(example_planned_candidate(selection, request_input, projected, candidate))
     manifest, frames = candidate["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"],
-                                                       include_manifest=True, include_private=True)
+                                                       include_manifest=True, include_private=True,
+                                                       task_scratch=scratch, require_channel=True)
+    review = candidate["staging_report"](manifest, frames, pin(raw)["sha256"], complete=True)
+    channel_line = encode(projected)
+    material = encode(dict(
+        version=1, serviceHeaders=json.loads(selection["bundleInput"]["serviceAuthorizations"]),
+        observerEnvelope=selection["observerInput"]["envelope"],
+        profileLimits=dict(recoveryDeadlineMs=500, journalOperationBudgetMs=1000, maximumUnresolvedAgeDays=1),
+        bootstrapMs=selection["bootstrapMs"], totalMs=selection["totalMs"], privatePins=selection["privatePins"]))
+    command = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
+               "--assemble-task-channel", "--channel-sha256", pin(channel_line)["sha256"],
+               "--material-sha256", pin(material)["sha256"])
+    status, output = _capture(command, channel_line + material + request_input,
+                              candidate["LIMIT"] + 2 * runner["MANIFEST_CAP"])
+    selected, checked, supplied = candidate["_read_channel_capture"](
+        output, status, pin(encode(review))["sha256"], example_binary_parts(), lambda _stage: None)
+    require(selected == raw and encode(checked) == encode(review) and supplied == manifest)
     first = io.BytesIO(frames).readline()
     inputs = candidate["BUILDER"]["reviewed_staging_inputs"](
         io.BytesIO(frames), selection_sha256=pin(first)["sha256"], manifest_sha256=pin(manifest)["sha256"],
@@ -263,8 +275,6 @@ def check_candidate():
     plan = json.loads(manifest)
     pins = plan["fixturePins"]
     require(plan["version"] == 11 and len(pins) == 17 and plan["sourcePins"] == runner["source_pin_plan"](ROOT))
-    review = candidate["staging_report"](manifest, frames, pin(raw)["sha256"], complete=True)
-    require(encode(review) == staging)
     writes = review["writes"]
     require(review["version"] == 2 and len(writes) == review["stagingFiles"] == 18)
     require(writes[0] == dict(name="manifest.private.json", role="manifest", **pin(manifest)))
