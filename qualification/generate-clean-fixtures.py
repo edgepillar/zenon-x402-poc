@@ -4,6 +4,7 @@ This is an in-process owner entry point. It has no default responses, signer,
 review decisions, storage fallback or application launcher.
 """
 import base64
+import io
 import os
 from pathlib import Path
 import runpy
@@ -17,6 +18,7 @@ if __name__ == "__main__":
 CANDIDATE = runpy.run_path(str(Path(__file__).resolve().with_name("prepare-clean-candidate.py")))
 RUNNER = CANDIDATE["RUNNER"]
 require, pin, decode = CANDIDATE["require"], CANDIDATE["pin"], CANDIDATE["decode"]
+encode, LIMIT = CANDIDATE["encode"], CANDIDATE["LIMIT"]
 
 
 def _base64url(raw):
@@ -30,14 +32,64 @@ def _public_bytes(value, size):
     return raw
 
 
-def _lookup_key(purchase):
+def _lookup_key(proof, expected_commitment):
     """Reuse the lookup's declared public bytes only for the selected capability."""
-    proof = purchase["query"]["proof"]
     raw = _public_bytes(proof["publicKey"], 32)
     _public_bytes(proof["signature"], 64)
     commitment = pin(b"zenon-x402-service-credit-capability-key-v1\0" + raw)["sha256"]
-    require(purchase["scenario"]["provider"]["selection"]["capabilityCommitment"] == "sha256:" + commitment)
+    require(expected_commitment == "sha256:" + commitment)
     return proof["publicKey"]
+
+
+def _retained_signatures(signatures, expected):
+    require(type(signatures) is dict and len(signatures) == len(expected))
+    signatures = signatures.copy()
+    require(all(type(message) is bytes and type(value) is bytes and len(value) == 64
+                for message, value in signatures.items()))
+    require(signatures.keys() == expected)
+    return signatures
+
+
+def prepare_fixture_purchase(selection, block_return, *, selection_sha256, block_return_sha256,
+                             commit_plan_sha256, request_id, observations, review_lookup, read_lookup,
+                             mark_stage=lambda _stage: None):
+    """Prepare the two private lines for generate_clean_fixtures before opening a task."""
+    mark_stage("PURCHASE_OBSERVATIONS")
+    require(callable(review_lookup) and callable(read_lookup))
+    CANDIDATE["check_purchase_observations"](observations)
+    snapshot = encode(observations)
+    require(len(snapshot) <= LIMIT)
+    observed = decode(snapshot)
+    material, lookup = CANDIDATE["plan_fixture_lookup"](
+        selection, block_return, selection_sha256=selection_sha256, block_return_sha256=block_return_sha256,
+        commit_plan_sha256=commit_plan_sha256, request_id=request_id, mark_stage=mark_stage)
+    mark_stage("OBSERVER_PLAN")
+    CANDIDATE["synthetic_observer_pages"](observed["observerPlan"], decode(selection)["scenario"],
+        decode(material)["accountBlock"], observed["inclusion"], observed["provider"])
+
+    mark_stage("LOOKUP_REVIEW")
+    approval = review_lookup(material, lookup)
+    require(type(approval) is tuple and len(approval) == 2)
+    material_digest, lookup_digest = approval
+    require(type(material_digest) is str and material_digest == pin(material)["sha256"]
+            and type(lookup_digest) is str and lookup_digest == pin(lookup)["sha256"])
+    exported = decode(CANDIDATE["prepare_lookup_message"](
+        io.BytesIO(material + selection), selection_sha256=selection_sha256, material_sha256=material_digest,
+        lookup_sha256=lookup_digest, mark_stage=mark_stage))
+    mark_stage("LOOKUP_RESPONSE")
+    message = base64.b64decode(exported["messageBase64"], validate=True)
+    response = read_lookup(message)
+    require(type(response) is tuple and len(response) == 2)
+    key, returned = response
+    require(type(key) is bytes and len(key) == 32)
+    signature = _retained_signatures(returned, {message})[message]
+    proof = dict(exported["proofFields"], publicKey=_base64url(key), signature=_base64url(signature))
+    mark_stage("LOOKUP_CAPABILITY")
+    _lookup_key(proof, exported["capabilityCommitment"])
+    mark_stage("PURCHASE_OBSERVATIONS")
+    line = encode(dict(observed, version=1, lookupSha256=lookup_digest, proof=proof))
+    require(len(line) <= LIMIT)
+    return line, material
 
 
 def _service_responses(services, observer, public_key, read_signatures):
@@ -49,11 +101,7 @@ def _service_responses(services, observer, public_key, read_signatures):
     expected = set(messages)
     require(len(messages) == len(expected) == CANDIDATE["REQUEST_COUNT"])
     signatures, response = read_signatures(messages, observer)
-    require(type(signatures) is dict and len(signatures) == len(messages))
-    signatures = signatures.copy()
-    require(all(type(message) is bytes and type(value) is bytes and len(value) == 64
-                for message, value in signatures.items()))
-    require(signatures.keys() == expected)
+    signatures = _retained_signatures(signatures, expected)
 
     replies = []
     for batch, group in zip(batches, groups, strict=True):
@@ -93,7 +141,8 @@ def generate_clean_fixtures(task, stream, *, selection_sha256, material_sha256, 
         stream, selection_sha256, material_sha256, observations_sha256, mark_stage))
     if read_signatures is not None:
         mark_stage("LOOKUP_CAPABILITY")
-        public_key = _lookup_key(purchase)
+        public_key = _lookup_key(purchase["query"]["proof"],
+                                 purchase["scenario"]["provider"]["selection"]["capabilityCommitment"])
     mark_stage("PROFILE_LIMITS")
     templates = CANDIDATE["task_profile_templates"](purchase["scenario"])
     buyer = decode(templates["runProfile"])
