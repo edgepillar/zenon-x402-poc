@@ -394,7 +394,7 @@ project checks](../test/issued-x402-project.test.mjs) also read the import
 helper, dependency contract and manifests. Only the demo suite reads the
 three demo references. Both use VM modules to parse imports without
 linking the selected application modules. The [catalog link suite](../qualification/full-package-link.behavior.mjs)
-links each role separately without evaluating the modules. It reads the
+links each role and the RPC server separately without evaluating the modules. It reads the
 dependency contract and manifests but does not use the import helper.
 Its package cases use a small in-memory graph to check cycles, syntax,
 ESM and CommonJS resolutions, nested package copies, byte changes and
@@ -411,7 +411,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 150 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 43 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 46 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -679,16 +679,28 @@ Modules shared by both roles count once per role.
 | --- | ---: | ---: | ---: | ---: |
 | Buyer | 181 | 485 | 336 | 5 |
 | Provider | 107 | 321 | 215 | 1 |
+| RPC server | 72 | 178 | 127 | 1 |
 
 V8 links the checked source bytes in separate module maps without
-evaluating application code. Relative requests stay within the role's
-catalog. Package requests must match the declaring parent. The check uses
+evaluating application code. Buyer and provider relative requests stay
+within the respective catalog. Package requests must match the declaring parent. The check uses
 export names from selected Node builtins and stand-ins for SQLite
 (`DatabaseSync`) and the packages. The two x402 adapters bind four names
 that the installed probe checks later. Namespace imports do not establish
 that any particular export exists. The check includes source files reached
 only after bootstrap but never follows a dynamic import. It checks no
 installed bytes and cannot establish package admission.
+
+The [RPC server](../qualification/api-credit-linux-rpc-server.mjs) runs in
+a separate process during G1. The linker starts at that file and follows
+its static imports to the transcript fixture and 70 modules from the two
+catalogs. A shared source must have identical contents in both catalogs.
+The only package request allowed in this graph is the server's direct
+import of `../node_modules/ws/wrapper.mjs`. Before installation, a stand-in
+supplies the name `WebSocketServer`. No listener starts and no TLS input
+is needed. For `rpc-parse-N`, `rpc-resolve-N` and `rpc-link-N`, count in
+discovery order, starting with the server at one. `rpc-inputs` covers the
+shared sources, fixture and required wrapper request.
 
 A `source-vm` failure indicates missing VM APIs or flags. For each role,
 `parse-N` and `resolve-N` identify the source being parsed or its imports.
@@ -737,9 +749,11 @@ After the first comparison, `link-installed` checks each file's length
 and digest again. It links 168 ES modules, compiles 157 CommonJS sources
 without running them and parses 79 JSON files. It checks 414 static ESM requests
 to ES modules, 13 to CommonJS and 25 to builtins. Each request resolves
-from its own parent. The linker checks namespace keys at seven package
+from its own parent. The linker checks namespace keys at eight package
 entry points and binds the six static package imports across both
-application catalogs to the selected ES modules. The SDK entry requires
+application catalogs to the selected ES modules. It also links the RPC
+server against the selected `ws` wrapper in place of the stand-in.
+The SDK entry requires
 16 export names shared with the runtime probe. A missing name stops at
 `package-exports-sdk` before any package evaluation.
 
@@ -783,7 +797,7 @@ identifies an entry in `smokeImports`.
 
 Each CLI admission runs once in its own process because both install
 process-lifetime hooks. Both the opening and the subsequent state must be
-`READY`. A third process checks SDK, Noble and core imports outside either
+`READY`. A third process checks SDK, Noble, core and `ws` imports outside either
 hook. Both the package linker and the exports probe use
 `--experimental-import-meta-resolve` for the
 [explicit parent URL](https://nodejs.org/api/esm.html#importmetaresolvespecifier).
@@ -791,10 +805,12 @@ Each first checks that Node honors the supplied caller. It then resolves all
 nine buyer and four provider imports from the original source URLs. Even
 shared package names must match their catalog targets from each caller.
 
-Before loading any package, the exports probe also resolves its own seven
-imports against those same targets and the selected HTTP and schema files.
+Both probes check the wrapper URL relative to the RPC server at
+`rpc-import`. Their own `ws` package resolution must select that same file.
+Before loading any package, the exports probe also resolves its own eight
+imports against those targets and the selected HTTP and schema files.
 It then installs the [shared source guard](../src/api-credit-module-source-guard.js)
-with the smoke file as the caller, seven direct edges and the 404 shared
+with the smoke file as the caller, eight direct edges and the 404 shared
 package rows. It delegates resolution and loading to Node and checks the
 results, including transitive loads. Each direct target must have supplied
 matching bytes to the hook at least once. A target loaded earlier as a
@@ -805,7 +821,8 @@ caller. It cannot establish that either CLI ran under its own hooks.
 The runtime probe checks the interfaces used by the
 [buyer key owner](../src/zenon/native-api-credit-operator-key.js),
 [existing key lease](../src/zenon/sdk105-api-credit-existing-key-lease.js)
-and [payment module](../src/zenon-payment.js).
+[payment module](../src/zenon-payment.js) and
+[RPC server](../qualification/api-credit-linux-rpc-server.mjs).
 
 | Stage prefix | Required observations |
 | --- | --- |
@@ -813,6 +830,7 @@ and [payment module](../src/zenon-payment.js).
 | `exports-sdk-model` | Address and token core sizes are 20 and 10, the address user byte is zero and the selected SDK encodes both `UserSend` and `SyncDone` as 2. The empty address and hash and the two token constants have the expected prototypes. |
 | `exports-noble` | Verification, concatenation and SHA-512 functions exist. The callback slot assigned by the payment module is a writable data property. The probe leaves it unchanged. |
 | `exports-x402` | The HTTP client and server methods used by the adapters and the selected header and schema functions exist. |
+| `exports-ws` | The wrapper exports `WebSocketServer` with callable `handleUpgrade` and `close` methods on its own prototype. The probe never constructs a server or invokes either method. |
 
 An SDK stage ends with the selected class or field, such as
 `exports-sdk-KeyPair-sign` or `exports-sdk-model-Address-coreSize`.

@@ -17,6 +17,10 @@ const REQUIRE_SITES = '8915ac310279fcf84916463b3844766b977a03e72c57afb7ee9b531ad
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const read = path => readFileSync(new URL('../' + path, import.meta.url));
 const SMOKE_PARENT = 'qualification/full-package-smoke.mjs';
+const RPC_SERVER = 'qualification/api-credit-linux-rpc-server.mjs';
+const RPC_FIXTURE = 'qualification/api-credit-linux-rpc-fixture.mjs';
+const WS_ENTRY = 'node_modules/ws/wrapper.mjs';
+const RPC_WS_IMPORT = '../' + WS_ENTRY;
 
 function catalog(role, source, retainModules) {
   const raw = source('src/' + role + '-module-catalog.json');
@@ -89,6 +93,7 @@ export function requireReady(admit, state) {
 const smokeImports = Object.freeze({
   sdk: 'znn-typescript-sdk', ed: '@noble/ed25519', hashes: '@noble/hashes/sha2',
   client: '@x402/core/client', server: '@x402/core/server', http: '@x402/core/http', schemas: '@x402/core/schemas',
+  ws: 'ws',
 });
 
 // Source-only linking supplies these names. Namespace imports bind no names.
@@ -121,6 +126,7 @@ const entryNames = new Map([
   [smokeImports.hashes, ['sha512']],
   [smokeImports.http, ['decodePaymentRequiredHeader']],
   [smokeImports.schemas, ['PaymentRequiredV2Schema']],
+  [smokeImports.ws, ['WebSocketServer']],
 ]);
 const sourceBuiltins = new Set([
   'node:async_hooks', 'node:buffer', 'node:crypto', 'node:events', 'node:fs', 'node:fs/promises', 'node:http',
@@ -130,11 +136,20 @@ const sourceBuiltins = new Set([
 
 async function linkRole(role, { modules, edges }, mark, packages) {
   const local = new Map(), external = new Map();
-  const counts = { modules: modules.size, relativeImports: 0, builtinImports: 0, packageImports: 0 };
+  const counts = { modules: 0, relativeImports: 0, builtinImports: 0, packageImports: 0 };
   const context = packages?.context ?? vm.createContext();
-  for (const [identifier, source] of modules) {
-    mark(role + '-parse-' + (local.size + 1));
-    local.set(identifier, new vm.SourceTextModule(source, { identifier, context }));
+  function parse(identifier) {
+    if (!local.has(identifier)) {
+      assert.ok(modules.has(identifier));
+      mark(role + '-parse-' + (local.size + 1));
+      local.set(identifier, new vm.SourceTextModule(modules.get(identifier), { identifier, context }));
+    }
+    return local.get(identifier);
+  }
+  if (role === 'rpc') {
+    parse(RPC_SERVER);
+  } else {
+    for (const identifier of modules.keys()) parse(identifier);
   }
   function boundary(specifier, names) {
     if (!external.has(specifier)) {
@@ -146,12 +161,23 @@ async function linkRole(role, { modules, edges }, mark, packages) {
   async function resolve(parent, { specifier, phase, attributes }) {
     assert.equal(phase, 'evaluation');
     assert.equal(Object.keys(attributes).length, 0);
-    if (specifier.startsWith('./') || specifier.startsWith('../')) {
-      assert.match(specifier, /^[\w./-]+\.js$/);
-      const target = local.get(posix.join(posix.dirname(parent.identifier), specifier));
+    if (role === 'rpc' && parent.identifier === RPC_SERVER && specifier === RPC_WS_IMPORT) {
+      counts.packageImports++;
+      if (!packages) return boundary(specifier, entryNames.get(smokeImports.ws));
+      const target = packages.modules.get(WS_ENTRY);
       assert.ok(target);
-      counts.relativeImports++;
       return target;
+    }
+    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+      if (role === 'rpc' && parent.identifier === RPC_SERVER && specifier === './api-credit-linux-rpc-fixture.mjs') {
+        counts.relativeImports++;
+        return parse(RPC_FIXTURE);
+      }
+      assert.match(specifier, /^[\w./-]+\.js$/);
+      const target = posix.join(posix.dirname(parent.identifier), specifier);
+      assert.ok(target.startsWith('src/'));
+      counts.relativeImports++;
+      return parse(target);
     }
     if (specifier.startsWith('node:')) {
       counts.builtinImports++;
@@ -172,19 +198,42 @@ async function linkRole(role, { modules, edges }, mark, packages) {
   }
   // Include modules reached only after bootstrap, without executing the
   // dynamic import sites. V8 checks named imports and re-exports in cycles.
-  const all = [...local.values()];
-  for (const [index, mod] of all.entries()) {
-    mark(role + '-resolve-' + (index + 1));
+  // The separate RPC server reaches a subset of both catalogs. Map iteration
+  // includes newly parsed dependencies and visits each member of a cycle once.
+  for (const mod of local.values()) {
+    counts.modules++;
+    const stage = role + '-resolve-' + counts.modules;
+    mark(stage);
     const imports = [];
-    for (const request of mod.moduleRequests) imports.push(await resolve(mod, request));
+    for (const request of mod.moduleRequests) {
+      imports.push(await resolve(mod, request));
+      if (role === 'rpc') mark(stage);
+    }
     mod.linkRequests(imports);
   }
-  for (const [index, mod] of all.entries()) {
+  if (role === 'rpc') {
+    mark('rpc-inputs');
+    assert.ok(local.has(RPC_FIXTURE));
+    assert.equal(counts.packageImports, 1);
+  }
+  for (const [index, mod] of [...local.values()].entries()) {
     mark(role + '-link-' + (index + 1));
     if (mod.status === 'unlinked') mod.instantiate();
     assert.equal(mod.status, 'linked');
   }
   return counts;
+}
+
+export function linkRpcSources({ buyer, provider }, source, mark, packages) {
+  mark('rpc-inputs');
+  const modules = new Map(buyer.modules);
+  for (const [path, text] of provider.modules) {
+    if (modules.has(path)) assert.equal(modules.get(path), text);
+    modules.set(path, text);
+  }
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  for (const path of [RPC_SERVER, RPC_FIXTURE]) modules.set(path, decoder.decode(source(path)));
+  return linkRole('rpc', { modules, edges: [] }, mark, packages);
 }
 
 export async function linkApplicationSources(source = read, mark = () => {}) {
@@ -197,6 +246,7 @@ export async function linkApplicationSources(source = read, mark = () => {}) {
     status: 'APPLICATION_SOURCES_LINKED',
     buyer: await linkRole('buyer', buyer, mark),
     provider: await linkRole('provider', provider, mark),
+    rpc: await linkRpcSources({ buyer, provider }, source, mark),
     installedFilesChecked: 0, applicationsExecuted: 0,
   };
 }
@@ -469,6 +519,12 @@ function resolvePackageTargets({ buyer, provider }, root, resolve, mark) {
     assert.ok(buyer.packages.some(row => row.path === path));
     targets.set('@x402/core/' + subpath, path);
   }
+  // The RPC server names the wrapper directly. Require the smoke import
+  // through the package entry point to select the very same ESM file.
+  mark('rpc-import');
+  assert.ok(buyer.packages.some(row => row.path === WS_ENTRY && row.format === 'module'));
+  assert.equal(resolve(RPC_WS_IMPORT, url(RPC_SERVER)), url(WS_ENTRY));
+  targets.set(smokeImports.ws, WS_ENTRY);
   const imports = Object.values(smokeImports);
   assert.equal(targets.size, imports.length);
   for (const [index, name] of imports.entries()) {
@@ -498,6 +554,7 @@ export async function linkSelectedSources(ports, mark = () => {}) {
     requires: packages.requires,
     buyer: await linkRole('buyer', selected.buyer, mark, packages),
     provider: await linkRole('provider', selected.provider, mark, packages),
+    rpc: await linkRpcSources(selected, read, mark, packages),
     applicationsExecuted: 0, packagesEvaluated: 0, moduleAdmission: 'NOT_ESTABLISHED',
   };
 }
@@ -555,7 +612,7 @@ function checkSdkSurface(sdk, mark) {
   }
 }
 
-function checkExportSurface({ sdk, ed, hashes, client, server, http, schemas }, mark) {
+function checkExportSurface({ sdk, ed, hashes, client, server, http, schemas, ws }, mark) {
   checkSdkSurface(sdk, mark);
   mark('exports-noble');
   const etc = ownValue(ed, 'etc');
@@ -575,6 +632,14 @@ function checkExportSurface({ sdk, ed, hashes, client, server, http, schemas }, 
     HttpServer?.prototype?.processHTTPRequest, HttpServer?.prototype?.processSettlement,
     http.decodePaymentRequiredHeader, schemas.PaymentRequiredV2Schema?.parse]) {
     assert.equal(typeof entry, 'function');
+  }
+  mark('exports-ws-WebSocketServer');
+  const ServerType = ownValue(ws, 'WebSocketServer');
+  assert.equal(typeof ServerType, 'function');
+  const prototype = ownValue(ServerType, 'prototype');
+  for (const method of ['handleUpgrade', 'close']) {
+    mark('exports-ws-' + method);
+    assert.equal(typeof ownValue(prototype, method), 'function');
   }
 }
 

@@ -163,6 +163,8 @@ function smokeExample() {
   for (const name of ['http', 'schemas']) {
     targets.set('@x402/core/' + name, url('node_modules/@x402/core/dist/esm/' + name + '/index.mjs'));
   }
+  targets.set('ws', url('node_modules/ws/wrapper.mjs'));
+  requests.push(['../node_modules/ws/wrapper.mjs', url('qualification/api-credit-linux-rpc-server.mjs'), targets.get('ws')]);
   const unused = () => assert.fail('the export check must not call package methods');
   function api(...names) {
     function Type() { assert.fail('the export check must not construct instances'); }
@@ -190,6 +192,7 @@ function smokeExample() {
       x402HTTPResourceServer: api('initialize', 'processHTTPRequest', 'processSettlement') },
     '@x402/core/http': { decodePaymentRequiredHeader: unused },
     '@x402/core/schemas': { PaymentRequiredV2Schema: { parse: unused } },
+    ws: { WebSocketServer: api('handleUpgrade', 'close') },
   };
   for (const name of Object.keys(modules)) requests.push([name, smoke, targets.get(name)]);
 
@@ -201,7 +204,7 @@ function smokeExample() {
   const entries = new Map();
   function install(packages, paths) {
     assert.equal(packages.length, 404);
-    assert.equal(paths.size, 7);
+    assert.equal(paths.size, 8);
     const rows = Array.from(paths, ([name, path]) => {
       assert.equal(url(path), targets.get(name));
       const { format } = packages.find(row => row.path === path);
@@ -243,7 +246,7 @@ test('all application and smoke targets must resolve from their own parents befo
     assert.deepEqual([name, parent], [specifier, caller]);
     return result;
   }, name => {
-    assert.equal(index, 1 + 9 + 4 + 7);
+    assert.equal(index, 1 + 9 + 4 + 1 + 8);
     loaded.push(name);
     return load(name);
   }, install);
@@ -253,7 +256,7 @@ test('all application and smoke targets must resolve from their own parents befo
 test('ignored parent, wrong target or failed lookup stops before any package load', async () => {
   const { requests } = smokeExample();
   for (const [position, expected] of [[0, 'parent-url'], [5, 'buyer-import-5'], [13, 'provider-import-4'],
-    [14, 'smoke-import-1'], [20, 'smoke-import-7']]) {
+    [14, 'rpc-import'], [15, 'smoke-import-1'], [21, 'smoke-import-7'], [22, 'smoke-import-8']]) {
     let stage, index = 0, loads = 0;
     await assert.rejects(checkInstalledExports(() => {
       const result = requests[index++][2];
@@ -263,6 +266,26 @@ test('ignored parent, wrong target or failed lookup stops before any package loa
     }, () => { loads++; }, () => assert.fail('early registration'), value => { stage = value; }));
     assert.deepEqual([stage, index, loads], [expected, position + 1, 0]);
   }
+});
+
+test('the RPC wrapper must load through the guard and expose server methods without running them', async () => {
+  let calls = 0;
+  for (const [expected, change] of [
+    ['guard-ws', () => {}],
+    ['exports-ws-WebSocketServer', ws => { delete ws.WebSocketServer; }],
+    ['exports-ws-handleUpgrade', ws => { delete ws.WebSocketServer.prototype.handleUpgrade; }],
+    ['exports-ws-close', ws => Object.defineProperty(ws.WebSocketServer.prototype, 'close',
+      { get() { calls++; throw Error(); } })],
+  ]) {
+    const s = smokeExample();
+    change(s.modules.ws);
+    let stage;
+    await assert.rejects(checkInstalledExports(() => s.requests.shift()[2],
+      name => name === 'ws' && expected === 'guard-ws' ? s.modules.ws : s.load(name),
+      s.install, value => { stage = value; }), { code: 'ERR_ASSERTION' });
+    assert.equal(stage, expected);
+  }
+  assert.equal(calls, 0);
 });
 
 test('failed import or incomplete SDK, Noble or x402 surface cannot satisfy the smoke check', async () => {
