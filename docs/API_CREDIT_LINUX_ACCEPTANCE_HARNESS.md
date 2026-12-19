@@ -3118,7 +3118,9 @@ byte for byte. Both reviews are simulated. The example writes no files.
 python3 -I -S -B qualification/check-clean-preparation.py --candidate
 ```
 
-The example takes a checkpoint and two lists from an independent DATA
+The example [plans one purchase](#plan-the-channel-from-one-synthetic-purchase)
+and checks the plan against the expanded channel, allowing only the input
+digest to differ. It takes a checkpoint and two lists from an independent DATA
 fixture. It [builds the two observer replies](#build-synthetic-observer-pages)
 using the version 3 lookup plan, checks the expanded final provider poll
 against the independent version 2 example, compares the unsigned request with the
@@ -3537,6 +3539,53 @@ Review `predictedGrantId` independently. Inspect `minimumProviderStateBytes`,
 Preserve the strings in `originalRequests` in order without sorting their
 inner keys. The output carries no authorization and establishes no grant.
 
+### Plan the channel from one synthetic purchase
+
+Use this input for a fresh, stable non-DP scenario after collecting the
+synthetic transaction, independent commit pins and lookup proof. The
+planner reconstructs the original payment, grant identity and RPC cycle
+in memory. The owner can keep one copy of the buyer observations and
+funding context through planning, assembly and staging. For an existing
+checkpoint, use the [expanded channel](#plan-the-task-channel-before-collecting-headers)
+to preserve its exact bytes.
+
+Supply a private version-3 JSON object with `hostSelection`, `hostReceipt`,
+`sourcePinsSha256` and `workload` as in the [request plan](#plan-service-requests-from-the-task-templates).
+The sixth field is `purchaseInput`. Omit both `bundleInput` and `channelInput`.
+Use the following ten JSON objects directly inside `purchaseInput`.
+
+| Fields | Reviewed inputs |
+| --- | --- |
+| `scenario`, `funding`, `observations` | The three objects from [unsigned preparation](#prepare-the-unsigned-funding-block), including the version-2 scenario and the buyer's own observations |
+| `accountBlock`, `expectedPins` | The retained synthetic block with its signature field and the independent commit binding and digests from [payment preparation](#assemble-the-synthetic-original-payment) |
+| `query`, `transport` | The lookup request ID and existing proof, plus the three deadlines from the [funding plan](#derive-the-prepare-and-commit-inputs) |
+| `inclusion` | Independently selected `transactionHash`, `momentumHeight` and `momentumHash` |
+| `provider` | The provider member of a [version-3 RPC cycle](#generate-provider-lookups-from-the-retained-transaction) with its own account and height-two replies and a `pollPlan` |
+| `observerPages` | The version-1 checkpoint and lists from [synthetic observer preparation](#build-synthetic-observer-pages) |
+
+The planner derives the unsigned block without exposing the retained
+transaction or provider data to the unsigned reader. It compares the hash
+with both the commit binding and inclusion, then checks the retained
+block and payment bytes. The independently supplied lookup proof must
+name the projected grant, request and cost ceiling. No signature is
+created or verified.
+
+Review the exact input bytes including any final LF. Both the input and
+its expanded representation must fit 16 MiB. Capture the result privately.
+
+```bash
+python3 -I -S -B qualification/prepare-clean-candidate.py \
+  --selection-sha256 "$REVIEWED_PURCHASE_SHA256" --plan-task-channel \
+  < "$PURCHASE_CHANNEL_INPUT" >&3
+```
+
+Check the [channel results](#plan-the-task-channel-before-collecting-headers)
+and the unsigned observer request. The plan's `selectionSha256` binds
+the exact compact input. Keep that input unchanged as `ORIGINAL_REQUEST_INPUT`
+for [assembly](#assemble-the-reviewed-channel-in-one-command). Reserializing
+it or substituting the expanded request invalidates the review even when
+all 17 fixture pins would match.
+
 ### Plan the task channel before collecting headers
 
 Use this path when the funding inputs and RPC cycle are already available.
@@ -3758,13 +3807,13 @@ and matches the entire reviewed line. It joins headers by ID in planned
 order, regardless of JSON member order. Version 3 remains available for
 callers that supply their own `requestPlan` and ordered `serviceAuthorizations`.
 
-If the request includes `channelInput`, all funding and RPC fields come from those
+If the request includes `channelInput` or `purchaseInput`, all funding and RPC fields come from those
 reviewed bytes. Even identical copies in the outer selection are refused.
 The final funding pins, RPC pin, route counts, journal requirement and
 output length must match the projection. The input and longest line must
 fit the projected budgets. Inert example headers can be shorter.
 
-With `channelInput.observerPages`, supply only `request` and `envelope`
+With `channelInput.observerPages` or `purchaseInput.observerPages`, supply only `request` and `envelope`
 in `observerInput`. Assembly regenerates the replies and checks their
 pin against the plan. Supplying another copy of the replies fails.
 With `channelInput.observerReplies`, supply the complete `observerInput`
@@ -3871,6 +3920,12 @@ request_bytes, channel_line = candidate["plan_installed_channel"](
     channel_input=funding_and_cycle, workload=workload, provision_layout=True,
 )
 ```
+
+For [one synthetic purchase](#plan-the-channel-from-one-synthetic-purchase),
+replace both `bundle_input=templates` and `channel_input=funding_and_cycle`
+with `purchase_input=purchase`, where `purchase` is the ten-field object
+above. The owner rejects mixed sources before inspecting the installation
+or provisioning the layout. Keep the returned request bytes unchanged.
 
 The owner first validates and copies the
 [workload](#plan-service-requests-from-the-task-templates). A malformed

@@ -968,6 +968,102 @@ class CleanPreparation(unittest.TestCase):
         channel["rpcCycle"] = example["example_poll_cycle"](channel["rpcCycle"], encode)
         return dict(request, channelInput=channel)
 
+    def purchase_channel(self):
+        expanded = self.planned_poll_channel()
+        expanded["bundleInput"] = dict(expanded["bundleInput"], scenario=self.purchase_scenario())
+        example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+        compact = example["example_purchase_request"](expanded, json.loads(self.payment_input)["accountBlock"])
+        return compact, expanded
+
+    def test_purchase_channel_rebuilds_all_fixtures_and_preserves_the_exact_selection(self):
+        compact, expanded = self.purchase_channel()
+        raw, reference = json.dumps(compact, indent=1).encode() + b"\n", encode(expanded)
+        for field in (b'"originalPayment"', b'"originalFunding"', b'"originalUnsignedBlock"', b'"rpcCycle"',
+                      b'"fundingPlan"', b'"originalTransactionHash"', b'"paymentRequiredHeader"'):
+            self.assertNotIn(field, raw)
+        report = self.plan_cli(raw, "--plan-task-channel")
+        expected = self.plan_cli(reference, "--plan-task-channel")
+        self.assertEqual(report, dict(expected, selectionSha256=pin(raw)["sha256"]))
+        line, other = encode(report), encode(expected)
+        self.assertNotEqual(pin(line), pin(other))
+        self.channel_cli(line, self.response_line(line), encode(compact), failure="SELECTION")
+        self.channel_cli(other, self.response_line(other), raw, failure="SELECTION")
+        candidate, staging, manifest = self.channel_cli(line, self.response_line(line), raw)
+        _, previous, control = self.channel_cli(other, self.response_line(other), reference)
+        self.assertEqual(json.loads(candidate)["requestInput"].encode(), raw)
+        self.assertEqual(json.loads(candidate)["servicePlanSha256"], pin(line)["sha256"])
+        self.assertEqual(manifest, control)
+        self.assertEqual(len(json.loads(manifest)["fixturePins"]), 17)
+        self.assertEqual(json.loads(staging), dict(json.loads(previous), selectionSha256=pin(candidate)["sha256"]))
+        self.task.write.assert_not_called()
+
+    def test_purchase_channel_refuses_ambiguous_inputs_before_any_data_producer(self):
+        selected, expanded = self.purchase_channel()
+        purchase = selected["purchaseInput"]
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            for key in ("bundleInput", "channelInput"):
+                self.plan_cli(encode(dict(selected, **{key: expanded[key]})), "--plan-task-channel", failure="PURCHASE_INPUT")
+            for key in purchase:
+                incomplete = {k: v for k, v in purchase.items() if k != key}
+                self.plan_cli(encode(dict(selected, purchaseInput=incomplete)), "--plan-task-channel", failure="PURCHASE_INPUT")
+            for edit in (dict(originalPayment="{}"), dict(originalUnsignedBlock={}), dict(observerReplies="[]"),
+                         dict(query=dict(purchase["query"], expectedQueryDigest="x")),
+                         dict(funding=dict(purchase["funding"], expectedPins={})),
+                         dict(provider=dict(purchase["provider"], polls=[])),
+                         dict(observations=dict(purchase["observations"], provider={}))):
+                changed = dict(selected, purchaseInput=dict(purchase, **edit))
+                self.plan_cli(encode(changed), "--plan-task-channel", failure="PURCHASE_INPUT")
+            self.plan_cli(encode(selected), "--plan-service-requests", failure="SELECTION")
+            self.plan_cli(encode(dict(selected, sourcePinsSha256="0" * 64)), "--plan-task-channel", failure="SOURCE_PLAN")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_purchase_channel_checks_independent_payment_lookup_and_observations(self):
+        for path, value, stage in (
+            ("observations.buyer.plasma.requiredDifficulty", 1, "UNSIGNED_BLOCK"),
+            ("observations.frontierMomentum.hash", "5" * 64, "ORIGINAL_PAYMENT"),
+            ("accountBlock.amount", "6", "ORIGINAL_PAYMENT"),
+            ("expectedPins.digests.paymentPayload", "0" * 64, "ORIGINAL_PAYMENT"),
+            ("inclusion.transactionHash", "1" * 64, "ORIGINAL_PAYMENT"),
+            ("query.proof.grantId", "other", "GRANT_QUERY"),
+            ("query.proof.maxCostUnits", True, "GRANT_QUERY"),
+            ("query.requestId", "other", "GRANT_QUERY"),
+            ("provider.pollPlan.confirmationDetail.momentumHash", "1" * 64, "RPC_CYCLE"),
+            ("observerPages.pages", [], "OBSERVER_PAGES"),
+        ):
+            selected, _ = self.purchase_channel()
+            target = selected["purchaseInput"]
+            *parents, key = path.split(".")
+            for name in parents:
+                target = target[name]
+            target[key] = value
+            with self.subTest(path=path):
+                self.plan_cli(encode(selected), "--plan-task-channel", failure=stage)
+        self.task.write.assert_not_called()
+
+    def test_purchase_channel_installed_owner_reuses_the_pinned_request_through_readback(self):
+        selected, _ = self.purchase_channel()
+        purchase = selected["purchaseInput"]
+        with self.installed_task() as obs:
+            with self.assertRaises(ValueError):
+                self.fresh_channel(purchase_input=purchase)
+            self.assertEqual(obs.stages[-1], "PURCHASE_INPUT")
+            self.assertFalse(obs.packages)
+            args = {k: v for k, v in self.channel_args.items() if k not in ("bundle_input", "channel_input")}
+            request, line = CANDIDATE["plan_installed_channel"](self.task, **args, purchase_input=purchase)
+            self.assertEqual(request, encode(selected))
+            self.assertEqual(line, encode(self.plan_cli(request, "--plan-task-channel")))
+            raw, staging = CANDIDATE["plan_installed_from_channel"](self.task, request, line, **self.channel_material(line))
+            self.task.write.assert_not_called()
+            obs.now = int(json.loads(staging)["fundingStartWindowMs"]["opensAt"])
+            with self.staged_files(obs):
+                receipt, report = CANDIDATE["stage_and_check_installation"](
+                    self.task, raw, staging, staging_sha256=pin(staging)["sha256"], parts=self.parts)
+        self.assertEqual(len(self.files), 18)
+        self.assertEqual(report["manifestPin"], pin(self.files["manifest.private.json"]))
+        self.assertEqual((receipt["files"], report["buyerCommandFrames"], report["buyerReplyFrames"],
+                          report["applicationProgramsExecuted"]), (18, 106, 105, 0))
+
     def test_planned_poll_reproduces_all_fixtures_and_observer_pages_from_the_retained_transaction(self):
         request = self.planned_poll_channel()
         raw = encode(request)

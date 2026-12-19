@@ -556,7 +556,68 @@ def expand_observer_pages(channel, inclusion, *, fixture=None):
     return result.decode()
 
 
+def check_purchase_input(purchase):
+    """Accept only independent inputs for a fresh synthetic purchase and a stable RPC cycle."""
+    names = {"scenario", "funding", "observations", "accountBlock", "expectedPins", "query", "transport",
+             "inclusion", "provider", "observerPages"}
+    require(type(purchase) is dict and set(purchase) == names and all(type(v) is dict for v in purchase.values()))
+    require(purchase["scenario"]["version"] == 2 and set(purchase["funding"]) == {
+        "originalRequest", "compiledSporkIds", "policy", "runtimeContextDigest"})
+    require(set(purchase["observations"]) == {"frontierMomentum", "frontierAccountBlock", "buyer"}
+            and set(purchase["inclusion"]) == {"transactionHash", "momentumHeight", "momentumHash"}
+            and set(purchase["query"]) == {"requestId", "proof"}
+            and set(purchase["transport"]) == {"handshakeDeadlineMs", "requestDeadlineMs", "closeGraceMs"}
+            and "pollPlan" in purchase["provider"] and "polls" not in purchase["provider"])
+
+
+def expand_purchase_request(selected, mark_stage):
+    """Derive the ordinary channel in memory. Always pin and retain the unexpanded selection."""
+    if "purchaseInput" not in selected:
+        return selected
+    mark_stage("PURCHASE_INPUT")
+    common = {"version", "hostSelection", "hostReceipt", "sourcePinsSha256", "workload"}
+    require(selected["version"] == 3 and set(selected) == common | {"purchaseInput"})
+    purchase = selected["purchaseInput"]
+    check_purchase_input(purchase)
+    service_workload(selected["workload"])
+    check_source(selected, mark_stage)
+    scenario, funding, observations = (purchase[k] for k in ("scenario", "funding", "observations"))
+    pins, query, inclusion = (purchase[k] for k in ("expectedPins", "query", "inclusion"))
+
+    # Neither the retained transaction nor the provider's observations participate
+    # in the buyer's unsigned projection. Never synthesize the independent pins.
+    mark_stage("UNSIGNED_BLOCK")
+    unsigned = decode(prepare_unsigned_block(dict(version=1, scenario=scenario, funding=funding,
+                                                  observations=observations)))["originalUnsignedBlock"]
+    mark_stage("ORIGINAL_PAYMENT")
+    require(unsigned["hash"] == inclusion["transactionHash"] == pins["binding"]["paymentHash"])
+    payment = decode(prepare_original_payment(dict(version=1, scenario=scenario, funding=funding,
+                                                   originalUnsignedBlock=unsigned, accountBlock=purchase["accountBlock"],
+                                                   expectedPins=pins)))["originalPayment"]
+    mark_stage("GRANT_QUERY")
+    lookup = decode(prepare_grant_query(dict(version=1, scenario=scenario, originalPayment=payment,
+                                             expectedPins=pins, requestId=query["requestId"])))
+    proof = query["proof"]
+    require(proof["grantId"] == lookup["grant"]["grantId"] and proof["requestId"] == lookup["request"]["requestId"]
+            and encode(proof["maxCostUnits"]) == encode(lookup["request"]["maxCostUnits"]))
+
+    def canonical(value):
+        return encode(value)[:-1].decode()
+
+    plan = dict(version=1, **funding, expectedPins=pins, query=query, transport=purchase["transport"])
+    cycle = dict(version=3, **observations, provider=purchase["provider"], originalTransactionHash=unsigned["hash"])
+    bundle = dict(scenario=scenario, originalFunding=lookup["originalFunding"], inclusion=canonical(inclusion))
+    inputs = dict(originalPayment=payment, fundingPlan=canonical(plan), rpcCycle=canonical(cycle),
+                  observerPages=canonical(purchase["observerPages"]))
+    expanded = dict({k: selected[k] for k in common}, bundleInput=bundle, channelInput=inputs)
+    mark_stage("PURCHASE_INPUT")
+    require(len(encode(expanded)) <= LIMIT)
+    return expanded
+
+
 def project_service_requests(selected, selection_sha256, mark_stage, task_scratch=None, *, channel=False):
+    if channel:
+        selected = expand_purchase_request(selected, mark_stage)
     report, _ = _project_service_requests(selected, selection_sha256, mark_stage, task_scratch, channel=channel)
     return report
 
@@ -680,6 +741,7 @@ def bind_service_plan(selected, task_scratch, mark_stage):
     raw = text_bytes(selected["requestInput"], LIMIT)
     digest = pin(raw)["sha256"]
     request = read_selection(io.BytesIO(raw), digest, mark_stage)
+    request = expand_purchase_request(request, mark_stage)
     mark_stage("SERVICE_PLAN")
     channel = "channelInput" in request
     extra = selected["bundleInput"]
@@ -955,13 +1017,25 @@ def installed_task_host(scratch, host, runtime_pin, source_sha256, mark_stage, *
 
 
 def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes,
-                           max_database_bytes, bundle_input, channel_input, workload, provision_layout=False,
+                           max_database_bytes, workload, bundle_input=None, channel_input=None,
+                           purchase_input=None, provision_layout=False,
                            mark_stage=lambda _stage: None):
     """Return the exact private request bytes and the channel plan line for independent review."""
     # Validate and snapshot the selection before any optional layout writes.
     mark_stage("WORKLOAD")
     originals = service_workload(workload)
     workload = dict(originals=originals) if "originals" in workload else dict(workload)
+    mark_stage("PURCHASE_INPUT")
+    if purchase_input is None:
+        require(type(bundle_input) is dict and type(channel_input) is dict)
+        inputs = dict(bundleInput=bundle_input, channelInput=channel_input)
+    else:
+        require(bundle_input is None and channel_input is None)
+        check_purchase_input(purchase_input)
+        inputs = dict(purchaseInput=purchase_input)
+    snapshot = encode(inputs)
+    require(len(snapshot) <= LIMIT)
+    inputs = decode(snapshot)
     mark_stage("HOST_SELECTION")
     require(type(provision_layout) is bool)
     scratch = task.scratch
@@ -971,8 +1045,7 @@ def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, 
                                    fresh_task=task if provision_layout else None)
     mark_stage("SELECTION")
     raw = encode(dict(version=3, hostSelection=host.decode(), hostReceipt=encode(observed).decode(),
-                      sourcePinsSha256=source_pins_sha256, bundleInput=bundle_input,
-                      channelInput=channel_input, workload=workload))
+                      sourcePinsSha256=source_pins_sha256, workload=workload, **inputs))
     report = plan_service_requests(io.BytesIO(raw), pin(raw)["sha256"], mark_stage, channel=True)
     return raw, encode(report)
 
@@ -1039,6 +1112,7 @@ def _channel_supplement(request_input, channel_line, *, service_plan_sha256, obs
             and report.get("nativeExecutions") == 0 and report.get("grantActivation") == "NOT_ESTABLISHED")
     require(type(request_input) is bytes and 0 < len(request_input) <= LIMIT)
     source = read_selection(io.BytesIO(request_input), report.get("selectionSha256"), mark_stage)
+    source = expand_purchase_request(source, mark_stage)
     mark_stage("PLANNED_OBSERVER")
     fields = source.get("channelInput")
     require(type(fields) is dict and ("observerPages" in fields) != ("observerReplies" in fields)
