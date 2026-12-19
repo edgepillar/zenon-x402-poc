@@ -266,9 +266,10 @@ def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, o
     selected = CANDIDATE["read_selection"](io.BytesIO(selection), selection_sha256, mark_stage)
     host = dict(node_path=node_path, runtime_pin=runtime_pin, source_pins_sha256=source_pins_sha256,
                 reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes)
-    _, recheck = CANDIDATE["bind_fresh_task"](task, **host, mark_stage=mark_stage)
-    window = _profile_window(selected["scenario"], originals, profile_limits, total_ms,
-                             issued_at, valid_until, mark_stage)
+    report, recheck = CANDIDATE["bind_fresh_task"](task, **host, mark_stage=mark_stage)
+    window, templates = _profile_window(selected["scenario"], originals, profile_limits, total_ms,
+                                        issued_at, valid_until, mark_stage)
+    CANDIDATE["check_fresh_profiles"](templates, task.scratch, report["filePolicy"], mark_stage)
     closes = int(window["closesBefore"])
 
     def check_pending():
@@ -417,13 +418,15 @@ def _fixture_inputs(workload, batch_size, profile_limits, bootstrap_ms, runtime_
 def _profile_window(scenario, originals, profile_limits, total_ms, issued_at, valid_until, mark_stage):
     mark_stage("PROFILE_LIMITS")
     templates = CANDIDATE["task_profile_templates"](scenario)
+    # The stopped recovery reader admits a smaller timeout than the provider.
+    require(scenario["timing"]["busyTimeoutMs"] <= 5000)
     buyer = decode(templates["runProfile"])
     CANDIDATE["clean_profile_plan"](buyer, originals, profile_limits)
     funding_ms = buyer["configuration"]["fundingOptions"]["deadlineMs"]
     minimum = funding_ms + RUNNER["BUYER_SERVICE_PAUSE_MS"] + RUNNER["HISTORY_PAUSE_MS"]
     require(type(total_ms) is int and minimum < total_ms <= 120000)
     _, _, window = CANDIDATE["observer_window"](templates, issued_at, valid_until, mark_stage)
-    return window
+    return window, templates
 
 
 def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, observations_sha256,
@@ -450,8 +453,8 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         mark_stage("LOOKUP_CAPABILITY")
         public_key = _lookup_key(purchase["query"]["proof"],
                                  purchase["scenario"]["provider"]["selection"]["capabilityCommitment"])
-    window = _profile_window(purchase["scenario"], originals, profile_limits, total_ms,
-                             issued_at, valid_until, mark_stage)
+    window, _ = _profile_window(purchase["scenario"], originals, profile_limits, total_ms,
+                                issued_at, valid_until, mark_stage)
     closes_before_ms = int(window["closesBefore"])
     layout_messages = None
     if provision_layout is True and retained_keys is not None:

@@ -305,6 +305,19 @@ def bind_task_paths(buyer, provider, host, task_scratch):
     put(provider["funding"], observerRoot=journal / "observers")
 
 
+def check_fresh_profiles(templates, scratch, policy, mark_stage):
+    """Decode the future task paths and public profiles before collecting any responses."""
+    mark_stage("TASK_PROFILES")
+    buyer, provider = (decode(templates[name]) for name in ("runProfile", "providerProfile"))
+    budget, journal = task_roots(scratch)
+    bind_task_paths(buyer, provider, dict(spendingRoot=str(budget), journalRoot=str(journal)), scratch)
+    buyer["spendingFile"]["filePolicy"] = policy
+    run, serve = encode(buyer), encode(provider)
+    require(len(run) <= RUNNER["CAPS"]["runProfile"] + 1 and len(serve) <= RUNNER["CAPS"]["providerProfile"] + 1)
+    result = node_line(("qualification/prepare-clean-purchase.mjs", "--task-profiles"), run + serve, 64)
+    require(result == b"CLEAN_TASK_PROFILES_MATCHED\n")
+
+
 def _host_line(raw, runtime, policy, required, available):
     return encode(dict(version=1, status="HOST_INPUTS_PREPARED", selectionSha256=pin(raw)["sha256"],
                        runtimeBinaryPin=runtime, filePolicy=policy, requiredFreeBytes=str(required),
@@ -1501,7 +1514,11 @@ def clean_profile_plan(buyer, originals, limits):
     """Derive the one-unit check and distinct refusal fixtures from the reviewed purchase."""
     require(type(limits) is dict and set(limits) == {
         "recoveryDeadlineMs", "journalOperationBudgetMs", "maximumUnresolvedAgeDays"})
-    require(all(type(n) is int and 1 <= n <= 2**53 - 1 for n in limits.values()))
+    # These fields feed the stopped recovery reader, journal setup and
+    # uncertainty-age policy. Their upper bounds are below MAX_SAFE_INTEGER.
+    require(all(type(n) is int and n >= 1 for n in limits.values()))
+    require(limits["recoveryDeadlineMs"] <= 60000 and limits["journalOperationBudgetMs"] <= 60000
+            and limits["maximumUnresolvedAgeDays"] <= 2**31 - 1)
     require(len(originals) == REQUEST_COUNT)
     version = decode(buyer["purchaseExpectationJson"])["offer"]["offerVersion"]
     require(type(version) is int and 1 <= version <= 2**53 - 1)

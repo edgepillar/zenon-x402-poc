@@ -2742,6 +2742,58 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.task.write.assert_not_called()
             self.task.preserve.assert_not_called()
 
+    def test_fresh_profiles_stop_before_reviews_and_responses(self):
+        with self.installed_task() as obs, self.fresh_layout():
+            original, inputs, options, _ = self.flow_inputs()
+            options.update(review_channel=Mock(), review_staging=Mock())
+            # A late refusal by the owner must not masquerade as early validation.
+            inputs["review_unsigned"].return_value = "0" * 64
+            for field, value, stage in (
+                    ("recoveryDeadlineMs", 60001, "PROFILE_LIMITS"),
+                    ("journalOperationBudgetMs", 60001, "PROFILE_LIMITS"),
+                    ("maximumUnresolvedAgeDays", 2**31, "PROFILE_LIMITS"),
+                    ("busyTimeoutMs", 5001, "PROFILE_LIMITS"),
+                    ("publicCaPem", "incomplete", "TASK_PROFILES"),
+                    ("operationBudgetMs", 60001, "TASK_PROFILES")):
+                selected = json.loads(original)
+                limits = dict(options["profile_limits"])
+                if field in limits:
+                    limits[field] = value
+                else:
+                    section = "buyer" if field == "publicCaPem" else "timing"
+                    selected["scenario"][section][field] = value
+                raw = encode(selected)
+                args = dict(**inputs, **options)
+                args.update(selection_sha256=pin(raw)["sha256"], profile_limits=limits)
+                for refusal in (False, True):
+                    with self.subTest(field=field, refusal=refusal):
+                        if refusal:
+                            args.update(review_reference=Mock(), review_handoff_refusal=Mock())
+                        name = "generate_fresh_handoff_refusal_fixtures" if refusal else "generate_fresh_clean_fixtures"
+                        with self.assertRaises(ValueError):
+                            GENERATOR[name](self.task, raw, **args)
+                        self.assertEqual(obs.stages[-1], stage)
+                        for key, callback in args.items():
+                            if key.startswith(("read_", "review_")):
+                                callback.assert_not_called()
+                        self.task.write.assert_not_called()
+                        self.task.preserve.assert_not_called()
+
+    def test_task_profile_decoder_requires_one_matching_pair_and_emits_no_inputs(self):
+        example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+        command = (*example["NODE"], "qualification/prepare-clean-purchase.mjs", "--task-profiles")
+        profiles = self.selection["profiles"]
+        buyer = encode(json.loads(profiles["runProfile"]))
+        provider = encode(json.loads(profiles["providerProfile"]))
+        self.assertEqual(example["_capture"](command, buyer + provider, 64),
+                         (0, b"CLEAN_TASK_PROFILES_MATCHED\n"))
+        # Each port is valid in isolation. The two roles cannot share it.
+        collision = json.loads(buyer)
+        collision["loopbackRead"]["port"] = json.loads(provider)["transport"]["bind"]["port"]
+        for raw in (buyer, provider + buyer, buyer + provider[:-1], buyer + provider + b"\n",
+                    encode(collision) + provider):
+            self.assertEqual(example["_capture"](command, raw, 64), (1, b""))
+
     def test_fresh_generation_stops_between_responses_and_rechecks_installation_before_registration(self):
         with self.installed_task() as obs:
             raw, inputs, options, _ = self.flow_inputs()
@@ -4880,16 +4932,26 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         self.task.write.assert_not_called()
 
     def test_channel_assembly_handles_collisions_and_preserves_independent_limits_through_readback(self):
+        self.check_limit_readback(dict(recoveryDeadlineMs=750, journalOperationBudgetMs=700,
+                                       maximumUnresolvedAgeDays=2))
+
+    def test_channel_assembly_accepts_exact_recovery_journal_and_age_ceilings(self):
+        self.check_limit_readback(dict(recoveryDeadlineMs=60000, journalOperationBudgetMs=60000,
+                                       maximumUnresolvedAgeDays=2**31 - 1), busy=5000)
+
+    def check_limit_readback(self, limits, *, busy=None):
         rows = [dict(requestId="acceptance.tampered" + (f".{i}" if i else ""), maxCostUnits=2**53 - 1)
                 for i in range(100)]
         source = self.planned_poll_channel()
+        if busy is not None:
+            source = json.loads(encode(source))
+            source["bundleInput"]["scenario"]["timing"]["busyTimeoutMs"] = busy
         with self.installed_task() as obs:
             with self.fresh_layout():
                 request, line = self.fresh_channel(bundle_input=source["bundleInput"],
                     channel_input=source["channelInput"], workload=dict(originals=rows))
             args = self.channel_material(line)
-            args["profile_limits"] = dict(recoveryDeadlineMs=750, journalOperationBudgetMs=700,
-                                          maximumUnresolvedAgeDays=2)
+            args["profile_limits"] = limits.copy()
             grant = json.loads(line)["predictedGrantId"]
             args["service_headers"] = [self.inert_header(grant, row) for row in rows]
             raw, staging = CANDIDATE["plan_installed_from_channel"](self.task, request, line, **args)
@@ -4905,9 +4967,12 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         self.assertEqual(read("negativeProfile"), dict(negativeAcceptanceVersion=1, foreignGrantId="acceptance.foreign",
                          changedRequestId="acceptance.tampered.100", changedMaxCostUnits=1))
         self.assertEqual(read("offerRefusalProfile")["offerVersion"], 2)
-        self.assertEqual(read("recoveryProfile")["payerOptions"]["deadlineMs"], 750)
-        self.assertEqual(read("providerJournalProfile")["operationBudgetMs"], 700)
-        self.assertEqual(read("signerProfile")["uncertaintyAgeLimits"]["maximumUnresolvedAgeDays"], 2)
+        if busy is not None:
+            self.assertEqual(read("recoveryProfile")["backendOptions"]["limits"]["busyTimeoutMs"], busy)
+        self.assertEqual(read("recoveryProfile")["payerOptions"]["deadlineMs"], limits["recoveryDeadlineMs"])
+        self.assertEqual(read("providerJournalProfile")["operationBudgetMs"], limits["journalOperationBudgetMs"])
+        self.assertEqual(read("signerProfile")["uncertaintyAgeLimits"]["maximumUnresolvedAgeDays"],
+                         limits["maximumUnresolvedAgeDays"])
 
     def test_channel_assembly_keeps_the_alternative_offer_distinct_at_the_integer_limit(self):
         buyer = json.loads(self.channel_input["bundleInput"]["runProfile"])
