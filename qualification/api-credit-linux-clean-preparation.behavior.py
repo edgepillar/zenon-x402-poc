@@ -3058,6 +3058,103 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         args = {**self.channel_args, "provision_layout": True, **changes}
         return CANDIDATE["plan_installed_channel"](self.task, **args)
 
+    def check_fresh(self, **changes):
+        inputs = {k: v for k, v in self.channel_args.items() if k not in ("workload", "bundle_input", "channel_input")}
+        return GENERATOR["check_fresh_task"](self.task, **{**inputs, **changes})
+
+    def test_fresh_task_checks_the_layout_floor_without_a_purchase_or_writes(self):
+        with self.installed_task() as obs, self.fresh_layout() as layout, \
+                patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)):
+            host = json.loads(self.template["hostReceipt"])
+            required = int(host["requiredFreeBytes"]) + 2 * len(CANDIDATE["LAYOUT_BYTES"])
+            obs.available = required
+            report = self.check_fresh()
+            self.assertEqual(report["status"], "FRESH_TASK_INPUTS_MATCHED")
+            self.assertEqual(report["runtimeBinaryPin"], obs.runtime)
+            self.assertEqual(report["filePolicy"], host["filePolicy"])
+            self.assertEqual(report["layoutRequiredBytes"], str(required))
+            self.assertEqual(report["availableBytes"], str(required))
+            self.assertEqual(report["applicationProgramsExecuted"], 0)
+            self.assertEqual(report["nativeAcceptance"], "NOT_ESTABLISHED")
+            self.assertNotIn(str(self.task.scratch), encode(report).decode())
+            self.assertNotIn(self.channel_args["node_path"], encode(report).decode())
+            checked = report["installation"]
+            self.assertEqual(checked["sourcePinsSha256"], self.channel_args["source_pins_sha256"])
+            self.assertEqual(checked["moduleAdmission"], "NOT_ESTABLISHED")
+            self.assertEqual((len(obs.packages), len(set(obs.packages)), checked["packageFilesChecked"],
+                              checked["packageManifestsChecked"], checked["catalogsChecked"]), (404, 404, 404, 77, 2))
+            self.assertEqual(list(layout.dirs), [self.task.scratch])
+            self.task.write.assert_not_called()
+            self.task.preserve.assert_not_called()
+
+    def test_fresh_task_distinguishes_a_measured_shortfall_from_an_unreadable_device(self):
+        with self.installed_task() as obs, self.fresh_layout():
+            required = int(json.loads(self.template["hostReceipt"])["requiredFreeBytes"]) + 2 * len(
+                CANDIDATE["LAYOUT_BYTES"])
+            obs.available = required - 1
+            with self.assertRaises(GENERATOR["LayoutCapacityError"]) as refusal:
+                self.check_fresh()
+            error = refusal.exception
+            self.assertEqual(obs.stages[-1], "LAYOUT_CAPACITY")
+            self.assertEqual((error.available_bytes, error.required_bytes, error.shortfall_bytes),
+                             (required - 1, required, 1))
+            with patch.dict(CANDIDATE["RUNNER"], spending_available_bytes=Mock(side_effect=OSError)), \
+                    self.assertRaises(OSError):
+                self.check_fresh()
+            self.assertEqual(obs.stages[-1], "LAYOUT_SPACE_READ")
+            self.task.write.assert_not_called()
+            self.task.preserve.assert_not_called()
+
+    def test_fresh_task_rechecks_the_initial_root_across_installation_and_measurement(self):
+        for step, fault in (("SOURCE_PINS", "inode"), ("RUNTIME_MATCH", "entry"),
+                            ("LAYOUT_SPACE_READ", "device"), ("LAYOUT_CAPACITY", "binding")):
+            for check in (self.check_fresh, self.fresh_channel):
+                with self.subTest(step=step, check=check.__name__), self.installed_task() as obs, \
+                        self.fresh_layout() as layout:
+                    def mark(stage):
+                        obs.stages.append(stage)
+                        if stage == step:
+                            root = self.task.scratch
+                            if fault == "inode":
+                                layout.dirs[root].st_ino += 1
+                            elif fault == "entry":
+                                layout.files[root / "other"] = b""
+                            elif fault == "device":
+                                layout.dirs[root].st_dev += 1
+                            else:
+                                os.environ["SPV_TASK_SCRATCH"] = "/other"
+
+                    with self.assertRaises(ValueError):
+                        check(mark_stage=mark)
+                    self.assertEqual(obs.stages[-1], "FRESH_TASK_IDENTITY")
+                    self.assertNotIn("LAYOUT_WRITE", obs.stages)
+                    self.task.write.assert_not_called()
+                    self.task.preserve.assert_not_called()
+
+    def test_fresh_task_check_cannot_replace_live_installation_and_capacity_checks(self):
+        with self.installed_task() as obs, self.fresh_layout():
+            with self.assertRaises(ValueError):
+                self.check_fresh(reserved_bytes="-1")
+            self.assertFalse(obs.packages)
+            with self.assertRaises(ValueError):
+                self.check_fresh(source_pins_sha256="0" * 64)
+            self.assertEqual(obs.stages[-1], "SOURCE_PLAN")
+            with self.assertRaises(ValueError):
+                self.check_fresh(runtime_pin=pin(bytes(122)))
+            self.assertEqual(obs.stages[-1], "RUNTIME_MATCH")
+            self.check_fresh()
+            obs.missing = 404
+            for check in (self.check_fresh, self.fresh_channel):
+                with self.assertRaises(FileNotFoundError):
+                    check()
+                self.assertEqual(obs.stages[-1], "PACKAGE_404_MISSING")
+            obs.missing = None
+            obs.available = 0
+            with self.assertRaises(GENERATOR["LayoutCapacityError"]):
+                self.fresh_channel()
+            self.task.write.assert_not_called()
+            self.task.preserve.assert_not_called()
+
     def test_fresh_channel_refuses_bad_purchase_before_any_layout_write(self):
         for path, value, stage in (
             ("accountBlock.amount", "6", "ORIGINAL_PAYMENT"),
