@@ -529,6 +529,93 @@ class CleanPreparation(unittest.TestCase):
         buyer["purchaseExpectation"] = json.loads(buyer.pop("purchaseExpectationJson"))
         return scenario
 
+    def unsigned_selection(self):
+        payment = json.loads(self.payment_input)
+        cycle = json.loads(self.channel_input["channelInput"]["rpcCycle"])
+        observations = {key: cycle[key] for key in ("frontierMomentum", "frontierAccountBlock", "buyer")}
+        return dict(version=1, scenario=payment["scenario"], funding=payment["funding"], observations=observations)
+
+    def test_unsigned_block_reproduces_the_retained_block_before_a_transaction_exists(self):
+        raw = encode(self.unsigned_selection())
+        payment = json.loads(self.payment_input)
+        retained = payment.pop("originalUnsignedBlock")
+        for field in (b'"expectedPins"', b'"accountBlock"', b'"originalPayment"', b'"paymentRequiredHeader"',
+                      b'"originalTransactionHash"', b'"polls"', retained["hash"].encode()):
+            self.assertNotIn(field, raw)
+        with patch.dict(CANDIDATE["RUNNER"], prepare_host_inputs=Mock(side_effect=AssertionError)):
+            result = self.plan_cli(raw, "--prepare-unsigned-block")
+        self.assertEqual(result, dict(originalUnsignedBlock=retained, authority="NONE", keyAddressBinding="NOT_PERFORMED",
+                                      chainAuthentication="NOT_ESTABLISHED", signingAuthorization="NOT_ESTABLISHED"))
+        payment["originalUnsignedBlock"] = result["originalUnsignedBlock"]
+        assembled = self.plan_cli(encode(payment), "--prepare-original-payment")
+        self.assertEqual(assembled["originalPayment"], self.channel_input["channelInput"]["originalPayment"])
+        self.task.write.assert_not_called()
+
+    def test_unsigned_block_uses_selected_momentum_without_replacing_retained_payment(self):
+        selected = self.unsigned_selection()
+        momentum = selected["observations"]["frontierMomentum"]
+        momentum.update(previousHash=momentum["hash"], height=101, hash="5" * 64)
+        block = self.plan_cli(encode(selected), "--prepare-unsigned-block")["originalUnsignedBlock"]
+        payment = json.loads(self.payment_input)
+        self.assertEqual(block["momentumAcknowledged"], dict(height=101, hash="5" * 64))
+        self.assertNotEqual(block["hash"], payment["originalUnsignedBlock"]["hash"])
+        payment["originalUnsignedBlock"] = block
+        self.plan_cli(encode(payment), "--prepare-original-payment", failure="ORIGINAL_PAYMENT")
+        self.task.write.assert_not_called()
+
+    def test_unsigned_block_requires_consistent_chain_account_plasma_and_funding(self):
+        for path, value in (
+            ("observations.frontierMomentum.chainIdentifier", 1),
+            ("observations.frontierAccountBlock.height", 7),
+            ("observations.buyer.heightTwo.list.0.previousHash", "a" * 64),
+            ("observations.buyer.accountInfo.balanceInfoMap.zts1znnxxxxxxxxxxxxx9z4ulx.balance", "4"),
+            ("observations.buyer.sporks.list.1.activated", True),
+            ("observations.buyer.sporks.count", 129),
+            ("observations.buyer.plasma.requiredDifficulty", 1),
+            ("observations.buyer.plasma.availablePlasma", 1),
+            ("observations.buyer.polls", []), ("observations.originalTransactionHash", "1" * 64),
+            ("observations.provider", {}), ("funding.policy.maxFusedPlasma", 1),
+            ("funding.originalRequest.requestBodyBase64", "YQ=="), ("funding.query", {}),
+            ("scenario.buyer.expectedPublicKey", "short"), ("scenario.buyer.expectedAddress", "other"),
+            ("scenario.provider.selection.offerVersion", 2),
+        ):
+            selected = self.unsigned_selection()
+            target = selected
+            *parents, key = path.split(".")
+            for name in parents:
+                target = target[int(name) if isinstance(target, list) else name]
+            target[key] = value
+            with self.subTest(path=path):
+                self.plan_cli(encode(selected), "--prepare-unsigned-block", failure="UNSIGNED_BLOCK")
+        self.task.write.assert_not_called()
+
+    def test_unsigned_block_refuses_unreviewed_mixed_or_public_output_before_node(self):
+        selected, flag = self.unsigned_selection(), "--prepare-unsigned-block"
+        raw = encode(selected)
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            self.plan_cli(raw, flag, tty=True, failure="PRIVATE_OUTPUT")
+            self.plan_cli(raw, flag, digest="0" * 64, failure="SELECTION")
+            self.plan_cli(b'{"version":1,' + raw[1:], flag, failure="SELECTION")
+            for change in (dict(expectedPins={}), dict(accountBlock={}), dict(originalUnsignedBlock={}),
+                           dict(observations="x" * 524288), dict(scenario=self.scenario_input["scenario"])):
+                self.plan_cli(encode(dict(selected, **change)), flag, failure="UNSIGNED_BLOCK")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_unsigned_block_checks_projection_before_releasing_private_output(self):
+        raw, flag = encode(self.unsigned_selection()), "--prepare-unsigned-block"
+        result = self.plan_cli(raw, flag)
+        block = result["originalUnsignedBlock"]
+        for change in (dict(authority="OTHER"), dict(chainAuthentication="OTHER"), dict(extra=True),
+                       dict(keyAddressBinding="OTHER"), dict(signingAuthorization="OTHER"),
+                       *(dict(originalUnsignedBlock=dict(block, **edit)) for edit in (
+                           dict(unknown=True), dict(signature="anything"), dict(nonce="1" * 16), dict(height=8),
+                           dict(amount="4"), dict(difficulty=False), dict(hash="missing"), dict(data="YQ==")))):
+            line = encode(dict(result, **change))
+            with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(return_value=line)):
+                self.plan_cli(raw, flag, failure="UNSIGNED_BLOCK")
+        self.task.write.assert_not_called()
+
     def test_original_payment_reproduces_the_exact_checkpoint_and_feeds_the_lookup(self):
         selected = json.loads(self.payment_input)
         self.assertEqual(set(selected), {"version", "scenario", "funding", "originalUnsignedBlock",

@@ -1,5 +1,5 @@
-// Offline DATA only. Prepare the challenge, an independently pinned
-// synthetic payment or the unsigned read-only grant lookup.
+// Offline DATA only. Prepare the challenge, unsigned fixture, independently
+// pinned synthetic payment or read-only grant lookup.
 import { Buffer } from 'node:buffer';
 import { canonicalJson } from '../src/canonical.js';
 import { encodeB64Json } from '../src/x402-wire.js';
@@ -10,23 +10,18 @@ import { captureFundingPostCheckpointData } from '../src/x402-original-payment-c
 import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zenon/dynamic-plasma-funding-post-preparation-input.js';
 import { assembleZenonDynamicPlasmaOriginalFundingDataV2 } from '../src/zenon/dynamic-plasma-original-funding-data.js';
 import { captureNonDpFusedResourcePolicy } from '../src/zenon/non-dp-fused-resource-policy.js';
+import { createNonDpObservedUserSendReadAdapter } from '../src/zenon/non-dp-observed-user-send-read-adapter.js';
+import { createDynamicPlasmaJsonRpcReadTransport } from '../src/zenon/dynamic-plasma-json-rpc-read-transport.js';
+import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
 import { captureZenonFundingResourceConfiguration, deriveZenonFundingObserverTarget } from '../src/service-credit-zenon-funding-evidence.js';
 import { projectStoredZenonFundingAuthorityProfile } from '../src/service-credit-zenon-funding-provider-attestation.js';
 
-function prepareOriginalPayment(candidate, holderId, resourceUrl, paymentRequired, paymentRequiredHeader) {
-  const { originalUnsignedBlock, accountBlock, funding, expectedAddress, expectedPublicKey, expectedPins } = candidate;
+function fundingInput({ funding, expectedAddress }, holderId, resourceUrl, paymentRequired, paymentRequiredHeader) {
   const { originalRequest, compiledSporkIds, policy, runtimeContextDigest } = funding;
   const { maxFusedPlasma } = captureNonDpFusedResourcePolicy(policy);
   if (expectedAddress !== holderId) throw new TypeError();
-  // Only the fixed fusion-only shape used by the clean scenario. Never
-  // repair either retained block or infer the unsigned one from the other.
-  for (const block of [originalUnsignedBlock, accountBlock]) {
-    if (block.difficulty !== 0 || block.nonce !== '0000000000000000'
-        || block.fusedPlasma < 1 || block.fusedPlasma > maxFusedPlasma
-        || block.address !== expectedAddress || block.publicKey !== expectedPublicKey) throw new TypeError();
-  }
   const readInput = {
     observedUserSendReadVersion: 3, phase: 'UNSIGNED', payerAddress: expectedAddress,
     paymentRequired, accepted: paymentRequired.accepts[0], compiledSporkIds, policy, runtimeContextDigest,
@@ -35,6 +30,60 @@ function prepareOriginalPayment(candidate, holderId, resourceUrl, paymentRequire
     originalRequest, plannerContext: { plannerContextVersion: 7, readInput },
     challenge: { status: 'PAYMENT_REQUIRED', resourceUrl, paymentRequired, paymentRequiredHeader },
   }, resourceUrl);
+  return { original, maxFusedPlasma };
+}
+
+// One independent cursor per in-memory route. Only the three unsigned
+// cycles are available. There is no provider route or transaction lookup.
+function exchangeFor(rows) {
+  let cursor = 0;
+  return Object.freeze(async text => {
+    const request = JSON.parse(text);
+    const [method, params, result] = rows[cursor % rows.length];
+    if (cursor >= rows.length * 3 || request.jsonrpc !== '2.0' || request.method !== method
+        || canonicalJson(request.params) !== canonicalJson(params)) return '';
+    cursor++;
+    return canonicalJson({ jsonrpc: '2.0', id: request.id, result });
+  });
+}
+
+async function prepareUnsignedBlock(candidate, original) {
+  const { frontierMomentum, frontierAccountBlock, buyer } = candidate.observations;
+  const { phase, paymentRequired, accepted, payerAddress, compiledSporkIds, policy, runtimeContextDigest }
+    = original.plannerContext.readInput;
+  const intent = { phase, paymentRequired, accepted, payerAddress, compiledSporkIds };
+  const { quoteRequest } = createZenonUserSendObservationInput({ observationIntentVersion: 1, ...intent });
+  const input = { nonDpReadInputVersion: 1, ...intent, policy, runtimeContextDigest, publicKey: candidate.expectedPublicKey };
+  const momentum = ['ledger.getFrontierMomentum', [], frontierMomentum];
+  const frontier = ['ledger.getFrontierAccountBlock', [payerAddress], frontierAccountBlock];
+  const cycle = [momentum, ['ledger.getMomentumsByHeight', [2, 1], buyer.heightTwo],
+    ['embedded.spork.getAll', [0, 128], buyer.sporks],
+    ['embedded.plasma.getRequiredPoWForAccountBlock', [quoteRequest], buyer.plasma], momentum];
+  const transport = () => createDynamicPlasmaJsonRpcReadTransport({ exchange: exchangeFor(cycle) });
+  const reader = createNonDpObservedUserSendReadAdapter(Object.freeze({
+    transports: Object.freeze([transport(), transport()]),
+    accountExchange: exchangeFor([frontier, ['ledger.getAccountInfoByAddress', [payerAddress], buyer.accountInfo], frontier]),
+    requireCurrent() {},
+  }));
+  const plan = await reader.quote(input);
+  const { accountBlock } = await reader.assemble(input, plan);
+  const checked = await reader.validateUnsigned(input, plan, accountBlock);
+  const { stage, cycles, reads, active, held } = reader.inspect();
+  if (stage !== 'VALIDATED' || cycles !== 3 || active || held || canonicalJson(reads) !== '[15,15,9]'
+      || checked.accountBlock !== accountBlock || accountBlock.signature !== '') throw new TypeError();
+  return { originalUnsignedBlock: accountBlock, authority: checked.authority, keyAddressBinding: checked.keyAddressBinding,
+    chainAuthentication: checked.chainAuthentication, signingAuthorization: checked.signingAuthorization };
+}
+
+function prepareOriginalPayment(candidate, holderId, resourceUrl, paymentRequiredHeader, { original, maxFusedPlasma }) {
+  const { originalUnsignedBlock, accountBlock, expectedAddress, expectedPublicKey, expectedPins } = candidate;
+  // Only the fixed fusion-only shape used by the clean scenario. Never
+  // repair either retained block or infer the unsigned one from the other.
+  for (const block of [originalUnsignedBlock, accountBlock]) {
+    if (block.difficulty !== 0 || block.nonce !== '0000000000000000'
+        || block.fusedPlasma < 1 || block.fusedPlasma > maxFusedPlasma
+        || block.address !== expectedAddress || block.publicKey !== expectedPublicKey) throw new TypeError();
+  }
   const packet = assembleZenonDynamicPlasmaOriginalFundingDataV2(
     original, { originalUnsignedBlock, accountBlock }, resourceUrl,
   );
@@ -77,7 +126,7 @@ function prepareGrantQuery(lookup, funding, paymentRequiredHeader) {
 async function prepare() {
   const mode = process.argv[2];
   if (process.stdout.isTTY || (process.argv.length !== 2
-      && (process.argv.length !== 3 || !['--grant-query', '--original-payment'].includes(mode)))) throw new TypeError();
+      && (process.argv.length !== 3 || !['--grant-query', '--original-payment', '--unsigned-block'].includes(mode)))) throw new TypeError();
   const chunks = [];
   let bytes = 0;
   for await (const chunk of process.stdin) {
@@ -91,11 +140,19 @@ async function prepare() {
   if (mode === '--grant-query') {
     const { originalPayment, expectedPins, expectedAddress, expectedPublicKey, requestId } = lookup;
     input.lookup = { originalPayment, expectedPins, expectedAddress, expectedPublicKey, requestId };
-  } else if (mode === '--original-payment') {
-    const { originalUnsignedBlock, accountBlock, funding, expectedAddress, expectedPublicKey, expectedPins } = candidate;
+  } else if (mode === '--original-payment' || mode === '--unsigned-block') {
+    const { funding, expectedAddress, expectedPublicKey } = candidate;
     const { originalRequest, compiledSporkIds, policy, runtimeContextDigest } = funding;
-    input.candidate = { originalUnsignedBlock, accountBlock, expectedAddress, expectedPublicKey, expectedPins,
+    input.candidate = { expectedAddress, expectedPublicKey,
       funding: { originalRequest, compiledSporkIds, policy, runtimeContextDigest } };
+    if (mode === '--unsigned-block') {
+      const { frontierMomentum, frontierAccountBlock, buyer } = candidate.observations;
+      const { heightTwo, sporks, plasma, accountInfo } = buyer;
+      input.candidate.observations = { frontierMomentum, frontierAccountBlock, buyer: { heightTwo, sporks, plasma, accountInfo } };
+    } else {
+      const { originalUnsignedBlock, accountBlock, expectedPins } = candidate;
+      Object.assign(input.candidate, { originalUnsignedBlock, accountBlock, expectedPins });
+    }
   }
   if (text !== canonicalJson(input) + '\n'
       || !Number.isInteger(httpsPort) || httpsPort < 1024 || httpsPort > 65535) throw new TypeError();
@@ -118,8 +175,10 @@ async function prepare() {
   const paymentRequiredHeader = encodeB64Json(challenge.paymentRequired, { maxEncodedBytes: 5464 });
   captureApiCreditPurchaseExpectation(purchaseExpectationJson, paymentRequiredHeader, resourceUrl);
   let result;
-  if (mode === '--original-payment') {
-    result = prepareOriginalPayment(candidate, selection.holderId, resourceUrl, challenge.paymentRequired, paymentRequiredHeader);
+  if (mode === '--original-payment' || mode === '--unsigned-block') {
+    const captured = fundingInput(candidate, selection.holderId, resourceUrl, challenge.paymentRequired, paymentRequiredHeader);
+    result = mode === '--unsigned-block' ? await prepareUnsignedBlock(candidate, captured.original)
+      : prepareOriginalPayment(candidate, selection.holderId, resourceUrl, paymentRequiredHeader, captured);
   } else if (mode === '--grant-query') {
     result = prepareGrantQuery(lookup, { offer, challenge, authorityProfile, resourceUrl }, paymentRequiredHeader);
   } else {

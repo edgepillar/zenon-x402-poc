@@ -282,6 +282,12 @@ def check_candidate():
     require(set(pair) == {"runProfile", "providerProfile"})
     require(all(pair[name] == templates[name] for name in ("runProfile", "providerProfile")))
     blocks = example_payment_selection(scenario, reference, encode)
+    cycle = json.loads(reference["rpcCycle"])
+    observations = {key: cycle[key] for key in ("frontierMomentum", "frontierAccountBlock", "buyer")}
+    unsigned = prepare("--prepare-unsigned-block", dict(version=1, scenario=scenario, funding=blocks["funding"],
+                                                      observations=observations), 16384)
+    require(unsigned["authority"] == "NONE" and unsigned["originalUnsignedBlock"] == blocks["originalUnsignedBlock"])
+    blocks["originalUnsignedBlock"] = unsigned["originalUnsignedBlock"]
     payment = prepare("--prepare-original-payment", blocks, 131072)
     require(payment["authority"] == "NONE"
             and payment["signatureValidation"] == "NOT_PERFORMED"

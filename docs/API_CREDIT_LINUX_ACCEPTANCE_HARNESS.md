@@ -3336,6 +3336,50 @@ provider, check current expiry, sign or initiate a payment, or qualify
 the host. The normal profile, funding-window and application checks
 still apply.
 
+### Prepare the unsigned funding block
+
+For a fresh synthetic purchase, prepare the unsigned UserSend before a
+transaction hash, checkpoint or provider polling history exists. This
+step uses the application's non-DP reader with in-memory replies only.
+It cannot refresh or replace a retained payment.
+
+Supply one private UTF-8 JSON object with exactly these fields.
+
+| Field | Reviewed input |
+| --- | --- |
+| `version` | Integer 1 |
+| `scenario` | The [version-2 purchase scenario](#prepare-the-buyer-challenge-before-funding) |
+| `funding` | Only `originalRequest`, `compiledSporkIds`, `policy` and `runtimeContextDigest` from the [funding plan](#derive-the-prepare-and-commit-inputs) |
+| `observations` | Only `frontierMomentum`, `frontierAccountBlock` and `buyer` from the [stable RPC cycle](#prepare-a-stable-rpc-cycle-from-observations). The buyer supplies `heightTwo`, `sporks` (one page), `plasma` and `accountInfo` |
+
+Omit the cycle version, provider observations and transaction hash.
+Keep the same buyer observations for the later full cycle. Omit the
+block pair and commit pins. Never include private keys.
+Review the exact input bytes including any final LF. The selection
+limit is 16 MiB, the purchase fields must fit 128 KiB and the reduced
+builder input must fit 512 KiB. Capture descriptor 3 privately.
+
+```bash
+python3 -I -S -B qualification/prepare-clean-candidate.py \
+  --selection-sha256 "$REVIEWED_UNSIGNED_SHA256" --prepare-unsigned-block \
+  < "$UNSIGNED_SELECTION" >&3
+```
+
+Require exit zero and one LF-terminated JSON object within 16 KiB.
+Review `originalUnsignedBlock` with its computed hash, empty signature,
+zero difficulty and sixteen zero nonce digits. The reader quotes,
+assembles and validates against the same declared responses each time
+(15 reads on each of the two observation routes and 9 account reads).
+These repeated inputs provide no independent network observations.
+`authority` must be `NONE`, `keyAddressBinding` must be `NOT_PERFORMED`
+and both `chainAuthentication` and `signingAuthorization` must be
+`NOT_ESTABLISHED`. No SDK, socket, work search or signer is involved.
+
+Keep this block unchanged for the next step. A corresponding synthetic
+block with a signature field and independent commit pins are still
+required. A changed frontier can change the hash. Never use the new
+projection to update an existing checkpoint.
+
 ### Assemble the synthetic original payment
 
 Use this step for a fresh clean non-DP fixture when the synthetic block
@@ -3351,7 +3395,7 @@ Never include a wallet, private key, credential or real payment.
 | `version` | Integer 1 |
 | `scenario` | The same [version-2 scenario](#prepare-the-buyer-challenge-before-funding) selected before funding |
 | `funding` | The four fields `originalRequest`, `compiledSporkIds`, `policy` and `runtimeContextDigest` from the [funding plan](#derive-the-prepare-and-commit-inputs). Supply the object before adding the lookup proof |
-| `originalUnsignedBlock` | Complete reviewed unsigned UserSend object with its existing hash, public key and empty signature field |
+| `originalUnsignedBlock` | Complete [reviewed unsigned UserSend](#prepare-the-unsigned-funding-block) with its existing hash, public key and empty signature field |
 | `accountBlock` | Corresponding complete synthetic block with an existing signature field. All other fields must match |
 | `expectedPins` | Independently retained commit `binding` and `digests` objects. Never derive them from the command's output |
 

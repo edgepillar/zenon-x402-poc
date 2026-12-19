@@ -127,11 +127,11 @@ def scenario_fields(scenario):
 
 def purchase_operation(selected, fields, *, mode, envelope, limit):
     """Share only the reviewed purchase and the inputs of the requested operation."""
-    require(set(selected) == {"version", "scenario", "expectedPins", *fields}
+    require(set(selected) == {"version", "scenario", *fields}
             and selected["version"] == 1 and selected["scenario"]["version"] == 2)
     ports, buyer, provider, *_ = scenario_fields(selected["scenario"])
     terms = purchase_selection(buyer, provider, ports["https"])
-    inputs = {k: selected[k] for k in (*fields, "expectedPins")}
+    inputs = {k: selected[k] for k in fields}
     inputs.update(expectedAddress=buyer["expectedAddress"], expectedPublicKey=buyer["expectedPublicKey"])
     payload = encode({**terms, envelope: inputs})
     require(len(payload) <= 524288)
@@ -141,9 +141,34 @@ def purchase_operation(selected, fields, *, mode, envelope, limit):
     return result
 
 
+def prepare_unsigned_block(selected):
+    """Check the private unsigned projection against its independently selected inputs."""
+    result = purchase_operation(selected, ("funding", "observations"),
+                                mode="--unsigned-block", envelope="candidate", limit=16384)
+    block = result["originalUnsignedBlock"]
+    require(result == dict(originalUnsignedBlock=block, authority="NONE", keyAddressBinding="NOT_PERFORMED",
+                           chainAuthentication="NOT_ESTABLISHED", signingAuthorization="NOT_ESTABLISHED"))
+    scenario, observations = selected["scenario"], selected["observations"]
+    buyer = scenario["buyer"]
+    terms = scenario["provider"]["terms"]["requirement"]
+    frontier, momentum = observations["frontierAccountBlock"], observations["frontierMomentum"]
+    require(re.fullmatch(r"[0-9a-f]{64}", block["hash"]))
+    intent = base64.b64decode(block["data"], validate=True)
+    require(len(intent) == 32 and base64.b64encode(intent).decode() == block["data"])
+    require(encode(block) == encode(dict(
+        version=1, blockType=2, chainIdentifier=int(terms["extra"]["zenonChain"]["chainIdentifier"]),
+        hash=block["hash"], previousHash=frontier["hash"], height=frontier["height"] + 1,
+        momentumAcknowledged=dict(height=momentum["height"], hash=momentum["hash"]),
+        address=buyer["expectedAddress"], publicKey=buyer["expectedPublicKey"], signature="",
+        toAddress=terms["payTo"], amount=terms["amount"], tokenStandard=terms["asset"],
+        fromBlockHash="0" * 64, data=block["data"], fusedPlasma=observations["buyer"]["plasma"]["basePlasma"],
+        difficulty=0, nonce="0" * 16)))
+    return encode(result)
+
+
 def prepare_original_payment(selected):
     """Encode one synthetic checkpoint only after matching independent commit pins."""
-    result = purchase_operation(selected, ("funding", "originalUnsignedBlock", "accountBlock"),
+    result = purchase_operation(selected, ("funding", "originalUnsignedBlock", "accountBlock", "expectedPins"),
                                 mode="--original-payment", envelope="candidate", limit=131072)
     require(set(result) == {"originalPayment", "authority", "signatureValidation"}
             and result["authority"] == "NONE" and result["signatureValidation"] == "NOT_PERFORMED")
@@ -178,7 +203,7 @@ def prepare_grant_query(selected):
     """Bind the retained synthetic original before the lookup proof exists."""
     text_bytes(selected["originalPayment"], 65536)
     text_bytes(selected["requestId"], 128)
-    result = purchase_operation(selected, ("originalPayment", "requestId"),
+    result = purchase_operation(selected, ("originalPayment", "requestId", "expectedPins"),
                                 mode="--grant-query", envelope="lookup", limit=16384)
     require(set(result) == {"originalFunding", "grant", "request"})
     buyer, provider = selected["scenario"]["buyer"], selected["scenario"]["provider"]
@@ -1271,13 +1296,18 @@ def main():
         else:
             require(len(sys.argv) >= 3 and sys.argv[1] == "--selection-sha256"
                     and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"],
-                                        ["--prepare-task-profiles"], ["--prepare-original-payment"], ["--prepare-grant-query"],
+                                        ["--prepare-task-profiles"], ["--prepare-unsigned-block"],
+                                        ["--prepare-original-payment"], ["--prepare-grant-query"],
                                         ["--plan-service-requests"], ["--plan-task-channel"]))
-            if sys.argv[3:] in (["--prepare-task-profiles"], ["--prepare-original-payment"], ["--prepare-grant-query"]):
+            if sys.argv[3:] in (["--prepare-task-profiles"], ["--prepare-unsigned-block"],
+                                ["--prepare-original-payment"], ["--prepare-grant-query"]):
                 stage = "PRIVATE_OUTPUT"
                 require(not sys.stdout.buffer.isatty())
                 selected = read_selection(sys.stdin.buffer, sys.argv[2], mark_stage)
-                if sys.argv[3] == "--prepare-original-payment":
+                if sys.argv[3] == "--prepare-unsigned-block":
+                    stage = "UNSIGNED_BLOCK"
+                    output = prepare_unsigned_block(selected)
+                elif sys.argv[3] == "--prepare-original-payment":
                     stage = "ORIGINAL_PAYMENT"
                     output = prepare_original_payment(selected)
                 elif sys.argv[3] == "--prepare-grant-query":
