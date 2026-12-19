@@ -4610,9 +4610,20 @@ receipt, file_check = stage(
 )
 ```
 
+With `provision_layout=True`, this retained workflow compares the message
+keys before the first directory registration. It reconstructs the 100
+original service messages and the observer message from the projected
+purchase, workload and selected times. Table order is immaterial. A changed
+service message stops at `RETAINED_SERVICES`. A different observer message,
+including one for another validity interval, stops at `RETAINED_OBSERVER`.
+Neither mismatch writes an inventory or calls the channel, observer or
+staging reviewer. The comparison uses no response values.
+
 The [channel and staging reviews](#generate-the-complete-fixture-set-in-one-managed-task)
-still apply. Between them the retained reader requires a separate review
-of the [current observer export](#use-raw-responses-for-both-service-and-observer-messages).
+still apply. The host measurement affects the channel digest even when
+the message keys match. The owner must also review the
+[current observer export](#use-raw-responses-for-both-service-and-observer-messages)
+after approving the channel and before approving staging.
 The staging call is consumed on entry, including on refusal. Propagate
 errors to the task owner and preserve partial inventory and writes.
 Expect `SYNTHETIC_CANDIDATE_STAGED` and 18 files including the manifest.

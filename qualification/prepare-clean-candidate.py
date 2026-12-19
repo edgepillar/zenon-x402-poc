@@ -709,6 +709,11 @@ def plan_fixture_lookup(selection, block_return, *, selection_sha256, block_retu
     return material, lookup
 
 
+def _capability_bytes(request):
+    # The proof covers sorted request fields, not the dispatcher's wire order or the line ending.
+    return b"zenon-x402-service-credit-request-v1\0" + encode(request)[:-1]
+
+
 def _capability_messages(requests, mark_stage):
     """Compare the application codec with an independent projection before releasing any message."""
     mark_stage("CAPABILITY_MESSAGES")
@@ -719,8 +724,7 @@ def _capability_messages(requests, mark_stage):
     require(type(messages) is list and encode(messages) == raw)
     result = []
     for request, message in zip(requests, messages, strict=True):
-        # The proof covers sorted request fields, not the dispatcher's wire order or the line ending.
-        expected = b"zenon-x402-service-credit-request-v1\0" + encode(request)[:-1]
+        expected = _capability_bytes(request)
         require(message == base64.b64encode(expected).decode("ascii"))
         fields = {name: request[name] for name in ("grantId", "requestId", "maxCostUnits")}
         result.append(dict(proofFields=dict(proofVersion=1, **fields), messageBase64=message))
@@ -1336,7 +1340,19 @@ def installed_task_host(scratch, host, runtime_pin, source_sha256, mark_stage):
     return _observe_task_host(scratch, host, runtime_pin, mark_stage)
 
 
-def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, closes_before_ms):
+def _check_layout_messages(templates, report, retained, mark_stage):
+    """Check only unsigned message identity. The actual channel still needs both codec checks and review."""
+    mark_stage("RETAINED_SERVICES")
+    require(type(retained) is dict and set(retained) == {"services", "observer", "issuedAt", "validUntil"}
+            and type(retained["services"]) is frozenset and type(retained["observer"]) is bytes)
+    expected = {_capability_bytes(decode(text)) for text in report["originalRequests"]}
+    require(len(expected) == REQUEST_COUNT and retained["services"] == expected)
+    _, _, _, message = _observer_payload(templates, report, retained["issuedAt"], retained["validUntil"], mark_stage)
+    mark_stage("RETAINED_OBSERVER")
+    require(retained["observer"] == message)
+
+
+def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, closes_before_ms, layout_messages):
     """Validate the entire DATA channel before registering the first directory."""
     source = request["sourcePinsSha256"]
     _check_installation(runtime_pin, source, mark_stage)
@@ -1356,6 +1372,8 @@ def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, c
     mark_stage("HOST_INPUTS")
     profiles = _bind_profiles(dict(expanded, bundleInput=templates), selection, policy, scratch, planning_requests=True)
     report, _ = _project_bound_requests(expanded, originals, dict(profiles), extra, mark_stage, channel=True)
+    if layout_messages is not None:
+        _check_layout_messages(templates, report, layout_messages, mark_stage)
 
     # DATA projection can take time. Recheck the pins and keep the original
     # scratch identity across the entire interval, including the first write.
@@ -1378,7 +1396,7 @@ def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, c
 def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes,
                            max_database_bytes, workload, bundle_input=None, channel_input=None,
                            purchase_input=None, provision_layout=False, layout_closes_before_ms=None,
-                           mark_stage=lambda _stage: None):
+                           layout_messages=None, mark_stage=lambda _stage: None):
     """Return the exact private request bytes and the channel plan line for independent review."""
     # Validate and snapshot the selection before any optional layout writes.
     mark_stage("WORKLOAD")
@@ -1397,6 +1415,7 @@ def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, 
     inputs = decode(snapshot)
     mark_stage("HOST_SELECTION")
     require(type(provision_layout) is bool)
+    require(layout_messages is None or provision_layout)
     require(layout_closes_before_ms is None or
             (provision_layout and type(layout_closes_before_ms) is int and layout_closes_before_ms > 0))
     scratch = task.scratch
@@ -1406,7 +1425,8 @@ def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, 
                    sourcePinsSha256=source_pins_sha256, workload=workload, **inputs)
     if provision_layout:
         require(type(runtime_pin) is dict)
-        return _plan_fresh_channel(task, scratch, host, dict(runtime_pin), request, mark_stage, layout_closes_before_ms)
+        return _plan_fresh_channel(task, scratch, host, dict(runtime_pin), request, mark_stage,
+                                   layout_closes_before_ms, layout_messages)
     observed = installed_task_host(scratch, host, runtime_pin, source_pins_sha256, mark_stage)
     mark_stage("SELECTION")
     raw = encode(dict(request, hostReceipt=encode(observed).decode()))
@@ -1525,8 +1545,8 @@ def observer_window(templates, issued, until, mark_stage):
     return authority, timing, dict(opensAt=str(opens), closesBefore=str(closes))
 
 
-def _observer_message(templates, report, digest, issued, until, mark_stage):
-    """Project public attestation fields and the same funding interval used at staging."""
+def _observer_payload(templates, report, issued, until, mark_stage):
+    """Project the attestation independently of the later, host-bound channel digest."""
     authority, timing, window = observer_window(templates, issued, until, mark_stage)
     mark_stage("OBSERVER_MESSAGE")
     request = decode(text_bytes(report["observerRequest"], OBSERVER_LIMIT))
@@ -1536,7 +1556,14 @@ def _observer_message(templates, report, digest, issued, until, mark_stage):
     require(len(encode(dict(fields, signature=""))) - 1 + 86 <= authority["maximumAttestationBytes"])
     selected = dict(request=request, **timing)
     payload = encode(dict(signaturePayloadVersion=1, algorithm="Ed25519", **selected))[:-1]
-    expected = base64.b64encode(b"zenon-x402:funding-provider-attestation-signature-v1\0" + payload).decode("ascii")
+    message = b"zenon-x402:funding-provider-attestation-signature-v1\0" + payload
+    return fields, window, selected, message
+
+
+def _observer_message(templates, report, digest, issued, until, mark_stage):
+    """Compare with the application codec before exporting any message for independent review."""
+    fields, window, selected, message = _observer_payload(templates, report, issued, until, mark_stage)
+    expected = base64.b64encode(message).decode("ascii")
     raw = node_line(("qualification/prepare-clean-purchase.mjs", "--observer-message"),
                     encode(selected), 2 * OBSERVER_LIMIT)
     require(raw == encode(expected))

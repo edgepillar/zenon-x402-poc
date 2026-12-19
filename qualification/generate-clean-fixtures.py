@@ -57,6 +57,12 @@ def _retained_signatures(signatures, expected):
 
 def retained_message_reader(*, service_responses, observer_responses, review_observer):
     """Adapt raw synthetic responses to read_signatures for a freshly reviewed channel."""
+    read, _ = _snapshot_messages(service_responses, observer_responses, review_observer)
+    return read
+
+
+def _snapshot_messages(service_responses, observer_responses, review_observer):
+    """Keep the response values in the reader. Let fresh layout planning compare only the keys."""
     require(callable(review_observer))
     count = CANDIDATE["REQUEST_COUNT"]
     services = _signature_table(service_responses, count)
@@ -76,7 +82,7 @@ def retained_message_reader(*, service_responses, observer_responses, review_obs
         return services.copy(), dict(issuedAt=fields["issuedAt"], validUntil=fields["validUntil"],
                                      messageSha256=digest, signature=_base64url(observer[message]))
 
-    return read
+    return read, (frozenset(services), next(iter(observer)))
 
 
 def prepare_fixture_funding(selection, *, selection_sha256, block_responses, review_unsigned,
@@ -165,8 +171,7 @@ def prepare_retained_clean_fixtures(selection, *, selection_sha256, request_id, 
                                                 review_lookup, review_observations, review_observer)))
     require(type(lookup_public_key) is bytes and len(lookup_public_key) == 32)
     lookup = _signature_table(lookup_responses, 1)
-    reader = retained_message_reader(service_responses=service_responses, observer_responses=observer_responses,
-                                     review_observer=review_observer)
+    reader, keys = _snapshot_messages(service_responses, observer_responses, review_observer)
     mark_stage("PURCHASE_OBSERVATIONS")
     observed = _snapshot_observations(observations)
     returned, plan = prepare_fixture_funding(
@@ -189,18 +194,19 @@ def prepare_retained_clean_fixtures(selection, *, selection_sha256, request_id, 
     observations_digest = review_observations(line)
     require(type(observations_digest) is str and observations_digest == pin(line)["sha256"])
     material_digest = pin(material)["sha256"]
-    pending = [(line + material + selection, reader)]
+    pending = [(line + material + selection, reader, keys)]
 
     def stage(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
               workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
               parts, review_channel, review_staging, provision_layout=False):
         # Consume before entering task code, even if a later review refuses.
         require(bool(pending))
-        raw, read_signatures = pending.pop()
+        raw, read_signatures, retained_keys = pending.pop()
         with io.BytesIO(raw) as stream:
-            return generate_clean_fixtures(
+            return _generate_fixtures(
                 task, stream, selection_sha256=selection_sha256, material_sha256=material_digest,
                 observations_sha256=observations_digest, read_signatures=read_signatures,
+                retained_keys=retained_keys, review_refusal=None,
                 node_path=node_path, runtime_pin=runtime_pin, source_pins_sha256=source_pins_sha256,
                 reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes, workload=workload,
                 batch_size=batch_size, issued_at=issued_at, valid_until=valid_until, profile_limits=profile_limits,
@@ -231,20 +237,20 @@ def _service_responses(services, observer, public_key, read_signatures):
 
 def generate_clean_fixtures(task, stream, **options):
     """Prepare the positive v11 candidate with channel and staging reviews."""
-    return _generate_fixtures(task, stream, review_refusal=None, **options)
+    return _generate_fixtures(task, stream, review_refusal=None, retained_keys=None, **options)
 
 
 def generate_handoff_refusal_fixtures(task, stream, *, review_handoff_refusal, **options):
     """Prepare v12 in a separate task. Review the canonical selector bytes without a trailing LF."""
     require(callable(review_handoff_refusal))
-    return _generate_fixtures(task, stream, review_refusal=review_handoff_refusal, **options)
+    return _generate_fixtures(task, stream, review_refusal=review_handoff_refusal, retained_keys=None, **options)
 
 
 def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, observations_sha256,
                        node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
                        workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
                        parts, review_channel, review_staging, review_refusal, read_responses=None, read_signatures=None,
-                       provision_layout=False, mark_stage=lambda _stage: None):
+                       retained_keys, provision_layout=False, mark_stage=lambda _stage: None):
     """Use the compact purchase stream, independent reviews and retained synthetic responses.
 
     Select exactly one reader. read_responses receives service batch lines,
@@ -280,6 +286,10 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
     require(type(total_ms) is int and minimum < total_ms <= 120000)
     _, _, window = CANDIDATE["observer_window"](templates, issued_at, valid_until, mark_stage)
     closes_before_ms = int(window["closesBefore"])
+    layout_messages = None
+    if provision_layout is True and retained_keys is not None:
+        services, observer = retained_keys
+        layout_messages = dict(services=services, observer=observer, issuedAt=issued_at, validUntil=valid_until)
 
     mark_stage("FIXTURE_TASK")
     root = task.scratch
@@ -300,7 +310,7 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         task, node_path=node_path, runtime_pin=runtime_pin, source_pins_sha256=source_pins_sha256,
         reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes, workload=workload,
         purchase_input=purchase, provision_layout=provision_layout, mark_stage=mark_stage,
-        layout_closes_before_ms=closes_before_ms if provision_layout else None)
+        layout_closes_before_ms=closes_before_ms if provision_layout else None, layout_messages=layout_messages)
     check_owner()
     mark_stage("CHANNEL_REVIEW")
     channel_digest = review_channel(request, channel)
