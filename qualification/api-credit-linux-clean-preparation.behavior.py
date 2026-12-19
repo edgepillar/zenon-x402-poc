@@ -2506,6 +2506,9 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             def review_channel(actual, line):
                 self.assertEqual((actual, line), (request, channel))
                 self.assertEqual((len(layout.objects), self.task.preserve.call_count), (1, 3))
+                self.assertLess(obs.stages.index("RETAINED_SERVICES"), obs.stages.index("RETAINED_OBSERVER"))
+                self.assertLess(obs.stages.index("RETAINED_OBSERVER"), obs.stages.index("LAYOUT_WRITE"))
+                review_observer.assert_not_called()
                 registration.close()
                 return pin(channel)["sha256"]
 
@@ -2525,6 +2528,40 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertEqual((receipt["status"], receipt["files"]), ("SYNTHETIC_CANDIDATE_STAGED", 18))
             with self.assertRaises(ValueError):
                 stage(None, **options)
+
+    def test_retained_clean_owner_checks_all_message_keys_before_registering_a_directory(self):
+        with self.installed_task() as obs:
+            original, inputs, options, request = self.retained_owner_inputs()
+            _, messages, _, services, responses, _, _ = self.retained_channel_case(request)
+            # Keep the count and request ID intact, but change the final request's cost ceiling.
+            prefix, raw = messages[-1].split(b"\0", 1)
+            last = json.loads(raw)
+            last["maxCostUnits"] += 1
+            changed = services.copy()
+            changed[prefix + b"\0" + encode(last)[:-1]] = changed.pop(messages[-1])
+            stopped = Mock(side_effect=AssertionError("review reached before message match"))
+            options.update(provision_layout=True, review_channel=stopped, review_staging=stopped)
+            for table, until, failure in (
+                (changed, options["valid_until"], "RETAINED_SERVICES"),
+                (services, options["valid_until"] - 1, "RETAINED_OBSERVER"),
+            ):
+                with self.subTest(stage=failure), self.fresh_layout() as layout:
+                    obs.stages.clear()
+                    obs.packages.clear()
+                    stage = GENERATOR["prepare_retained_clean_fixtures"](
+                        original, **inputs, service_responses=table, observer_responses=responses,
+                        review_observer=stopped)
+                    with self.assertRaises(ValueError):
+                        stage(self.task, **dict(options, valid_until=until))
+                    self.assertEqual((obs.stages[-1], len(obs.packages)), (failure, 404))
+                    self.assertEqual(list(layout.dirs), [self.task.scratch])
+                    self.assertFalse(layout.files or layout.objects or self.files)
+                    self.task.write.assert_not_called()
+                    self.task.preserve.assert_not_called()
+                    stopped.assert_not_called()
+                    with self.assertRaises(ValueError):
+                        stage(self.task, **options)
+                    self.assertEqual(len(obs.packages), 404)
 
     def test_retained_clean_owner_stops_at_the_first_unapproved_line_before_a_task(self):
         with self.installed_task() as obs:
