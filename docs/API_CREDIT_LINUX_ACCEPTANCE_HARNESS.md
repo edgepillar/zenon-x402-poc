@@ -4187,9 +4187,26 @@ or provisioning the layout. Keep the returned request bytes unchanged.
 The owner first validates and copies the
 [workload](#plan-service-requests-from-the-task-templates). A malformed
 workload stops at `WORKLOAD` before host inspection or layout writes.
-With provisioning enabled, the owner checks the source and installed
-packages, Linux host, empty private scratch and reviewed ELF pin before
-the first write. The task's `write` registers the missing parents of
+Use the same `bundleInput`, `channelInput` and `workload` objects as the
+[task channel](#plan-the-task-channel-before-collecting-headers) or the
+compact purchase above. With existing directories the owner checks both
+catalogs and all 404 installed file pins, measures the host and compares
+the ELF pin before projecting requests.
+
+With `provision_layout=True`, the owner first checks the installation,
+Linux host, empty private scratch, reviewed ELF pin and available space.
+It uses the scratch device and planned paths to build the buyer and
+provider profiles in memory. Both the original and expanded inputs must
+fit the 16 MiB limit with room for a 19-digit free-space measurement.
+
+The owner projects the complete channel once before the first write.
+This includes the funding frames, 100 service requests, RPC fixture
+and any supplied observer pages or replies. A bad payment binding or
+inconsistent observation stops the call with no inventory to preserve.
+The owner then rechecks the source, 404 installed files, ELF pin, free
+space and empty task identity before starting registration.
+
+The task's `write` registers the missing parents of
 `budget/layout.json`, `funding/layout.json` and `provider/observers/layout.json`
 in order. Each file contains the same 81-byte inventory of relative directory
 names. The task's `preserve` consumes each verified file before the next
@@ -4206,10 +4223,11 @@ after host observation. Only `observers` may remain under `provider`. All
 three leaf directories must be empty. On any failure preserve the task
 for review, including any partial inventory. Never retry provisioning in place.
 
-Use the same `bundleInput`, `channelInput` and `workload` objects as the
-[task channel](#plan-the-task-channel-before-collecting-headers).
-The owner checks both catalogs and all 404 installed file pins, then
-measures the host and compares the ELF pin before projecting any requests.
+After registration the owner measures the actual store directories and
+available space. The resulting host receipt must reproduce the exact
+profiles used for projection. Only then does the owner bind the plan to
+the request bytes containing that receipt. A change in available space
+can change `selectionSha256` even when the profiles remain identical.
 Review the `TASK_CHANNEL_PLANNED` line and retain its SHA-256 including LF.
 
 For a channel that includes `observerPages` or `observerReplies`, use

@@ -1883,6 +1883,130 @@ try {
         args = {**self.channel_args, "provision_layout": True, **changes}
         return CANDIDATE["plan_installed_channel"](self.task, **args)
 
+    def test_fresh_channel_refuses_bad_purchase_before_any_layout_write(self):
+        for path, value, stage in (
+            ("accountBlock.amount", "6", "ORIGINAL_PAYMENT"),
+            ("query.proof.maxCostUnits", True, "GRANT_QUERY"),
+            ("provider.pollPlan.confirmationDetail.momentumHash", "1" * 64, "RPC_CYCLE"),
+            ("observerPages.pages", [], "OBSERVER_PAGES"),
+        ):
+            compact, _ = self.purchase_channel()
+            purchase = target = compact["purchaseInput"]
+            *parents, key = path.split(".")
+            for name in parents:
+                target = target[name]
+            target[key] = value
+            with self.subTest(path=path), self.installed_task() as obs, self.fresh_layout() as layout:
+                with self.assertRaises(ValueError):
+                    self.fresh_channel(bundle_input=None, channel_input=None, purchase_input=purchase)
+                self.assertEqual(obs.stages[-1], stage)
+                self.task.write.assert_not_called()
+                self.task.preserve.assert_not_called()
+                self.assertEqual((list(layout.dirs), layout.files, layout.objects), ([self.task.scratch], {}, {}))
+
+    def test_fresh_channel_checks_expanded_profiles_and_frames_before_registration(self):
+        bundle = self.channel_input["bundleInput"]
+        channel = self.channel_input["channelInput"]
+        buyer = json.loads(bundle["runProfile"])
+        buyer["spendingFile"]["allowedRoot"] = "/other"
+        for changes, stage in (
+            (dict(bundle_input=dict(bundle, runProfile=encode(buyer)[:-1].decode())), "HOST_INPUTS"),
+            (dict(channel_input=dict(channel, originalPayment="{}")), "FUNDING_FRAMES"),
+            (dict(channel_input=dict(channel, rpcCycle="{}")), "RPC_CYCLE"),
+        ):
+            with self.subTest(stage=stage), self.installed_task() as obs, self.fresh_layout():
+                with self.assertRaises(ValueError):
+                    self.fresh_channel(**changes)
+                self.assertEqual(obs.stages[-1], stage)
+                self.task.write.assert_not_called()
+                self.task.preserve.assert_not_called()
+
+    def test_fresh_channel_projects_once_and_binds_only_the_post_layout_observation(self):
+        compact, _ = self.purchase_channel()
+        data = CANDIDATE["main"].__globals__["node_line"]
+        calls = []
+        with self.installed_task() as obs, self.fresh_layout():
+            def project(*args):
+                self.task.write.assert_not_called()
+                calls.append(args[0][-1])
+                return data(*args)
+
+            def mark(stage):
+                obs.stages.append(stage)
+                if stage == "LAYOUT_WRITE":
+                    obs.available -= 4096
+
+            initial = obs.available
+            with patch.dict(CANDIDATE["main"].__globals__, node_line=project):
+                raw, line = self.fresh_channel(bundle_input=None, channel_input=None,
+                    purchase_input=compact["purchaseInput"], mark_stage=mark)
+            self.assertEqual(self.task.write.call_count, 3)
+            self.assertEqual(self.task.preserve.call_count, 3)
+            self.assertEqual(calls.count("--unsigned-block"), 1)
+            self.assertEqual(calls.count("--prepare-funding-frames"), 1)
+            self.assertEqual(calls.count("--prepare-rpc-fixture"), 1)
+            self.assertEqual(calls.count("--plan-observer-request"), 1)
+            receipt = json.loads(compact["hostReceipt"])
+            receipt["availableBytes"] = str(initial - 3 * 4096)
+            self.assertEqual(raw, encode(dict(compact, hostReceipt=encode(receipt).decode())))
+            self.assertEqual(json.loads(line)["selectionSha256"], pin(raw)["sha256"])
+            self.assertEqual(line, encode(self.plan_cli(raw, "--plan-task-channel")))
+
+    def test_fresh_channel_rechecks_prerequisites_between_projection_and_first_write(self):
+        for change, stage in (("package", "PACKAGE_404_MISSING"), ("runtime", "RUNTIME_MATCH"),
+                              ("capacity", "LAYOUT_CAPACITY"), ("identity", "LAYOUT_WRITE")):
+            with self.subTest(change=change), self.installed_task() as obs, self.fresh_layout() as layout:
+                def mark(name):
+                    obs.stages.append(name)
+                    if name == "RPC_CYCLE":
+                        if change == "package":
+                            obs.missing = 404
+                        elif change == "runtime":
+                            obs.runtime = pin(bytes(125))
+                        elif change == "capacity":
+                            obs.available = 0
+                        else:
+                            layout.dirs[self.task.scratch].st_ino += 1
+
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    self.fresh_channel(mark_stage=mark)
+                self.assertEqual(obs.stages[-1], stage)
+                self.task.write.assert_not_called()
+                self.task.preserve.assert_not_called()
+
+    def test_fresh_channel_reserves_space_for_the_final_host_line_before_writing(self):
+        compact, expanded = self.purchase_channel()
+        for source, args, expected in (
+            (self.channel_input, {}, "SELECTION"),
+            (expanded, dict(purchase_input=compact["purchaseInput"], bundle_input=None, channel_input=None),
+             "PURCHASE_INPUT"),
+        ):
+            limit = len(encode(source)) - 1
+            with self.subTest(expected=expected), self.installed_task() as obs, self.fresh_layout(), \
+                    patch.dict(CANDIDATE["main"].__globals__, LIMIT=limit):
+                with self.assertRaises(ValueError):
+                    self.fresh_channel(**args)
+                self.assertEqual(obs.stages[-1], expected)
+                self.task.write.assert_not_called()
+                self.task.preserve.assert_not_called()
+
+    def test_fresh_channel_requires_the_observed_device_to_reproduce_the_projected_profiles(self):
+        runner = CANDIDATE["RUNNER"]
+        observe = runner["prepare_host_inputs"]
+
+        def other_device(*args, **kwargs):
+            receipt = observe(*args, **kwargs)
+            receipt["filePolicy"]["expectedDevice"] = "456"
+            return receipt
+
+        with self.installed_task() as obs, self.fresh_layout() as layout, \
+                patch.dict(runner, prepare_host_inputs=other_device):
+            with self.assertRaises(ValueError):
+                self.fresh_channel()
+            self.assertEqual(obs.stages[-1], "HOST_INPUTS")
+            self.assertEqual(self.task.write.call_count, 3)
+            self.assertEqual((len(layout.objects), len(layout.files)), (1, 0))
+
     def test_fresh_layout_preserves_one_inventory_and_stages_the_original_candidate(self):
         with self.installed_task() as obs:
             with self.fresh_layout() as layout:
@@ -1896,7 +2020,7 @@ try {
                 self.assertEqual([call.args[0] for call in self.task.write.call_args_list],
                                  ["budget/layout.json", "funding/layout.json", "provider/observers/layout.json"])
                 self.assertEqual(self.task.preserve.call_count, 3)
-                self.assertEqual(len(obs.packages), 404)
+                self.assertEqual(len(obs.packages), 2 * 404)
             selected = self.channel_candidate
             raw, plan = CANDIDATE["plan_installed_candidate"](self.task, request, service_plan_sha256=pin(line)["sha256"],
                 service_headers_by_id=selected["serviceHeadersById"], profile_plan=selected["bundleInput"]["profilePlan"],
@@ -1905,7 +2029,7 @@ try {
             self.assertEqual(raw, encode(selected))
             result = CANDIDATE["stage_reviewed_installation"](
                 self.task, raw, plan, staging_sha256=pin(plan)["sha256"], parts=self.parts)
-            self.assertEqual((len(obs.packages), len(self.files), result["files"]), (808, 18, 18))
+            self.assertEqual((len(obs.packages), len(self.files), result["files"]), (3 * 404, 18, 18))
             self.assertEqual(result["manifestPin"], json.loads(plan)["manifestPin"])
 
     def test_fresh_layout_refuses_before_writing_to_an_unqualified_or_nonempty_task(self):
