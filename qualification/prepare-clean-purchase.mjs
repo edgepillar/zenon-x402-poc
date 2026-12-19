@@ -146,19 +146,44 @@ function capabilityMessages(requests) {
   });
 }
 
+// Use the ordinary DATA decoders against the exact future task paths. No
+// signed block, grant, private binary frame or existing store is needed.
+async function checkTaskProfiles(text) {
+  const lines = text.split('\n');
+  if (lines.length !== 3 || lines[2] !== '') throw new TypeError();
+  const { decodeNonDpApiCreditOperatorBootstrap } = await import('../src/api-credit-operator-bootstrap.js');
+  const { decodeIssuedProviderOperatorBootstrap, readIssuedProviderOperatorBootstrap } =
+    await import('../src/issued-provider-operator-bootstrap.js');
+  const { requireLinuxCleanRunLimits } = await import('./api-credit-linux-provider-contract.mjs');
+  const buyer = decodeNonDpApiCreditOperatorBootstrap(lines[0]);
+  try {
+    const provider = decodeIssuedProviderOperatorBootstrap(lines[1]);
+    if (provider.providerBootstrapVersion !== 3 || provider.applicationMode !== 'FRESH') throw new TypeError();
+    requireLinuxCleanRunLimits(JSON.parse(lines[0]), readIssuedProviderOperatorBootstrap(provider));
+  } finally {
+    buyer.release();
+  }
+}
+
 async function prepare() {
   const mode = process.argv[2];
   if (process.stdout.isTTY || (process.argv.length !== 2
       && (process.argv.length !== 3 || !['--grant-query', '--original-payment', '--unsigned-block',
-        '--capability-messages', '--observer-message'].includes(mode)))) throw new TypeError();
+        '--capability-messages', '--observer-message', '--task-profiles'].includes(mode)))) throw new TypeError();
+  const limit = mode === '--task-profiles' ? 2 * (262144 + 1) : mode ? 524288 : 131072;
   const chunks = [];
   let bytes = 0;
   for await (const chunk of process.stdin) {
     bytes += chunk.length;
-    if (bytes > (mode ? 524288 : 131072)) throw new RangeError();
+    if (bytes > limit) throw new RangeError();
     chunks.push(chunk);
   }
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks, bytes));
+  if (mode === '--task-profiles') {
+    await checkTaskProfiles(text);
+    process.stdout.write('CLEAN_TASK_PROFILES_MATCHED\n');
+    return;
+  }
   if (mode === '--capability-messages' || mode === '--observer-message') {
     const input = JSON.parse(text);
     if (canonicalJson(input) + '\n' !== text) throw new TypeError();

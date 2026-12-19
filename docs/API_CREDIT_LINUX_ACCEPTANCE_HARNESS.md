@@ -4763,10 +4763,30 @@ receipt, file_check = generator["generate_fresh_clean_fixtures"](
 
 Before the first review the generator checks the installation, the
 selected Node binary, the empty task, the workload and the timing limits.
-It checks the original directory identity, layout capacity, private input
-pins and closing time on both sides of the block and lookup readers and
-after observation review. A future start is allowed. An expired window
-stops collection.
+It binds the proposed database paths and the observed spending policy
+in memory. The buyer and provider bootstrap decoders check the resulting
+public profiles together with the Linux port and transport constraints.
+The check receives just those two profiles. It opens no stores and
+receives no private frames or responses.
+
+For both fresh v11 and v12 preparations, a refusal at `PROFILE_LIMITS`
+can indicate an invalid timing selection. Supply positive integers.
+
+| Setting | Maximum | Used by |
+| --- | ---: | --- |
+| `timing.busyTimeoutMs` | 5,000 | Stopped recovery reader, even if the provider accepts a longer wait |
+| `profile_limits["recoveryDeadlineMs"]` | 60,000 | Recovery inspection |
+| `profile_limits["journalOperationBudgetMs"]` | 60,000 | Provider journal setup |
+| `profile_limits["maximumUnresolvedAgeDays"]` | 2,147,483,647 | Unresolved funding history |
+
+For `TASK_PROFILES`, review the public profiles and the three loopback
+ports. Neither refusal consumes a response or registers a directory.
+The complete profiles are checked again during channel assembly.
+
+The generator checks the original directory identity, layout capacity,
+private input pins and closing time on both sides of the block and lookup
+readers and after observation review. A future start is allowed. An
+expired window stops collection.
 
 The task must stay empty until the generator registers its layout.
 Registration repeats the installation checks and checks the original
