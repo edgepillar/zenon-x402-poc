@@ -2598,9 +2598,35 @@ def synthetic_fixture_pins(parts):
     return {role: pin(raw) for role, raw in _synthetic_binary_inputs(parts).items()}
 
 
+def check_prepared_handoff_refusal(profile, commands, replies, selected, digest):
+    """Check the DATA selector's fourth pair against the complete positive reference."""
+    require(type(selected) is dict)
+    for value in (digest, selected["referenceSelectionDigest"], selected["providerSelectionDigest"]):
+        require(type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value))
+    preflight = dict(handoffRefusal=selected, handoffRefusalSha256=digest,
+                     selectionDigest=selected["referenceSelectionDigest"],
+                     providerSelectionDigest=selected["providerSelectionDigest"])
+    return handoff_refusal_transcript(profile, commands.splitlines(keepends=True),
+                                      replies.splitlines(keepends=True), preflight, digest)
+
+
 def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_preparation,
                          new_manifest=None, synthetic_parts=None):
     """Stage reviewed clean inputs. Adding synthetic binaries requires a fresh manifest."""
+    return _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparation,
+                           new_manifest, synthetic_parts, None)
+
+
+def stage_handoff_refusal_fixtures(task, *, manifest_sha256, profiles, prepared, observer_preparation,
+                                   new_manifest, synthetic_parts, handoff_refusal):
+    """Require a fresh, complete v12 candidate. Never replace an existing clean manifest."""
+    require(new_manifest is not None and synthetic_parts is not None and type(handoff_refusal) is dict)
+    return _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparation,
+                           new_manifest, synthetic_parts, handoff_refusal)
+
+
+def _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparation,
+                    new_manifest, synthetic_parts, handoff_refusal):
     require(type(manifest_sha256) is str and re.fullmatch(r"[a-f0-9]{64}", manifest_sha256))
     scratch = task.scratch
     manifest_path = scratch / "manifest.private.json"
@@ -2612,7 +2638,8 @@ def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_
         require(canonical_line(manifest) == new_manifest)
     pins = manifest["fixturePins"]
     require_fixture_pins(pins)
-    require(manifest["version"] == MANIFEST_VERSION and SPV_FIXTURE not in pins)
+    version = REFUSAL_MANIFEST_VERSION if handoff_refusal is not None else MANIFEST_VERSION
+    require(manifest["version"] == version and SPV_FIXTURE not in pins)
     binaries = {}
     if synthetic_parts is not None:
         require(new_manifest is not None)
@@ -2623,6 +2650,9 @@ def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_
     require(canonical_line(manifest["sourcePins"]) == canonical_line(source_pin_plan(repo)))
     receipt = read_clean_receipt(prepared)
     data, buyer = prepared_fixture_bytes(profiles, receipt, pins, manifest["totalMs"], observer_preparation)
+    if handoff_refusal is not None:
+        check_prepared_handoff_refusal(data["runProfile"], data["commands"], data["runReplies"],
+                                       handoff_refusal, manifest[REFUSAL_PIN])
     fixture_paths(scratch, data)
     binary_size = sum(map(len, binaries.values()))
     total = sum(map(len, data.values())) + binary_size
@@ -2657,7 +2687,7 @@ def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_
             require(info.st_size == len(raw) and stat.S_IMODE(info.st_mode) == 0o600
                     and str(info.st_dev) == spending["filePolicy"]["expectedDevice"])
         read_manifest(scratch, manifest_path, manifest_sha256)
-        status = "SYNTHETIC_CANDIDATE_STAGED"
+        status = "SYNTHETIC_CANDIDATE_STAGED" if handoff_refusal is None else "HANDOFF_REFUSAL_CANDIDATE_STAGED"
     require(spending_available_bytes(spending) >= required)
     return dict(version=1, status=status, manifestPin=manifest_pin,
                 files=len(data) + len(binaries) + int(new_manifest is not None),
