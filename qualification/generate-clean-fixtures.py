@@ -206,11 +206,15 @@ def prepare_retained_clean_fixtures(selection, *, selection_sha256, request_id, 
         mark_stage=mark_stage)
 
 
-def prepare_clean_fixture_flow(selection, *, selection_sha256, request_id, observations,
-                               read_block, read_lookup, read_messages, review_unsigned, review_block_return,
-                               review_commit_plan, review_lookup, review_observations, review_observer,
-                               mark_stage=lambda _stage: None):
+def prepare_clean_fixture_flow(selection, **options):
     """Collect synthetic responses at their reviewed messages, without a prior task or channel."""
+    return _prepare_fixture_flow(selection, review_reference=None, review_refusal=None, **options)
+
+
+def _prepare_fixture_flow(selection, *, selection_sha256, request_id, observations,
+                          read_block, read_lookup, read_messages, review_unsigned, review_block_return,
+                          review_commit_plan, review_lookup, review_observations, review_observer,
+                          review_reference, review_refusal, mark_stage=lambda _stage: None):
     mark_stage("FIXTURE_READERS")
     require(all(callable(callback) for callback in (
         read_block, read_lookup, read_messages, review_unsigned, review_block_return,
@@ -230,16 +234,28 @@ def prepare_clean_fixture_flow(selection, *, selection_sha256, request_id, obser
         read_lookup=read_lookup, read_signatures=read, retained_keys=None, allow_position=True,
         review_unsigned=review_unsigned, review_block_return=review_block_return, review_commit_plan=review_commit_plan,
         review_lookup=review_lookup, review_observations=review_observations, review_before_read=review_observer,
-        mark_stage=mark_stage)
+        review_reference=review_reference, review_refusal=review_refusal, mark_stage=mark_stage)
 
 
-def generate_fresh_clean_fixtures(task, selection, *, selection_sha256, request_id, observations,
-                                  node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
-                                  workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
-                                  parts, read_block, read_lookup, read_messages, review_unsigned, review_block_return,
-                                  review_commit_plan, review_lookup, review_observations, review_channel,
-                                  review_observer, review_staging, mark_stage=lambda _stage: None):
+def generate_fresh_clean_fixtures(task, selection, **options):
     """Prepare, stage and read back v11 inside one fresh task. No response precedes the host check."""
+    return _generate_fresh_fixtures(task, selection, review_reference=None, review_refusal=None, **options)
+
+
+def generate_fresh_handoff_refusal_fixtures(task, selection, *, review_reference, review_handoff_refusal, **options):
+    """Review v11 in memory and stage only v12 in a separate fresh task."""
+    require(callable(review_reference) and callable(review_handoff_refusal))
+    return _generate_fresh_fixtures(task, selection, review_reference=review_reference,
+                                    review_refusal=review_handoff_refusal, **options)
+
+
+def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, observations,
+                             node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
+                             workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
+                             parts, read_block, read_lookup, read_messages, review_unsigned, review_block_return,
+                             review_commit_plan, review_lookup, review_observations, review_channel,
+                             review_observer, review_staging, review_reference, review_refusal,
+                             mark_stage=lambda _stage: None):
     mark_stage("FIXTURE_INPUTS")
     require(callable(read_block) and callable(read_lookup))
     require(type(request_id) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", request_id))
@@ -273,12 +289,13 @@ def generate_fresh_clean_fixtures(task, selection, *, selection_sha256, request_
         return read
 
     check_pending()
-    stage = prepare_clean_fixture_flow(
+    stage = _prepare_fixture_flow(
         selection, selection_sha256=selection_sha256, request_id=request_id, observations=observations,
         read_block=guarded(read_block, "BLOCK_RESPONSE"), read_lookup=guarded(read_lookup, "LOOKUP_RESPONSE"),
         read_messages=read_messages, review_unsigned=review_unsigned, review_block_return=review_block_return,
         review_commit_plan=review_commit_plan, review_lookup=review_lookup, review_observations=review_observations,
-        review_observer=review_observer, mark_stage=mark_stage)
+        review_observer=review_observer, review_reference=review_reference, review_refusal=review_refusal,
+        mark_stage=mark_stage)
     check_pending()
     # The normal fresh layout path checks the installation again and owns
     # the transition from empty scratch to registered directories.
@@ -290,7 +307,8 @@ def generate_fresh_clean_fixtures(task, selection, *, selection_sha256, request_
 
 def _prepare_clean_stage(selection, selection_sha256, request_id, observations, *, read_block, read_lookup,
                          read_signatures, retained_keys, review_unsigned, review_block_return, review_commit_plan,
-                         review_lookup, review_observations, review_before_read, mark_stage, allow_position=False):
+                         review_lookup, review_observations, review_before_read, mark_stage, allow_position=False,
+                         review_reference=None, review_refusal=None):
     mark_stage("PURCHASE_OBSERVATIONS")
     bind_position = allow_position and type(observations) is dict and "inclusionPosition" in observations
     if bind_position:
@@ -337,7 +355,8 @@ def _prepare_clean_stage(selection, selection_sha256, request_id, observations, 
             return _generate_fixtures(
                 task, stream, selection_sha256=selection_sha256, material_sha256=material_digest,
                 observations_sha256=observations_digest, read_signatures=read_signatures,
-                retained_keys=retained_keys, review_refusal=None, review_before_read=review_before_read,
+                retained_keys=retained_keys, review_refusal=review_refusal, review_reference=review_reference,
+                review_before_read=review_before_read,
                 node_path=node_path, runtime_pin=runtime_pin, source_pins_sha256=source_pins_sha256,
                 reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes, workload=workload,
                 batch_size=batch_size, issued_at=issued_at, valid_until=valid_until, profile_limits=profile_limits,
@@ -369,14 +388,15 @@ def _service_responses(services, observer, public_key, read_signatures):
 
 def generate_clean_fixtures(task, stream, **options):
     """Prepare the positive v11 candidate with channel and staging reviews."""
-    return _generate_fixtures(task, stream, review_refusal=None, retained_keys=None, review_before_read=None, **options)
+    return _generate_fixtures(task, stream, review_refusal=None, review_reference=None,
+                              retained_keys=None, review_before_read=None, **options)
 
 
 def generate_handoff_refusal_fixtures(task, stream, *, review_handoff_refusal, **options):
     """Prepare v12 in a separate task. Review the canonical selector bytes without a trailing LF."""
     require(callable(review_handoff_refusal))
     return _generate_fixtures(task, stream, review_refusal=review_handoff_refusal, retained_keys=None,
-                              review_before_read=None, **options)
+                              review_before_read=None, review_reference=None, **options)
 
 
 def _fixture_inputs(workload, batch_size, profile_limits, bootstrap_ms, runtime_pin, parts,
@@ -410,7 +430,7 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
                        node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
                        workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
                        parts, review_channel, review_staging, review_refusal, read_responses=None, read_signatures=None,
-                       retained_keys, review_before_read, provision_layout=False, before_layout=None,
+                       retained_keys, review_before_read, review_reference, provision_layout=False, before_layout=None,
                        mark_stage=lambda _stage: None):
     """Use the compact purchase stream, independent reviews and synthetic responses.
 
@@ -481,14 +501,32 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
     require(type(batches) is dict and batches.get("batchSize") == batch_size)
     require(type(response) is dict and response.get("messageSha256") == pin(observer)["sha256"])
 
+    reviewed_pin = None
+
+    def checked_reference(manifest):
+        nonlocal reviewed_pin
+        check_owner()
+        mark_stage("HANDOFF_REFERENCE_REVIEW")
+        require(reviewed_pin is None)
+        reviewed_pin = pin(manifest)
+        digest = review_reference(manifest)
+        check_owner()
+        mark_stage("HANDOFF_REFERENCE_REVIEW")
+        return digest
+
     check_owner()
     selection, staging = CANDIDATE["plan_installed_from_channel"](
         task, request, channel, service_plan_sha256=channel_digest, service_proof_batches=batches,
         observer_response=response, profile_limits=profile_limits, bootstrap_ms=bootstrap_ms, total_ms=total_ms,
-        parts=parts, refusal=review_refusal is not None, mark_stage=mark_stage)
+        parts=parts, refusal=review_refusal is not None, mark_stage=mark_stage,
+        review_reference=checked_reference if review_reference is not None else None)
     check_owner()
     mark_stage("STAGING_REVIEW")
     plan = decode(staging)
+    if review_reference is not None:
+        mark_stage("HANDOFF_REFERENCE_REVIEW")
+        require(reviewed_pin is not None and encode(plan.get("referenceManifestPin")) == encode(reviewed_pin))
+        mark_stage("STAGING_REVIEW")
     require(plan["fundingStartWindowMs"] == window)
     staging_digest = review_staging(selection, staging)
     require(type(staging_digest) is str and staging_digest == pin(staging)["sha256"])

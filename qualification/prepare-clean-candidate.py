@@ -1764,7 +1764,7 @@ def _channel_supplement(request_input, channel_line, *, service_plan_sha256, obs
 def plan_installed_from_channel(task, request_input, channel_line, *, service_plan_sha256,
                                 service_headers=None, service_header_batches=None, service_proof_batches=None,
                                 observer_envelope=None, observer_response=None, profile_limits, bootstrap_ms, total_ms, parts,
-                                refusal=False, mark_stage=lambda _stage: None):
+                                refusal=False, review_reference=None, mark_stage=lambda _stage: None):
     """Expand reviewed channel data into the ordinary v4 selection, then rebuild it before returning."""
     supplement = _channel_supplement(
         request_input, channel_line, service_plan_sha256=service_plan_sha256, service_headers=service_headers,
@@ -1773,21 +1773,23 @@ def plan_installed_from_channel(task, request_input, channel_line, *, service_pl
         profile_limits=profile_limits, mark_stage=mark_stage)
     return plan_installed_candidate(
         task, request_input, service_plan_sha256=service_plan_sha256, **supplement,
-        bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts, refusal=refusal, mark_stage=mark_stage)
+        bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts, refusal=refusal,
+        review_reference=review_reference, mark_stage=mark_stage)
 
 
 def plan_installed_candidate(task, request_input, *, service_plan_sha256, service_headers_by_id,
                              profile_plan, observer_input, bootstrap_ms, total_ms, parts,
-                             refusal=False, mark_stage=lambda _stage: None):
+                             refusal=False, review_reference=None, mark_stage=lambda _stage: None):
     """Keep binary contents in the owner process. Only their pins enter the version 4 selection."""
     mark_stage("SERVICE_PLAN")
     require(type(refusal) is bool and type(request_input) is bytes and 0 < len(request_input) <= LIMIT)
+    require(review_reference is None or (refusal and callable(review_reference)))
     mark_stage("PRIVATE_PINS")
     raw, staging, _ = _channel_candidate(
         request_input, service_plan_sha256=service_plan_sha256, service_headers_by_id=service_headers_by_id,
         profile_plan=profile_plan, observer_input=observer_input, bootstrap_ms=bootstrap_ms, total_ms=total_ms,
         private_pins=RUNNER["synthetic_fixture_pins"](parts), task_scratch=task.scratch,
-        refusal=refusal, mark_stage=mark_stage)
+        refusal=refusal, review_reference=review_reference, mark_stage=mark_stage)
     return raw, staging
 
 
@@ -1832,7 +1834,8 @@ def _channel_plan(reference, frames, raw, mark_stage, *, refusal):
 
 
 def _channel_candidate(request_input, *, service_plan_sha256, service_headers_by_id, profile_plan, observer_input,
-                       bootstrap_ms, total_ms, private_pins, task_scratch, mark_stage, refusal=False):
+                       bootstrap_ms, total_ms, private_pins, task_scratch, mark_stage, refusal=False,
+                       review_reference=None):
     """Rebuild the channel and fourteen text fixtures. The three private inputs remain pins."""
     mark_stage("SELECTION")
     raw = encode(dict(version=4, requestInput=request_input.decode(), servicePlanSha256=service_plan_sha256,
@@ -1841,6 +1844,10 @@ def _channel_candidate(request_input, *, service_plan_sha256, service_headers_by
     digest = pin(raw)["sha256"]
     manifest, frames = prepare_candidate(io.BytesIO(raw), digest, mark_stage, include_manifest=True,
                                          include_private=True, task_scratch=task_scratch, require_channel=True)
+    if review_reference is not None:
+        mark_stage("HANDOFF_REFERENCE_REVIEW")
+        approved = review_reference(manifest)
+        require(type(approved) is str and approved == pin(manifest)["sha256"])
     manifest, plan = _channel_plan(manifest, frames, raw, mark_stage, refusal=refusal)
     staging = encode(plan)
     require(len(staging) <= RUNNER["MANIFEST_CAP"])
