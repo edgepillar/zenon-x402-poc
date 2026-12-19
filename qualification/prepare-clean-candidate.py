@@ -1295,13 +1295,31 @@ def _fresh_layout_inputs(task, scratch, selection, runtime_pin, source_sha256, m
 def check_fresh_task(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes,
                      max_database_bytes, mark_stage=lambda _stage: None):
     """Check a fresh v11 task without purchase inputs, response readers, writes or a Node launch."""
+    report, _ = bind_fresh_task(task, node_path=node_path, runtime_pin=runtime_pin,
+                                source_pins_sha256=source_pins_sha256, reserved_bytes=reserved_bytes,
+                                max_database_bytes=max_database_bytes, mark_stage=mark_stage)
+    return report
+
+
+def bind_fresh_task(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes,
+                    max_database_bytes, mark_stage=lambda _stage: None):
+    """Keep the original empty directory and capacity policy through response collection."""
     mark_stage("HOST_SELECTION")
     scratch = task.scratch
     host = task_host_selection(scratch, node_path=node_path, reserved_bytes=reserved_bytes,
                                max_database_bytes=max_database_bytes)
     require(type(runtime_pin) is dict)
-    _, report = _fresh_layout_inputs(task, scratch, decode(host), dict(runtime_pin), source_pins_sha256, mark_stage)
-    return report
+    identities, report = _fresh_layout_inputs(task, scratch, decode(host), dict(runtime_pin),
+                                               source_pins_sha256, mark_stage)
+    policy = report["filePolicy"].copy()
+
+    def recheck():
+        mark_stage("FRESH_TASK_IDENTITY")
+        require(callable(getattr(task, "write", None)) and callable(getattr(task, "preserve", None)))
+        _check_layout(task, scratch, [scratch], identities)
+        _check_layout_capacity(scratch, policy, mark_stage)
+
+    return report, recheck
 
 
 class LayoutCapacityError(ValueError):
@@ -1391,7 +1409,8 @@ def _check_layout_messages(templates, report, retained, mark_stage):
     require(retained["observer"] == message)
 
 
-def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, closes_before_ms, layout_messages):
+def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, closes_before_ms, layout_messages,
+                        before_layout):
     """Validate the entire DATA channel before registering the first directory."""
     source = request["sourcePinsSha256"]
     selection = decode(host)
@@ -1419,6 +1438,10 @@ def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, c
     _check_installation(runtime_pin, source, mark_stage)
     mark_stage("RUNTIME_MATCH")
     require(RUNNER["binary_pin"](Path(selection["nodePath"])) == runtime_pin)
+    if before_layout is not None:
+        # The owner may have bound the task before collecting the purchase.
+        # Its original identity must agree with this second installation scan.
+        before_layout()
     _provision_layout(task, scratch, identities, policy, mark_stage, closes_before_ms)
     observed = _observe_task_host(scratch, host, runtime_pin, mark_stage, layout=(task, identities))
     mark_stage("HOST_INPUTS")
@@ -1435,7 +1458,7 @@ def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, c
 def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes,
                            max_database_bytes, workload, bundle_input=None, channel_input=None,
                            purchase_input=None, provision_layout=False, layout_closes_before_ms=None,
-                           layout_messages=None, mark_stage=lambda _stage: None):
+                           layout_messages=None, before_layout=None, mark_stage=lambda _stage: None):
     """Return the exact private request bytes and the channel plan line for independent review."""
     # Validate and snapshot the selection before any optional layout writes.
     mark_stage("WORKLOAD")
@@ -1455,6 +1478,7 @@ def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, 
     mark_stage("HOST_SELECTION")
     require(type(provision_layout) is bool)
     require(layout_messages is None or provision_layout)
+    require(before_layout is None or (provision_layout and callable(before_layout)))
     require(layout_closes_before_ms is None or
             (provision_layout and type(layout_closes_before_ms) is int and layout_closes_before_ms > 0))
     scratch = task.scratch
@@ -1465,7 +1489,7 @@ def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, 
     if provision_layout:
         require(type(runtime_pin) is dict)
         return _plan_fresh_channel(task, scratch, host, dict(runtime_pin), request, mark_stage,
-                                   layout_closes_before_ms, layout_messages)
+                                   layout_closes_before_ms, layout_messages, before_layout)
     observed = installed_task_host(scratch, host, runtime_pin, source_pins_sha256, mark_stage)
     mark_stage("SELECTION")
     raw = encode(dict(request, hostReceipt=encode(observed).decode()))

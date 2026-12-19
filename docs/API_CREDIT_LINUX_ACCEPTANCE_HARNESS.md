@@ -4630,6 +4630,54 @@ task quota and creates no files. It cannot establish module admission or
 Linux acceptance. Staging repeats the checks and only uses a host receipt
 obtained after layout registration. Propagate all refusals to the owner.
 
+### Prepare all 17 inputs in one fresh task
+
+When the approved Linux task is available from the start, use
+`generate_fresh_clean_fixtures` inside its owner process. It combines
+the [empty task check](#check-a-fresh-task-before-collecting-responses),
+the [three response readers](#prepare-a-first-clean-fixture-set-from-the-unsigned-selection)
+and v11 staging with file readback. Supply the unsigned selection and
+independent review callbacks described below. No transaction hash or
+previous response table is required when using `inclusionPosition`.
+
+```python
+import runpy
+
+generator = runpy.run_path(str(repo / "qualification/generate-clean-fixtures.py"))
+receipt, file_check = generator["generate_fresh_clean_fixtures"](
+    task, unsigned_selection, selection_sha256=reviewed_unsigned_sha256,
+    request_id=chosen_grant_read_id, observations=observations,
+    node_path=str(target_node), runtime_pin=reviewed_node_pin,
+    source_pins_sha256=reviewed_source_pins_sha256, reserved_bytes=reserved_bytes,
+    max_database_bytes=max_database_bytes, parts=parts,
+    workload=workload, batch_size=25, profile_limits=profile_limits,
+    issued_at=issued_at, valid_until=valid_until,
+    bootstrap_ms=bootstrap_ms, total_ms=total_ms,
+    read_block=read_block, read_lookup=read_lookup, read_messages=read_messages,
+    review_unsigned=review_unsigned, review_block_return=review_block_return,
+    review_commit_plan=review_commit_plan, review_lookup=review_lookup,
+    review_observations=review_observations, review_channel=review_channel,
+    review_observer=review_observer, review_staging=review_staging,
+    mark_stage=record_stage,
+)
+```
+
+Before the first review the generator checks the installation, the
+selected Node binary, the empty task, the workload and the timing limits.
+It checks the original directory identity, layout capacity, private input
+pins and closing time on both sides of the block and lookup readers and
+after observation review. A future start is allowed. An expired window
+stops collection.
+
+The task must stay empty until the generator registers its layout.
+Registration repeats the installation checks and checks the original
+empty task again before the first write. A later refusal may leave
+preserved inventories or files. Propagate the failure without retrying.
+On success inspect the [readback and limits](#generate-the-complete-fixture-set-in-one-managed-task).
+The owner supplies all private synthetic inputs and responses. The call
+neither generates keys nor launches the applications. File checks alone
+do not establish acceptance.
+
 ### Prepare a first clean fixture set from the unsigned selection
 
 Use `prepare_clean_fixture_flow` for a fresh non-DP v11 purchase when the
