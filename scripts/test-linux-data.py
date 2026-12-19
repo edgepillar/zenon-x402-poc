@@ -701,7 +701,7 @@ def validate_recovery(path, result):
 def validate_exchange(result):
     require(set(result) == {"scope", "cases", "passed", "nativeExecutions"}
             and result["scope"] == "SIMULATED_TRANSCRIPT" and result["passed"] is True
-            and type(result["cases"]) is int and result["cases"] >= 125
+            and type(result["cases"]) is int and result["cases"] >= 130
             and type(result["nativeExecutions"]) is int and result["nativeExecutions"] == 0,
             "incomplete simulated exchange")
     return result["cases"]

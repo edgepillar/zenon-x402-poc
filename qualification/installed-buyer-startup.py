@@ -11,24 +11,43 @@ import time
 HERE = Path(__file__).resolve().parent
 
 
-def check_node(node, expected):
+def check_node(harness, node, expected, mark):
     # setup-node can select a runner-owned or a preinstalled toolchain.
-    # Bind the bytes to the executable measured before npm ci.
-    info = node.lstat()
-    if not (node.is_absolute() and node.name == "node" and stat.S_ISREG(info.st_mode)
-            and 0 < info.st_size <= 268435456 and os.access(node, os.X_OK)):
-        raise ValueError
+    # Use the G1 format check without requiring runner ownership of Node.
+    require = harness["require"]
+
+    def identity(info):
+        return (*harness["identity"](info), info.st_nlink, info.st_ctime_ns)
+
+    def selected():
+        for parent in reversed(node.parents):
+            require(stat.S_ISDIR(parent.lstat().st_mode))
+        info = node.lstat()
+        require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 268435456 and os.access(node, os.X_OK))
+        return info
+
+    mark("RUNTIME_IDENTITY")
+    info = selected()
+    before = identity(info)
     digest = hashlib.sha256()
-    with node.open("rb") as binary:
-        remaining = info.st_size
+    with os.fdopen(os.open(node, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as binary:
+        require(identity(os.fstat(binary.fileno())) == before)
+        mark("RUNTIME_ELF")
+        header = binary.read(64)
+        harness["check_runtime_elf_header"](header, info.st_size)
+        mark("RUNTIME_DIGEST")
+        digest.update(header)
+        remaining = info.st_size - len(header)
         while remaining:
             chunk = binary.read(min(remaining, 65536))
-            if not chunk:
-                raise ValueError
+            require(chunk)
             digest.update(chunk)
             remaining -= len(chunk)
-        if binary.read(1) or digest.hexdigest() != expected:
-            raise ValueError
+        require(not binary.read(1) and digest.hexdigest() == expected)
+        mark("RUNTIME_IDENTITY")
+        require(identity(os.fstat(binary.fileno())) == before)
+    require(identity(selected()) == before)
+    return before
 
 
 def check_startup(harness, env, mark, *, provider=False):
@@ -38,19 +57,33 @@ def check_startup(harness, env, mark, *, provider=False):
     require(sys.platform == "linux" and env.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and env.get("GITHUB_REF") == "refs/heads/main" and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and env.get(f"X402_{role}_STARTUP") == "true")
-    node = Path(env[f"{role}_NODE"])
-    scratch = Path(env[f"{role}_SCRATCH"])
-    require(scratch.is_absolute() and scratch.parent == Path(env["RUNNER_TEMP"])
-            and scratch.name.startswith(role.lower() + "-startup."))
-    harness["private_store_directory"](scratch)
-    require(not any(scratch.iterdir()))
+
+    def absolute(key):
+        path = Path(env[key])
+        require(path.anchor == "/" and ".." not in path.parts and str(path) == env[key])
+        return path
+
+    mark("RUNTIME_IDENTITY")
+    node = absolute(f"{role}_NODE")
+    require(node.name == "node")
+    mark(role + "_SCRATCH")
+    scratch = absolute(f"{role}_SCRATCH")
+    require(scratch.parent == absolute("RUNNER_TEMP") and scratch.name.startswith(role.lower() + "-startup."))
+
+    def directory(*, empty):
+        mark(role + "_SCRATCH")
+        info = harness["private_store_directory"](scratch)
+        if empty:
+            require(not any(scratch.iterdir()))
+        return info.st_dev, info.st_ino
 
     def verify():
         harness["check_installed_packages"](HERE.parent, env["PINS"], False, mark)
-        mark("RUNTIME")
-        check_node(node, env["NODE_DIGEST"])
+        return check_node(harness, node, env["NODE_DIGEST"], mark)
 
-    verify()
+    original = directory(empty=True)
+    runtime = verify()
+    require(directory(empty=True) == original)
     mark(role + "_PROFILE")
     # Empty credential and command pipes cannot substitute for the
     # role-specific diagnostic after decoding this invalid public profile.
@@ -65,7 +98,10 @@ def check_startup(harness, env, mark, *, provider=False):
     else:
         require(result["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS"
                 and result["childExit"] == 1 and result["credentialBytesProvided"] == 0)
-    verify()
+    # The exchange leaves its own observations in this directory.
+    require(directory(empty=False) == original)
+    require(verify() == runtime)
+    require(directory(empty=False) == original)
 
 
 def main():
