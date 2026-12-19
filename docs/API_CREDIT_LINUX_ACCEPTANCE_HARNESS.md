@@ -4541,6 +4541,8 @@ owner process and share its trust boundary.
    [version 4 assembly](#assemble-the-reviewed-channel-in-one-command).
    With groups of 25, supply four responses keyed by the exported
    `batchSha256` values. The replay reuses the first authorization.
+   If the owner already has the raw service responses, it can instead
+   [assemble proofs by message](#assemble-service-proofs-from-retained-message-responses).
 3. `review_staging(selection_bytes, staging_line)` checks the expanded
    selection, file pins, device, space and time budgets. Return the
    independently approved SHA-256 of the complete staging line.
@@ -4557,6 +4559,39 @@ The file check reads the manifest and fourteen text fixtures and checks
 metadata for the three private files. Check `fundingWindowFitsAtCheck`
 and `spendingCapacityFitsAtCheck` separately. Even a match with both flags
 true leaves signature verification and native acceptance unestablished.
+
+#### Assemble service proofs from retained message responses
+
+In the managed call above, replace `read_responses=read_responses` with
+`read_signatures=read_signatures` to reuse the lookup's public key for
+all 100 originals. Supply exactly one reader. This option builds every
+proof and batch from the reviewed channel, including a short final batch.
+The owner supplies the existing signatures and the same version 4
+observer response as before.
+
+```python
+def read_signatures(messages, observer_line):
+    if observer_line != retained_observer_line:
+        raise ValueError("Observer selection changed")
+    if set(messages) != retained_service_signatures.keys():
+        raise ValueError("Service selection changed")
+    return retained_service_signatures, retained_observer_response
+```
+
+`messages` is a tuple of the 100 exact
+[capability messages](#prepare-unsigned-capability-messages) in request
+order, after Base64 decoding. Each includes the domain and zero byte.
+The dictionary maps those bytes to 64-byte synthetic signature values.
+Both keys and values must be Python `bytes`. Keep the observer reply
+separate. Do not include the lookup or a second entry for replay.
+
+Before registering directories, the generator checks the lookup proof's
+canonical field encodings and compares the 32-byte public key's commitment
+with the selected capability. A mismatch stops at `LOOKUP_CAPABILITY`.
+Missing, foreign or malformed service entries stop at `FIXTURE_RESPONSES`
+before staging. Matching the message set checks the labels only. The
+generator cannot tell whether a signature belongs to its label or prove
+that a key holder authorized a request.
 
 ### Prepare a candidate on the selected installation
 
