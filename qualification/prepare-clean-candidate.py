@@ -20,6 +20,7 @@ node_line = runpy.run_path(str(HERE / "check-clean-preparation.py"))["node_line"
 require, pin, encode = RUNNER["require"], RUNNER["pin"], RUNNER["canonical_line"]
 LIMIT = RUNNER["PREFLIGHT_INPUT_CAP"]
 OBSERVER_LIMIT = RUNNER["CAPS"]["observerPreparation"]
+REQUEST_COUNT = RUNNER["DISTINCT_SERVICE_REQUESTS"]
 CHANNEL_FIELDS = frozenset(("prepareInput", "commitInput", "originalPayment", "rpcCycle"))
 PLANNED_CHANNEL_FIELDS = frozenset(("fundingPlan", "originalPayment", "rpcCycle"))
 
@@ -267,14 +268,27 @@ def check_source(selected, mark_stage):
 
 
 def service_workload(spec):
-    """The first ID also selects the replay and stopped recovery. Number the other 99 once."""
-    require(type(spec) is dict and set(spec) == {"firstRequestId", "remainingIdPrefix", "maxCostUnits"})
-    first, prefix, ceiling = spec["firstRequestId"], spec["remainingIdPrefix"], spec["maxCostUnits"]
-    require(type(first) is str and type(prefix) is str and 1 <= len(prefix) <= 126)
-    require(type(ceiling) is int and 1 <= ceiling <= 2**53 - 1)
-    ids = [first, *(prefix + str(i) for i in range(1, 100))]
-    require(len(set(ids)) == 100 and all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", key) for key in ids))
-    return [dict(requestId=key, maxCostUnits=ceiling) for key in ids]
+    """Keep original order. The first call also selects the replay and stopped recovery."""
+    require(type(spec) is dict)
+    if set(spec) == {"originals"}:
+        rows = spec["originals"]
+        require(type(rows) is list and len(rows) == REQUEST_COUNT)
+    else:
+        require(set(spec) == {"firstRequestId", "remainingIdPrefix", "maxCostUnits"})
+        prefix = spec["remainingIdPrefix"]
+        require(type(prefix) is str and 1 <= len(prefix) <= 126)
+        ids = [spec["firstRequestId"], *(prefix + str(i) for i in range(1, REQUEST_COUNT))]
+        rows = [dict(requestId=key, maxCostUnits=spec["maxCostUnits"]) for key in ids]
+
+    seen, originals = set(), []
+    for row in rows:
+        require(type(row) is dict and set(row) == {"requestId", "maxCostUnits"})
+        key, ceiling = row["requestId"], row["maxCostUnits"]
+        require(type(key) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", key) and key not in seen)
+        require(type(ceiling) is int and 1 <= ceiling <= 2**53 - 1)
+        seen.add(key)
+        originals.append(dict(requestId=key, maxCostUnits=ceiling))
+    return originals
 
 
 def plan_service_requests(stream, selection_sha256, mark_stage=lambda _stage: None, *, channel=False):
@@ -486,8 +500,8 @@ def _project_service_requests(selected, selection_sha256, mark_stage, task_scrat
         mark_stage("REQUEST_PROJECTION")
         projection = project("--plan-clean-requests", "CLEAN_REQUESTS_PLANNED", inputs)
     requests = projection["originalRequests"]
-    require(projection["predictedGrantId"] == grant and type(requests) is list and len(requests) == 100)
-    for item, text in zip(originals, requests):
+    require(projection["predictedGrantId"] == grant and type(requests) is list and len(requests) == REQUEST_COUNT)
+    for item, text in zip(originals, requests, strict=True):
         require(text == RUNNER["service_request_text"](grant, item["requestId"], item["maxCostUnits"]))
     header_keys = {"funding", "grantLookup"} if channel else {"fundingMinimum", "grantLookupMinimum"}
     for name, keys in (("buyerServiceBytes", {"input", "output", "longestLine"}),
@@ -523,7 +537,7 @@ def bind_service_plan(selected, task_scratch, mark_stage):
     expected = selected["servicePlanSha256"]
     require(type(expected) is str and re.fullmatch(r"[0-9a-f]{64}", expected))
     headers = selected["serviceHeadersById"]
-    require(type(headers) is dict and len(headers) == 100)
+    require(type(headers) is dict and len(headers) == REQUEST_COUNT)
     for header in headers.values():
         RUNNER["require_service_proof_text"](header)
     raw = text_bytes(selected["requestInput"], LIMIT)
@@ -807,6 +821,10 @@ def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, 
                            max_database_bytes, bundle_input, channel_input, workload, provision_layout=False,
                            mark_stage=lambda _stage: None):
     """Return the exact private request bytes and the channel plan line for independent review."""
+    # Validate and snapshot the selection before any optional layout writes.
+    mark_stage("WORKLOAD")
+    originals = service_workload(workload)
+    workload = dict(originals=originals) if "originals" in workload else dict(workload)
     mark_stage("HOST_SELECTION")
     require(type(provision_layout) is bool)
     scratch = task.scratch
