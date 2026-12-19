@@ -67,7 +67,7 @@ SUITES = {
     "response-provenance": (108, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (139, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (39, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
-    "provider": (72, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
+    "provider": (75, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (87, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (38, "G1_BUYER_PURCHASE_WINDOW_DATA"),
@@ -354,6 +354,9 @@ REQUIRED = {
         "response-provenance-full-history-keeps-the-first-replay-without-eviction",
     },
     "provider": {
+        "provider-startup-decodes-the-same-reviewed-public-profile",
+        "provider-startup-distinguishes-decoder-failure-from-empty-or-invalid-utf8",
+        "provider-startup-diagnostic-keeps-held-and-requires-a-decoder-observation",
         "provider-recovered-grant-replies-fit-at-the-exact-wire-boundary",
         "provider-short-grant-replies-consume-no-read-or-admission-attempt",
         "provider-recovered-read-charges-only-the-actual-bytes-before-admission",
@@ -698,7 +701,7 @@ def validate_recovery(path, result):
 def validate_exchange(result):
     require(set(result) == {"scope", "cases", "passed", "nativeExecutions"}
             and result["scope"] == "SIMULATED_TRANSCRIPT" and result["passed"] is True
-            and type(result["cases"]) is int and result["cases"] >= 122
+            and type(result["cases"]) is int and result["cases"] >= 125
             and type(result["nativeExecutions"]) is int and result["nativeExecutions"] == 0,
             "incomplete simulated exchange")
     return result["cases"]

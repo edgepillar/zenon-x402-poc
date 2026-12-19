@@ -9,9 +9,10 @@ import { InMemoryServiceCreditModel } from '../src/service-credit-model.js';
 import { createServiceCreditExecutionContract } from '../src/service-credit-execution-contract.js';
 import { providerSnapshotPorts } from './api-credit-linux-ledger-probe.mjs';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
-import { decodeIssuedProviderOperatorBootstrap, readIssuedProviderHeaderMinimums, requiredIssuedProviderHeaderBytes,
+import { decodeIssuedProviderOperatorBootstrap, decodeIssuedProviderStartupProfile, readIssuedProviderHeaderMinimums, requiredIssuedProviderHeaderBytes,
   requireInitialIssuedProviderJournal, requireIssuedProviderOperatorFunding } from '../src/issued-provider-operator-bootstrap.js';
 import { captureIssuedProviderChainSelection } from '../src/issued-provider-chain-selection.js';
+import { issuedProviderRunDiagnostic } from '../src/issued-provider-cli-invocation.js';
 import { createIssuedProviderNativeFundingRoles } from '../src/issued-provider-native-funding-roles.js';
 import { SettlementJournal, createSettlementJournalInitialization,
   measureFirstIncludedSettlementJournalBytes } from '../src/settlement-journal.js';
@@ -51,6 +52,36 @@ function check(id,run){checks.push(F({id,run}));}
 async function fixture(){if(saved===null)saved=await createApiCreditLinuxProviderDataFixture();return {...saved.input};}
 function edit(input,key,change){const value=JSON.parse(input[key]);change(value);input[key]=canonicalJson(value);}
 async function refused(key,change){const input=await fixture();edit(input,key,change);assert.throws(()=>capture(input),/API_CREDIT_LINUX_PROVIDER_ACCEPTANCE/);}
+
+check('provider-startup-decodes-the-same-reviewed-public-profile', async () => {
+  const { providerProfile } = await fixture();
+  const bytes = Buffer.from(providerProfile);
+  const prepared = decodeIssuedProviderStartupProfile(bytes);
+  assert.ok(prepared);
+  assert.deepEqual(prepared, decodeIssuedProviderOperatorBootstrap(providerProfile));
+  assert.equal(bytes.toString(), providerProfile);
+});
+
+check('provider-startup-distinguishes-decoder-failure-from-empty-or-invalid-utf8', () => {
+  for (const text of ['{}', '{', 'null', '{"private":"unreported"}']) {
+    assert.equal(decodeIssuedProviderStartupProfile(Buffer.from(text)), null);
+  }
+  for (const raw of [null, '{}', Buffer.alloc(0), Buffer.from([0xff])]) {
+    assert.throws(() => decodeIssuedProviderStartupProfile(raw));
+  }
+});
+
+check('provider-startup-diagnostic-keeps-held-and-requires-a-decoder-observation', () => {
+  const held = { status: 'HELD', exitCode: 4 };
+  const failure = { ...held, publicProfileDecodeFailed: true };
+  assert.equal(issuedProviderRunDiagnostic(failure), 'ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED\nISSUED_PROVIDER_HELD\n');
+  for (const result of [held, { ...failure, status: 'UNKNOWN' }, { ...held, publicProfileDecodeFailed: 1 },
+    Object.assign(Object.create(failure), held), { ...held, get publicProfileDecodeFailed() { assert.fail(); } }]) {
+    assert.equal(issuedProviderRunDiagnostic(result), 'ISSUED_PROVIDER_HELD\n');
+  }
+  assert.equal(issuedProviderRunDiagnostic({ exitCode: 0 }), 'ISSUED_PROVIDER_CLOSED\n');
+  assert.equal(issuedProviderRunDiagnostic({ exitCode: 1 }), 'ISSUED_PROVIDER_INPUT_REFUSED\n');
+});
 
 check('historical clean provider selects the reviewed loopback endpoint through its facilitator configuration', async () => {
   const { providerProfile } = await fixture();

@@ -3,6 +3,19 @@ import { captureApiCreditCliExecutionContext } from './api-credit-cli-execution-
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor;
 function fail(){throw new TypeError('ISSUED_PROVIDER_CLI_ARGUMENTS');}
+
+// Only a held RUN result can carry this additional observation. Keep
+// the existing final status line, including when profile I/O failed.
+export function issuedProviderRunDiagnostic(result) {
+  if (result.exitCode === 0) return 'ISSUED_PROVIDER_CLOSED\n';
+  if (result.exitCode === 1) return 'ISSUED_PROVIDER_INPUT_REFUSED\n';
+  if (result.exitCode === 4 && result.status === 'HELD'
+      && D(result, 'publicProfileDecodeFailed')?.value === true) {
+    return 'ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED\nISSUED_PROVIDER_HELD\n';
+  }
+  return 'ISSUED_PROVIDER_HELD\n';
+}
+
 /** Reuse the exact existing plain-process/runtime/FD admission. This entry has
  * RUN uses a TLS channel. Explicit initialization uses only public profile and
  * output descriptors; it never becomes a buyer or history-inspection mode. */

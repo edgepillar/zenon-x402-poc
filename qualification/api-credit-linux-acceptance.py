@@ -1823,10 +1823,11 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     """
     require(time.monotonic() < deadline)
     journal = name == "provider-journal"
-    # Both stop at public profile decoding. Only offer-refusal uses the
-    # reviewed purchase and changed offer from the acceptance fixture.
-    profile_refusal = name in ("offer-refusal", "package-startup")
-    if name == "package-startup":
+    # Only offer-refusal uses the reviewed purchase and changed offer.
+    # Both package probes stop before any credential or TLS material.
+    provider_startup = name == "provider-package-startup"
+    profile_refusal = name in ("offer-refusal", "package-startup") or provider_startup
+    if name == "package-startup" or provider_startup:
         require(profile == b"{}")
     require((credential is None) == (journal or name == "recovery"))
     require(credential is not None or not commands and peer is None and len(expected) == 1)
@@ -1891,11 +1892,11 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
             command_read = incoming(b"" if profile_refusal else commands[0], "command")
         output_read, output_write = os.pipe(); all_fds.update((output_read, output_write)); child_ends.append(output_write)
         require(all(3 <= fd <= 1023 and stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in child_ends))
-        args = [str(node), PROVIDER_ENTRY if journal else ENTRY]
+        args = [str(node), PROVIDER_ENTRY if journal or provider_startup else ENTRY]
         if credential is None:
             args += ["--initialize-journal-fd" if journal else "--recorded-history-fd", str(profile_fd), "--output-fd", str(output_write)]
         else:
-            args += ["--profile-fd", str(profile_fd), "--key-fd", str(key_fd),
+            args += ["--profile-fd", str(profile_fd), "--tls-fd" if provider_startup else "--key-fd", str(key_fd),
                      "--input-fd", str(command_read), "--output-fd", str(output_write)]
         allowance = remaining_bootstrap_ms(bootstrap_ms, deadline)
         if name == "recovery":
@@ -1912,8 +1913,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
             os.close(fd); all_fds.remove(fd)
         for writer in writers:
             if not writer["data"]:
-                # Only the pre-key refusal child gets empty EOFs. No credential
-                # file is read, and a later credential EOF cannot pass its marker.
+                # An empty key or TLS pipe alone cannot pass the profile check.
                 require(profile_refusal and writer["label"] in ("credential", "command"))
                 os.close(writer["fd"]); all_fds.remove(writer["fd"])
             else:
@@ -2101,10 +2101,16 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         report["launchToExitUs"] = elapsed_since_us(launch_start)
         if measure_usage:
             report["waitUsage"] = usage_delta(before_wait, waited_child_usage())
-        marker = (b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n" if refusal else
-                  b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if profile_refusal else
-                  b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n")
-        require(time.monotonic() < deadline and report["childExit"] == (4 if refusal else 1 if profile_refusal else 0)
+        if provider_startup:
+            code, marker = 4, b"ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED\nISSUED_PROVIDER_HELD\n"
+        elif refusal:
+            code, marker = 4, b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n"
+        elif profile_refusal:
+            code, marker = 1, b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"
+        else:
+            code = 0
+            marker = b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n"
+        require(time.monotonic() < deadline and report["childExit"] == code
                 and matches_sqlite_diagnostics(child.pid, errors, marker))
         if peer is not None:
             peer.require_running()
@@ -2112,6 +2118,9 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         report.update(outputEOF=True, stdoutBytes=sizes["stdout"], stderrBytes=sizes["stderr"])
         if refusal:
             report.update(status="HANDOFF_REFUSAL_REPLY_MATCHED", buyerClose="UNKNOWN")
+        elif provider_startup:
+            report.update(status="PROVIDER_PROFILE_DECODE_FAILURE_MATCHED", providerStatus="HELD",
+                          tlsBytesProvided=0, commandFramesProvided=0)
         elif profile_refusal:
             report.update(status="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS", credentialBytesProvided=0,
                           commandFramesProvided=0, credentialEOFNotUsedAsRefusalEvidence=True)

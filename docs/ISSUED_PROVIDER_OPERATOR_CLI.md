@@ -25,6 +25,13 @@ mock mode or implicit operator environment is accepted. The native guard and
 ordinary installed namespace remain unqualified; trusted early boot source and
 unchanged runtime intrinsics are premises, not a hostile-process sandbox.
 
+For a nonempty UTF-8 public profile that fails decoding, RUN can emit
+`ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED` immediately before
+`ISSUED_PROVIDER_HELD`. The exit code remains 4. A stop, a failed
+cleanup or lost package readiness suppresses the extra line. Treat both
+forms as held. The stage grants no retry or release authority. See the
+[optional startup check](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#check-the-installed-provider-cli-before-supplying-tls-material).
+
 ## Input ownership
 
 Supply four distinct, exclusive POSIX FIFO ends, owned by the operator and

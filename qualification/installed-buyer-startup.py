@@ -1,4 +1,4 @@
-"""Opt-in hosted probe of the installed buyer CLI, stopping at profile decoding."""
+"""Opt-in hosted profile probes. Each invocation checks one installed CLI."""
 import hashlib
 import os
 from pathlib import Path
@@ -31,16 +31,17 @@ def check_node(node, expected):
             raise ValueError
 
 
-def check_startup(harness, env, mark):
+def check_startup(harness, env, mark, *, provider=False):
     require = harness["require"]
     mark("HOST")
+    role = "PROVIDER" if provider else "BUYER"
     require(sys.platform == "linux" and env.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and env.get("GITHUB_REF") == "refs/heads/main" and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
-            and env.get("X402_BUYER_STARTUP") == "true")
-    node = Path(env["BUYER_NODE"])
-    scratch = Path(env["BUYER_SCRATCH"])
+            and env.get(f"X402_{role}_STARTUP") == "true")
+    node = Path(env[f"{role}_NODE"])
+    scratch = Path(env[f"{role}_SCRATCH"])
     require(scratch.is_absolute() and scratch.parent == Path(env["RUNNER_TEMP"])
-            and scratch.name.startswith("buyer-startup."))
+            and scratch.name.startswith(role.lower() + "-startup."))
     harness["private_store_directory"](scratch)
     require(not any(scratch.iterdir()))
 
@@ -50,15 +51,20 @@ def check_startup(harness, env, mark):
         check_node(node, env["NODE_DIGEST"])
 
     verify()
-    mark("BUYER_PROFILE")
-    # The two-byte profile is invalid by construction. Empty key and
-    # command pipes cannot substitute for the decoder's specific refusal.
+    mark(role + "_PROFILE")
+    # Empty credential and command pipes cannot substitute for the
+    # role-specific diagnostic after decoding this invalid public profile.
+    phase = "provider-package-startup" if provider else "package-startup"
     result = harness["exchange"](
-        node, HERE.parent, scratch, "package-startup", b"{}", b"", [], [],
+        node, HERE.parent, scratch, phase, b"{}", b"", [], [],
         10000, time.monotonic() + 60, harness["acceptance_child_environment"](node, scratch))
-    require(result["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS"
-            and result["childObservedLive"] is False and result["childExit"] == 1
-            and result["credentialBytesProvided"] == result["commandFramesProvided"] == 0)
+    require(result["childObservedLive"] is False and result["commandFramesProvided"] == 0)
+    if provider:
+        require(result["status"] == "PROVIDER_PROFILE_DECODE_FAILURE_MATCHED"
+                and result["providerStatus"] == "HELD" and result["childExit"] == 4 and result["tlsBytesProvided"] == 0)
+    else:
+        require(result["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS"
+                and result["childExit"] == 1 and result["credentialBytesProvided"] == 0)
     verify()
 
 
@@ -69,14 +75,16 @@ def main():
         nonlocal stage
         stage = value
 
+    provider = sys.argv[1:] == ["--provider"]
+    role = "PROVIDER" if provider else "BUYER"
     try:
-        if len(sys.argv) != 1:
+        if len(sys.argv) != 1 and not provider:
             raise ValueError
-        check_startup(runpy.run_path(str(HERE / "api-credit-linux-acceptance.py")), os.environ, mark)
+        check_startup(runpy.run_path(str(HERE / "api-credit-linux-acceptance.py")), os.environ, mark, provider=provider)
     except Exception:
-        print(f"BUYER_PACKAGE_STARTUP_UNKNOWN stage={stage}", file=sys.stderr)
+        print(f"{role}_PACKAGE_STARTUP_UNKNOWN stage={stage}", file=sys.stderr)
         return 1
-    print("BUYER_PACKAGE_STARTUP_PROFILE_REFUSAL_MATCHED")
+    print("PROVIDER_PACKAGE_STARTUP_DECODE_FAILURE_MATCHED" if provider else "BUYER_PACKAGE_STARTUP_PROFILE_REFUSAL_MATCHED")
     return 0
 
 
