@@ -53,13 +53,17 @@ test('link both full role catalogs once from the selected bytes without installe
   });
   assert.deepEqual(result, {
     status: 'APPLICATION_SOURCES_LINKED',
-    buyer: { modules: 181, relativeImports: 485, builtinImports: 336, packageImports: 5, deferredPackageImports: 4 },
-    provider: { modules: 107, relativeImports: 321, builtinImports: 215, packageImports: 1, deferredPackageImports: 3 },
+    buyer: { modules: 181, relativeImports: 485, builtinImports: 336, packageImports: 5,
+      deferredPackageImports: 4, deferredLocalImports: 25 },
+    provider: { modules: 107, relativeImports: 321, builtinImports: 215, packageImports: 1,
+      deferredPackageImports: 3, deferredLocalImports: 3 },
     rpc: { modules: 72, relativeImports: 178, builtinImports: 127, packageImports: 1 },
     installedFilesChecked: 0, applicationsExecuted: 0,
   });
   for (const path of [buyer, provider, 'src/zenon/native-api-credit-operator-key.js']) assert.equal(counts.get(path), 1);
   assert.equal(counts.get('src/zenon-payment.js'), 2);
+  for (const path of ['src/api-credit-native-package-admission.js', 'src/issued-provider-native-package-admission.js',
+    'src/api-credit-module-source-guard.js']) assert.equal(counts.get(path), 1);
   assert.equal(counts.get('qualification/api-credit-linux-rpc-server.mjs'), 1);
   assert.equal(counts.get('qualification/api-credit-linux-rpc-fixture.mjs'), 1);
 });
@@ -110,10 +114,68 @@ test('the RPC entry binds the selected ESM wrapper without evaluating it or a sa
 });
 
 test('top-level statements and dynamic imports remain unevaluated', async () => {
-  const result = await linkApplicationSources(changed(buyer,
-    "throw new Error('evaluation'); await import('./unused.js');"));
+  const selected = changed(buyer, "throw new Error('evaluation');");
+  const result = await linkApplicationSources(path => path === 'src/api-credit-module-source-guard.js'
+    ? Buffer.concat([read(path), Buffer.from("\nthrow new Error('guard evaluation');")]) : selected(path));
   assert.equal(result.applicationsExecuted, 0);
   assert.equal(result.buyer.relativeImports, 485);
+});
+
+test('each deferred launcher must exist in its own role even when the caller pins are updated', async () => {
+  for (const path of ['./missing.js', './issued-provider-native-operator.js', './api-credit-module-source-guard.js']) {
+    await refused(buyer, text => text.replace('./zenon/native-api-credit-operator-launcher.js', path), /^buyer-local-9$/);
+  }
+  await refused(provider, text => text.replace('./issued-provider-native-journal-setup.js',
+    './api-credit-native-package-admission.js'), /^provider-local-2$/);
+  await refused(buyer, "await import('./unused.js');", /^buyer-deferred-/);
+});
+
+test('deferred destructuring checks each export including aliases and repeated targets', async () => {
+  await refused(provider, text => text.replace('{runNativeIssuedProviderOperator}', '{absent}'), /^provider-local-3$/);
+  await refused(buyer, text => text.replace('{ runNativeApiCreditSignerInspection }', '{ absent }'), /^buyer-local-7$/);
+  await refused('src/service-credit-recovery-inspect-cli.js', text => text.replace(
+    'openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly: open', 'absent: open'), /^buyer-local-10$/);
+});
+
+test('both deferred namespaces and the target exports participate in the check', async () => {
+  await refused('src/zenon/sdk105-native-api-credit-command-session.js', text =>
+    text.replace('native.openSdk105NativeApiCreditApplication', 'native.missing'), /^buyer-local-25$/);
+  await refused('src/zenon/native-api-credit-funding-inspection.js', text =>
+    text.replace('store.readZenonFundingPayerQuarantinedRequestV6', 'store.absent'), /^buyer-local-14$/);
+  await refused('src/issued-provider-native-operator.js', text =>
+    text.replace('export async function runNativeIssuedProviderOperator', 'async function runNativeIssuedProviderOperator'),
+    /^provider-local-3$/);
+});
+
+test('each CLI needs its own pre-admission exports and a linked source guard', async () => {
+  for (const [path, find, replacement, expected] of [
+    ['src/api-credit-native-package-admission.js', 'function admitNativeApiCreditPackages', 'function absent', 'buyer-local-1'],
+    ['src/issued-provider-native-package-admission.js', 'function readNativeIssuedProviderPackageAdmissionState',
+      'function absent', 'provider-local-1'],
+    ['src/api-credit-module-source-guard.js', 'function createApiCreditModuleSourceGuard', 'function absent', 'buyer-bootstrap'],
+    ['src/issued-provider-native-package-admission.js', 'node:module', 'node:sqlite', 'provider-bootstrap'],
+    ['src/api-credit-native-package-admission.js', 'export function', "import('./canonical.js'); export function", 'buyer-bootstrap'],
+  ]) {
+    const text = read(path).toString(), updated = text.replace(find, replacement);
+    assert.notEqual(updated, text);
+    let stage;
+    await assert.rejects(linkApplicationSources(name => name === path ? Buffer.from(updated) : read(name),
+      value => { stage = value; }));
+    assert.equal(stage, expected);
+  }
+});
+
+test('an eager, dropped or commented load cannot replace the buyer package entry call', async () => {
+  const call = "await import('./api-credit-native-package-entries.js');";
+  await refused(buyer, text => text.replace(call, ''), /^buyer-local-coverage$/);
+  await refused(buyer, text => "import './api-credit-native-package-entries.js';\n" + text.replace(call, ''),
+    /^buyer-local-coverage$/);
+  await refused(buyer, text => text.replace(call, '/*\n      ' + call + '\n*/'), /^buyer-deferred-/);
+});
+
+test('another valid export from the same launcher cannot silently replace a reviewed call', async () => {
+  await refused(buyer, text => text.replace('runNativeApiCreditSignerInspection', 'runNativeApiCreditFundingInspection'),
+    /^buyer-local-coverage$/);
 });
 
 const payment = 'src/zenon-payment.js', operator = 'src/zenon/native-api-credit-operator-key.js';

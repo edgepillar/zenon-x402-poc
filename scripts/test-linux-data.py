@@ -45,7 +45,7 @@ RECOVERY = {
     "test/service-credit-ledger-writes.test.mjs": 65,
     DEMO_SOURCE: 9,
     ISSUED_PROJECT: 24,
-    PACKAGE_LINK: 22,
+    PACKAGE_LINK: 28,
     "test/issued-x402-bridge.test.mjs": 4,
     "test/issued-provider-ledger-admission.test.mjs": 27,
     "qualification/service-credit-execution-contract.cases.mjs": 38,

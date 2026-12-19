@@ -14,6 +14,12 @@ import { createApiCreditModuleSourceGuard } from '../src/api-credit-module-sourc
 const LOCK = '44bf8922c9937b7d1175a666017f0a2fcbc48f1f8f8a3ccb39e2c31b5b205e91';
 const PACKAGES = 'c0d46a22c2122e1a7dda5e5f5bc46d1316b9b464efae67029160f8d124ce6623';
 const REQUIRE_SITES = '8915ac310279fcf84916463b3844766b977a03e72c57afb7ee9b531adb30d0e8';
+// Ordered [caller, specifier, compact binding, export reads] in catalog order.
+const LOCAL_SITES = {
+  buyer: '8fe5ec6b62a3cac1317e4a1d4f960db9d6640c581d84a4c0bb20263ca04e9ce7',
+  provider: '16e4e134571e708f9ec9ec96fc3b17156c95358ef97d7263db3e08e3583e59be',
+};
+const SOURCE_GUARD = 'src/api-credit-module-source-guard.js';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const read = path => readFileSync(new URL('../' + path, import.meta.url));
 const SMOKE_PARENT = 'qualification/full-package-smoke.mjs';
@@ -24,7 +30,9 @@ const RPC_WS_IMPORT = '../' + WS_ENTRY;
 
 function catalog(role, source, retainModules) {
   const raw = source('src/' + role + '-module-catalog.json');
-  const admission = source('src/' + role + '-native-package-admission.js').toString('utf8');
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const entry = 'src/' + role + '-native-package-admission.js';
+  const admission = decoder.decode(source(entry));
   const sha256 = hash(raw);
   assert.ok(admission.includes('const CATALOG_BYTES = ' + raw.length + ';'));
   assert.ok(admission.includes("const CATALOG_SHA256 = '" + sha256 + "';"));
@@ -37,7 +45,6 @@ function catalog(role, source, retainModules) {
   assert.equal(hash(JSON.stringify(packages) + '\n'), PACKAGES);
   assert.ok(rows.some(row => row.path === 'package.json'));
   const modules = new Map();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
   for (const row of rows) {
     if (row.path.startsWith('node_modules/')) continue;
     assert.match(row.path, /^(?:package\.json|src\/(?:[\w-]+\/)*[\w-]+\.js)$/);
@@ -56,7 +63,8 @@ function catalog(role, source, retainModules) {
     assert.ok(parent.startsWith('src/') && paths.has(parent));
     assert.ok(path.startsWith('node_modules/') && paths.has(path));
   }
-  return { sha256, sources: rows.length - packages.length, rows, packages, edges, modules };
+  const bootstrap = { cli: 'src/' + role + '-cli.js', entry, admission };
+  return { sha256, sources: rows.length - packages.length, rows, packages, edges, modules, bootstrap };
 }
 
 function planInputs(source, retainModules = false) {
@@ -67,6 +75,11 @@ function planInputs(source, retainModules = false) {
   const buyer = catalog('api-credit', source, retainModules);
   const provider = catalog('issued-provider', source, retainModules);
   assert.deepEqual(buyer.packages, provider.packages);
+  if (retainModules) {
+    const guard = new TextDecoder('utf-8', { fatal: true }).decode(source(SOURCE_GUARD));
+    buyer.bootstrap.guard = guard;
+    provider.bootstrap.guard = guard;
+  }
   return { buyer, provider, coreVersion, sdkVersion };
 }
 
@@ -134,37 +147,95 @@ const sourceBuiltins = new Set([
 ]);
 
 // V8 omits import() from moduleRequests. Recognize only the literal calls
-// in the reviewed catalogs. Leave local bootstrap imports to their owners.
+// in the reviewed catalogs. Local calls can bind a destructured alias,
+// read namespace members directly, or load the buyer's package entries.
 const deferredBindings = new Map([
   [smokeImports.sdk, 'sdk'], [smokeImports.ed, 'ed'], [smokeImports.hashes, '{ sha512 }'],
 ]);
-function deferredPackageProbe(identifier, source, context) {
+function localSite(identifier, specifier, before, after) {
+  const declaration = /\bconst\s+(\{[\w\s,:]+\}|[A-Za-z_]\w*)\s*=\s*await $/u.exec(before);
+  if (!declaration) {
+    assert.ok(identifier === 'src/api-credit-cli.js' && specifier === './api-credit-native-package-entries.js');
+    assert.match(before, /\n[ \t]*await $/u);
+    return [identifier, specifier, '', []];
+  }
+  const binding = declaration[1].replace(/\s+/gu, '');
+  let names;
+  if (binding.startsWith('{')) {
+    names = binding.slice(1, -1).split(',').map(item => {
+      assert.match(item, /^\w+(?::\w+)?$/u);
+      return item.split(':')[0];
+    });
+  } else {
+    const reads = new RegExp('(?<![\\w.-])' + binding + '\\.(\\w+)', 'gu');
+    names = Array.from(after.matchAll(reads), match => match[1]);
+    assert.ok(names.length);
+  }
+  return [identifier, specifier, binding, names];
+}
+
+const dynamicStart = /\bimport\s*(?:\(|\/[/*])/gu;
+function scanDeferredImports(identifier, source, context, sites) {
   const imports = [];
-  const start = /\bimport\s*(?:\(|\/[/*])/gu;
-  for (const match of source.matchAll(start)) {
+  for (const match of source.matchAll(dynamicStart)) {
     const literal = /^import\('([@\w./-]+)'\)/.exec(source.slice(match.index));
     assert.ok(literal);
     const specifier = literal[1];
-    if (specifier.startsWith('./') || specifier.startsWith('../')) continue;
+    const before = source.slice(0, match.index), after = source.slice(match.index + literal[0].length);
+    assert.ok(after.startsWith(';'));
+    // The caller has already parsed. An inert match in a string or comment
+    // would still parse with a missing argument and must not count as a call.
+    const invalid = before + 'import(,)' + after;
+    assert.throws(() => new vm.SourceTextModule(invalid, { context }), { name: 'SyntaxError' });
+    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+      sites.push(localSite(identifier, specifier, before, after));
+      continue;
+    }
     const binding = deferredBindings.get(specifier);
     assert.ok(binding);
     assert.ok(identifier === 'src/zenon-payment.js' ||
       (identifier === 'src/zenon/native-api-credit-operator-key.js' && specifier === smokeImports.sdk));
     const prefix = 'const ' + binding + ' = await ';
-    assert.ok(source.slice(0, match.index).endsWith(prefix));
-    assert.equal(source[match.index + literal[0].length], ';');
-    // The caller has already parsed. An inert match in a string or comment
-    // would still parse with a missing argument and must not count as a call.
-    const invalid = source.slice(0, match.index) + 'import(,)' + source.slice(match.index + literal[0].length);
-    assert.throws(() => new vm.SourceTextModule(invalid, { context }), { name: 'SyntaxError' });
+    assert.ok(before.endsWith(prefix));
     const clause = binding.startsWith('{') ? binding : '* as ' + binding;
     imports.push("import " + clause + " from '" + specifier + "';");
   }
   if (imports.length) return new vm.SourceTextModule(imports.join('\n'), { identifier, context });
 }
 
-async function linkRole(role, { modules, edges }, mark, packages) {
+// The gate pins its own catalog. Link the two pre-admission sources apart
+// from that catalog so other callers and the RPC server cannot reach them.
+const bootstrapBuiltins = new Set([
+  'node:buffer', 'node:crypto', 'node:fs', 'node:module', 'node:path', 'node:url', 'node:util',
+]);
+async function linkBootstrap({ entry, admission, guard }, context, boundary) {
+  const gate = new vm.SourceTextModule(admission, { identifier: entry, context });
+  const helper = new vm.SourceTextModule(guard, { identifier: SOURCE_GUARD, context });
+  assert.equal(admission.search(dynamicStart), -1);
+  assert.equal(guard.search(dynamicStart), -1);
+  for (const mod of [helper, gate]) {
+    const targets = [];
+    for (const { specifier, phase, attributes } of mod.moduleRequests) {
+      assert.equal(phase, 'evaluation');
+      assert.equal(Object.keys(attributes).length, 0);
+      if (mod === gate && specifier === './api-credit-module-source-guard.js') {
+        targets.push(helper);
+      } else {
+        assert.ok(bootstrapBuiltins.has(specifier));
+        targets.push(boundary(specifier, Object.keys(await import(specifier))));
+      }
+    }
+    mod.linkRequests(targets);
+  }
+  gate.instantiate();
+  assert.equal(helper.status, 'linked');
+  assert.equal(gate.status, 'linked');
+  return gate;
+}
+
+async function linkRole(role, { modules, edges, bootstrap }, mark, packages) {
   const local = new Map(), external = new Map();
+  const sites = [];
   const counts = { modules: 0, relativeImports: 0, builtinImports: 0, packageImports: 0 };
   const unused = new Set(edges);
   if (role !== 'rpc') counts.deferredPackageImports = 0;
@@ -244,7 +315,7 @@ async function linkRole(role, { modules, edges }, mark, packages) {
     mod.linkRequests(imports);
     if (role !== 'rpc') {
       mark(role + '-deferred-' + counts.modules);
-      const probe = deferredPackageProbe(mod.identifier, modules.get(mod.identifier), context);
+      const probe = scanDeferredImports(mod.identifier, modules.get(mod.identifier), context, sites);
       if (probe) {
         const targets = [];
         for (const request of probe.moduleRequests) targets.push(await resolve(mod, request, true));
@@ -267,6 +338,23 @@ async function linkRole(role, { modules, edges }, mark, packages) {
     mark(role + '-link-' + (index + 1));
     if (mod.status === 'unlinked') mod.instantiate();
     assert.equal(mod.status, 'linked');
+  }
+  if (role !== 'rpc') {
+    mark(role + '-bootstrap');
+    assert.ok(!local.has(bootstrap.entry) && !local.has(SOURCE_GUARD));
+    const gate = await linkBootstrap(bootstrap, context, boundary);
+    for (const [index, [caller, specifier, , names]] of sites.entries()) {
+      mark(role + '-local-' + (index + 1));
+      const path = posix.join(posix.dirname(caller), specifier);
+      const target = caller === bootstrap.cli && path === bootstrap.entry ? gate : local.get(path);
+      assert.ok(target);
+      // Values are still uninitialized. Inspect only the linked export names.
+      const provided = Object.getOwnPropertyNames(target.namespace);
+      for (const name of names) assert.ok(provided.includes(name));
+    }
+    mark(role + '-local-coverage');
+    assert.equal(hash(JSON.stringify(sites)), LOCAL_SITES[role]);
+    counts.deferredLocalImports = sites.length;
   }
   return counts;
 }
