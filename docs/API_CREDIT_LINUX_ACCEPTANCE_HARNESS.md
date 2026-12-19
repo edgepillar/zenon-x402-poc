@@ -3052,7 +3052,11 @@ restrictions as the offline example. It never executes the target path
 supplied in the selection. It does not measure the machine again or read
 installed packages, credential bytes or TLS files.
 
-Try the complete preparation in memory first.
+Try the complete preparation in memory first. The example uses the
+[reviewed channel](#prepare-a-candidate-on-the-selected-installation)
+to build a version-4 selection. It compares the entire selection with
+the explicit example and checks the complete staging plan against a
+second assembly. Both reviews are simulated.
 
 ```sh
 python3 -I -S -B qualification/check-clean-preparation.py --candidate
@@ -3530,6 +3534,41 @@ The owner checks both catalogs and all 404 installed file pins, then
 measures the host and compares the ELF pin before projecting any requests.
 Review the `TASK_CHANNEL_PLANNED` line and retain its SHA-256 including LF.
 
+For a channel that includes `observerPages` or `observerReplies`, use
+the exact input and reviewed output from the first call. Supply a list
+or tuple of 100 independently prepared service headers in the order of
+`originalRequests`. The replay reuses the first header. Supply the
+independent observer envelope as a canonical JSON string without LF.
+
+```python
+selection_bytes, staging_line = candidate["plan_installed_from_channel"](
+    task, request_bytes, channel_line, service_plan_sha256=reviewed_channel_sha256,
+    service_headers=ordered_headers, observer_envelope=observer_envelope_json,
+    profile_limits=dict(recoveryDeadlineMs=recovery_deadline_ms,
+                        journalOperationBudgetMs=journal_budget_ms,
+                        maximumUnresolvedAgeDays=unresolved_days),
+    bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts,
+)
+```
+
+The planner checks the reviewed line digest and its exact input digest.
+It maps the headers by ID, takes the observer request from the reviewed
+line and uses only the selected source of replies. It then rebuilds the
+channel through the ordinary version-4 path. A different projection,
+misordered headers or inconsistent observer evidence prevents a result.
+The call writes no files and does not create or verify signatures.
+
+Review the generated `bundleInput.profilePlan` inside `selection_bytes`.
+The three independent limits above retain their usual units and bounds.
+The expected charge is one unit. The foreign grant is `acceptance.foreign`.
+The alternative request uses `acceptance.tampered` or the first unused
+numeric suffix from `.1` through `.100`. The alternative cost ceiling and
+offer version each use 2 when the corresponding original is 1 and 1
+otherwise. The ceiling comparison uses the first original.
+
+For a channel without planned observations, headers already keyed by ID,
+or explicitly selected alternatives, use the following call instead.
+
 ```python
 selection_bytes, staging_line = candidate["plan_installed_candidate"](
     task, request_bytes, service_plan_sha256=reviewed_channel_sha256,
@@ -3539,7 +3578,7 @@ selection_bytes, staging_line = candidate["plan_installed_candidate"](
 )
 ```
 
-Use the [version-4 fields](#assemble-a-candidate-from-a-reviewed-service-plan)
+Both paths use the [version-4 fields](#assemble-a-candidate-from-a-reviewed-service-plan)
 and the [synthetic parts](#assemble-all-seventeen-synthetic-inputs-and-the-manifest)
 below. The owner derives the three binary pins in memory. Review the selection
 and the private version-2 `SYNTHETIC_STAGING_PLANNED` line independently.

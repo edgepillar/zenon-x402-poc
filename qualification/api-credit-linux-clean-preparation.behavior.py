@@ -1750,6 +1750,129 @@ try {
             once.assert_called_once()
             self.assertEqual((len(self.files), obs.stages[-1]), (18, "STAGING_RECEIPT"))
 
+    def channel_material(self, line):
+        return dict(service_plan_sha256=pin(line)["sha256"],
+                    service_headers=json.loads(self.template["bundleInput"]["serviceAuthorizations"]),
+                    observer_envelope=self.template["observerInput"]["envelope"],
+                    profile_limits=dict(recoveryDeadlineMs=500, journalOperationBudgetMs=1000,
+                                        maximumUnresolvedAgeDays=1),
+                    bootstrap_ms=self.template["bootstrapMs"], total_ms=self.template["totalMs"], parts=self.parts)
+
+    def test_channel_assembly_matches_explicit_selection_for_pages_and_recorded_replies(self):
+        example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+        recorded = dict(self.observer_channel(), bundleInput=self.channel_input["bundleInput"])
+        writes = []
+        for source in (self.planned_poll_channel(), recorded):
+            with self.subTest(pages="observerPages" in source["channelInput"]), self.installed_task():
+                inputs = dict(self.channel_args, bundle_input=source["bundleInput"], channel_input=source["channelInput"])
+                request, line = CANDIDATE["plan_installed_channel"](self.task, **inputs)
+                explicit = example["example_planned_candidate"](self.template, request, json.loads(line), CANDIDATE)
+                raw, staging = CANDIDATE["plan_installed_from_channel"](
+                    self.task, request, line, **self.channel_material(line))
+                self.assertEqual(raw, encode(explicit))
+                expected = self.plan_cli(encode(explicit), "--synthetic-staging-plan")
+                self.assertEqual(staging, encode(expected))
+                writes.append({row["role"]: row for row in expected["writes"]})
+                self.task.write.assert_not_called()
+        # Preserve the exact bytes of each observation source, even for the same inclusion.
+        self.assertEqual({key for key in writes[0] if writes[0][key] != writes[1][key]},
+                         {"manifest", "observerPreparation"})
+
+    def test_channel_assembly_rejects_incomplete_inputs_before_private_pins_or_projection(self):
+        request = encode(self.page_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        args = self.channel_material(line)
+        limits, headers = args["profile_limits"], args["service_headers"]
+        with patch.dict(CANDIDATE["RUNNER"], synthetic_fixture_pins=Mock(side_effect=AssertionError)), \
+                patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)):
+            def refuse(raw, plan, stage, **changes):
+                stages = []
+                with self.assertRaises(ValueError):
+                    CANDIDATE["plan_installed_from_channel"](
+                        self.task, raw, plan, mark_stage=stages.append, **dict(args, **changes))
+                self.assertEqual(stages[-1], stage)
+
+            refuse(request, line, "CHANNEL_REVIEW", service_plan_sha256="0" * 64)
+            refuse(request, line[:-1], "CHANNEL_REVIEW", service_plan_sha256=pin(line[:-1])["sha256"])
+            refuse(request + b" ", line, "SELECTION")
+            refuse(encode(self.channel_input), encode(self.channel), "PLANNED_OBSERVER",
+                   service_plan_sha256=pin(encode(self.channel))["sha256"])
+            refuse(request, line, "PLANNED_OBSERVER", observer_envelope="")
+            for bad in (headers[:-1], headers + headers[:1], headers[:-1] + [None], {}):
+                refuse(request, line, "SERVICE_HEADERS", service_headers=bad)
+            for bad in ({}, dict(limits, expectedCostUnits=2), dict(limits, observerRecordKey="other"),
+                        dict(limits, recoveryDeadlineMs=True), dict(limits, journalOperationBudgetMs=0),
+                        dict(limits, maximumUnresolvedAgeDays=1.5)):
+                refuse(request, line, "PROFILE_LIMITS", profile_limits=bad)
+        self.task.write.assert_not_called()
+
+    def test_channel_assembly_rechecks_the_plan_envelope_and_header_order(self):
+        request = encode(self.planned_poll_channel())
+        plan = self.plan_cli(request, "--plan-task-channel")
+        line = encode(plan)
+        changed = encode(dict(plan, minimumProviderStateBytes=plan["minimumProviderStateBytes"] + 1))
+        args = self.channel_material(line)
+        envelope = dict(json.loads(args["observer_envelope"]), attestationId="sha256:" + "8" * 64)
+        headers = args["service_headers"]
+        for supplied, changes, stage in (
+                (changed, {}, "SERVICE_PLAN"),
+                (line, dict(observer_envelope=encode(envelope)[:-1].decode()), "OBSERVER_REPLIES"),
+                (line, dict(service_headers=headers[:-2] + headers[-2:][::-1]), "BUNDLE")):
+            stages = []
+            with self.subTest(stage=stage), self.assertRaises(ValueError):
+                CANDIDATE["plan_installed_from_channel"](
+                    self.task, request, supplied, mark_stage=stages.append,
+                    **dict(self.channel_material(supplied), **changes))
+            self.assertEqual(stages[-1], stage)
+        self.task.write.assert_not_called()
+
+    def test_channel_assembly_handles_collisions_and_preserves_independent_limits_through_readback(self):
+        rows = [dict(requestId="acceptance.tampered" + (f".{i}" if i else ""), maxCostUnits=2**53 - 1)
+                for i in range(100)]
+        source = self.planned_poll_channel()
+        with self.installed_task() as obs:
+            with self.fresh_layout():
+                request, line = self.fresh_channel(bundle_input=source["bundleInput"],
+                    channel_input=source["channelInput"], workload=dict(originals=rows))
+            args = self.channel_material(line)
+            args["profile_limits"] = dict(recoveryDeadlineMs=750, journalOperationBudgetMs=700,
+                                          maximumUnresolvedAgeDays=2)
+            grant = json.loads(line)["predictedGrantId"]
+            args["service_headers"] = [self.inert_header(grant, row) for row in rows]
+            raw, staging = CANDIDATE["plan_installed_from_channel"](self.task, request, line, **args)
+            obs.now = int(json.loads(staging)["fundingStartWindowMs"]["opensAt"])
+            with self.staged_files(obs):
+                receipt, report = CANDIDATE["stage_and_check_installation"](
+                    self.task, raw, staging, staging_sha256=pin(staging)["sha256"], parts=self.parts)
+        self.assertEqual((receipt["files"], report["applicationProgramsExecuted"]), (18, 0))
+
+        def read(role):
+            return json.loads(self.files[RUNNER["FILES"][role]])
+
+        self.assertEqual(read("negativeProfile"), dict(negativeAcceptanceVersion=1, foreignGrantId="acceptance.foreign",
+                         changedRequestId="acceptance.tampered.100", changedMaxCostUnits=1))
+        self.assertEqual(read("offerRefusalProfile")["offerVersion"], 2)
+        self.assertEqual(read("recoveryProfile")["payerOptions"]["deadlineMs"], 750)
+        self.assertEqual(read("providerJournalProfile")["operationBudgetMs"], 700)
+        self.assertEqual(read("signerProfile")["uncertaintyAgeLimits"]["maximumUnresolvedAgeDays"], 2)
+
+    def test_channel_assembly_keeps_the_alternative_offer_distinct_at_the_integer_limit(self):
+        buyer = json.loads(self.channel_input["bundleInput"]["runProfile"])
+        purchase = json.loads(buyer["purchaseExpectationJson"])
+        purchase["offer"]["offerVersion"] = 2**53 - 1
+        buyer["purchaseExpectationJson"] = encode(purchase)[:-1].decode()
+        originals = json.loads(self.channel["requestPlan"])["originals"]
+        limits = self.channel_material(encode(self.channel))["profile_limits"]
+        profile = json.loads(CANDIDATE["clean_profile_plan"](buyer, originals, limits))
+        self.assertEqual(profile["refusedOfferVersion"], 1)
+        self.assertEqual(profile["changedMaxCostUnits"], 2)
+        self.assertNotIn("observerRecordKey", profile)
+
+    @staticmethod
+    def inert_header(grant, row):
+        proof = dict(row, proofVersion=1, grantId=grant, publicKey="placeholder", signature="placeholder")
+        return "ServiceCredit " + urlsafe_b64encode(encode(proof)[:-1]).rstrip(b"=").decode("ascii")
+
     def test_installed_workload_preserves_order_ceilings_replay_and_history(self):
         rows = [dict(requestId=f"batch:{(i + 71) % 100:02d}", maxCostUnits=i + 3) for i in range(100)]
         rows[50]["requestId"] = "X" * 128
@@ -1773,11 +1896,7 @@ try {
             self.assertEqual(json.loads(plan["requestPlan"])["originals"], rows)
 
             # Inert DATA envelopes, deliberately supplied out of order.
-            headers = {}
-            for row in reversed(rows):
-                proof = dict(row, proofVersion=1, grantId=grant, publicKey="placeholder", signature="placeholder")
-                text = urlsafe_b64encode(encode(proof)[:-1]).rstrip(b"=").decode("ascii")
-                headers[row["requestId"]] = "ServiceCredit " + text
+            headers = {row["requestId"]: self.inert_header(grant, row) for row in reversed(rows)}
             selected = self.channel_candidate
             raw, staging = CANDIDATE["plan_installed_candidate"](
                 self.task, request, service_plan_sha256=pin(line)["sha256"], service_headers_by_id=headers,
