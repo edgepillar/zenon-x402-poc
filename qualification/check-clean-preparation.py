@@ -178,15 +178,41 @@ def example_scenario_input(templates, *, derive_purchase=False):
     return dict(scenario=scenario, originalFunding=templates["originalFunding"], inclusion=templates["inclusion"])
 
 
-def example_funding_plan(inputs, encode):
-    """Select only the independent inputs from the example's reference commands."""
+def example_funding_inputs(inputs):
     prepare = json.loads(inputs["prepareInput"])
     read = prepare["plannerContext"]["readInput"]
+    return dict(originalRequest=prepare["originalRequest"], compiledSporkIds=read["compiledSporkIds"],
+                policy=read["policy"], runtimeContextDigest=read["runtimeContextDigest"])
+
+
+def example_payment_selection(scenario, inputs, encode):
+    """Select both blocks from the inert fixture record, never from the reference checkpoint."""
+    script = """
+import { createApiCreditLinuxProviderDataFixture } from './qualification/api-credit-linux-provider.fixture.mjs';
+import { closeApiCreditOperatorDataFixtures } from './qualification/api-credit-operator.behavior.mjs';
+import { canonicalJson } from './src/canonical.js';
+try {
+  let text = '';
+  for await (const chunk of process.stdin.setEncoding('utf8')) text += chunk;
+  const { signerRecord } = await createApiCreditLinuxProviderDataFixture(() => JSON.parse(text));
+  const record = JSON.parse(signerRecord);
+  process.stdout.write(canonicalJson({ originalUnsignedBlock: JSON.parse(record.unsignedBlockJson),
+    accountBlock: JSON.parse(record.signedBlockJson) }) + '\\n');
+} finally {
+  await closeApiCreditOperatorDataFixtures();
+}
+"""
+    authority = json.loads(scenario["provider"]["authorityRecord"])
+    pair = json.loads(node_line(("--input-type=module", "--eval", script), encode(authority), 32768))
+    return dict(version=1, scenario=scenario, funding=example_funding_inputs(inputs),
+                expectedPins=json.loads(inputs["commitInput"])["expectedPins"], **pair)
+
+
+def example_funding_plan(inputs, encode):
+    """Select only the independent inputs from the example's reference commands."""
     commit = json.loads(inputs["commitInput"])
     lookup = json.loads(commit["originalGrantQueryProfile"])
-    spec = dict(version=1, originalRequest=prepare["originalRequest"], expectedPins=commit["expectedPins"],
-                compiledSporkIds=read["compiledSporkIds"], policy=read["policy"],
-                runtimeContextDigest=read["runtimeContextDigest"],
+    spec = dict(version=1, **example_funding_inputs(inputs), expectedPins=commit["expectedPins"],
                 query={key: lookup["query"][key] for key in ("requestId", "proof")},
                 transport={key: lookup["transport"][key] for key in
                            ("handshakeDeadlineMs", "requestDeadlineMs", "closeGraceMs")})
@@ -231,38 +257,44 @@ def check_candidate():
     candidate = runpy.run_path(str(ROOT / "qualification/prepare-clean-candidate.py"))
     runner = candidate["RUNNER"]
     encode, pin, require = runner["canonical_line"], runner["pin"], runner["require"]
+
+    def prepare(option, selected, limit):
+        raw = encode(selected)
+        status, line = _capture((sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
+                                 "--selection-sha256", pin(raw)["sha256"], option), raw, limit)
+        require(status == 0 and 0 < len(line) <= limit)
+        result = candidate["decode"](line)
+        require(encode(result) == line)
+        return result
+
     scratch = Path("/simulated/new-task")
     task_host = partial(candidate["task_host_selection"], scratch)
     selection = example_selection(runner, task_host=task_host)
     request = example_request_selection(selection, encode, channel=True)
     reference = request["channelInput"]
     request["channelInput"] = dict(fundingPlan=example_funding_plan(reference, encode),
-                                   originalPayment=reference["originalPayment"],
                                    rpcCycle=example_poll_cycle(reference["rpcCycle"], encode),
                                    observerPages=example_observer_pages(selection, encode))
     templates = request["bundleInput"]
     request["bundleInput"] = example_scenario_input(templates, derive_purchase=True)
-    scenario = encode(request["bundleInput"]["scenario"])
-    status, profiles = _capture((sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
-                                 "--selection-sha256", pin(scenario)["sha256"], "--prepare-task-profiles"),
-                                scenario, candidate["LIMIT"])
-    require(status == 0)
-    pair = candidate["decode"](profiles)
-    require(set(pair) == {"runProfile", "providerProfile"} and encode(pair) == profiles)
+    scenario = request["bundleInput"]["scenario"]
+    pair = prepare("--prepare-task-profiles", scenario, candidate["LIMIT"])
+    require(set(pair) == {"runProfile", "providerProfile"})
     require(all(pair[name] == templates[name] for name in ("runProfile", "providerProfile")))
+    blocks = example_payment_selection(scenario, reference, encode)
+    payment = prepare("--prepare-original-payment", blocks, 131072)
+    require(payment["authority"] == "NONE"
+            and payment["signatureValidation"] == "NOT_PERFORMED"
+            and payment["originalPayment"] == reference["originalPayment"])
+    request["channelInput"]["originalPayment"] = payment["originalPayment"]
     # Derive the funding identity without sending the existing proof, grant
     # identity or expected query digest to the preparation command.
     commit = json.loads(reference["commitInput"])
     query = json.loads(commit["originalGrantQueryProfile"])["query"]
-    lookup = encode(dict(version=1, scenario=request["bundleInput"]["scenario"],
-                         originalPayment=reference["originalPayment"], expectedPins=commit["expectedPins"],
-                         requestId=query["requestId"]))
-    status, line = _capture((sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
-                             "--selection-sha256", pin(lookup)["sha256"], "--prepare-grant-query"),
-                            lookup, 16384)
-    require(status == 0)
-    result = candidate["decode"](line)
-    require(encode(result) == line and result["originalFunding"] == templates["originalFunding"]
+    lookup = dict(version=1, scenario=scenario, originalPayment=payment["originalPayment"],
+                  expectedPins=commit["expectedPins"], requestId=query["requestId"])
+    result = prepare("--prepare-grant-query", lookup, 16384)
+    require(result["originalFunding"] == templates["originalFunding"]
             and result["request"]["canonicalBodyDigest"] == query["expectedQueryDigest"]
             and result["grant"]["grantId"] == query["proof"]["grantId"])
     request["bundleInput"]["originalFunding"] = result["originalFunding"]
