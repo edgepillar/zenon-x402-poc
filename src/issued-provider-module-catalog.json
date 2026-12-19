@@ -2667,20 +2667,20 @@
     },
     {
       "path": "src/official-funding-post-custody-record.js",
-      "bytes": 15619,
-      "sha256": "968cf1861faa8a41446fe011d237d21b660b8ee216688c046b5b0ce2cf1bdb1f",
+      "bytes": 17778,
+      "sha256": "f4ddc86996df758adbf4bb8dac6e8c33e6de037ac46fa6dec8dabd74dca420ae",
       "format": "module"
     },
     {
       "path": "src/official-funding-post-original-journal-observation.js",
-      "bytes": 22252,
-      "sha256": "9aab89d6dec3fcf575825ac3c1669e50e9c42315e99d72e6bcac0561745670c0",
+      "bytes": 27168,
+      "sha256": "052a5b518d6929043867f03261372c328fcd31e26ef4c7f50d060c007561c10e",
       "format": "module"
     },
     {
       "path": "src/official-funding-post-outcome-custody.js",
-      "bytes": 9187,
-      "sha256": "3efd47e692080d7857cdae162880e84f97d1a39631cf0b01d7d7804b4c2311fd",
+      "bytes": 11911,
+      "sha256": "8823bd40218259ba04d07769783519feb29b80fa375275039f2e67a02fc6ad27",
       "format": "module"
     },
     {
@@ -2691,8 +2691,8 @@
     },
     {
       "path": "src/official-funding-post-transition-witness.js",
-      "bytes": 15102,
-      "sha256": "66b61c68b1de0509fe6bec243f96019aa6ee68ea3bda02c4964c5cae5344034c",
+      "bytes": 17958,
+      "sha256": "17da369a90979969ca952b1d7e7925d0f7405a55a4373440c4c31af8f76d37c2",
       "format": "module"
     },
     {
