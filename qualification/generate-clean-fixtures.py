@@ -55,6 +55,20 @@ def _retained_signatures(signatures, expected):
     return signatures
 
 
+def _review_observer(line, review):
+    # The message covers the attestation. The complete export also binds
+    # this task's channel, revision and funding window. Review it separately.
+    digest = review(line)
+    require(type(digest) is str and digest == pin(line)["sha256"])
+    return digest
+
+
+def _observer_response(exported, digest, signature):
+    fields = exported["envelopeFields"]
+    return dict(issuedAt=fields["issuedAt"], validUntil=fields["validUntil"],
+                messageSha256=digest, signature=_base64url(signature))
+
+
 def retained_message_reader(*, service_responses, observer_responses, review_observer):
     """Adapt raw synthetic responses to read_signatures for a freshly reviewed channel."""
     read, _ = _snapshot_messages(service_responses, observer_responses, review_observer)
@@ -74,25 +88,29 @@ def _snapshot_messages(service_responses, observer_responses, review_observer):
         exported = decode(observer_line)
         message = base64.b64decode(exported["messageBase64"], validate=True)
         require(message in observer)
-        # The message covers the attestation. The complete export also binds
-        # this task's channel, revision and funding window. Review it separately.
-        digest = review_observer(observer_line)
-        require(type(digest) is str and digest == pin(observer_line)["sha256"])
-        fields = exported["envelopeFields"]
-        return services.copy(), dict(issuedAt=fields["issuedAt"], validUntil=fields["validUntil"],
-                                     messageSha256=digest, signature=_base64url(observer[message]))
+        digest = _review_observer(observer_line, review_observer)
+        return services.copy(), _observer_response(exported, digest, observer[message])
 
     return read, (frozenset(services), next(iter(observer)))
+
+
+def _retained_block_reader(block_responses):
+    require(type(block_responses) is dict and len(block_responses) == 1)
+    responses = block_responses.copy()
+    return lambda _: responses
 
 
 def prepare_fixture_funding(selection, *, selection_sha256, block_responses, review_unsigned,
                             review_block_return, mark_stage=lambda _stage: None):
     """Build the private block return and commit plan from one retained synthetic response."""
     mark_stage("FIXTURE_FUNDING")
+    return _fixture_funding(selection, selection_sha256, _retained_block_reader(block_responses),
+                            review_unsigned, review_block_return, mark_stage)
+
+
+def _fixture_funding(selection, selection_sha256, read_block, review_unsigned, review_block_return, mark_stage):
     require(type(selection) is bytes and 0 < len(selection) <= LIMIT)
     require(callable(review_unsigned) and callable(review_block_return))
-    require(type(block_responses) is dict and len(block_responses) == 1)
-    responses = block_responses.copy()
     selected = CANDIDATE["read_selection"](io.BytesIO(selection), selection_sha256, mark_stage)
     mark_stage("UNSIGNED_BLOCK")
     projection = CANDIDATE["prepare_unsigned_block"](selected)
@@ -104,7 +122,7 @@ def prepare_fixture_funding(selection, *, selection_sha256, block_responses, rev
     mark_stage("BLOCK_RESPONSE")
     unsigned = decode(projection)["originalUnsignedBlock"]
     block_hash = bytes.fromhex(unsigned["hash"])
-    response = _retained_signatures(responses, {block_hash})[block_hash]
+    response = _retained_signatures(read_block(block_hash), {block_hash})[block_hash]
     block = dict(unsigned, signature=base64.b64encode(response).decode("ascii"))
     returned = encode(dict(version=1, unsignedBlockPin=projection_pin, accountBlock=block))
     mark_stage("BLOCK_RETURN_REVIEW")
@@ -172,17 +190,52 @@ def prepare_retained_clean_fixtures(selection, *, selection_sha256, request_id, 
     require(type(lookup_public_key) is bytes and len(lookup_public_key) == 32)
     lookup = _signature_table(lookup_responses, 1)
     reader, keys = _snapshot_messages(service_responses, observer_responses, review_observer)
+    return _prepare_clean_stage(
+        selection, selection_sha256, request_id, observations, read_block=_retained_block_reader(block_responses),
+        read_lookup=lambda _: (lookup_public_key, lookup), read_signatures=reader, retained_keys=keys,
+        review_unsigned=review_unsigned, review_block_return=review_block_return, review_commit_plan=review_commit_plan,
+        review_lookup=review_lookup, review_observations=review_observations, review_before_read=None,
+        mark_stage=mark_stage)
+
+
+def prepare_clean_fixture_flow(selection, *, selection_sha256, request_id, observations,
+                               read_block, read_lookup, read_messages, review_unsigned, review_block_return,
+                               review_commit_plan, review_lookup, review_observations, review_observer,
+                               mark_stage=lambda _stage: None):
+    """Collect synthetic responses at their reviewed messages, without a prior task or channel."""
+    mark_stage("FIXTURE_READERS")
+    require(all(callable(callback) for callback in (
+        read_block, read_lookup, read_messages, review_unsigned, review_block_return,
+        review_commit_plan, review_lookup, review_observations, review_observer)))
+
+    def read(messages, observer_line):
+        exported = decode(observer_line)
+        message = base64.b64decode(exported["messageBase64"], validate=True)
+        result = read_messages(messages, message)
+        require(type(result) is tuple and len(result) == 2)
+        services, observer = result
+        signature = _retained_signatures(observer, {message})[message]
+        return services, _observer_response(exported, pin(observer_line)["sha256"], signature)
+
+    return _prepare_clean_stage(
+        selection, selection_sha256, request_id, observations, read_block=read_block,
+        read_lookup=read_lookup, read_signatures=read, retained_keys=None,
+        review_unsigned=review_unsigned, review_block_return=review_block_return, review_commit_plan=review_commit_plan,
+        review_lookup=review_lookup, review_observations=review_observations, review_before_read=review_observer,
+        mark_stage=mark_stage)
+
+
+def _prepare_clean_stage(selection, selection_sha256, request_id, observations, *, read_block, read_lookup,
+                         read_signatures, retained_keys, review_unsigned, review_block_return, review_commit_plan,
+                         review_lookup, review_observations, review_before_read, mark_stage):
     mark_stage("PURCHASE_OBSERVATIONS")
     observed = _snapshot_observations(observations)
-    returned, plan = prepare_fixture_funding(
-        selection, selection_sha256=selection_sha256, block_responses=block_responses,
-        review_unsigned=review_unsigned, review_block_return=review_block_return, mark_stage=mark_stage)
+    mark_stage("FIXTURE_FUNDING")
+    returned, plan = _fixture_funding(selection, selection_sha256, read_block, review_unsigned,
+                                      review_block_return, mark_stage)
     mark_stage("COMMIT_REVIEW")
     commit_digest = review_commit_plan(plan)
     require(type(commit_digest) is str and commit_digest == pin(plan)["sha256"])
-
-    def read_lookup(message):
-        return lookup_public_key, _retained_signatures(lookup, {message})
 
     # Funding and lookup have independently checked the returned block and
     # material digests. Keep those exact bytes through the next two reviews.
@@ -194,19 +247,19 @@ def prepare_retained_clean_fixtures(selection, *, selection_sha256, request_id, 
     observations_digest = review_observations(line)
     require(type(observations_digest) is str and observations_digest == pin(line)["sha256"])
     material_digest = pin(material)["sha256"]
-    pending = [(line + material + selection, reader, keys)]
+    pending = [(line + material + selection, read_signatures, retained_keys, review_before_read)]
 
     def stage(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
               workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
               parts, review_channel, review_staging, provision_layout=False):
         # Consume before entering task code, even if a later review refuses.
         require(bool(pending))
-        raw, read_signatures, retained_keys = pending.pop()
+        raw, read_signatures, retained_keys, review_before_read = pending.pop()
         with io.BytesIO(raw) as stream:
             return _generate_fixtures(
                 task, stream, selection_sha256=selection_sha256, material_sha256=material_digest,
                 observations_sha256=observations_digest, read_signatures=read_signatures,
-                retained_keys=retained_keys, review_refusal=None,
+                retained_keys=retained_keys, review_refusal=None, review_before_read=review_before_read,
                 node_path=node_path, runtime_pin=runtime_pin, source_pins_sha256=source_pins_sha256,
                 reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes, workload=workload,
                 batch_size=batch_size, issued_at=issued_at, valid_until=valid_until, profile_limits=profile_limits,
@@ -237,21 +290,22 @@ def _service_responses(services, observer, public_key, read_signatures):
 
 def generate_clean_fixtures(task, stream, **options):
     """Prepare the positive v11 candidate with channel and staging reviews."""
-    return _generate_fixtures(task, stream, review_refusal=None, retained_keys=None, **options)
+    return _generate_fixtures(task, stream, review_refusal=None, retained_keys=None, review_before_read=None, **options)
 
 
 def generate_handoff_refusal_fixtures(task, stream, *, review_handoff_refusal, **options):
     """Prepare v12 in a separate task. Review the canonical selector bytes without a trailing LF."""
     require(callable(review_handoff_refusal))
-    return _generate_fixtures(task, stream, review_refusal=review_handoff_refusal, retained_keys=None, **options)
+    return _generate_fixtures(task, stream, review_refusal=review_handoff_refusal, retained_keys=None,
+                              review_before_read=None, **options)
 
 
 def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, observations_sha256,
                        node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
                        workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
                        parts, review_channel, review_staging, review_refusal, read_responses=None, read_signatures=None,
-                       retained_keys, provision_layout=False, mark_stage=lambda _stage: None):
-    """Use the compact purchase stream, independent reviews and retained synthetic responses.
+                       retained_keys, review_before_read, provision_layout=False, mark_stage=lambda _stage: None):
+    """Use the compact purchase stream, independent reviews and synthetic responses.
 
     Select exactly one reader. read_responses receives service batch lines,
     read_signatures receives the original message bytes in request order.
@@ -321,6 +375,10 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         request, channel, service_plan_sha256=channel_digest, batch_size=batch_size,
         issued_at=issued_at, valid_until=valid_until, mark_stage=mark_stage)
     check_owner()
+    if review_before_read is not None:
+        mark_stage("OBSERVER_REVIEW")
+        _review_observer(observer, review_before_read)
+        check_owner()
     mark_stage("FIXTURE_RESPONSES")
     if read_signatures is None:
         batches, response = read_responses(services, observer)
