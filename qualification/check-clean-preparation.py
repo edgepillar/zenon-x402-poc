@@ -149,7 +149,7 @@ def example_request_selection(selection, encode, *, channel=False):
     return request
 
 
-def example_scenario_input(templates):
+def example_scenario_input(templates, *, derive_purchase=False):
     """Keep the independently authored DATA profiles as the reference for this example."""
     buyer = json.loads(templates["runProfile"])
     provider = json.loads(templates["providerProfile"])
@@ -157,10 +157,12 @@ def example_scenario_input(templates):
     payer = config["fundingOptions"]
     storage = buyer["spendingFile"]["storageProfile"]
     funding = provider["funding"]
+    purchase = (dict(purchaseExpectation=json.loads(buyer["purchaseExpectationJson"])) if derive_purchase
+                else dict(paymentRequiredHeader=buyer["paymentRequiredHeader"],
+                          purchaseExpectationJson=buyer["purchaseExpectationJson"]))
     scenario = dict(
-        version=1, ports=dict(https=4443, buyerRpc=4444, providerRpc=35997),
-        buyer=dict(paymentRequiredHeader=buyer["paymentRequiredHeader"],
-                   purchaseExpectationJson=buyer["purchaseExpectationJson"], publicCaPem=buyer["publicCaPem"],
+        version=2 if derive_purchase else 1, ports=dict(https=4443, buyerRpc=4444, providerRpc=35997),
+        buyer=dict(**purchase, publicCaPem=buyer["publicCaPem"],
                    expectedAddress=payer["expectedAddress"], expectedPublicKey=payer["expectedPublicKey"],
                    assetInfo=config["serviceOptions"]["assetInfo"], paymentId=buyer["spending"]["paymentId"],
                    storeId=storage["storeId"], ownerId=storage["ownerId"], policy=storage["policy"]),
@@ -239,8 +241,14 @@ def check_candidate():
                                    rpcCycle=example_poll_cycle(reference["rpcCycle"], encode),
                                    observerPages=example_observer_pages(selection, encode))
     templates = request["bundleInput"]
-    request["bundleInput"] = example_scenario_input(templates)
-    pair = candidate["task_profile_templates"](request["bundleInput"]["scenario"])
+    request["bundleInput"] = example_scenario_input(templates, derive_purchase=True)
+    scenario = encode(request["bundleInput"]["scenario"])
+    status, profiles = _capture((sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
+                                 "--selection-sha256", pin(scenario)["sha256"], "--prepare-task-profiles"),
+                                scenario, candidate["LIMIT"])
+    require(status == 0)
+    pair = candidate["decode"](profiles)
+    require(set(pair) == {"runProfile", "providerProfile"} and encode(pair) == profiles)
     require(all(pair[name] == templates[name] for name in ("runProfile", "providerProfile")))
     request_input = encode(request)
     projected = candidate["plan_service_requests"](io.BytesIO(request_input), pin(request_input)["sha256"], channel=True)

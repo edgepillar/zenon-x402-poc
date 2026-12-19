@@ -3125,7 +3125,8 @@ against the independent version 2 example, compares the unsigned request with th
 independent example and checks the reply pin after assembly. It also
 [builds both funding inputs](#derive-the-prepare-and-commit-inputs) and
 compares them with the original example commands. It generates both task
-templates from [one scenario](#generate-both-task-profiles-from-one-scenario),
+templates from [one scenario](#generate-both-task-profiles-from-one-scenario)
+using the [purchase preparation command](#prepare-the-buyer-challenge-before-funding),
 compares them byte for byte with the independently written DATA profiles,
 projects the grant and the 100 originals, checks the full buyer channel
 and RPC cycle, then runs the observer and bundle producers.
@@ -3252,7 +3253,9 @@ templates = dict(
 ```
 
 The [runnable example](../qualification/check-clean-preparation.py)
-shows the exact fields in `example_scenario_input`. Keep the two parties'
+shows the exact fields in `example_scenario_input`. Version 1 accepts an
+existing header. For a fresh candidate, [version 2](#prepare-the-buyer-challenge-before-funding)
+builds it from the provider's terms. Keep the two parties'
 inputs independent. No policy, chain acknowledgement, payment or proof
 is derived from the other party's declaration.
 
@@ -3279,6 +3282,59 @@ reviewing a new plan even if the resulting profiles are identical.
 Mixed or invalid scenario fields stop at `TASK_PROFILES`. An inconsistent
 purchase can fail at `GRANT_PROJECTION`. A profile change during reassembly
 stops at `PLANNED_PROFILES` before observer replay. No port is opened.
+
+### Prepare the buyer challenge before funding
+
+For a fresh synthetic purchase, prepare both path-free templates before
+selecting any original payment, inclusion position or host. The command
+reads only the `scenario` object. Use the same fields as above with two
+changes.
+
+1. Set `scenario.version` to the integer `2`.
+2. Replace both `buyer.paymentRequiredHeader` and
+   `buyer.purchaseExpectationJson` with one `buyer.purchaseExpectation`
+   object. Supply the buyer's independent `purchaseExpectationVersion`
+   (integer 1), `offer`, `selection`, `terms` and `authorityProfile`.
+   Keep the provider's own offer, selection, terms and canonical
+   `authorityRecord` string in `provider`. Do not copy one party's
+   declarations to satisfy the other's checks.
+
+Review the exact private UTF-8 input including any final LF and its
+SHA-256. Have the task owner provide a private capture pipe on descriptor 3.
+
+```bash
+python3 -I -S -B qualification/prepare-clean-candidate.py \
+  --selection-sha256 "$REVIEWED_SCENARIO_SHA256" --prepare-task-profiles \
+  < "$SCENARIO" >&3
+```
+
+Require exit zero and one LF-terminated JSON object containing exactly
+`runProfile` and `providerProfile`, each a JSON string. Direct terminal
+output is refused. The scenario limit is 16 MiB. The public purchase
+fields passed to the [challenge builder](../qualification/prepare-clean-purchase.mjs)
+must fit 128 KiB together. Each template must fit 256 KiB, with the
+final profiles checked again after the host paths are inserted.
+
+The builder compares the authority record to the selected digest and
+checks the provider's fixed terms against the buyer's selection. It
+derives the loopback funding URL from the reviewed HTTPS port, encodes
+the challenge with the buyer wire codec and runs the buyer purchase
+decoder. Review `paymentRequiredHeader` inside the decoded `runProfile`.
+Preserve those exact bytes when preparing the synthetic checkpoint.
+Sorting the decoded JSON can produce a different header for the same
+terms. For an existing checkpoint, retain the original header and use
+version 1. The builder never replaces a retained checkpoint.
+
+Use the same version-2 scenario in `bundleInput.scenario` for subsequent
+planning. The planner rebuilds both templates and checks the full
+channel against the independently supplied original payment. Review
+the new request and plan digests even when the profiles match version 1.
+
+This early projection reads no installed packages, imports no key and
+uses no clock. It does not issue a challenge over HTTP, authenticate a
+provider, check current expiry, sign or initiate a payment, or qualify
+the host. The normal profile, funding-window and application checks
+still apply.
 
 ### Plan service requests from the task templates
 

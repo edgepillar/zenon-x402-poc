@@ -1,5 +1,5 @@
 """Exercise the real DATA producer, manifest builder and owner with a memory-only task."""
-from base64 import urlsafe_b64encode
+from base64 import b64decode, b64encode, urlsafe_b64encode
 from contextlib import contextmanager, redirect_stdout
 import io
 from functools import partial
@@ -415,13 +415,14 @@ class CleanPreparation(unittest.TestCase):
         self.ports["binary_pin"].assert_not_called()
         self.ports["bounded_stage"].assert_not_called()
 
-    def plan_cli(self, raw, flag, *, failure=None):
+    def plan_cli(self, raw, flag, *, failure=None, digest=None, tty=False):
         output, errors = io.BytesIO(), io.StringIO()
-        system = SimpleNamespace(argv=["prepare-clean-candidate.py", "--selection-sha256", pin(raw)["sha256"], flag],
+        args = ["prepare-clean-candidate.py", "--selection-sha256", digest or pin(raw)["sha256"], flag]
+        system = SimpleNamespace(argv=args,
                                  stdin=SimpleNamespace(buffer=io.BytesIO(raw)), stdout=SimpleNamespace(buffer=output),
                                  stderr=errors)
         main = CANDIDATE["main"]
-        with patch.dict(main.__globals__, sys=system):
+        with patch.dict(main.__globals__, sys=system), patch.object(output, "isatty", return_value=tty):
             result = main()
         if failure:
             self.assertEqual(result, 1)
@@ -515,6 +516,106 @@ class CleanPreparation(unittest.TestCase):
             self.assertEqual(pins, {k: pin(profiles[k].encode()) for k in templates})
             for value in (b"/synthetic", b"purchaseExpectationJson", b"publicCaPem", b"authorityRecord"):
                 self.assertNotIn(value, encode(report))
+        self.task.write.assert_not_called()
+
+    def purchase_scenario(self):
+        # Supply only the independently chosen terms, never the reference header.
+        scenario = json.loads(encode(self.scenario_input["scenario"]))
+        scenario["version"] = 2
+        buyer = scenario["buyer"]
+        del buyer["paymentRequiredHeader"]
+        buyer["purchaseExpectation"] = json.loads(buyer.pop("purchaseExpectationJson"))
+        return scenario
+
+    def test_purchase_scenario_reproduces_the_checkpoint_header_before_funding(self):
+        scenario = self.purchase_scenario()
+        raw = json.dumps(scenario, indent=1).encode()
+        self.assertNotIn(b"paymentRequiredHeader", raw)
+        with patch.dict(CANDIDATE["RUNNER"], prepare_host_inputs=Mock(side_effect=AssertionError)):
+            pair = self.plan_cli(raw, "--prepare-task-profiles")
+        self.assertEqual(pair, {k: self.channel_input["bundleInput"][k] for k in ("runProfile", "providerProfile")})
+        header = json.loads(pair["runProfile"])["paymentRequiredHeader"]
+        prepare = json.loads(self.channel_input["channelInput"]["prepareInput"])
+        self.assertEqual(header, prepare["challenge"]["paymentRequiredHeader"])
+        # Sorting the decoded JSON gives the same terms but different retained wire bytes.
+        provider_header = b64encode(encode(json.loads(b64decode(header)))[:-1]).decode()
+        self.assertNotEqual(header, provider_header)
+        self.assertEqual(json.loads(b64decode(header)), json.loads(b64decode(provider_header)))
+        self.task.write.assert_not_called()
+
+    def test_purchase_scenario_binds_both_parties_and_the_loopback_resource(self):
+        for path, value in ((("buyer", "purchaseExpectation", "terms", "totalUnits"), 101),
+                            (("buyer", "purchaseExpectation", "authorityProfile", "recordDigest"), "sha256:" + "1" * 64),
+                            (("provider", "offer", "offerVersion"), 2),
+                            (("provider", "selection", "holderId"), "changed"),
+                            (("provider", "terms", "totalUnits"), 101),
+                            (("ports", "https"), 8443)):
+            scenario = self.purchase_scenario()
+            target = scenario
+            for key in path[:-1]:
+                target = target[key]
+            with self.subTest(path=path):
+                target[path[-1]] = value
+                self.plan_cli(encode(scenario), "--prepare-task-profiles", failure="TASK_PROFILES")
+        scenario = self.purchase_scenario()
+        authority = json.loads(scenario["provider"]["authorityRecord"])
+        authority["generationVersion"] += 1
+        scenario["provider"]["authorityRecord"] = encode(authority)[:-1].decode()
+        self.plan_cli(encode(scenario), "--prepare-task-profiles", failure="TASK_PROFILES")
+        # Even matching declarations must meet the buyer's minimum for this workload.
+        scenario = self.purchase_scenario()
+        for party in (scenario["provider"], scenario["buyer"]["purchaseExpectation"]):
+            party["terms"]["totalUnits"] = 99
+        self.plan_cli(encode(scenario), "--prepare-task-profiles", failure="TASK_PROFILES")
+        self.task.write.assert_not_called()
+
+    def test_purchase_scenario_refuses_unreviewed_mixed_or_terminal_input_before_node(self):
+        scenario = self.purchase_scenario()
+        raw = encode(scenario)
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            self.plan_cli(raw, "--prepare-task-profiles", digest="0" * 64, failure="SELECTION")
+            self.plan_cli(raw, "--prepare-task-profiles", tty=True, failure="PRIVATE_OUTPUT")
+            self.plan_cli(encode(self.scenario_input["scenario"]), "--prepare-task-profiles", failure="TASK_PROFILES")
+            for key in ("paymentRequiredHeader", "purchaseExpectationJson"):
+                buyer = dict(scenario["buyer"], **{key: self.scenario_input["scenario"]["buyer"][key]})
+                self.plan_cli(encode(dict(scenario, buyer=buyer)), "--prepare-task-profiles", failure="TASK_PROFILES")
+            scenario["provider"]["authorityRecord"] = "x" * 131072
+            self.plan_cli(encode(scenario), "--prepare-task-profiles", failure="TASK_PROFILES")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_purchase_scenario_limits_profiles_and_sends_only_public_terms_to_the_builder(self):
+        scenario = self.purchase_scenario()
+        original = CANDIDATE["node_line"]
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(wraps=original)) as ports:
+            self.plan_cli(encode(scenario), "--prepare-task-profiles")
+            ports["node_line"].assert_called_once()
+            command, sent, limit = ports["node_line"].call_args.args
+            self.assertEqual((command, limit), (("qualification/prepare-clean-purchase.mjs",), 32768))
+            public = {k: scenario["provider"][k] for k in ("offer", "selection", "terms", "authorityRecord")}
+            self.assertEqual(sent, encode(dict(public, purchaseExpectation=scenario["buyer"]["purchaseExpectation"],
+                                                httpsPort=scenario["ports"]["https"])))
+        for party, key, role in (("buyer", "publicCaPem", "runProfile"), ("provider", "ledgerDomain", "providerProfile")):
+            scenario = self.purchase_scenario()
+            scenario[party][key] = "x" * RUNNER["CAPS"][role]
+            self.plan_cli(encode(scenario), "--prepare-task-profiles", failure="TASK_PROFILES")
+        self.task.write.assert_not_called()
+
+    def test_purchase_scenario_rebuilds_the_same_funding_channel_and_manifest(self):
+        request = self.planned_poll_channel()
+        old = encode(request)
+        old_line = encode(self.plan_cli(old, "--plan-task-channel"))
+        old_frames = self.channel_cli(old_line, self.response_line(old_line), old)
+        request["bundleInput"] = dict(request["bundleInput"], scenario=self.purchase_scenario())
+        raw = encode(request)
+        planned = self.plan_cli(raw, "--plan-task-channel")
+        self.assertNotEqual(pin(raw), pin(old))
+        self.assertEqual(planned, dict(json.loads(old_line), selectionSha256=pin(raw)["sha256"]))
+        line = encode(planned)
+        self.channel_cli(old_line, self.response_line(old_line), raw, failure="SELECTION")
+        selected, staged, manifest = self.channel_cli(line, self.response_line(line), raw)
+        self.assertEqual(manifest, old_frames[2])
+        self.assertEqual(json.loads(staged), dict(json.loads(old_frames[1]), selectionSha256=pin(selected)["sha256"]))
         self.task.write.assert_not_called()
 
     def test_scenario_rechecks_expanded_profiles_before_the_observer(self):
