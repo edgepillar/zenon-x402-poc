@@ -3810,6 +3810,8 @@ command checks the reproduced unsigned output before encoding a payment.
 It emits only `originalFunding`, `grant` and `request`. Review and pin
 that line including its LF. Keep the inputs private and retain the
 original blocks separately. No signature is generated or verified.
+To obtain the exact request bytes and the four public proof fields, use
+[the lookup message command](#prepare-unsigned-capability-messages) before assembly.
 
 To build synthetic pages from hash and timestamp pairs, use the
 [purchase assembly command](#assemble-a-purchase-with-synthetic-observer-pages).
@@ -4143,6 +4145,57 @@ lines = candidate["prepare_service_batches"](
 Keep each line separate from its returned proof objects. The digest
 identifies a group for assembly. It cannot authenticate the response.
 The exporter neither handles a signing key nor authorizes signing.
+
+### Prepare unsigned capability messages
+
+The service dispatcher preserves its own field order. The capability
+codec uses sorted JSON fields. Use the two private DATA commands below
+to obtain the application's exact message bytes. Keep successful output
+in separate private captures on descriptor 3. Both commands refuse
+terminal output.
+
+First, supply the original purchase material and selection again.
+Use the digest of the entire reviewed lookup output including its LF.
+
+```bash
+set -euo pipefail
+cat -- "$PURCHASE_MATERIAL_LINE" "$UNSIGNED_SELECTION" |
+  python3 -I -S -B qualification/prepare-clean-candidate.py \
+    --prepare-lookup-message --selection-sha256 "$REVIEWED_UNSIGNED_SHA256" \
+    --material-sha256 "$REVIEWED_MATERIAL_SHA256" --lookup-sha256 "$REVIEWED_LOOKUP_SHA256" >&3
+```
+
+Expect one LF-terminated JSON line with `version` 1, `authority` set to
+`NONE`, `lookupSha256`, `capabilityCommitment`, `proofFields` and
+`messageBase64`. A different reproduced lookup fails at `LOOKUP_REVIEW`.
+
+After purchase assembly and channel review, supply the same input as
+for [unsigned service batches](#prepare-unsigned-service-batches).
+
+```bash
+set -euo pipefail
+cat -- "$CHANNEL_PLAN" "$ORIGINAL_REQUEST_INPUT" |
+  python3 -I -S -B qualification/prepare-clean-candidate.py --prepare-service-messages \
+    --channel-sha256 "$REVIEWED_CHANNEL_SHA256" --batch-size 25 >&3
+```
+
+Size 25 yields four lines covering the 100 originals in order. Each
+line retains the descriptor batch metadata and replaces `originalRequests`
+with `messages` and `batchSha256`. Each message contains `proofFields` and
+`messageBase64`. For version 3 assembly use the embedded `batchSha256`,
+which covers the original descriptor line including LF. Hashing the
+message line would identify a different batch. Exact replay reuses the
+first original and its existing proof.
+
+Both commands compare the application codec with a second encoding
+before writing any output. Decode `messageBase64` using standard Base64
+with padding as needed. The decoded bytes are the ASCII domain
+`zenon-x402-service-credit-request-v1`, one zero byte and the canonical
+UTF-8 request without a trailing LF. `proofFields` supplies `proofVersion`,
+`grantId`, `requestId` and `maxCostUnits`. A complete synthetic proof
+also requires the matching externally supplied `publicKey` and `signature`.
+These commands never generate or verify a signature. The in-memory
+example uses inert stand-ins to check assembly and manifest equality.
 
 ### Assemble the reviewed channel in one command
 

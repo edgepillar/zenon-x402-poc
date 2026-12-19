@@ -2988,8 +2988,9 @@ try {
         self.assertEqual(self.task.write.call_count, 17)
         readback.assert_not_called()
 
-    def service_batch_cli(self, line, request, size, *, failure=None, digest=None, tty=False):
-        args = ["prepare-clean-candidate.py", "--prepare-service-batches", "--channel-sha256",
+    def service_batch_cli(self, line, request, size, *, messages=False, failure=None, digest=None, tty=False):
+        mode = "--prepare-service-messages" if messages else "--prepare-service-batches"
+        args = ["prepare-clean-candidate.py", mode, "--channel-sha256",
                 digest or pin(line)["sha256"], "--batch-size", str(size)]
         output, errors = io.BytesIO(), io.StringIO()
         system = SimpleNamespace(argv=args, stdin=SimpleNamespace(buffer=io.BytesIO(line + request)),
@@ -3015,6 +3016,75 @@ try {
                                    maxCostUnits=call["maxCostUnits"], publicKey="placeholder", signature="placeholder"))
             replies.append(dict(batchSha256=pin(line)["sha256"], proofs=proofs))
         return dict(batchSize=size, replies=replies)
+
+    @staticmethod
+    def expected_message(request):
+        content = b"zenon-x402-service-credit-request-v1\0" + encode(request)[:-1]
+        fields = dict(proofVersion=1, grantId=request["grantId"], requestId=request["requestId"],
+                      maxCostUnits=request["maxCostUnits"])
+        return dict(messageBase64=b64encode(content).decode("ascii"), proofFields=fields)
+
+    def test_capability_message_lookup_requires_the_exact_reviewed_query_and_private_output(self):
+        raw, material = self.lookup_inputs()
+        line = encode(material)
+        lookup = self.lookup_cli(raw, line)
+        digest = pin(encode(lookup))["sha256"]
+        args = ["prepare-clean-candidate.py", "--prepare-lookup-message", "--selection-sha256", pin(raw)["sha256"],
+                "--material-sha256", pin(line)["sha256"], "--lookup-sha256", digest]
+        result = self.json_cli(args, line + raw)
+        self.assertEqual(result, dict(version=1, authority="NONE", lookupSha256=digest,
+                                     capabilityCommitment=lookup["grant"]["capabilityCommitment"],
+                                     **self.expected_message(lookup["request"])))
+        self.json_cli(args, line + raw, tty=True, failure="PRIVATE_OUTPUT")
+        self.json_cli([*args[:-1], pin(encode(lookup)[:-1])["sha256"]], line + raw, failure="LOOKUP_REVIEW")
+        changed = encode(dict(material, requestId="different"))
+        self.json_cli([*args[:5], pin(changed)["sha256"], *args[6:]], changed + raw, failure="LOOKUP_REVIEW")
+        self.task.write.assert_not_called()
+
+    def test_capability_messages_bind_all_originals_to_descriptor_batches_without_a_replay(self):
+        request = encode(self.purchase_channel()[0])
+        plan = self.plan_cli(request, "--plan-task-channel")
+        line = encode(plan)
+        descriptors = self.service_batch_cli(line, request, 33)
+        exported = self.service_batch_cli(line, request, 33, messages=True)
+        self.assertEqual([len(json.loads(group)["messages"]) for group in exported], [33, 33, 33, 1])
+        for batch, messages in zip(descriptors, exported, strict=True):
+            common = json.loads(batch)
+            original = common.pop("originalRequests")
+            expected = [self.expected_message(json.loads(text)) for text in original]
+            self.assertEqual(messages, encode(dict(common, batchSha256=pin(batch)["sha256"], messages=expected)))
+            self.assertFalse(b64decode(expected[0]["messageBase64"]).endswith(original[0].encode()))
+        self.service_batch_cli(line, request, 33, messages=True, tty=True, failure="PRIVATE_OUTPUT")
+        plan["originalRequests"][-1] = plan["originalRequests"][0]
+        self.service_batch_cli(encode(plan), request, 33, messages=True, failure="CHANNEL_REVIEW")
+        self.task.write.assert_not_called()
+
+    def test_capability_messages_reject_partial_reordered_or_altered_codec_output_before_first_batch(self):
+        request = encode(self.page_channel())
+        plan = self.plan_cli(request, "--plan-task-channel")
+        line = encode(plan)
+        groups = self.service_batch_cli(line, request, 10)
+        requests = [json.loads(text) for text in plan["originalRequests"]]
+        values = [self.expected_message(item)["messageBase64"] for item in requests]
+        for wrong in (values[:-1], values[::-1], [*values[:-1], values[0]], [*values, values[0]]):
+            codec = Mock(return_value=encode(wrong))
+            with patch.dict(CANDIDATE["main"].__globals__, prepare_service_batches=Mock(return_value=groups),
+                            node_line=codec):
+                self.service_batch_cli(line, request, 10, messages=True, failure="CAPABILITY_MESSAGES")
+            codec.assert_called_once_with(("qualification/prepare-clean-purchase.mjs", "--capability-messages"),
+                                          encode(requests), 131072)
+        self.task.write.assert_not_called()
+
+    def test_capability_messages_worker_rejects_wrong_route_extra_fields_duplicates_and_mixed_grants(self):
+        originals = [json.loads(text) for text in self.channel["originalRequests"]]
+        last = originals[-1]
+        other = "grant_" + ("a" if last["grantId"][-1] != "a" else "b") * 64
+        for bad in (originals[:1], originals[:-1], originals + [last], originals[:-1] + [originals[0]],
+                    originals[:-1] + [dict(last, method="GET")], originals[:-1] + [dict(last, routeId="other")],
+                    originals[:-1] + [dict(last, proof="placeholder")], originals[:-1] + [dict(last, grantId=other)]):
+            with self.assertRaises(ValueError):
+                CANDIDATE["node_line"](("qualification/prepare-clean-purchase.mjs", "--capability-messages"),
+                                       encode(bad), 131072)
 
     def test_service_batches_export_only_the_reviewed_originals_and_commitment(self):
         compact, expanded = self.purchase_channel()

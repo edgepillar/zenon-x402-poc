@@ -1,7 +1,8 @@
 // Offline DATA only. Prepare the challenge, unsigned fixture, independently
 // pinned synthetic payment or read-only grant lookup.
 import { Buffer } from 'node:buffer';
-import { canonicalJson } from '../src/canonical.js';
+import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { createServiceCreditCapabilitySigningBytes } from '../src/service-credit-capability.js';
 import { encodeB64Json } from '../src/x402-wire.js';
 import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
 import { captureApiCreditOriginalGrantPayment } from '../src/api-credit-original-grant-query-profile.js';
@@ -123,10 +124,32 @@ function prepareGrantQuery(lookup, funding, paymentRequiredHeader) {
   return { originalFunding: canonicalJson(checked.identity), grant, request };
 }
 
+// The private DATA owner sends either the reviewed lookup or all originals.
+// Do not take keys, proof material, a replay or arbitrary message bytes.
+function capabilityMessages(requests) {
+  if (!Array.isArray(requests) || ![1, 100].includes(requests.length)) throw new TypeError();
+  const lookup = requests.length === 1;
+  const grant = requests[0].grantId;
+  const ids = new Set();
+  return requests.map(request => {
+    if (request.grantId !== grant || ids.has(request.requestId)
+        || request.selectedContentType !== 'application/json') throw new TypeError();
+    ids.add(request.requestId);
+    if (lookup) {
+      if (!/^funding_lookup_[0-9a-f]{64}$/u.test(grant) || request.method !== 'GET'
+          || request.routeId !== 'original-funding-grant-read-v1' || request.maxCostUnits !== 1) throw new TypeError();
+    } else if (!/^grant_[0-9a-f]{64}$/u.test(grant) || request.method !== 'POST'
+        || request.routeId !== 'service-credit.execute.v1'
+        || request.canonicalBodyDigest !== 'sha256:' + sha256Hex('')) throw new TypeError();
+    return createServiceCreditCapabilitySigningBytes(request).toString('base64');
+  });
+}
+
 async function prepare() {
   const mode = process.argv[2];
   if (process.stdout.isTTY || (process.argv.length !== 2
-      && (process.argv.length !== 3 || !['--grant-query', '--original-payment', '--unsigned-block'].includes(mode)))) throw new TypeError();
+      && (process.argv.length !== 3 || !['--grant-query', '--original-payment', '--unsigned-block',
+        '--capability-messages'].includes(mode)))) throw new TypeError();
   const chunks = [];
   let bytes = 0;
   for await (const chunk of process.stdin) {
@@ -135,6 +158,12 @@ async function prepare() {
     chunks.push(chunk);
   }
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks, bytes));
+  if (mode === '--capability-messages') {
+    const requests = JSON.parse(text);
+    if (canonicalJson(requests) + '\n' !== text) throw new TypeError();
+    process.stdout.write(canonicalJson(capabilityMessages(requests)) + '\n');
+    return;
+  }
   const { httpsPort, offer, selection, terms, authorityRecord, purchaseExpectation, lookup, candidate } = JSON.parse(text);
   const input = { httpsPort, offer, selection, terms, authorityRecord, purchaseExpectation };
   if (mode === '--grant-query') {
