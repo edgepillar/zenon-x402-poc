@@ -2,7 +2,7 @@ diff --git a/.github/workflows/package-smoke.yml b/.github/workflows/package-smo
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/package-smoke.yml
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,187 @@
 +name: Installed package smoke
 +
 +on:
@@ -10,6 +10,11 @@ new file mode 100644
 +    inputs:
 +      application_imports:
 +        description: Import the buyer package entries and both x402 adapters without invoking their factories
++        required: true
++        type: boolean
++        default: false
++      buyer_startup:
++        description: Start the buyer CLI with an invalid public profile and empty key and command pipes
 +        required: true
 +        type: boolean
 +        default: false
@@ -54,11 +59,18 @@ new file mode 100644
 +
 +      - name: Verify both source catalogs before a fresh install
 +        id: plan
++        env:
++          X402_BUYER_STARTUP: ${{ inputs.buyer_startup }}
 +        run: |
 +          set -euo pipefail
 +          test "${RUNNER_ENVIRONMENT:?}" = github-hosted
 +          bash scripts/test-offline-integration.sh node-version
 +          bash scripts/test-offline-integration.sh source-tree
++          if [[ $X402_BUYER_STARTUP == true ]]; then
++            binary=$(realpath -e -- "$(command -v node)")
++            digest=$(sha256sum < "$binary")
++            printf 'binary=%s\nnode_digest=%s\n' "$binary" "${digest%% *}" >> "$GITHUB_OUTPUT"
++          fi
 +          node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs --plan
 +          node --no-addons --no-experimental-sqlite --experimental-vm-modules --permission \
 +            --allow-fs-read=src --allow-fs-read=qualification \
@@ -113,6 +125,22 @@ new file mode 100644
 +              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS %s\n' "$mode")
 +            printf 'Verified %s\n' "$mode"
 +          done
++
++      - name: Require the installed buyer to reject a public profile before key input
++        if: inputs.buyer_startup
++        env:
++          X402_BUYER_STARTUP: ${{ inputs.buyer_startup }}
++          BUYER_NODE: ${{ steps.plan.outputs.binary }}
++          NODE_DIGEST: ${{ steps.plan.outputs.node_digest }}
++          PINS: ${{ steps.plan.outputs.pins }}
++        run: |
++          set -euo pipefail
++          umask 077
++          BUYER_SCRATCH=$(mktemp -d "${RUNNER_TEMP:?}/buyer-startup.XXXXXXXX")
++          export BUYER_SCRATCH
++          python3 -I -S -B qualification/installed-buyer-startup.py \
++            | cmp -s - <(printf 'BUYER_PACKAGE_STARTUP_PROFILE_REFUSAL_MATCHED\n')
++          printf 'Verified buyer startup through public profile refusal\n'
 +
 +      - name: Check the four official mock interop suites
 +        if: inputs.official_interop

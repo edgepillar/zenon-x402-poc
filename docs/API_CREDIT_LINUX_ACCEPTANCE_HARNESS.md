@@ -52,8 +52,8 @@ the target flow. The summary reports the actual platform and runtimes.
 | Service negatives | 36 |
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
-| Public offer refusal and fixture preparation | 41 |
-| Simulated exchange | 116 |
+| Public offer refusal and fixture preparation | 44 |
+| Simulated exchange | 122 |
 
 The ledger cases compare 100 distinct receipts and a replay with a stopped
 [provider grant read](API_CREDIT_FUNDING_INSPECTION.md#compare-stopped-receipts-using-a-local-provider-read).
@@ -852,6 +852,40 @@ and `-observations` checks guard readiness, resolutions and loads. The other
 seven catalog requests are dynamic and remain resolution checks only.
 Offline tests parse the application imports and simulate loader callbacks
 with synthetic package bytes. They do not evaluate the callers.
+
+### Check the installed buyer CLI before supplying a key
+
+The optional `buyer_startup` input defaults to false. The standalone
+admission checks stop after registering the hooks. The
+[startup probe](../qualification/installed-buyer-startup.py) would run
+one ordinary buyer CLI process with its own hooks, without Node flags.
+It requires a manual hosted main run. The workflow records the selected
+Node executable's digest before installation. The probe checks that
+digest and the same source and installed package pins before launch and
+again after the expected exit.
+
+The probe uses the acceptance runner's anonymous pipes with a two-byte
+public profile (`{}`), empty credential and command pipes, and no expected
+reply. The buyer must import the SDK, Noble, x402 and the operator launcher
+under its actual package guard before reaching the decoder. Module
+initializers run and the launcher can import the SQLite builtin. No
+database, credential, service request or provider process is supplied.
+
+Only exit 1 with `API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED`, empty stdout
+and an empty result stream matches. The existing diagnostic parser permits
+the exact SQLite warning for that child before the marker. A package
+refusal, generic bootstrap error, extra output, deadline failure or changed
+pin fails the probe. The bootstrap budget is 10 seconds and the process
+deadline is 60 seconds. There is no retry. Raw observations stay in a
+private runner temporary directory. The public result contains only a
+fixed marker or a failure stage.
+
+This checks startup up to profile rejection. It does not exercise the
+changed-offer fixture or establish G1 acceptance. The provider returns
+`HELD` for several distinct startup failures, so that status cannot
+serve as equivalent evidence of provider profile decoding.
+
+### Optional package test suites
 
 The optional `official_interop` input defaults to false. It adds four
 official suites with 4, 3, 6 and 4 tests respectively. These use mock

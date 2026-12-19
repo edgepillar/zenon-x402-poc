@@ -1823,10 +1823,14 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     """
     require(time.monotonic() < deadline)
     journal = name == "provider-journal"
-    offer_refusal = name == "offer-refusal"
+    # Both stop at public profile decoding. Only offer-refusal uses the
+    # reviewed purchase and changed offer from the acceptance fixture.
+    profile_refusal = name in ("offer-refusal", "package-startup")
+    if name == "package-startup":
+        require(profile == b"{}")
     require((credential is None) == (journal or name == "recovery"))
     require(credential is not None or not commands and peer is None and len(expected) == 1)
-    require(not offer_refusal or credential == b"" and not commands and not expected and peer is None)
+    require(not profile_refusal or credential == b"" and not commands and not expected and peer is None)
     refusal = name == "handoff-refusal"
     if refusal:
         require(peer is not None and credential is not None and receipts is None and prepare_observer is None
@@ -1834,7 +1838,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                 and refusal_buyer_pins(profile, commands, expected) == refusal_pins)
     else:
         require(refusal_pins is None and observe_funding is None)
-        if credential is not None and not offer_refusal:
+        if credential is not None and not profile_refusal:
             require_unanswered_buyer_close(commands, expected)
     pause_before = None
     require((receipts is not None) == (observe_service_files is not None))
@@ -1884,7 +1888,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         profile_fd = incoming(profile, "profile")
         if credential is not None:
             key_fd = incoming(credential, "credential")
-            command_read = incoming(b"" if offer_refusal else commands[0], "command")
+            command_read = incoming(b"" if profile_refusal else commands[0], "command")
         output_read, output_write = os.pipe(); all_fds.update((output_read, output_write)); child_ends.append(output_write)
         require(all(3 <= fd <= 1023 and stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in child_ends))
         args = [str(node), PROVIDER_ENTRY if journal else ENTRY]
@@ -1910,7 +1914,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
             if not writer["data"]:
                 # Only the pre-key refusal child gets empty EOFs. No credential
                 # file is read, and a later credential EOF cannot pass its marker.
-                require(offer_refusal and writer["label"] in ("credential", "command"))
+                require(profile_refusal and writer["label"] in ("credential", "command"))
                 os.close(writer["fd"]); all_fds.remove(writer["fd"])
             else:
                 os.set_blocking(writer["fd"], False); selector.register(writer["fd"], selectors.EVENT_WRITE, writer)
@@ -2098,9 +2102,9 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         if measure_usage:
             report["waitUsage"] = usage_delta(before_wait, waited_child_usage())
         marker = (b"API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n" if refusal else
-                  b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if offer_refusal else
+                  b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n" if profile_refusal else
                   b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n" if journal else b"API_CREDIT_OPERATOR_CLOSED\n")
-        require(time.monotonic() < deadline and report["childExit"] == (4 if refusal else 1 if offer_refusal else 0)
+        require(time.monotonic() < deadline and report["childExit"] == (4 if refusal else 1 if profile_refusal else 0)
                 and matches_sqlite_diagnostics(child.pid, errors, marker))
         if peer is not None:
             peer.require_running()
@@ -2108,7 +2112,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         report.update(outputEOF=True, stdoutBytes=sizes["stdout"], stderrBytes=sizes["stderr"])
         if refusal:
             report.update(status="HANDOFF_REFUSAL_REPLY_MATCHED", buyerClose="UNKNOWN")
-        elif offer_refusal:
+        elif profile_refusal:
             report.update(status="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS", credentialBytesProvided=0,
                           commandFramesProvided=0, credentialEOFNotUsedAsRefusalEvidence=True)
         else:
