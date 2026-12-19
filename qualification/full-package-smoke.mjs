@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
-import { isBuiltin, registerHooks } from 'node:module';
+import { createRequire, isBuiltin, registerHooks } from 'node:module';
 import { posix } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { types } from 'node:util';
 import * as vm from 'node:vm';
 import { inspectX402RuntimeDependencyText } from '../scripts/x402-runtime-dependency-contract.mjs';
@@ -13,6 +13,7 @@ import { createApiCreditModuleSourceGuard } from '../src/api-credit-module-sourc
 
 const LOCK = '44bf8922c9937b7d1175a666017f0a2fcbc48f1f8f8a3ccb39e2c31b5b205e91';
 const PACKAGES = 'c0d46a22c2122e1a7dda5e5f5bc46d1316b9b464efae67029160f8d124ce6623';
+const REQUIRE_SITES = '8915ac310279fcf84916463b3844766b977a03e72c57afb7ee9b531adb30d0e8';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const read = path => readFileSync(new URL('../' + path, import.meta.url));
 const SMOKE_PARENT = 'qualification/full-package-smoke.mjs';
@@ -207,15 +208,74 @@ const commonJsNames = new Map([
   ['node_modules/ed25519-hd-key/dist/index.js', ['derivePath', 'getPublicKey']],
 ]);
 
+// Only for the byte-pinned PACKAGES selection. Three occurrences of the word
+// require are not calls. Account for each at its own source, then require the
+// literal assignment form used by all 372 sites, including conditional code.
+const nonCalls = new Map([
+  ['node_modules/pbkdf2/index.js', '/* eslint global-require: 0 */'],
+  ['node_modules/safe-buffer/index.js', "// Copy properties from require('buffer')"],
+  ['node_modules/tweetnacl/nacl-fast.js', "typeof require !== 'undefined'"],
+]);
+
+function literalRequests(path, source) {
+  if (nonCalls.has(path)) source = source.replace(nonCalls.get(path), '');
+  const requests = [];
+  for (const match of source.matchAll(/\brequire\b(?:\((['"])([\w./-]+)\1\))?/g)) {
+    const prefix = source.slice(match.index - 2, match.index);
+    assert.ok(match[2] && (prefix === '= ' || prefix === '| '));
+    requests.push(match[2]);
+  }
+  return requests;
+}
+
+// The selected runtime sets both WS_NO_* flags. Do not search for native
+// addons, but retain the two excluded sites in the ordered comparison.
+const optionalWs = new Map([
+  ['node_modules/ws/lib/buffer-util.js', 'bufferutil'],
+  ['node_modules/ws/lib/validation.js', 'utf-8-validate'],
+]);
+
+function checkRequires(callers, rows, root, byUrl, resolveRequire, mark) {
+  const positions = new Map(rows.map((row, index) => [row, index + 1]));
+  const counts = { commonjs: 0, json: 0, builtins: 0, optional: 0 };
+  const sites = [];
+  for (const [row, requests] of callers) {
+    const parent = new URL(row.path, root).href;
+    const from = positions.get(row);
+    for (const [index, name] of requests.entries()) {
+      mark('package-require-' + from + '-' + (index + 1));
+      if (optionalWs.get(row.path) === name) {
+        counts.optional++;
+        sites.push([from, name, 'optional']);
+        continue;
+      }
+      const resolved = resolveRequire(name, parent);
+      if (isBuiltin(name)) {
+        assert.equal(resolved, name);
+        counts.builtins++;
+        sites.push([from, name, name]);
+      } else {
+        assert.ok(posix.isAbsolute(resolved));
+        const target = byUrl.get(pathToFileURL(resolved).href);
+        assert.ok(target?.format === 'commonjs' || target?.format === 'json');
+        counts[target.format]++;
+        sites.push([from, name, positions.get(target)]);
+      }
+    }
+  }
+  return { ...counts, sha256: hash(JSON.stringify(sites) + '\n') };
+}
+
 // Read each row once. Never call the compiled functions or evaluate the
 // modules. A package request must resolve from its own parent to a selected
 // URL. An unselected copy of the same package cannot stand in.
-export async function linkPackageModules(rows, { root, resolve, readPackage }, mark = () => {}) {
+export async function linkPackageModules(rows, { root, resolve, readPackage, resolveRequire }, mark = () => {}) {
   mark('package-vm');
   assert.equal(typeof vm.SourceTextModule?.prototype.linkRequests, 'function');
   assert.equal(typeof vm.SourceTextModule?.prototype.instantiate, 'function');
   const context = vm.createContext();
   const modules = new Map(), boundaries = new Map(), byUrl = new Map();
+  const callers = new Map();
   const counts = { modules: 0, commonjs: 0, json: 0, moduleImports: 0, commonjsImports: 0, builtinImports: 0 };
   const decoder = new TextDecoder('utf-8', { fatal: true });
   for (const [index, row] of rows.entries()) {
@@ -233,6 +293,7 @@ export async function linkPackageModules(rows, { root, resolve, readPackage }, m
       counts.modules++;
     } else if (row.format === 'commonjs') {
       vm.compileFunction(source, ['exports', 'require', 'module', '__filename', '__dirname'], { parsingContext: context });
+      callers.set(row, literalRequests(row.path, source));
       counts.commonjs++;
     } else {
       assert.equal(row.format, 'json');
@@ -240,6 +301,7 @@ export async function linkPackageModules(rows, { root, resolve, readPackage }, m
       counts.json++;
     }
   }
+  const requires = checkRequires(callers, rows, root, byUrl, resolveRequire, mark);
   async function target(parent, request) {
     assert.equal(request.phase, 'evaluation');
     assert.deepEqual(Object.keys(request.attributes), []);
@@ -282,7 +344,7 @@ export async function linkPackageModules(rows, { root, resolve, readPackage }, m
     if (mod.status === 'unlinked') mod.instantiate();
     assert.equal(mod.status, 'linked');
   }
-  return { context, modules, counts };
+  return { context, modules, counts, requires };
 }
 
 // Only the separate hosted proposal selects installed bytes on the CLI.
@@ -422,6 +484,8 @@ export async function linkSelectedSources(ports, mark = () => {}) {
   const selected = planInputs(read, true);
   const targets = resolvePackageTargets(selected, ports.root, ports.resolve, mark);
   const packages = await linkPackageModules(selected.buyer.packages, ports, mark);
+  mark('package-require-map');
+  assert.equal(packages.requires.sha256, REQUIRE_SITES);
   // Inspect namespace keys only. Binding values are uninitialized until evaluation.
   for (const [label, specifier] of Object.entries(smokeImports)) {
     mark('package-exports-' + label);
@@ -431,6 +495,7 @@ export async function linkSelectedSources(ports, mark = () => {}) {
   }
   return {
     status: 'SELECTED_PACKAGE_SOURCES_LINKED', packageRowsSha256: PACKAGES, packages: packages.counts,
+    requires: packages.requires,
     buyer: await linkRole('buyer', selected.buyer, mark, packages),
     provider: await linkRole('provider', selected.provider, mark, packages),
     applicationsExecuted: 0, packagesEvaluated: 0, moduleAdmission: 'NOT_ESTABLISHED',
@@ -602,6 +667,7 @@ if (import.meta.main) {
       if (mode === 'link-installed') {
         const report = await linkSelectedSources({
           root: new URL('../', import.meta.url), resolve: import.meta.resolve, readPackage: readInstalled,
+          resolveRequire: (name, parent) => createRequire(parent).resolve(name),
         }, name => { stage = name; });
         process.stdout.write(JSON.stringify(report) + '\n');
       } else {
