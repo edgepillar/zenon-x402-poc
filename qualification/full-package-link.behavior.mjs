@@ -84,7 +84,7 @@ test('an invalid deferred module stops parsing before any linking of that role',
 
 // No installed files or filesystem resolution. The throwing bodies also
 // distinguish parsing and instantiation from running either kind of module.
-function packageGraph(changes = {}) {
+function packageGraph(changes = {}, extra = []) {
   const root = 'file:///selected/';
   const sources = new Map([
     ['node_modules/example/index.js', ['module',
@@ -93,6 +93,7 @@ function packageGraph(changes = {}) {
       "import './index.js'; import { bech32 } from 'bech32'; export const value = bech32; await import('./deferred.js');"]],
     ['node_modules/bech32/dist/index.js', ['commonjs', "throw Error();"]],
     ['node_modules/example/package.json', ['json', '{"type":"module"}']],
+    ...extra,
   ]);
   const reads = [], requests = [], stages = [];
   const data = new Map(), rows = [];
@@ -103,6 +104,7 @@ function packageGraph(changes = {}) {
   }
   const ports = {
     root,
+    resolveRequire() { assert.fail('unexpected CommonJS request'); },
     readPackage(path) { reads.push(path); return data.get(path); },
     resolve(name, parent) {
       requests.push([name, parent]);
@@ -167,4 +169,90 @@ test('missing named bindings in a real ESM dependency or a declared CommonJS bou
     await assert.rejects(graph.run(), /absent/);
     assert.equal(graph.stages.at(-1), 'package-link-1');
   }
+});
+
+const first = 'node_modules/bech32/dist/index.js';
+const second = 'node_modules/example/second.js';
+const local = path => '/selected/' + path;
+
+test('CommonJS links retain duplicate sites, cycles, JSON and builtins without running a body', async () => {
+  const graph = packageGraph({
+    [first]: "throw Error(); const a = require('second'); const b = require('second');",
+  }, [[second, ['commonjs', 'const back = require("first"); const data = require("./package.json"); ' +
+    "const sys = fallback || require('buffer'); throw Error();"]]]);
+  const seen = [];
+  graph.ports.resolveRequire = (name, parent) => {
+    seen.push([name, parent]);
+    return ({ first: local(first), second: local(second), buffer: 'buffer',
+      './package.json': local('node_modules/example/package.json') })[name];
+  };
+  const { requires } = await graph.run();
+  assert.deepEqual(seen, [
+    ['second', graph.ports.root + first], ['second', graph.ports.root + first], ['first', graph.ports.root + second],
+    ['./package.json', graph.ports.root + second], ['buffer', graph.ports.root + second],
+  ]);
+  const sites = [[3, 'second', 5], [3, 'second', 5], [5, 'first', 3], [5, './package.json', 4], [5, 'buffer', 'buffer']];
+  assert.deepEqual(requires,
+    { commonjs: 3, json: 1, builtins: 1, optional: 0, sha256: hash(JSON.stringify(sites) + '\n') });
+});
+
+test('CommonJS checks distinguish different selected copies of the same package by parent', async () => {
+  const code = "const dependency = require('same');";
+  const nested = 'node_modules/example/node_modules/same/index.js';
+  const top = 'node_modules/same/index.js';
+  const graph = packageGraph({ [first]: code }, [[second, ['commonjs', code]],
+    [nested, ['commonjs', 'throw Error();']], [top, ['commonjs', 'throw Error();']]]);
+  graph.ports.resolveRequire = (_, parent) => local(parent === graph.ports.root + second ? nested : top);
+  const correct = await graph.run();
+  graph.ports.resolveRequire = () => local(top);
+  const flattened = await graph.run();
+  assert.equal(correct.requires.commonjs, 2);
+  assert.notEqual(correct.requires.sha256, flattened.requires.sha256);
+});
+
+test('missing, external, wrong-format and substituted CommonJS requests identify the precise site', async () => {
+  for (const target of [null, '/other/node_modules/example/second.js', local('node_modules/example/index.js'),
+    'node:buffer', 'buffer', second]) {
+    const graph = packageGraph({ [first]: "const one = require('crypto'); const two = require('second');" },
+      [[second, ['commonjs', 'throw Error();']]]);
+    graph.ports.resolveRequire = name => {
+      if (name === 'crypto') return name;
+      if (target === null) throw Error('missing');
+      return target;
+    };
+    await assert.rejects(graph.run());
+    assert.equal(graph.stages.at(-1), 'package-require-3-2');
+  }
+  const graph = packageGraph({ [first]: "const one = require('buffer');" });
+  graph.ports.resolveRequire = () => 'crypto';
+  await assert.rejects(graph.run());
+  assert.equal(graph.stages.at(-1), 'package-require-3-1');
+});
+
+test('only the two optional ws requests at their reviewed parents are excluded', async () => {
+  const graph = packageGraph({ [first]: "const required = require('bufferutil');" }, [
+    ['node_modules/ws/lib/buffer-util.js', ['commonjs', "const b = require('bufferutil');"]],
+    ['node_modules/ws/lib/validation.js', ['commonjs', "const t = require('utf-8-validate');"]],
+  ]);
+  const requests = [];
+  graph.ports.resolveRequire = (name, parent) => {
+    requests.push([name, parent]);
+    return local(first);
+  };
+  const { requires } = await graph.run();
+  assert.deepEqual(requests, [['bufferutil', graph.ports.root + first]]);
+  assert.equal(requires.optional, 2);
+  assert.equal(requires.commonjs, 1);
+});
+
+test('unknown require forms stop before resolution and malformed later rows cannot trigger lookups', async () => {
+  for (const body of ["const a = require(name);", "const r = require;", "const a = require('a' + 'b');"]) {
+    const graph = packageGraph({ [first]: body });
+    await assert.rejects(graph.run());
+    assert.equal(graph.stages.at(-1), 'package-parse-3');
+  }
+  const graph = packageGraph({ [first]: "const a = require('second');" });
+  graph.data.get('node_modules/example/package.json')[0] ^= 1;
+  await assert.rejects(graph.run());
+  assert.equal(graph.stages.at(-1), 'package-read-4');
 });

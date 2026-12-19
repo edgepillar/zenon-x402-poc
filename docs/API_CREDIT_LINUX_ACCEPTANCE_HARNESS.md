@@ -397,7 +397,8 @@ linking the selected application modules. The [catalog link suite](../qualificat
 links each role separately without evaluating the modules. It reads the
 dependency contract and manifests but does not use the import helper.
 Its package cases use a small in-memory graph to check cycles, syntax,
-resolutions, byte changes and missing exports without an installation.
+ESM and CommonJS resolutions, nested package copies, byte changes and
+missing exports without an installation.
 The native suites reuse the same import rules. No child permission is
 needed for the offline checks.
 
@@ -410,7 +411,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 150 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 35 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 43 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -734,13 +735,41 @@ files before loading packages and again after the selected checks succeed.
 
 After the first comparison, `link-installed` checks each file's length
 and digest again. It links 168 ES modules, compiles 157 CommonJS sources
-for syntax only and parses 79 JSON files. It checks 414 static requests
+without running them and parses 79 JSON files. It checks 414 static ESM requests
 to ES modules, 13 to CommonJS and 25 to builtins. Each request resolves
 from its own parent. The linker checks namespace keys at seven package
 entry points and binds the six static package imports across both
 application catalogs to the selected ES modules. The SDK entry requires
 16 export names shared with the runtime probe. A missing name stops at
 `package-exports-sdk` before any package evaluation.
+
+The CommonJS check covers the literal assignments in this exact package
+selection, including repeated and conditional calls. It excludes three
+reviewed non-call occurrences of `require` at their own paths. An unknown
+form stops parsing. Revisit that inventory whenever the package bytes
+change. This inspection is specific to the pinned sources.
+
+After checking all 404 files, the linker uses
+`createRequire(parent).resolve(name)` from each declaring file. The
+`requires` result accounts for 323 CommonJS targets, three JSON targets,
+44 builtins and two optional sites. The two `ws` addon requests are counted
+without resolving them. The selected runtime sets `WS_NO_BUFFER_UTIL=1`
+and `WS_NO_UTF_8_VALIDATE=1`.
+
+* `package-require-N-M` identifies request M in package row N, both
+  one-based. Check the parent, the installed target and its format.
+* `package-require-map` indicates that the ordered resolution list
+  differs. Check nested copies first. For example, five different
+  `bn.js` files are selected by different callers. A match on the
+  package name alone cannot distinguish them.
+
+The resolution digest covers a JSON array of triples in catalog then
+source order, serialized with `JSON.stringify` and one LF. Each triple
+contains the caller row number, literal request and target row number
+or builtin name. The two excluded targets use the string `optional`.
+Review target changes against the lock and both catalogs before changing
+the expected digest. The list describes possible lookups, including
+branches that might never run.
 
 `SELECTED_PACKAGE_SOURCES_LINKED` leaves admission at `NOT_ESTABLISHED`.
 The linker never evaluates application or package code. CommonJS boundaries
