@@ -126,6 +126,55 @@ class WorkloadExample(unittest.TestCase):
         for value in (b"private.", b"ServiceCredit", b"manifest.private", b"credential", b"/"):
             self.assertNotIn(value, output)
 
+    def test_handoff_example_keeps_the_same_positive_files_for_a_custom_workload(self):
+        build = self.example["build_example_fixtures"]
+        workload = dict(originals=[dict(requestId=f"row.{i}", maxCostUnits=i + 1) for i in range(100)])
+        clean, original = build(workload)
+        report, refusal = build(workload, handoff_refusal=True)
+        self.assertEqual(report["reference"], clean)
+        self.assertEqual(report["stagingBytes"], sum(map(len, refusal.values())))
+        self.assertGreater(report["stagingBytes"], clean["stagingBytes"])
+        candidate = json.loads(refusal.pop("manifest.private.json"))
+        reference = json.loads(original.pop("manifest.private.json"))
+        self.assertRegex(candidate.pop("handoffRefusalSha256"), r"^[a-f0-9]{64}$")
+        self.assertEqual(candidate, dict(reference, version=12))
+        self.assertEqual(len(original), 17)
+        self.assertEqual(refusal, original)
+        self.assertEqual(len(refusal["run-commands.jsonl"].splitlines()), 106)
+        self.assertEqual(len(refusal["run-replies.jsonl"].splitlines()), 105)
+
+    def test_handoff_cli_separates_the_four_expected_pairs_from_the_reference(self):
+        raw = encode(dict(firstRequestId="private.first", remainingIdPrefix="private.job.", maxCostUnits=3))
+        cmd = (self.example["sys"].executable, "-I", "-S", "-B", "qualification/check-clean-preparation.py",
+               "--handoff-refusal", "--workload-sha256", pin(raw)["sha256"])
+        status, output = self.example["_capture"](cmd, raw, 2048)
+        self.assertEqual((status, output.count(b"\n")), (0, 1))
+        report = json.loads(output)
+        self.assertEqual(report["status"], "HANDOFF_REFUSAL_CANDIDATE_DATA_MATCHED")
+        self.assertEqual((report["manifestVersion"], report["reference"]["manifestVersion"]), (12, 11))
+        self.assertEqual(report["expectedHandoff"], dict(commands=4, replies=4, outcome="INPUT_REFUSED",
+                         reason="PAYMENT_HASH_MISMATCH", providerActivationCommands=0))
+        reference = report["reference"]
+        self.assertEqual((reference["originals"], reference["exactReplays"]), (100, 1))
+        self.assertIn("buyerChannelBytes", reference)
+        for row in (reference, report):
+            self.assertEqual((row["plannedWrites"], row["stagedFiles"], row["nativeExecutions"]), (18, 0, 0))
+            self.assertEqual((row["host"], row["G1"]), ("SIMULATED", "OPEN"))
+        for value in (b"private.", b"ServiceCredit", b"manifest.private", b"credential", b"/", b"Sha256"):
+            self.assertNotIn(value, output)
+
+    def test_handoff_example_rejects_mixed_modes_and_unreviewed_workloads_before_assembly(self):
+        run = self.example["run_example"]
+        raw = encode(dict(firstRequestId="one", remainingIdPrefix="r.", maxCostUnits=1))
+        with patch.dict(run.__globals__, _capture=Mock(side_effect=AssertionError)) as env:
+            for args in (["--candidate", "--handoff-refusal"], ["--handoff-refusal", "--candidate"],
+                         ["--handoff-refusal", "--workload-sha256", pin(raw[:-1])["sha256"]]):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    run(args, io.BytesIO(raw))
+            with self.assertRaises(ValueError):
+                self.example["build_example_fixtures"](handoff_refusal=1)
+            env["_capture"].assert_not_called()
+
     def test_invalid_workloads_stop_before_starting_any_producer(self):
         run = self.example["run_example"]
         valid = encode(dict(firstRequestId="one", remainingIdPrefix="item.", maxCostUnits=1))
