@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { linkApplicationSources } from './full-package-smoke.mjs';
+import { linkApplicationSources, linkPackageModules } from './full-package-smoke.mjs';
 
 const read = path => {
   assert.ok(!path.startsWith('node_modules/'));
@@ -80,4 +80,91 @@ test('unavailable builtin, SQLite and package names fail before evaluation', asy
 
 test('an invalid deferred module stops parsing before any linking of that role', async () => {
   await refused('api-credit', 'src/zenon/sdk105-native-api-credit-application.js', 'export {', /^buyer-parse-/);
+});
+
+// No installed files or filesystem resolution. The throwing bodies also
+// distinguish parsing and instantiation from running either kind of module.
+function packageGraph(changes = {}) {
+  const root = 'file:///selected/';
+  const sources = new Map([
+    ['node_modules/example/index.js', ['module',
+      "import { Buffer } from 'node:buffer'; import { value } from './cycle.js'; export { value }; throw Error();"]],
+    ['node_modules/example/cycle.js', ['module',
+      "import './index.js'; import { bech32 } from 'bech32'; export const value = bech32; await import('./deferred.js');"]],
+    ['node_modules/bech32/dist/index.js', ['commonjs', "throw Error();"]],
+    ['node_modules/example/package.json', ['json', '{"type":"module"}']],
+  ]);
+  const reads = [], requests = [], stages = [];
+  const data = new Map(), rows = [];
+  for (const [path, [format, original]] of sources) {
+    const bytes = Buffer.from(changes[path] ?? original);
+    data.set(path, bytes);
+    rows.push({ path, format, bytes: bytes.length, sha256: hash(bytes) });
+  }
+  const ports = {
+    root,
+    readPackage(path) { reads.push(path); return data.get(path); },
+    resolve(name, parent) {
+      requests.push([name, parent]);
+      if (name === 'bech32') return root + 'node_modules/bech32/dist/index.js';
+      return new URL(name, parent).href;
+    },
+  };
+  return { data, reads, requests, stages, ports, run: () => linkPackageModules(rows, ports, stage => stages.push(stage)) };
+}
+
+test('selected ESM cycles link from the declaring parents while CommonJS and deferred code stay inert', async () => {
+  const graph = packageGraph();
+  const { counts, modules } = await graph.run();
+  assert.deepEqual(counts, { modules: 2, commonjs: 1, json: 1, moduleImports: 2, commonjsImports: 1, builtinImports: 1 });
+  assert.deepEqual(graph.reads, [...graph.data.keys()]);
+  assert.deepEqual([...modules.values()].map(mod => mod.status), ['linked', 'linked']);
+  assert.deepEqual(graph.requests, [
+    ['node:buffer', 'file:///selected/node_modules/example/index.js'],
+    ['./cycle.js', 'file:///selected/node_modules/example/index.js'],
+    ['./index.js', 'file:///selected/node_modules/example/cycle.js'],
+    ['bech32', 'file:///selected/node_modules/example/cycle.js'],
+  ]);
+});
+
+test('the package linker rejects changed bytes before resolution, including unused JSON', async () => {
+  for (const [index, path] of [...packageGraph().data.keys()].entries()) {
+    const graph = packageGraph();
+    graph.data.get(path)[0] ^= 1;
+    await assert.rejects(graph.run());
+    assert.equal(graph.stages.at(-1), 'package-read-' + (index + 1));
+    assert.deepEqual(graph.requests, []);
+  }
+});
+
+test('even newly pinned syntax errors in ESM, CommonJS and JSON fail before linking', async () => {
+  for (const [index, path] of [...packageGraph().data.keys()].entries()) {
+    const graph = packageGraph({ [path]: '{' });
+    // Errors created in the VM have a different constructor.
+    await assert.rejects(graph.run(), { name: 'SyntaxError' });
+    assert.equal(graph.stages.at(-1), 'package-parse-' + (index + 1));
+    assert.deepEqual(graph.requests, []);
+  }
+});
+
+test('a sibling installation, a builtin substitution or a request with attributes cannot satisfy the graph', async () => {
+  for (const resolved of ['file:///sibling/node_modules/example/cycle.js', 'node:events',
+    'file:///selected/node_modules/example/cycle.js?other', 'file:///selected/node_modules/example/package.json']) {
+    const graph = packageGraph();
+    const original = graph.ports.resolve;
+    graph.ports.resolve = (name, parent) => name === './cycle.js' ? resolved : original(name, parent);
+    await assert.rejects(graph.run());
+    assert.equal(graph.stages.at(-1), 'package-resolve-1');
+  }
+  const graph = packageGraph({ 'node_modules/example/index.js': "import './package.json' with { type: 'json' };" });
+  await assert.rejects(graph.run());
+  assert.equal(graph.stages.at(-1), 'package-resolve-1');
+});
+
+test('missing named bindings in a real ESM dependency or a declared CommonJS boundary fail instantiation', async () => {
+  for (const name of ['./cycle.js', 'bech32', 'node:buffer']) {
+    const graph = packageGraph({ 'node_modules/example/index.js': "export { absent } from '" + name + "';" });
+    await assert.rejects(graph.run(), /absent/);
+    assert.equal(graph.stages.at(-1), 'package-link-1');
+  }
 });

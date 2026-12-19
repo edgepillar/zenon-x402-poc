@@ -89,12 +89,19 @@ const smokeImports = Object.freeze({
   client: '@x402/core/client', server: '@x402/core/server', http: '@x402/core/http', schemas: '@x402/core/schemas',
 });
 
-// The source check supplies only names. The later installed probe requires
-// the same named x402 exports to be callable. Namespace imports bind no names.
+// Source-only linking supplies these names. Namespace imports bind no names.
 const packageNames = new Map([
   [smokeImports.sdk, []], [smokeImports.ed, []], [smokeImports.hashes, []],
   [smokeImports.client, ['x402Client', 'x402HTTPClient']],
   [smokeImports.server, ['x402ResourceServer', 'x402HTTPResourceServer']],
+]);
+const entryNames = new Map([
+  ...packageNames,
+  [smokeImports.sdk, ['Address', 'KeyPair', 'Hash', 'AccountBlockTemplate', 'Zenon']],
+  [smokeImports.ed, ['verify', 'etc']],
+  [smokeImports.hashes, ['sha512']],
+  [smokeImports.http, ['decodePaymentRequiredHeader']],
+  [smokeImports.schemas, ['PaymentRequiredV2Schema']],
 ]);
 const sourceBuiltins = new Set([
   'node:async_hooks', 'node:buffer', 'node:crypto', 'node:events', 'node:fs', 'node:fs/promises', 'node:http',
@@ -102,10 +109,10 @@ const sourceBuiltins = new Set([
   'node:tls', 'node:url', 'node:util',
 ]);
 
-async function linkRole(role, { modules, edges }, mark) {
+async function linkRole(role, { modules, edges }, mark, packages) {
   const local = new Map(), external = new Map();
   const counts = { modules: modules.size, relativeImports: 0, builtinImports: 0, packageImports: 0 };
-  const context = vm.createContext();
+  const context = packages?.context ?? vm.createContext();
   for (const [identifier, source] of modules) {
     mark(role + '-parse-' + (local.size + 1));
     local.set(identifier, new vm.SourceTextModule(source, { identifier, context }));
@@ -133,9 +140,15 @@ async function linkRole(role, { modules, edges }, mark) {
       assert.ok(sourceBuiltins.has(specifier) && isBuiltin(specifier));
       return external.get(specifier) ?? boundary(specifier, Object.keys(await import(specifier)));
     }
-    assert.ok(edges.some(edge => edge.parent === parent.identifier && edge.specifier === specifier));
+    const edge = edges.find(item => item.parent === parent.identifier && item.specifier === specifier);
+    assert.ok(edge);
     assert.ok(packageNames.has(specifier));
     counts.packageImports++;
+    if (packages) {
+      const target = packages.modules.get(edge.path);
+      assert.ok(target);
+      return target;
+    }
     return boundary(specifier, packageNames.get(specifier));
   }
   // Include modules reached only after bootstrap, without executing the
@@ -169,8 +182,92 @@ export async function linkApplicationSources(source = read, mark = () => {}) {
   };
 }
 
-// Only the hosted import probes read installed bytes. The guard bounds
-// each expected size and the aggregate reads before calling this port.
+// The only named CommonJS imports in the reviewed package ESM graph.
+// Their presence in a stand-in says nothing about runtime CJS exports.
+const commonJsNames = new Map([
+  ['node_modules/bech32/dist/index.js', ['bech32']],
+  ['node_modules/ed25519-hd-key/dist/index.js', ['derivePath', 'getPublicKey']],
+]);
+
+// Read each row once. Never call the compiled functions or evaluate the
+// modules. A package request must resolve from its own parent to a selected
+// URL. An unselected copy of the same package cannot stand in.
+export async function linkPackageModules(rows, { root, resolve, readPackage }, mark = () => {}) {
+  mark('package-vm');
+  assert.equal(typeof vm.SourceTextModule?.prototype.linkRequests, 'function');
+  assert.equal(typeof vm.SourceTextModule?.prototype.instantiate, 'function');
+  const context = vm.createContext();
+  const modules = new Map(), boundaries = new Map(), byUrl = new Map();
+  const counts = { modules: 0, commonjs: 0, json: 0, moduleImports: 0, commonjsImports: 0, builtinImports: 0 };
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  for (const [index, row] of rows.entries()) {
+    mark('package-read-' + (index + 1));
+    const bytes = readPackage(row.path, row.bytes);
+    assert.equal(bytes.length, row.bytes);
+    assert.equal(hash(bytes), row.sha256);
+    const url = new URL(row.path, root).href;
+    assert.ok(!byUrl.has(url));
+    byUrl.set(url, row);
+    mark('package-parse-' + (index + 1));
+    const source = decoder.decode(bytes);
+    if (row.format === 'module') {
+      modules.set(row.path, new vm.SourceTextModule(source, { identifier: url, context }));
+      counts.modules++;
+    } else if (row.format === 'commonjs') {
+      vm.compileFunction(source, ['exports', 'require', 'module', '__filename', '__dirname'], { parsingContext: context });
+      counts.commonjs++;
+    } else {
+      assert.equal(row.format, 'json');
+      JSON.parse(source);
+      counts.json++;
+    }
+  }
+  async function target(parent, request) {
+    assert.equal(request.phase, 'evaluation');
+    assert.deepEqual(Object.keys(request.attributes), []);
+    const url = resolve(request.specifier, parent.identifier);
+    let names;
+    if (isBuiltin(request.specifier)) {
+      assert.equal(url, request.specifier.startsWith('node:') ? request.specifier : 'node:' + request.specifier);
+      assert.ok(['node:buffer', 'node:crypto', 'node:events', 'node:url'].includes(url));
+      counts.builtinImports++;
+      names = Object.keys(await import(url));
+    } else {
+      const row = byUrl.get(url);
+      assert.ok(row);
+      if (row.format === 'module') {
+        counts.moduleImports++;
+        return modules.get(row.path);
+      }
+      assert.equal(row.format, 'commonjs');
+      counts.commonjsImports++;
+      names = ['default', ...(commonJsNames.get(row.path) ?? [])];
+    }
+    if (!boundaries.has(url)) {
+      boundaries.set(url, new vm.SyntheticModule(names, () => assert.fail('unexpected evaluation'),
+        { identifier: url, context }));
+    }
+    return boundaries.get(url);
+  }
+  for (const [index, row] of rows.entries()) {
+    if (row.format !== 'module') continue;
+    mark('package-resolve-' + (index + 1));
+    const mod = modules.get(row.path);
+    const imports = [];
+    for (const request of mod.moduleRequests) imports.push(await target(mod, request));
+    mod.linkRequests(imports);
+  }
+  for (const [index, row] of rows.entries()) {
+    if (row.format !== 'module') continue;
+    mark('package-link-' + (index + 1));
+    const mod = modules.get(row.path);
+    if (mod.status === 'unlinked') mod.instantiate();
+    assert.equal(mod.status, 'linked');
+  }
+  return { context, modules, counts };
+}
+
+// Only the separate hosted proposal selects installed bytes on the CLI.
 function readInstalled(path, expected) {
   const file = fileURLToPath(new URL('../' + path, import.meta.url));
   assert.equal(realpathSync(file), file);
@@ -272,9 +369,8 @@ export async function checkApplicationImports(role, load, install, mark = () => 
 
 // The smoke module and the application callers can have different resolution roots.
 // Check every catalog edge, including repeated specifiers from different parents.
-export async function checkInstalledExports(resolve, load, install, mark = () => {}) {
-  const { buyer, provider } = planInputs(read);
-  const url = path => new URL('../' + path, import.meta.url).href;
+function resolvePackageTargets({ buyer, provider }, root, resolve, mark) {
+  const url = path => new URL(path, root).href;
   mark('parent-url');
   const probe = url('src/zenon-payment.js');
   assert.equal(resolve('./zenon-payment.js', probe), probe);
@@ -298,8 +394,34 @@ export async function checkInstalledExports(resolve, load, install, mark = () =>
   for (const [index, name] of imports.entries()) {
     mark('smoke-import-' + (index + 1));
     assert.ok(targets.has(name));
-    assert.equal(resolve(name, import.meta.url), url(targets.get(name)));
+    assert.equal(resolve(name, url(SMOKE_PARENT)), url(targets.get(name)));
   }
+  return targets;
+}
+
+export async function linkSelectedSources(ports, mark = () => {}) {
+  mark('source-inputs');
+  const selected = planInputs(read, true);
+  const targets = resolvePackageTargets(selected, ports.root, ports.resolve, mark);
+  const packages = await linkPackageModules(selected.buyer.packages, ports, mark);
+  // Inspect namespace keys only. Binding values are uninitialized until evaluation.
+  for (const [label, specifier] of Object.entries(smokeImports)) {
+    mark('package-exports-' + label);
+    const mod = packages.modules.get(targets.get(specifier));
+    const provided = Object.getOwnPropertyNames(mod.namespace);
+    for (const name of entryNames.get(specifier)) assert.ok(provided.includes(name));
+  }
+  return {
+    status: 'SELECTED_PACKAGE_SOURCES_LINKED', packageRowsSha256: PACKAGES, packages: packages.counts,
+    buyer: await linkRole('buyer', selected.buyer, mark, packages),
+    provider: await linkRole('provider', selected.provider, mark, packages),
+    applicationsExecuted: 0, packagesEvaluated: 0, moduleAdmission: 'NOT_ESTABLISHED',
+  };
+}
+
+export async function checkInstalledExports(resolve, load, install, mark = () => {}) {
+  const { buyer, provider } = planInputs(read);
+  const targets = resolvePackageTargets({ buyer, provider }, new URL('../', import.meta.url), resolve, mark);
   mark('guard-install');
   const check = install(buyer.packages, targets);
   const modules = {};
@@ -420,16 +542,23 @@ if (import.meta.main) {
       assert.equal(process.platform, 'linux');
       assert.equal(process.versions.node, '24.19.0');
       assert.ok(['buyer', 'provider', 'exports', 'buyer-callers', 'provider-callers',
-        'receipt', 'funding-receipts'].includes(mode));
+        'receipt', 'funding-receipts', 'link-installed'].includes(mode));
       stage = mode;
-      if (mode === 'receipt') {
-        checkInteropReceipt(file, await readReceipts(process.stdin, 1024));
-      } else if (mode === 'funding-receipts') {
-        checkFundingReceipts(await readReceipts(process.stdin, 1024 * fundingSuites.length));
+      if (mode === 'link-installed') {
+        const report = await linkSelectedSources({
+          root: new URL('../', import.meta.url), resolve: import.meta.resolve, readPackage: readInstalled,
+        }, name => { stage = name; });
+        process.stdout.write(JSON.stringify(report) + '\n');
       } else {
-        await installed(mode, name => { stage = name; });
+        if (mode === 'receipt') {
+          checkInteropReceipt(file, await readReceipts(process.stdin, 1024));
+        } else if (mode === 'funding-receipts') {
+          checkFundingReceipts(await readReceipts(process.stdin, 1024 * fundingSuites.length));
+        } else {
+          await installed(mode, name => { stage = name; });
+        }
+        process.stdout.write('FULL_PACKAGE_CHECK_PASS ' + mode + '\n');
       }
-      process.stdout.write('FULL_PACKAGE_CHECK_PASS ' + mode + '\n');
     }
   } catch (error) {
     const status = error?.message === 'ADMISSION_REFUSED' ? 'REFUSED' : 'UNKNOWN';
