@@ -1885,6 +1885,69 @@ try {
         self.assertEqual(self.task.write.call_count, 17)
         readback.assert_not_called()
 
+    def test_channel_header_batches_match_all_three_ordered_frames(self):
+        request = json.dumps(self.observer_channel(), indent=2).encode()
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        ordered = self.response_line(line)
+        expected = self.channel_cli(line, ordered, request)
+        material = json.loads(ordered)
+        headers = material.pop("serviceHeaders")
+        material.update(version=2, serviceHeaderBatches=[[header] for header in reversed(headers)])
+        self.assertEqual(self.channel_cli(line, encode(material), request), expected)
+        # Group boundaries and arrival order do not change the selection or its pins.
+        material["serviceHeaderBatches"] = [headers[1::2], headers[::2]]
+        self.assertEqual(self.channel_cli(line, encode(material), request), expected)
+        self.task.write.assert_not_called()
+
+    def test_channel_header_batches_require_one_complete_unambiguous_set(self):
+        request = encode(self.planned_poll_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        material = json.loads(self.response_line(line))
+        headers = material.pop("serviceHeaders")
+        material.update(version=2, serviceHeaderBatches=[headers])
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            for changed in (dict(material, version=1), dict(material, version=2.0), dict(material, version=3),
+                            dict(material, serviceHeaders=headers), dict(material, serviceHeaderBatches=None)):
+                self.channel_cli(line, encode(changed), request, failure="CHANNEL_MATERIAL")
+            self.channel_cli(line, self.response_line(line, version=2), request, failure="CHANNEL_MATERIAL")
+            for batches in ([], headers, [headers, []], [headers[:-1]], [headers, headers[:1]],
+                            [headers[:50], headers[49:-1]], [headers[:-1] + headers[:1]],
+                            [[x] for x in headers] + [headers[:1]], [headers[:-1], [None]]):
+                self.channel_cli(line, encode(dict(material, serviceHeaderBatches=batches)), request,
+                                 failure="SERVICE_HEADER_BATCHES")
+            with self.assertRaises(ValueError):
+                CANDIDATE["plan_installed_from_channel"](
+                    self.task, request, line, service_header_batches=[headers], **self.channel_material(line))
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_channel_header_batches_refuse_changed_bindings_and_noncanonical_envelopes(self):
+        request = encode(self.page_channel())
+        plan = self.plan_cli(request, "--plan-task-channel")
+        line = encode(plan)
+        material = json.loads(self.response_line(line))
+        headers = material.pop("serviceHeaders")
+        row = json.loads(plan["requestPlan"])["originals"][0]
+        proof = dict(row, grantId=plan["predictedGrantId"], proofVersion=1, publicKey="inert", signature="inert")
+
+        def wrap(raw):
+            return "ServiceCredit " + urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+        raw = encode(proof)[:-1]
+        invalid = [wrap(raw + b" "), wrap(b'{"proofVersion":1,' + raw[1:]), wrap(b"\xff"),
+                   wrap(raw) + "=", "ServiceCredit A", "ServiceCredit " + "x" * 1011]
+        for change in (dict(requestId="foreign"), dict(grantId="grant_" + "f" * 64),
+                       dict(maxCostUnits=row["maxCostUnits"] + 1), dict(maxCostUnits=True),
+                       dict(proofVersion=True), dict(proofVersion=2), dict(extra=0),
+                       dict(signature=""), dict(publicKey="x" * 257)):
+            invalid.append(wrap(encode(dict(proof, **change))[:-1]))
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            for header in invalid:
+                changed = dict(material, version=2, serviceHeaderBatches=[headers[1:], [header]])
+                self.channel_cli(line, encode(changed), request, failure="SERVICE_HEADER_BATCHES")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
     def test_channel_cli_preserves_noncanonical_request_bytes_and_retained_replies(self):
         request = json.dumps(self.observer_channel(), indent=2).encode()
         line = encode(self.plan_cli(request, "--plan-task-channel"))
@@ -1928,6 +1991,9 @@ try {
         line = encode(report)
         changed = encode(dict(report, minimumProviderStateBytes=report["minimumProviderStateBytes"] + 1))
         self.channel_cli(changed, self.response_line(changed), request, failure="SERVICE_PLAN")
+        material = json.loads(self.response_line(changed))
+        material.update(version=2, serviceHeaderBatches=[material.pop("serviceHeaders")[::-1]])
+        self.channel_cli(changed, encode(material), request, failure="SERVICE_PLAN")
         headers = self.channel_material(line)["service_headers"]
         self.channel_cli(line, self.response_line(line, serviceHeaders=headers[::-1]), request, failure="BUNDLE")
         self.channel_cli(line, self.response_line(line, totalMs=0), request, failure="MANIFEST")
@@ -2047,6 +2113,33 @@ try {
     def inert_header(grant, row):
         proof = dict(row, proofVersion=1, grantId=grant, publicKey="placeholder", signature="placeholder")
         return "ServiceCredit " + urlsafe_b64encode(encode(proof)[:-1]).rstrip(b"=").decode("ascii")
+
+    def test_installed_header_batches_keep_individual_ceilings_replay_and_recovery(self):
+        rows = [dict(requestId=f"job:{(i + 71) % 100}", maxCostUnits=i + 3) for i in range(100)]
+        rows[-1]["maxCostUnits"] = 2**53 - 1
+        source = self.planned_poll_channel()
+        with self.installed_task() as obs:
+            inputs = dict(self.channel_args, bundle_input=source["bundleInput"], channel_input=source["channelInput"],
+                          workload=dict(originals=rows))
+            request, line = CANDIDATE["plan_installed_channel"](self.task, **inputs)
+            grant = json.loads(line)["predictedGrantId"]
+            headers = [self.inert_header(grant, row) for row in rows]
+            args = self.channel_material(line)
+            del args["service_headers"]
+            returned = tuple(reversed(headers))
+            raw, staging = CANDIDATE["plan_installed_from_channel"](
+                self.task, request, line, service_header_batches=(returned[:41], returned[41:]), **args)
+            self.task.write.assert_not_called()
+            obs.now = int(json.loads(staging)["fundingStartWindowMs"]["opensAt"])
+            with self.staged_files(obs):
+                CANDIDATE["stage_and_check_installation"](
+                    self.task, raw, staging, staging_sha256=pin(staging)["sha256"], parts=self.parts)
+        calls = [json.loads(cmd) for cmd in self.files[RUNNER["FILES"]["commands"]].splitlines()]
+        self.assertEqual([call["input"]["authorizationHeader"] for call in calls[4:104]], headers)
+        self.assertEqual(calls[104]["input"], calls[4]["input"])
+        recovery = json.loads(self.files[RUNNER["FILES"]["recoveryProfile"]])
+        self.assertEqual(recovery["requestKey"], dict(grantId=grant, requestId=rows[0]["requestId"]))
+        self.assertEqual(recovery["authorizationHeader"], headers[0])
 
     def test_installed_workload_preserves_order_ceilings_replay_and_history(self):
         rows = [dict(requestId=f"batch:{(i + 71) % 100:02d}", maxCostUnits=i + 3) for i in range(100)]
