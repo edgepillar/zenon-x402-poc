@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { checkFundingReceipts, checkInstalledExports, checkInteropReceipt, fullPackagePlan, requireReady }
+import { checkFundingReceipts, checkInstalledExports, checkInteropReceipt, fullPackagePlan, installSmokeGuard, requireReady }
   from '../qualification/full-package-smoke.mjs';
 import recoverySummary from '../scripts/recovery-data-reporter.mjs';
 import { applicationSources, checkBytes, packageRows, projectFiles, projectInputs }
@@ -92,11 +93,50 @@ function smokeExample() {
     '@x402/core/schemas': { PaymentRequiredV2Schema: { parse: unused } },
   };
   for (const name of Object.keys(modules)) requests.push([name, smoke, targets.get(name)]);
-  return { requests, modules };
+
+  // Exercise the real source guard with inert bytes and captured callbacks.
+  // No Node hook is registered and no installed path is read.
+  let hooks;
+  const child = 'node_modules/example/child.cjs';
+  const sources = new Map();
+  const entries = new Map();
+  function install(packages, paths) {
+    assert.equal(packages.length, 404);
+    assert.equal(paths.size, 7);
+    const rows = Array.from(paths, ([name, path]) => {
+      assert.equal(url(path), targets.get(name));
+      const { format } = packages.find(row => row.path === path);
+      entries.set(name, { path, format });
+      return { path, format };
+    });
+    rows.push({ path: child, format: 'commonjs' });
+    for (const row of rows) {
+      const bytes = Buffer.from(row.path);
+      sources.set(row.path, bytes);
+      row.bytes = bytes.length;
+      row.sha256 = createHash('sha256').update(bytes).digest('hex');
+    }
+    sources.set('qualification/full-package-smoke.mjs', readFileSync(new URL(smoke)));
+    return installSmokeGuard(rows, paths, callbacks => { hooks = callbacks; }, path => sources.get(path));
+  }
+  function emit(target, result) {
+    assert.equal(hooks.load(target, { format: result.format }, () => result), result);
+  }
+  function load(name, parentURL = smoke) {
+    const target = targets.get(name);
+    const { path, format } = entries.get(name);
+    const resolved = { url: target, format };
+    assert.equal(hooks.resolve(name, { parentURL }, () => resolved), resolved);
+    emit(target, { format, source: sources.get(path) });
+    return modules[name];
+  }
+  return { requests, modules, install, load, emit, child: url(child),
+    result: { format: 'commonjs', source: Buffer.from(child) },
+    resolveChild: result => hooks.resolve('./child.cjs', { parentURL: targets.get('znn-typescript-sdk') }, () => result) };
 }
 
 test('all application and smoke targets must resolve from their own parents before imports', async () => {
-  const { requests, modules } = smokeExample();
+  const { requests, modules, install, load } = smokeExample();
   const loaded = [];
   let index = 0;
   await checkInstalledExports((name, parent) => {
@@ -106,8 +146,8 @@ test('all application and smoke targets must resolve from their own parents befo
   }, name => {
     assert.equal(index, 1 + 9 + 4 + 7);
     loaded.push(name);
-    return modules[name];
-  });
+    return load(name);
+  }, install);
   assert.deepEqual(loaded, Object.keys(modules));
 });
 
@@ -121,7 +161,7 @@ test('ignored parent, wrong target or failed lookup stops before any package loa
       if (index - 1 !== position) return result;
       if (position === 13) throw Error('unavailable');
       return result + '?other';
-    }, () => { loads++; }, value => { stage = value; }));
+    }, () => { loads++; }, () => assert.fail('early registration'), value => { stage = value; }));
     assert.deepEqual([stage, index, loads], [expected, position + 1, 0]);
   }
 });
@@ -137,15 +177,85 @@ test('failed import or incomplete SDK, Noble or x402 surface cannot satisfy the 
     ['exports-x402', m => { delete m['@x402/core/server'].x402HTTPResourceServer.prototype.processSettlement; }],
     ['exports-x402', m => { delete m['@x402/core/schemas'].PaymentRequiredV2Schema.parse; }],
   ]) {
-    const { requests, modules } = smokeExample();
+    const { requests, modules, install, load } = smokeExample();
     change(modules);
     let last;
     await assert.rejects(checkInstalledExports(() => requests.shift()[2], async name => {
       if (stage === 'load-ed' && name === '@noble/ed25519') throw Error('unavailable');
-      return modules[name];
-    }, name => { last = name; }));
+      return load(name);
+    }, install, name => { last = name; }));
     assert.equal(last, stage);
   }
+});
+
+test('the bounded reader checks a repository fixture before installing any hook', () => {
+  const path = 'qualification/api-credit-loader.fixture.cjs';
+  const url = new URL('../' + path, import.meta.url).href;
+  const source = readFileSync(new URL(url));
+  const row = { path, format: 'commonjs', bytes: source.length, sha256: createHash('sha256').update(source).digest('hex') };
+  const targets = new Map([['fixture', path]]);
+  let hooks;
+  const open = pin => installSmokeGuard([pin], targets, callbacks => { hooks = callbacks; });
+  for (const change of [{ bytes: row.bytes - 1 }, { bytes: row.bytes + 1 }, { sha256: '0'.repeat(64) }]) {
+    assert.throws(() => open({ ...row, ...change }), /API_CREDIT_MODULE_SOURCE_REFUSED/);
+    assert.equal(hooks, undefined);
+  }
+  const check = open(row);
+  const result = { format: row.format, source };
+  assert.equal(hooks.load(url, { format: row.format }, () => result), result);
+  check('fixture');
+});
+
+test('the smoke guard checks transitive loads and accepts a root already observed as a dependency', async () => {
+  const s = smokeExample();
+  await checkInstalledExports(() => s.requests.shift()[2], name => {
+    if (name === '@noble/ed25519') return s.modules[name];
+    const module = s.load(name);
+    if (name === 'znn-typescript-sdk') {
+      const resolved = { url: s.child, format: 'commonjs' };
+      assert.equal(s.resolveChild(resolved), resolved);
+      s.emit(s.child, s.result);
+      s.load('@noble/ed25519', s.child);
+      s.emit('node:path', { format: 'builtin', source: null });
+    }
+    return module;
+  }, s.install);
+});
+
+test('an unobserved root or caught transitive refusal stops before the second import', async () => {
+  for (const fail of [
+    s => s.resolveChild({ url: s.child + '?other' }),
+    s => s.emit(s.child + '?other', s.result),
+    s => s.emit(s.child, { ...s.result, format: 'module' }),
+    s => s.emit(s.child, { ...s.result, responseURL: s.child + '?other' }),
+    s => s.emit(s.child, { ...s.result, source: Buffer.alloc(s.result.source.length) }),
+    s => s.emit(s.child, { ...s.result, source: null }),
+    null,
+  ]) {
+    const s = smokeExample();
+    let last, loads = 0;
+    await assert.rejects(checkInstalledExports(() => s.requests.shift()[2], name => {
+      loads++;
+      if (!fail) return s.modules[name];
+      const module = s.load(name);
+      assert.throws(() => fail(s), /API_CREDIT_MODULE_SOURCE_REFUSED/);
+      return module;
+    }, s.install, value => { last = value; }));
+    assert.deepEqual([last, loads], ['guard-sdk', 1]);
+  }
+});
+
+test('a caught refusal during export inspection cannot produce a successful result', async () => {
+  const s = smokeExample();
+  const schema = s.modules['@x402/core/schemas'].PaymentRequiredV2Schema;
+  const parse = schema.parse;
+  Object.defineProperty(schema, 'parse', { get() {
+    assert.throws(() => s.emit(s.child + '?other', s.result), /API_CREDIT_MODULE_SOURCE_REFUSED/);
+    return parse;
+  } });
+  let last;
+  await assert.rejects(checkInstalledExports(() => s.requests.shift()[2], s.load, s.install, value => { last = value; }));
+  assert.equal(last, 'guard-final');
 });
 
 test('one exact complete summary per official suite is required', () => {

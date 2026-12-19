@@ -2,8 +2,11 @@
 // inactive hosted proposal supplies the installed-mode environment.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
+import { isBuiltin, registerHooks } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { inspectX402RuntimeDependencyText } from '../scripts/x402-runtime-dependency-contract.mjs';
+import { createApiCreditModuleSourceGuard } from '../src/api-credit-module-source-guard.js';
 
 const LOCK = '44bf8922c9937b7d1175a666017f0a2fcbc48f1f8f8a3ccb39e2c31b5b205e91';
 const PACKAGES = 'c0d46a22c2122e1a7dda5e5f5bc46d1316b9b464efae67029160f8d124ce6623';
@@ -64,8 +67,8 @@ export function fullPackagePlan(source = read) {
   };
 }
 
-// Both gates install process-lifetime module hooks. Never run them in the
-// same process, and never load tests or an SDK through the smoke entry's hook.
+// Each CLI gate owns a separate process. The exports probe has its own
+// catalog parent and must never share either CLI's hooks.
 export function requireReady(admit, state) {
   const opened = admit();
   if (opened === 'REFUSED') throw new Error('ADMISSION_REFUSED');
@@ -77,9 +80,62 @@ const smokeImports = Object.freeze({
   client: '@x402/core/client', server: '@x402/core/server', http: '@x402/core/http', schemas: '@x402/core/schemas',
 });
 
+// Only the hosted exports process reads installed bytes. The guard bounds
+// each expected size and the aggregate reads before calling this port.
+function readInstalled(path, expected) {
+  const file = fileURLToPath(new URL('../' + path, import.meta.url));
+  assert.equal(realpathSync(file), file);
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    assert.ok(stat.isFile() && stat.nlink === 1 && stat.size === expected);
+    const bytes = Buffer.alloc(expected + 1);
+    let used = 0;
+    while (used < bytes.length) {
+      const n = readSync(fd, bytes, used, bytes.length - used, null);
+      if (!n) break;
+      used += n;
+    }
+    assert.equal(used, expected);
+    return bytes.subarray(0, used);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+// Use the same synchronous resolve/load checks as the CLIs, with the real
+// smoke caller and only the shared package rows. Never rewrite a parent URL.
+export function installSmokeGuard(packages, targets, register, source = readInstalled) {
+  const root = new URL('../', import.meta.url);
+  const parent = 'qualification/full-package-smoke.mjs';
+  assert.equal(new URL(parent, root).href, import.meta.url);
+  const bytes = read(parent);
+  const rows = [{ path: parent, bytes: bytes.length, sha256: hash(bytes), format: 'module' }, ...packages];
+  const edges = Array.from(targets, ([specifier, path]) => ({ parent, specifier, path }));
+  const guard = createApiCreditModuleSourceGuard(root.href, { version: 1, rows, edges },
+    Object.freeze((path, expected) => ({ mode: 'SOURCE', source: source(path, expected) })),
+    Object.freeze(name => isBuiltin(name)));
+  assert.equal(guard.preflight(), 'READY');
+  const seen = new Set();
+  register({
+    resolve: guard.resolve,
+    load(url, context, next) {
+      const result = guard.load(url, context, next);
+      seen.add(url);
+      return result;
+    },
+  });
+  return specifier => {
+    // A package may have caught a hook refusal, or a cached import may
+    // have returned a namespace without ever providing bytes to the hook.
+    assert.equal(guard.status(), 'READY');
+    if (specifier !== undefined) assert.ok(seen.has(new URL(targets.get(specifier), root).href));
+  };
+}
+
 // The smoke module and the application callers can have different resolution roots.
 // Check every catalog edge, including repeated specifiers from different parents.
-export async function checkInstalledExports(resolve, load, mark = () => {}) {
+export async function checkInstalledExports(resolve, load, install, mark = () => {}) {
   const { buyer, provider } = planInputs(read);
   const url = path => new URL('../' + path, import.meta.url).href;
   mark('parent-url');
@@ -89,31 +145,36 @@ export async function checkInstalledExports(resolve, load, mark = () => {}) {
   for (const [role, edges] of [['buyer', buyer.edges], ['provider', provider.edges]]) {
     for (const [index, { parent, specifier, path }] of edges.entries()) {
       mark(role + '-import-' + (index + 1));
-      const expected = url(path);
-      assert.equal(resolve(specifier, url(parent)), expected);
-      if (targets.has(specifier)) assert.equal(targets.get(specifier), expected);
-      targets.set(specifier, expected);
+      assert.equal(resolve(specifier, url(parent)), url(path));
+      if (targets.has(specifier)) assert.equal(targets.get(specifier), path);
+      targets.set(specifier, path);
     }
   }
   // The two additional x402 subpaths are used by the smoke step itself.
   for (const subpath of ['http', 'schemas']) {
     const path = 'node_modules/@x402/core/dist/esm/' + subpath + '/index.mjs';
     assert.ok(buyer.packages.some(row => row.path === path));
-    targets.set('@x402/core/' + subpath, url(path));
+    targets.set('@x402/core/' + subpath, path);
   }
   const imports = Object.values(smokeImports);
   assert.equal(targets.size, imports.length);
   for (const [index, name] of imports.entries()) {
     mark('smoke-import-' + (index + 1));
     assert.ok(targets.has(name));
-    assert.equal(resolve(name, import.meta.url), targets.get(name));
+    assert.equal(resolve(name, import.meta.url), url(targets.get(name)));
   }
+  mark('guard-install');
+  const check = install(buyer.packages, targets);
   const modules = {};
   for (const [label, specifier] of Object.entries(smokeImports)) {
     mark('load-' + label);
     modules[label] = await load(specifier);
+    mark('guard-' + label);
+    check(specifier);
   }
   checkExportSurface(modules, mark);
+  mark('guard-final');
+  check();
 }
 
 function checkExportSurface({ sdk, ed, hashes, client, server, http, schemas }, mark) {
@@ -140,7 +201,8 @@ function checkExportSurface({ sdk, ed, hashes, client, server, http, schemas }, 
 
 async function installed(mode, mark) {
   if (mode === 'exports') {
-    return checkInstalledExports(import.meta.resolve, name => import(name), mark);
+    return checkInstalledExports(import.meta.resolve, name => import(name),
+      (packages, targets) => installSmokeGuard(packages, targets, registerHooks), mark);
   }
   fullPackagePlan();
   if (mode === 'buyer') {
