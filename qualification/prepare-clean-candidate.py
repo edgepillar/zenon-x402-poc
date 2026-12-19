@@ -872,7 +872,7 @@ def start_window(buyer, provider, observer):
 
 
 def staging_report(manifest, frames, selection_sha256, *, complete):
-    """Project a private, clock-independent review from the assembled v11 candidate."""
+    """Project a private, clock-independent review from the assembled candidate."""
     selected = decode(manifest)
     pins = selected["fixturePins"]
     stream = io.BytesIO(frames)
@@ -1240,8 +1240,48 @@ def plan_installed_candidate(task, request_input, *, service_plan_sha256, servic
     return raw, staging
 
 
+def _refusal_manifest(reference, frames):
+    """Derive the v12 selection from the rebuilt positive bundle, never from an alternative supplied by the caller."""
+    stream = io.BytesIO(frames)
+    header = decode(stream.readline())
+    profiles, prepared = BUILDER["read_bundle"](stream.read(header["bundlePin"]["bytes"]), RUNNER)
+    receipt = RUNNER["read_clean_receipt"](prepared)
+    payload = encode(dict(profiles, commands=receipt["commands"], runReplies=receipt["runReplies"]))
+    require(len(payload) <= LIMIT)
+    result = decode(node_line((RUNNER["PREFLIGHT"], "--prepare-handoff-refusal"), payload, 8192))
+    selected, digest = result["handoffRefusal"], result["handoffRefusalSha256"]
+    require(encode(result) == encode(dict(version=1, status="HANDOFF_REFUSAL_SELECTED", nativeExecutions=0,
+                                           handoffRefusal=selected, handoffRefusalSha256=digest)))
+    RUNNER["check_prepared_handoff_refusal"](profiles["runProfile"].encode(), receipt["commands"].encode(),
+                                             receipt["runReplies"].encode(), selected, digest)
+    doc = decode(reference)
+    require(doc["version"] == RUNNER["MANIFEST_VERSION"])
+    options = {k: doc[k] for k in ("node", "bootstrapMs", "totalMs", "fixturePins")}
+    manifest = RUNNER["prepare_candidate_manifest"](HERE.parent, dict(
+        version=2, sourcePinsSha256=pin(encode(doc["sourcePins"]))["sha256"], handoffRefusalSha256=digest, **options))
+    require(manifest == encode(dict(doc, version=RUNNER["REFUSAL_MANIFEST_VERSION"], handoffRefusalSha256=digest)))
+    return manifest, selected, digest
+
+
+def _channel_plan(reference, frames, raw, mark_stage, *, refusal):
+    manifest = reference
+    if refusal:
+        mark_stage("HANDOFF_REFUSAL")
+        manifest, selected, digest = _refusal_manifest(reference, frames)
+    mark_stage("STAGING_PLAN")
+    plan = staging_report(manifest, frames, pin(raw)["sha256"], complete=True)
+    if refusal:
+        plan.update(version=3, status="HANDOFF_REFUSAL_STAGING_PLANNED", referenceManifestPin=pin(reference),
+                    handoffRefusal=selected, handoffRefusalSha256=digest)
+        # The positive capacity check did not include the extra manifest field.
+        mark_stage("STAGING_CAPACITY")
+        request = decode(decode(raw)["requestInput"])
+        require(decimal(decode(request["hostReceipt"])["availableBytes"]) >= decimal(plan["requiredBeforeStagingBytes"]))
+    return manifest, plan
+
+
 def _channel_candidate(request_input, *, service_plan_sha256, service_headers_by_id, profile_plan, observer_input,
-                       bootstrap_ms, total_ms, private_pins, task_scratch, mark_stage):
+                       bootstrap_ms, total_ms, private_pins, task_scratch, mark_stage, refusal=False):
     """Rebuild the channel and fourteen text fixtures. The three private inputs remain pins."""
     mark_stage("SELECTION")
     raw = encode(dict(version=4, requestInput=request_input.decode(), servicePlanSha256=service_plan_sha256,
@@ -1250,13 +1290,13 @@ def _channel_candidate(request_input, *, service_plan_sha256, service_headers_by
     digest = pin(raw)["sha256"]
     manifest, frames = prepare_candidate(io.BytesIO(raw), digest, mark_stage, include_manifest=True,
                                          include_private=True, task_scratch=task_scratch, require_channel=True)
-    mark_stage("STAGING_PLAN")
-    staging = encode(staging_report(manifest, frames, digest, complete=True))
+    manifest, plan = _channel_plan(manifest, frames, raw, mark_stage, refusal=refusal)
+    staging = encode(plan)
     require(len(staging) <= RUNNER["MANIFEST_CAP"])
     return raw, staging, manifest
 
 
-def assemble_task_channel(stream, channel_sha256, material_sha256, mark_stage=lambda _stage: None):
+def assemble_task_channel(stream, channel_sha256, material_sha256, mark_stage=lambda _stage: None, *, refusal=False):
     """Read two pinned lines and the exact request through EOF. No task handle or binary contents."""
     mark_stage("CHANNEL_REVIEW")
     channel = stream.readline(LIMIT + 1)
@@ -1283,7 +1323,8 @@ def assemble_task_channel(stream, channel_sha256, material_sha256, mark_stage=la
         observer_envelope=material["observerEnvelope"], profile_limits=material["profileLimits"], mark_stage=mark_stage)
     return _channel_candidate(
         request, service_plan_sha256=channel_sha256, **supplement, bootstrap_ms=material["bootstrapMs"],
-        total_ms=material["totalMs"], private_pins=material["privatePins"], task_scratch=None, mark_stage=mark_stage)
+        total_ms=material["totalMs"], private_pins=material["privatePins"], task_scratch=None, mark_stage=mark_stage,
+        refusal=refusal)
 
 
 def stage_installed_candidate(task, stream, *, selection_sha256, header_sha256, manifest_sha256,
@@ -1298,20 +1339,21 @@ def stage_installed_candidate(task, stream, *, selection_sha256, header_sha256, 
     return _stage_installed(task, scratch, inputs, parts, mark_stage)
 
 
-def _reviewed_plan(selection_bytes, staging_line, staging_sha256, mark_stage):
+def _reviewed_plan(selection_bytes, staging_line, staging_sha256, mark_stage, *, refusal=False):
     mark_stage("STAGING_REVIEW")
     require(type(staging_sha256) is str and re.fullmatch(r"[0-9a-f]{64}", staging_sha256))
     require(type(staging_line) is bytes and 0 < len(staging_line) <= RUNNER["MANIFEST_CAP"])
     require(pin(staging_line)["sha256"] == staging_sha256)
     reviewed = decode(staging_line.decode("utf-8"))
-    require(type(reviewed) is dict and type(reviewed.get("version")) is int and reviewed["version"] == 2
-            and reviewed.get("status") == "SYNTHETIC_STAGING_PLANNED" and encode(reviewed) == staging_line)
+    version, status = (3, "HANDOFF_REFUSAL_STAGING_PLANNED") if refusal else (2, "SYNTHETIC_STAGING_PLANNED")
+    require(type(reviewed) is dict and type(reviewed.get("version")) is int and reviewed["version"] == version
+            and reviewed.get("status") == status and encode(reviewed) == staging_line)
     require(type(selection_bytes) is bytes and 0 < len(selection_bytes) <= LIMIT
             and pin(selection_bytes)["sha256"] == reviewed["selectionSha256"])
     return reviewed
 
 
-def _read_channel_capture(output, assembly_exit, staging_sha256, parts, mark_stage):
+def _read_channel_capture(output, assembly_exit, staging_sha256, parts, mark_stage, *, refusal_digest=None):
     """Consume one complete private CLI result before accessing the task or running any planners."""
     mark_stage("CHANNEL_CAPTURE")
     cap = RUNNER["MANIFEST_CAP"]
@@ -1320,12 +1362,21 @@ def _read_channel_capture(output, assembly_exit, staging_sha256, parts, mark_sta
             and output.endswith(b"\n") and output.count(b"\n") == 3 and b"\r" not in output)
     selection, staging, manifest = output.splitlines(keepends=True)
     require(len(selection) <= LIMIT and len(staging) <= cap and len(manifest) <= cap)
-    reviewed = _reviewed_plan(selection, staging, staging_sha256, mark_stage)
+    refusal = refusal_digest is not None
+    reviewed = _reviewed_plan(selection, staging, staging_sha256, mark_stage, refusal=refusal)
     mark_stage("CHANNEL_MANIFEST")
     expected = reviewed["manifestPin"]
     RUNNER["require_pin"](expected, 1, cap)
     document, actual = RUNNER["decode_manifest"](manifest, expected["sha256"])
-    require(actual == expected and encode(document) == manifest and document["version"] == RUNNER["MANIFEST_VERSION"])
+    version = RUNNER["REFUSAL_MANIFEST_VERSION"] if refusal else RUNNER["MANIFEST_VERSION"]
+    require(actual == expected and encode(document) == manifest and document["version"] == version)
+    if refusal:
+        mark_stage("HANDOFF_REVIEW")
+        require(document["handoffRefusalSha256"] == reviewed["handoffRefusalSha256"] == refusal_digest
+                and pin(encode(reviewed["handoffRefusal"])[:-1])["sha256"] == refusal_digest)
+        reference = dict(document, version=RUNNER["MANIFEST_VERSION"])
+        del reference["handoffRefusalSha256"]
+        require(encode(pin(encode(reference))) == encode(reviewed["referenceManifestPin"]))
     fixtures = document["fixturePins"]
     RUNNER["require_fixture_pins"](fixtures)
     require(set(fixtures) == set(RUNNER["FILES"]))
@@ -1347,20 +1398,25 @@ def _stage_reviewed(task, selection_bytes, reviewed, parts, mark_stage, captured
     mark_stage("FUNDING_WINDOW")
     require(time.time_ns() // 1000000 < decimal(reviewed["fundingStartWindowMs"]["closesBefore"]))
     scratch = task.scratch
-    manifest, frames = prepare_candidate(io.BytesIO(selection_bytes), digest, mark_stage, include_manifest=True,
-                                         include_private=True, task_scratch=scratch, require_channel=True)
+    reference, frames = prepare_candidate(io.BytesIO(selection_bytes), digest, mark_stage, include_manifest=True,
+                                          include_private=True, task_scratch=scratch, require_channel=True)
+    refusal = reviewed["version"] == 3
+    manifest, plan = _channel_plan(reference, frames, selection_bytes, mark_stage, refusal=refusal)
     if captured_manifest is not None:
         mark_stage("CHANNEL_MANIFEST")
         require(manifest == captured_manifest)
     mark_stage("STAGING_REVIEW")
-    plan = staging_report(manifest, frames, digest, complete=True)
     require(encode(plan) == encode(reviewed))
     inputs = BUILDER["reviewed_staging_inputs"](
         io.BytesIO(frames), selection_sha256=plan["headerPin"]["sha256"],
-        manifest_sha256=plan["manifestPin"]["sha256"], runner=RUNNER)
+        manifest_sha256=pin(reference)["sha256"], runner=RUNNER)
+    if refusal:
+        # Only the positive bundle is an input to the builder. Write the reviewed v12 manifest once.
+        inputs.update(manifest_sha256=plan["manifestPin"]["sha256"], handoff_refusal=plan["handoffRefusal"])
     result = _stage_installed(task, scratch, dict(new_manifest=manifest, **inputs), parts, mark_stage)
     mark_stage("STAGING_RECEIPT")
-    expected = dict(version=1, status="SYNTHETIC_CANDIDATE_STAGED", manifestPin=plan["manifestPin"],
+    status = "HANDOFF_REFUSAL_CANDIDATE_STAGED" if refusal else "SYNTHETIC_CANDIDATE_STAGED"
+    expected = dict(version=1, status=status, manifestPin=plan["manifestPin"],
                     files=plan["stagingFiles"], bytes=plan["stagingBytes"],
                     applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
     require(encode(result) == encode(expected))
@@ -1370,6 +1426,16 @@ def _stage_reviewed(task, selection_bytes, reviewed, parts, mark_stage, captured
 def stage_assembled_channel(task, output, *, assembly_exit, staging_sha256, parts, mark_stage=lambda _stage: None):
     """Stage and read back one reviewed --assemble-task-channel capture in its original managed task."""
     selection, plan, manifest = _read_channel_capture(output, assembly_exit, staging_sha256, parts, mark_stage)
+    return _stage_and_check(task, selection, plan, parts, mark_stage, manifest)
+
+
+def stage_assembled_handoff_refusal(task, output, *, assembly_exit, staging_sha256, handoff_refusal_sha256,
+                                    parts, mark_stage=lambda _stage: None):
+    """Only accept the dedicated v3 plan and an independently reviewed refusal digest."""
+    mark_stage("HANDOFF_REVIEW")
+    require(type(handoff_refusal_sha256) is str and re.fullmatch(r"[0-9a-f]{64}", handoff_refusal_sha256))
+    selection, plan, manifest = _read_channel_capture(
+        output, assembly_exit, staging_sha256, parts, mark_stage, refusal_digest=handoff_refusal_sha256)
     return _stage_and_check(task, selection, plan, parts, mark_stage, manifest)
 
 
@@ -1395,6 +1461,10 @@ def _stage_and_check(task, selection_bytes, plan, parts, mark_stage, captured_ma
             and report["spendingRequiredFreeBytes"] == plan["requiredAfterStagingBytes"])
     for field in ("manifestVersion", "manifestPin", "runtimeBinaryPin", "sourcePinsSha256"):
         require(report[field] == plan[field])
+    if plan["version"] == 3:
+        require(report["executionMode"] == RUNNER["REFUSAL_MODE"]
+                and report["handoffRefusalSha256"] == plan["handoffRefusalSha256"]
+                and "recordedHistoryInputPin" not in report)
     return staged, report
 
 
@@ -1426,7 +1496,8 @@ def _stage_installed(task, scratch, inputs, parts, mark_stage):
     mark_stage("FUNDING_WINDOW")
     require(time.time_ns() // 1000000 < closes)
     mark_stage("STAGING")
-    return RUNNER["stage_clean_fixtures"](task, synthetic_parts=parts, **inputs)
+    writer = "stage_handoff_refusal_fixtures" if "handoff_refusal" in inputs else "stage_clean_fixtures"
+    return RUNNER[writer](task, synthetic_parts=parts, **inputs)
 
 
 def main():
@@ -1453,12 +1524,13 @@ def main():
             output = b"".join(prepare_service_batches(request, channel, service_plan_sha256=sys.argv[3],
                                                       batch_size=size, mark_stage=mark_stage))
             require(len(output) <= LIMIT)
-        elif sys.argv[1:2] == ["--assemble-task-channel"]:
+        elif sys.argv[1:2] in (["--assemble-task-channel"], ["--assemble-handoff-refusal"]):
             require(len(sys.argv) == 6 and sys.argv[2] == "--channel-sha256" and sys.argv[4] == "--material-sha256"
                     and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in (sys.argv[3], sys.argv[5])))
             stage = "PRIVATE_OUTPUT"
             require(not sys.stdout.buffer.isatty())
-            output = b"".join(assemble_task_channel(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage))
+            output = b"".join(assemble_task_channel(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage,
+                                                     refusal=sys.argv[1] == "--assemble-handoff-refusal"))
         else:
             require(len(sys.argv) >= 3 and sys.argv[1] == "--selection-sha256"
                     and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"],

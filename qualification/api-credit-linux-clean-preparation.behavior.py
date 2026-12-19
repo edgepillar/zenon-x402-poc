@@ -137,8 +137,8 @@ class CleanPreparation(unittest.TestCase):
             selection_sha256=pin(self.line)["sha256"], manifest_sha256=self.digest)
         return self.stage_inputs({**inputs, **changes})
 
-    def stage_inputs(self, inputs):
-        operation = RUNNER["stage_clean_fixtures"]
+    def stage_inputs(self, inputs, *, writer="stage_clean_fixtures"):
+        operation = RUNNER[writer]
         self.task.write.assert_not_called()
         with patch.dict(operation.__globals__, self.ports), patch.object(Path, "stat", return_value=self.info), \
                 patch.object(Path, "lstat", return_value=self.info), patch.object(Path, "iterdir", side_effect=lambda: iter(())):
@@ -1729,9 +1729,9 @@ try {
                 raise FileNotFoundError()
             return bytes(details["bytes"])
 
-        def stage(task, **inputs):
+        def stage(task, *, writer="stage_clean_fixtures", **inputs):
             self.assertIs(task, self.task)
-            return self.stage_inputs(inputs)
+            return self.stage_inputs(inputs, writer=writer)
 
         def directory(root):
             self.assertIsNotNone(self.lookup(root))
@@ -1743,7 +1743,9 @@ try {
                         spending_available_bytes=lambda spending: obs.available), \
                 patch.dict(os.environ, SPV_TASK_SCRATCH=str(self.task.scratch)), \
                 patch.object(Path, "iterdir", lambda p: iter(["busy"] if obs.occupied and p.name == "observers" else [])), \
-                patch.dict(runner, stage_clean_fixtures=stage, private_store_directory=directory), \
+                patch.dict(runner, stage_clean_fixtures=stage,
+                           stage_handoff_refusal_fixtures=partial(stage, writer="stage_handoff_refusal_fixtures"),
+                           private_store_directory=directory), \
                 patch.dict(CANDIDATE["stage_installed_candidate"].__globals__, time=clock):
             yield obs
 
@@ -2223,9 +2225,11 @@ try {
                       privatePins=self.template["privatePins"])
         return encode(dict(fields, **changes))
 
-    def channel_cli(self, line, material, request, *, channel_pin=None, material_pin=None, failure=None, tty=False):
+    def channel_cli(self, line, material, request, *, channel_pin=None, material_pin=None, failure=None, tty=False,
+                    refusal=False):
         main = CANDIDATE["main"]
-        args = ["prepare-clean-candidate.py", "--assemble-task-channel", "--channel-sha256",
+        mode = "--assemble-handoff-refusal" if refusal else "--assemble-task-channel"
+        args = ["prepare-clean-candidate.py", mode, "--channel-sha256",
                 channel_pin or pin(line)["sha256"], "--material-sha256", material_pin or pin(material)["sha256"]]
         output, errors = io.BytesIO(), io.StringIO()
         source = io.BytesIO(line + material + request)
@@ -2269,6 +2273,147 @@ try {
         self.assertEqual(report["manifestPin"], plan["manifestPin"])
         self.assertEqual((receipt["files"], report["buyerCommandFrames"], report["buyerReplyFrames"],
                           report["applicationProgramsExecuted"]), (18, 106, 105, 0))
+
+    def test_handoff_refusal_preserves_all_reference_fixtures_and_stages_only_v12(self):
+        request = encode(self.planned_poll_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        material = self.response_line(line)
+        reference, clean_plan, clean_manifest = self.channel_cli(line, material, request)
+        raw, staging, manifest = self.channel_cli(line, material, request, refusal=True)
+        self.assertEqual(raw, reference)
+        plan = json.loads(staging)
+        selected = plan["handoffRefusal"]
+        digest = pin(encode(selected)[:-1])["sha256"]
+        self.assertEqual((plan["version"], plan["status"]), (3, "HANDOFF_REFUSAL_STAGING_PLANNED"))
+        self.assertEqual((plan["handoffRefusalSha256"], plan["referenceManifestPin"]), (digest, pin(clean_manifest)))
+        self.assertEqual(manifest, encode(dict(json.loads(clean_manifest), version=12, handoffRefusalSha256=digest)))
+        self.assertEqual(plan["writes"][1:], json.loads(clean_plan)["writes"][1:])
+        self.assertEqual(plan["stagingBytes"] - json.loads(clean_plan)["stagingBytes"], len(manifest) - len(clean_manifest))
+        self.task.write.assert_not_called()
+        with self.installed_task() as obs:
+            obs.now = int(plan["fundingStartWindowMs"]["opensAt"])
+            with self.staged_files(obs), redirect_stdout(io.StringIO()) as silent:
+                receipt, report = CANDIDATE["stage_assembled_handoff_refusal"](
+                    self.task, raw + staging + manifest, assembly_exit=0,
+                    staging_sha256=pin(staging)["sha256"], handoff_refusal_sha256=digest, parts=self.parts)
+            self.assertEqual(silent.getvalue(), "")
+        self.assertEqual(self.files["manifest.private.json"], manifest)
+        self.assertEqual(plan["writes"], [dict(name=k, role=v, **pin(self.files[k])) for k, v in self.expected_writes()])
+        self.assertEqual((receipt["status"], receipt["files"], self.task.write.call_count),
+                         ("HANDOFF_REFUSAL_CANDIDATE_STAGED", 18, 18))
+        self.assertEqual((report["executionMode"], report["handoffRefusalSha256"]), ("--execute-handoff-refusal", digest))
+        self.assertNotIn("recordedHistoryInputPin", report)
+        self.assertEqual((report["buyerCommandFrames"], report["buyerReplyFrames"], report["applicationProgramsExecuted"]),
+                         (106, 105, 0))
+        profile, commands, replies = (self.files[RUNNER["FILES"][k]] for k in ("runProfile", "commands", "runReplies"))
+        alternate, expected = RUNNER["check_prepared_handoff_refusal"](profile, commands, replies, selected, digest)
+        self.assertEqual((len(alternate), len(expected), selected["providerActivationCommands"]), (4, 4, 0))
+        self.assertEqual(alternate[:3], commands.splitlines(keepends=True)[:3])
+        self.assertEqual(expected[:3], replies.splitlines(keepends=True)[:3])
+        self.assertNotEqual(alternate[3], commands.splitlines(keepends=True)[3])
+        self.assertEqual(json.loads(expected[3])["result"]["reason"], "PAYMENT_HASH_MISMATCH")
+
+    def test_handoff_refusal_separates_both_review_paths_before_accessing_task(self):
+        request = encode(self.observer_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        material = self.response_line(line)
+        raw, staging, manifest = self.channel_cli(line, material, request, refusal=True)
+        clean = self.channel_cli(line, material, request)
+        plan = json.loads(staging)
+        digest = plan["handoffRefusalSha256"]
+        stage = CANDIDATE["stage_assembled_handoff_refusal"]
+        opts = dict(parts=self.parts, assembly_exit=0)
+        with patch.dict(stage.__globals__, node_line=Mock(side_effect=AssertionError)):
+            with self.assertRaises(ValueError):
+                CANDIDATE["stage_assembled_channel"](None, raw + staging + manifest, **opts,
+                                                      staging_sha256=pin(staging)["sha256"])
+            with self.assertRaises(ValueError):
+                stage(None, b"".join(clean), **opts, staging_sha256=pin(clean[1])["sha256"],
+                      handoff_refusal_sha256=digest)
+            for review, candidate, reviewed in (
+                    (staging, manifest, None), (staging, manifest, digest.upper()),
+                    (staging, manifest, pin(encode(plan["handoffRefusal"]))["sha256"]),
+                    (staging, clean[2], digest), (encode(dict(plan, referenceManifestPin=pin(manifest))), manifest, digest)):
+                with self.assertRaises(ValueError):
+                    stage(None, raw + review + candidate, **opts, staging_sha256=pin(review)["sha256"],
+                          handoff_refusal_sha256=reviewed)
+        self.task.write.assert_not_called()
+
+    def test_handoff_refusal_rebuilds_rehashed_selector_before_any_write(self):
+        request = encode(self.observer_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        raw, staging, manifest = self.channel_cli(line, self.response_line(line), request, refusal=True)
+        plan = json.loads(staging)
+        plan["handoffRefusal"]["startupPins"]["ledger"]["sha256"] = "1" * 64
+        digest = pin(encode(plan["handoffRefusal"])[:-1])["sha256"]
+        plan["handoffRefusalSha256"] = digest
+        changed = encode(dict(json.loads(manifest), handoffRefusalSha256=digest))
+        plan["manifestPin"] = pin(changed)
+        plan["writes"][0].update(pin(changed))
+        review = encode(plan)
+        with self.installed_task() as obs, self.assertRaises(ValueError):
+            CANDIDATE["stage_assembled_handoff_refusal"](
+                self.task, raw + review + changed, assembly_exit=0, staging_sha256=pin(review)["sha256"],
+                handoff_refusal_sha256=digest, parts=self.parts, mark_stage=obs.stages.append)
+        self.assertIn("HANDOFF_REFUSAL", obs.stages)
+        self.assertEqual(obs.stages[-1], "CHANNEL_MANIFEST")
+        self.task.write.assert_not_called()
+
+    def test_handoff_refusal_writer_requires_complete_fresh_inputs_and_exact_selection(self):
+        request = encode(self.observer_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        raw, staging, manifest = self.channel_cli(line, self.response_line(line), request, refusal=True)
+        plan = json.loads(staging)
+        reference, frames = CANDIDATE["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"], include_manifest=True,
+                                                           include_private=True, require_channel=True)
+        clean = BUILDER["reviewed_staging_inputs"](io.BytesIO(frames), runner=RUNNER,
+            selection_sha256=plan["headerPin"]["sha256"], manifest_sha256=pin(reference)["sha256"])
+        refusal = dict(clean, new_manifest=manifest, synthetic_parts=self.parts, manifest_sha256=pin(manifest)["sha256"])
+        with self.assertRaises(ValueError):
+            self.stage_inputs(refusal)
+        selected = plan["handoffRefusal"]
+        for change in (dict(new_manifest=None), dict(synthetic_parts=None), dict(handoff_refusal=None),
+                       dict(new_manifest=reference, manifest_sha256=pin(reference)["sha256"]),
+                       dict(handoff_refusal=dict(selected, providerActivationCommands=1))):
+            inputs = dict(refusal, handoff_refusal=selected)
+            inputs.update(change)
+            with self.assertRaises(ValueError):
+                self.stage_inputs(inputs, writer="stage_handoff_refusal_fixtures")
+        self.task.write.assert_not_called()
+
+    def test_handoff_refusal_checks_alternate_transcript_and_output_boundary(self):
+        request = encode(self.observer_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        material = self.response_line(line)
+        self.channel_cli(line, material, request, refusal=True, failure="PRIVATE_OUTPUT", tty=True)
+
+        def changed(args, payload, limit):
+            raw = CANDIDATE["node_line"](args, payload, limit)
+            if args[-1] != "--prepare-handoff-refusal":
+                return raw
+            result = json.loads(raw)
+            selected = result["handoffRefusal"]
+            selected["buyerPins"]["commands"]["sha256"] = "2" * 64
+            result["handoffRefusalSha256"] = pin(encode(selected)[:-1])["sha256"]
+            return encode(result)
+
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=changed):
+            self.channel_cli(line, material, request, refusal=True, failure="HANDOFF_REFUSAL")
+        self.task.write.assert_not_called()
+
+    def test_handoff_refusal_charges_the_larger_manifest_before_emitting_a_plan(self):
+        original = self.observer_channel()
+        request = encode(original)
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        _, clean, _ = self.channel_cli(line, self.response_line(line), request)
+        available = json.loads(clean)["requiredBeforeStagingBytes"]
+        receipt = dict(json.loads(original["hostReceipt"]), availableBytes=available)
+        request = encode(dict(original, hostReceipt=encode(receipt).decode()))
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        material = self.response_line(line)
+        self.channel_cli(line, material, request)
+        self.channel_cli(line, material, request, refusal=True, failure="STAGING_CAPACITY")
+        self.task.write.assert_not_called()
 
     def channel_capture(self):
         request = encode(self.observer_channel())

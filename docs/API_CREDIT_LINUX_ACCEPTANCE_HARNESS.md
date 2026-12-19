@@ -2716,6 +2716,60 @@ and proof verification. Top-level counts still describe the reference.
 Only the nested counts describe the alternative. Neither set is evidence of
 a run.
 
+### Assemble and stage a separate handoff refusal
+
+Start with a fresh managed task dedicated to this case. Prepare its own
+[channel inputs](#assemble-the-reviewed-channel-in-one-command) and private response
+material. Keep the ordinary positive reference for this task in memory.
+Never reuse a task that has already staged or executed a clean candidate.
+Use a bounded private capture pipe on descriptor 3. Both reviewed input
+hashes include the final LF.
+
+```bash
+set -euo pipefail
+cat -- "$CHANNEL_PLAN" "$RESPONSE_MATERIAL" "$ORIGINAL_REQUEST_INPUT" |
+  python3 -I -S -B qualification/prepare-clean-candidate.py --assemble-handoff-refusal \
+    --channel-sha256 "$REVIEWED_CHANNEL_SHA256" \
+    --material-sha256 "$REVIEWED_MATERIAL_SHA256" >&3
+```
+
+Require success from every pipeline step. Keep the three private LF lines
+intact, with limits of 16 MiB, 256 KiB and 256 KiB respectively.
+
+1. The version-4 selection is the same as for the positive reference.
+2. The version-3 `HANDOFF_REFUSAL_STAGING_PLANNED` plan binds the positive
+   version-11 `referenceManifestPin`, the alternative selector and the
+   version-12 `manifestPin`. Its 18 writes and capacity include only the
+   larger manifest and the 17 unchanged fixtures.
+3. The version-12 manifest adds `handoffRefusalSha256` to the positive
+   fields and changes the version. The full 106 commands and 105 replies
+   stay in the reference files. The four-pair alternative is derived
+   separately and never written over those files.
+
+Review the plan hash **including** its final LF and the
+[selector hash](#bind-the-refusal-to-the-complete-reference) over canonical
+`handoffRefusal` **without** an LF. Supply both independent review values
+to the owner. Do not extract approval values from unreviewed capture bytes.
+
+```python
+import runpy
+
+candidate = runpy.run_path(str(repo / "qualification/prepare-clean-candidate.py"))
+receipt, file_check = candidate["stage_assembled_handoff_refusal"](
+    task, captured_output, assembly_exit=assembler_exit, parts=parts,
+    staging_sha256=reviewed_staging_sha256,
+    handoff_refusal_sha256=reviewed_handoff_refusal_sha256,
+)
+```
+
+The owner reconstructs both manifests and the selector before the first
+write. The ordinary channel owner rejects this plan. Expect
+`HANDOFF_REFUSAL_CANDIDATE_STAGED` and a separate
+`CANDIDATE_FILE_CHECKS_MATCHED` readback with `--execute-handoff-refusal`
+as the selected mode, the reviewed digest and no recorded history input.
+Preserve partial output on failure. Preparation and readback do not
+verify proofs, observe a buyer refusal or establish that the provider stayed inactive.
+
 ### Refusal before activation
 
 The parent accepts only a separate version-2 manifest selection with the
