@@ -1,6 +1,6 @@
 """Exercise the real DATA producer, manifest builder and owner with a memory-only task."""
 from base64 import b64decode, b64encode, urlsafe_b64decode, urlsafe_b64encode
-from contextlib import contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 import io
 from functools import partial
 import json
@@ -16,7 +16,8 @@ from unittest.mock import Mock, patch
 HERE = Path(__file__).resolve().parent
 RUNNER = runpy.run_path(str(HERE / "api-credit-linux-acceptance.py"))
 BUILDER = runpy.run_path(str(HERE / "prepare-clean-manifest.py"))
-CANDIDATE = runpy.run_path(str(HERE / "prepare-clean-candidate.py"))
+GENERATOR = runpy.run_path(str(HERE / "generate-clean-fixtures.py"))
+CANDIDATE = GENERATOR["CANDIDATE"]
 encode, pin = RUNNER["canonical_line"], RUNNER["pin"]
 
 
@@ -2111,7 +2112,7 @@ try {
 
         def directory(root):
             self.assertIsNotNone(self.lookup(root))
-            return SimpleNamespace(st_dev=obs.device, st_ino=len(root.parts))
+            return SimpleNamespace(st_dev=obs.device, st_ino=1 if root == self.task.scratch else len(root.parts))
 
         clock = SimpleNamespace(time_ns=lambda: obs.now * 1000000)
         with patch.dict(env, sys=SimpleNamespace(platform="linux"), read_pinned_source=source,
@@ -2122,8 +2123,154 @@ try {
                 patch.dict(runner, stage_clean_fixtures=stage,
                            stage_handoff_refusal_fixtures=partial(stage, writer="stage_handoff_refusal_fixtures"),
                            private_store_directory=directory), \
-                patch.dict(CANDIDATE["stage_installed_candidate"].__globals__, time=clock):
+                patch.dict(CANDIDATE["stage_installed_candidate"].__globals__, time=clock), \
+                patch.dict(GENERATOR["generate_clean_fixtures"].__globals__, time=clock):
             yield obs
+
+    def generator_inputs(self):
+        compact, _ = self.purchase_channel()
+        original, material, observations = self.compact_observations(compact["purchaseInput"])
+        line = encode(observations)
+        inputs = {k: v for k, v in self.channel_args.items() if k not in ("bundle_input", "channel_input")}
+        limits = self.channel_material(b"unused")["profile_limits"]
+        inputs.update(selection_sha256=pin(original)["sha256"], material_sha256=pin(material)["sha256"],
+                      observations_sha256=pin(line)["sha256"], batch_size=33, issued_at=15, valid_until=75,
+                      profile_limits=limits, bootstrap_ms=self.template["bootstrapMs"], total_ms=self.template["totalMs"],
+                      parts=dict(self.parts))
+        return line + material + original, inputs, encode(compact)
+
+    def test_fixture_generator_stages_all_files_from_a_compact_purchase_in_one_fresh_task(self):
+        with self.installed_task() as obs, ExitStack() as reads, ExitStack() as registration:
+            raw, args, request = self.generator_inputs()
+            channel = encode(self.plan_cli(request, "--plan-task-channel"))
+            reference = self.channel_cli(channel, self.response_line(channel), request)
+            expected = self.service_batch_cli(channel, request, 33, messages=True)
+            expected_observer = encode(self.observer_message_cli(channel, request))
+            layout = registration.enter_context(self.fresh_layout())
+            calls = []
+
+            def review_channel(selected, line):
+                calls.append("channel")
+                self.assertEqual((selected, line), (request, channel))
+                self.assertEqual((len(layout.objects), len(layout.files), self.task.preserve.call_count), (1, 0, 3))
+                # Switch from the empty-directory simulation to the installed layout at the same inode.
+                registration.close()
+                return pin(channel)["sha256"]
+
+            def responses(groups, observer):
+                calls.append("responses")
+                self.task.write.assert_not_called()
+                self.assertEqual((groups, observer), (tuple(expected), expected_observer))
+                originals = json.loads(self.template["bundleInput"]["serviceAuthorizations"])
+                proofs = []
+                for header in originals:
+                    token = header.removeprefix("ServiceCredit ")
+                    proofs.append(json.loads(urlsafe_b64decode(token + "=" * (-len(token) % 4))))
+                replies = []
+                for index, group in enumerate(groups):
+                    subset = proofs[index * 33:(index + 1) * 33]
+                    replies.append(dict(batchSha256=json.loads(group)["batchSha256"], proofs=subset[::-1]))
+                reply = dict(issuedAt=15, validUntil=75, messageSha256=pin(observer)["sha256"],
+                             signature=json.loads(self.template["observerInput"]["envelope"])["signature"])
+                return dict(batchSize=33, replies=replies[::-1]), reply
+
+            def review_staging(selection, staging):
+                calls.append("staging")
+                self.task.write.assert_not_called()
+                self.assertEqual((selection, staging), tuple(reference[:2]))
+                obs.now = int(json.loads(staging)["fundingStartWindowMs"]["opensAt"])
+                reads.enter_context(self.staged_files(obs))
+                return pin(reference[1])["sha256"]
+
+            receipt, report = GENERATOR["generate_clean_fixtures"](
+                self.task, io.BytesIO(raw), **args, provision_layout=True, review_channel=review_channel,
+                read_responses=responses, review_staging=review_staging)
+            self.assertEqual(calls, ["channel", "responses", "staging"])
+            self.assertEqual(self.files["manifest.private.json"], reference[2])
+            self.assertEqual(receipt["files"], self.task.write.call_count)
+            self.assertEqual((len(self.files), report["buyerCommandFrames"], report["buyerReplyFrames"],
+                              report["applicationProgramsExecuted"]), (18, 106, 105, 0))
+            self.assertEqual(json.loads(reference[2])["fixturePins"],
+                             {k: pin(self.files[name]) for k, name in RUNNER["FILES"].items()})
+
+    def test_fixture_generator_declines_invalid_inputs_before_layout_or_owner_calls(self):
+        with self.installed_task() as obs, self.fresh_layout() as layout:
+            raw, args, _ = self.generator_inputs()
+            port = Mock(side_effect=AssertionError)
+            args.update(provision_layout=True, review_channel=port, read_responses=port, review_staging=port)
+            for change, stage in ((dict(batch_size=True), "FIXTURE_INPUTS"), (dict(parts={}), "PRIVATE_PINS"),
+                                  (dict(observations_sha256="0" * 64), "PURCHASE_OBSERVATIONS"),
+                                  (dict(total_ms=1), "PROFILE_LIMITS"), (dict(profile_limits={}), "PROFILE_LIMITS"),
+                                  (dict(valid_until=15), "OBSERVER_WINDOW"), (dict(issued_at=False), "OBSERVER_WINDOW")):
+                with self.subTest(stage=stage), self.assertRaises(ValueError):
+                    GENERATOR["generate_clean_fixtures"](self.task, io.BytesIO(raw), **dict(args, **change))
+                self.assertEqual(obs.stages[-1], stage)
+            obs.now = 74500
+            with self.assertRaises(ValueError):
+                GENERATOR["generate_clean_fixtures"](self.task, io.BytesIO(raw), **args)
+            self.assertEqual(obs.stages[-1], "FUNDING_WINDOW")
+            self.assertFalse(obs.packages or layout.files or layout.objects)
+            self.task.write.assert_not_called()
+            port.assert_not_called()
+
+    def test_fixture_generator_preserves_inventory_on_channel_refusal_without_fetching_responses(self):
+        with self.installed_task() as obs, self.fresh_layout() as layout:
+            raw, args, _ = self.generator_inputs()
+            refused = Mock(return_value="0" * 64)
+            port = Mock(side_effect=AssertionError)
+            with self.assertRaises(ValueError):
+                GENERATOR["generate_clean_fixtures"](self.task, io.BytesIO(raw), **args, provision_layout=True,
+                    review_channel=refused, read_responses=port, review_staging=port)
+            self.assertEqual(obs.stages[-1], "CHANNEL_REVIEW")
+            self.assertEqual((len(layout.objects), len(layout.files), self.task.write.call_count), (1, 0, 3))
+            refused.assert_called_once()
+            port.assert_not_called()
+
+    def test_fixture_generator_rechecks_owner_across_reviews_and_never_retries(self):
+        with self.installed_task() as obs:
+            raw, args, request = self.generator_inputs()
+            channel = encode(self.plan_cli(request, "--plan-task-channel"))
+            digest = pin(channel)["sha256"]
+            groups = self.service_batch_cli(channel, request, 33)
+            proofs = self.inert_replies(groups, 33)
+            observer = encode(self.observer_message_cli(channel, request))
+            reply = dict(issuedAt=15, validUntil=75, messageSha256=pin(observer)["sha256"], signature="A" * 86)
+            args.update(review_channel=Mock(return_value=digest), read_responses=Mock(return_value=(proofs, reply)),
+                        review_staging=Mock(return_value=None))
+            generate = GENERATOR["generate_clean_fixtures"]
+            with self.assertRaises(ValueError):
+                generate(self.task, io.BytesIO(raw), **args)
+            self.assertEqual(obs.stages[-1], "STAGING_REVIEW")
+            for key in ("review_channel", "read_responses", "review_staging"):
+                args[key].assert_called_once()
+
+            def replace_task(*_):
+                obs.device += 1
+                return digest
+
+            def replace_parts(*_):
+                args["parts"]["credential"] = b"x" * 32
+                return digest
+
+            def expire(*_):
+                obs.now = 74500
+                return proofs, reply
+
+            with patch.dict(CANDIDATE, plan_installed_channel=Mock(return_value=(request, channel)),
+                            prepare_channel_messages=Mock(return_value=((), observer)),
+                            plan_installed_from_channel=Mock(side_effect=AssertionError)):
+                for change, expected in (
+                    (dict(review_channel=replace_task), "FIXTURE_TASK"),
+                    (dict(read_responses=lambda *_: (dict(proofs, batchSize=25), reply)), "FIXTURE_RESPONSES"),
+                    (dict(read_responses=lambda *_: (proofs, dict(reply, messageSha256="a" * 64))), "FIXTURE_RESPONSES"),
+                    (dict(read_responses=expire), "FUNDING_WINDOW"),
+                    (dict(review_channel=replace_parts), "PRIVATE_PINS"),
+                ):
+                    obs.now = 0
+                    with self.subTest(stage=expected), self.assertRaises(ValueError):
+                        generate(self.task, io.BytesIO(raw), **dict(args, **change))
+                    self.assertEqual(obs.stages[-1], expected)
+            self.task.write.assert_not_called()
 
     @contextmanager
     def fresh_layout(self):

@@ -1475,8 +1475,8 @@ def _reviewed_channel(request_input, channel_line, service_plan_sha256, mark_sta
     return source, report
 
 
-def _observer_message(templates, report, digest, issued, until, mark_stage):
-    """Project public attestation fields and the same funding interval used at staging."""
+def observer_window(templates, issued, until, mark_stage):
+    """Check the time selection before provisioning a task or exporting any messages."""
     mark_stage("OBSERVER_WINDOW")
     buyer, provider = (decode(templates[k]) for k in ("runProfile", "providerProfile"))
     authority = decode(provider["funding"]["authorityRecord"])
@@ -1485,6 +1485,12 @@ def _observer_message(templates, report, digest, issued, until, mark_stage):
     timing = dict(issuedAt=issued, validUntil=until)
     opens, closes = start_window(buyer, provider, encode(dict(attestation=dict(envelope=timing))))
     require(opens < closes)
+    return authority, timing, dict(opensAt=str(opens), closesBefore=str(closes))
+
+
+def _observer_message(templates, report, digest, issued, until, mark_stage):
+    """Project public attestation fields and the same funding interval used at staging."""
+    authority, timing, window = observer_window(templates, issued, until, mark_stage)
     mark_stage("OBSERVER_MESSAGE")
     request = decode(text_bytes(report["observerRequest"], OBSERVER_LIMIT))
     require(request["keyId"] == authority["keyId"] and len(encode(request)) - 1 <= authority["maximumCanonicalBytes"])
@@ -1499,7 +1505,7 @@ def _observer_message(templates, report, digest, issued, until, mark_stage):
     require(raw == encode(expected))
     return dict(version=1, channelSha256=digest, observerRevision=report["observerRevision"],
                 envelopeFields=fields, messageBase64=expected, authority="NONE", attestationVerification="NOT_ESTABLISHED",
-                fundingStartWindowMs=dict(opensAt=str(opens), closesBefore=str(closes)))
+                fundingStartWindowMs=window)
 
 
 def _returned_observer_envelope(templates, report, digest, reply, mark_stage):
@@ -1531,6 +1537,23 @@ def prepare_service_messages(request_input, channel_line, *, service_plan_sha256
     """Project all originals together and preserve the original version-1 batch identities for replies."""
     lines = prepare_service_batches(request_input, channel_line, service_plan_sha256=service_plan_sha256,
                                     batch_size=batch_size, mark_stage=mark_stage)
+    return _service_messages(lines, mark_stage)
+
+
+def prepare_channel_messages(request_input, channel_line, *, service_plan_sha256, batch_size,
+                             issued_at, valid_until, mark_stage=lambda _stage: None):
+    """Use a single validated channel projection for both private exports."""
+    mark_stage("SERVICE_BATCHES")
+    require(type(batch_size) is int and 1 <= batch_size <= REQUEST_COUNT)
+    source, report = _reviewed_channel(request_input, channel_line, service_plan_sha256, mark_stage)
+    templates = request_templates(source["bundleInput"], mark_stage)
+    observer = _observer_message(templates, report, service_plan_sha256, issued_at, valid_until, mark_stage)
+    mark_stage("SERVICE_BATCHES")
+    lines = tuple(line for line, _ in _service_batches(source, report["predictedGrantId"], service_plan_sha256, batch_size))
+    return _service_messages(lines, mark_stage), encode(observer)
+
+
+def _service_messages(lines, mark_stage):
     batches = [decode(line) for line in lines]
     requests = [decode(text) for batch in batches for text in batch["originalRequests"]]
     require(len(requests) == REQUEST_COUNT)
