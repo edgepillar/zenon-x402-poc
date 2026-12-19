@@ -816,6 +816,87 @@ class CleanPreparation(unittest.TestCase):
                 "--material-sha256", material_pin or pin(line)["sha256"]]
         return self.json_cli(args, line + raw, **kwargs)
 
+    def pin_plan_cli(self, raw, line, *, selection_pin=None, material_pin=None, **kwargs):
+        args = ["prepare-clean-candidate.py", "--plan-commit-pins",
+                "--selection-sha256", selection_pin or pin(raw)["sha256"],
+                "--material-sha256", material_pin or pin(line)["sha256"]]
+        return self.json_cli(args, line + raw, **kwargs)
+
+    def pin_inputs(self):
+        raw, material = self.lookup_inputs()
+        return raw, {k: material[k] for k in ("version", "unsignedBlockPin", "accountBlock")}
+
+    def test_commit_pins_match_the_independent_fixture_without_encoder_or_checkpoint_input(self):
+        raw, material = self.pin_inputs()
+        line = encode(material)
+        for field in (b'"expectedPins"', b'"paymentPayload"', b'"serializedCheckpoint"', b'"originalPayment"'):
+            self.assertNotIn(field, line + raw)
+        scope = CANDIDATE["main"].__globals__
+        with patch.dict(scope, prepare_original_payment=Mock(side_effect=AssertionError),
+                        node_line=Mock(wraps=scope["node_line"])):
+            report = self.pin_plan_cli(raw, line)
+            scope["prepare_original_payment"].assert_not_called()
+            calls = scope["node_line"].call_args_list
+            self.assertEqual([c.args[0][-1] for c in calls], ["--unsigned-block", "qualification/prepare-clean-purchase.mjs"])
+            for call in calls:
+                self.assertNotIn(b'"accountBlock"', call.args[1])
+        reference = json.loads(self.payment_input)["expectedPins"]
+        self.assertEqual(report, dict(version=1, status="COMMIT_PINS_PLANNED", authority="NONE",
+                                      signatureValidation="NOT_PERFORMED", selectionSha256=pin(raw)["sha256"],
+                                      materialSha256=pin(line)["sha256"], candidatePins=reference))
+        self.task.write.assert_not_called()
+
+    def test_commit_pins_use_wire_order_and_binary_context_with_separate_generated_frames(self):
+        raw, material = self.pin_inputs()
+        selected = json.loads(raw)
+        request = selected["funding"]["originalRequest"]
+        context = b"\0changed\n\xff"
+        request.update(requestId="post.two", contextId="context.two", contextBase64=b64encode(context).decode())
+        block = material["accountBlock"]
+        # Deliberately inert bytes. Neither producer verifies a signature.
+        block["signature"] = b64encode(b"." * 64).decode()
+        block["momentumAcknowledged"] = dict(reversed(list(block["momentumAcknowledged"].items())))
+        material["accountBlock"] = dict(reversed(list(block.items())))
+        line = (json.dumps(material) + "\n").encode()
+        pins = self.pin_plan_cli(encode(selected), line)["candidatePins"]
+        reference = json.loads(self.payment_input)
+        expected = reference["expectedPins"]
+        self.assertEqual(pins["binding"], dict(expected["binding"], requestId="post.two", contextId="context.two"))
+        self.assertNotEqual(pins["digests"]["paymentPayload"], expected["digests"]["paymentPayload"])
+        self.assertEqual(pins["digests"], dict(expected["digests"], context=pin(context)["sha256"],
+                                                paymentPayload=pins["digests"]["paymentPayload"]))
+        # Cross-check the alternative DATA vector with the application encoder.
+        changed = dict(reference, accountBlock=block, funding=selected["funding"], expectedPins=pins)
+        original = self.plan_cli(encode(changed), "--prepare-original-payment")
+        checkpoint = json.loads(json.loads(original["originalPayment"])["serializedCheckpoint"])
+        self.assertEqual(pins["digests"], {k: pin(b64decode(v))["sha256"] for k, v in checkpoint["originalBytes"].items()})
+        self.assertEqual(json.loads(b64decode(checkpoint["originalBytes"]["paymentPayload"]))["payload"]["transaction"], block)
+        self.task.write.assert_not_called()
+
+    def test_commit_pins_require_private_output_and_two_exact_inputs_before_projection(self):
+        raw, material = self.pin_inputs()
+        line = encode(material)
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            self.pin_plan_cli(raw, line, tty=True, failure="PRIVATE_OUTPUT")
+            self.pin_plan_cli(raw, line, selection_pin=pin(raw.rstrip() + b"\n")["sha256"], failure="SELECTION")
+            self.pin_plan_cli(raw, line, material_pin=pin(line[:-1])["sha256"], failure="PURCHASE_MATERIAL")
+            for changed in (line[:-1], line.replace(b'"version":1', b'"version":1,"version":1'),
+                            encode(dict(material, expectedPins=json.loads(self.payment_input)["expectedPins"])),
+                            encode(dict(material, requestId="read")), encode(dict(material, unsignedBlockPin=None))):
+                self.pin_plan_cli(raw, changed, failure="PURCHASE_MATERIAL")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_commit_pins_refuse_drift_in_the_reviewed_unsigned_line_or_returned_fields(self):
+        raw, material = self.pin_inputs()
+        self.pin_plan_cli(raw, encode(dict(material, unsignedBlockPin=pin(b"other\n"))), failure="UNSIGNED_BLOCK")
+        block = material["accountBlock"]
+        for change in (dict(amount="9"), dict(version=True), dict(hash="5" * 64), dict(extra=True),
+                       dict(signature=""), dict(signature="A" * 85 + "B=="), dict(signature=b64encode(bytes(63)).decode())):
+            with self.subTest(field=next(iter(change))):
+                self.pin_plan_cli(raw, encode(dict(material, accountBlock=dict(block, **change))), failure="COMMIT_PINS")
+        self.task.write.assert_not_called()
+
     def test_purchase_lookup_matches_separate_steps_without_disclosing_checkpoint_or_proof(self):
         raw, material = self.lookup_inputs()
         selected, _ = self.grant_query_selection()

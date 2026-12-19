@@ -344,6 +344,19 @@ def build_example_fixtures(workload=None):
     unsigned = prepare("--prepare-unsigned-block", selection_input, 16384)
     require(unsigned["authority"] == "NONE" and unsigned["originalUnsignedBlock"] == blocks["originalUnsignedBlock"])
     blocks["originalUnsignedBlock"] = unsigned["originalUnsignedBlock"]
+    # Project from the block alone, then compare with the existing independent
+    # fixture. Never fill the reference or the payment command from this result.
+    original = encode(selection_input)
+    returned = dict(version=1, unsignedBlockPin=pin(encode(unsigned)), accountBlock=blocks["accountBlock"])
+    line = encode(returned)
+    command = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
+               "--plan-commit-pins", "--selection-sha256", pin(original)["sha256"],
+               "--material-sha256", pin(line)["sha256"])
+    status, planned = _capture(command, line + original, 4096)
+    require(status == 0 and planned == encode(dict(
+        version=1, status="COMMIT_PINS_PLANNED", authority="NONE", signatureValidation="NOT_PERFORMED",
+        selectionSha256=pin(original)["sha256"], materialSha256=pin(line)["sha256"],
+        candidatePins=blocks["expectedPins"])))
     payment = prepare("--prepare-original-payment", blocks, 131072)
     require(payment["authority"] == "NONE"
             and payment["signatureValidation"] == "NOT_PERFORMED"
@@ -363,9 +376,7 @@ def build_example_fixtures(workload=None):
     compact = example_purchase_request(request, blocks["accountBlock"])
     # Use the original unsigned selection again. The shorter route must
     # reproduce both the independent lookup line and the compact request.
-    original = encode(selection_input)
-    material = encode(dict(version=1, unsignedBlockPin=pin(encode(unsigned)), accountBlock=blocks["accountBlock"],
-                           expectedPins=commit["expectedPins"], requestId=query["requestId"]))
+    material = encode(dict(returned, expectedPins=commit["expectedPins"], requestId=query["requestId"]))
     command = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
                "--prepare-purchase-lookup", "--selection-sha256", pin(original)["sha256"],
                "--material-sha256", pin(material)["sha256"])

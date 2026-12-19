@@ -578,14 +578,17 @@ def check_purchase_input(purchase):
             and "pollPlan" in purchase["provider"] and "polls" not in purchase["provider"])
 
 
-def _purchase_lookup(selection, account_block, pins, request_id, mark_stage, *, unsigned_pin=None, inclusion=None):
-    # Keep the returned block and provider observations out of the unsigned
-    # projection. The buyer supplies the commit pins independently.
+def _reviewed_unsigned(selection, unsigned_pin, mark_stage):
+    # Keep the returned block and provider observations out of the unsigned projection.
     mark_stage("UNSIGNED_BLOCK")
     unsigned_line = prepare_unsigned_block(selection)
     if unsigned_pin is not None:
         require(encode(unsigned_pin) == encode(pin(unsigned_line)))
-    unsigned = decode(unsigned_line)["originalUnsignedBlock"]
+    return decode(unsigned_line)["originalUnsignedBlock"]
+
+
+def _purchase_lookup(selection, account_block, pins, request_id, mark_stage, *, unsigned_pin=None, inclusion=None):
+    unsigned = _reviewed_unsigned(selection, unsigned_pin, mark_stage)
     mark_stage("ORIGINAL_PAYMENT")
     require(unsigned["hash"] == pins["binding"]["paymentHash"])
     if inclusion is not None:
@@ -600,23 +603,87 @@ def _purchase_lookup(selection, account_block, pins, request_id, mark_stage, *, 
     return payment, lookup
 
 
-def _read_purchase_lookup(stream, selection_sha256, material_sha256, mark_stage):
+def _read_block_return(stream, selection_sha256, material_sha256, mark_stage, *, lookup):
     """Read the private return line and the original unsigned selection through EOF."""
     mark_stage("PURCHASE_MATERIAL")
     line = stream.readline(LIMIT + 1)
     require(0 < len(line) <= LIMIT and line.endswith(b"\n") and pin(line)["sha256"] == material_sha256)
     material = decode(line.decode("utf-8"))
-    require(type(material) is dict and set(material) == {
-        "version", "unsignedBlockPin", "accountBlock", "expectedPins", "requestId"})
+    fields = {"version", "unsignedBlockPin", "accountBlock"}
+    if lookup:
+        fields.update(("expectedPins", "requestId"))
+    require(type(material) is dict and set(material) == fields)
     require(type(material["version"]) is int and material["version"] == 1
-            and all(type(material[k]) is dict for k in ("unsignedBlockPin", "accountBlock", "expectedPins")))
-    block_pin = material["unsignedBlockPin"]
-    require(set(block_pin) == {"bytes", "sha256"} and type(block_pin["bytes"]) is int
-            and 0 < block_pin["bytes"] <= 16384 and re.fullmatch(r"[0-9a-f]{64}", block_pin["sha256"]))
-    text_bytes(material["requestId"], 128)
-    selection = read_selection(stream, selection_sha256, mark_stage)
+            and type(material["accountBlock"]) is dict)
+    RUNNER["require_pin"](material["unsignedBlockPin"], 1, 16384)
+    if lookup:
+        require(type(material["expectedPins"]) is dict)
+        text_bytes(material["requestId"], 128)
+    return read_selection(stream, selection_sha256, mark_stage), material
+
+
+def _fixture_base64(text):
+    text_bytes(text, 5464)
+    raw = base64.b64decode(text, validate=True)
+    require(0 < len(raw) <= 4096 and base64.b64encode(raw).decode() == text)
+    return raw
+
+
+def _payment_payload_bytes(unsigned, block, challenge):
+    """Independent wire projection for a fresh synthetic fixture. No checkpoint input or output."""
+    require(len(_fixture_base64(block["signature"])) == 64)
+    require(encode(block) == encode(dict(unsigned, signature=block["signature"])))
+    accepted, = challenge["accepts"]
+    subject = encode(dict(x402Version=2, resource=challenge["resource"], accepted=accepted))[:-1]
+    intent = pin(subject)["sha256"]
+    require(_fixture_base64(unsigned["data"]).hex() == intent)
+
+    # The payload has wire order, unlike canonical plan JSON. The resource
+    # and requirement are sorted snapshots, but the UserSend has fixed DTO
+    # order regardless of the property order in the returned block.
+    fields = ("version chainIdentifier blockType hash previousHash height momentumAcknowledged address "
+              "toAddress amount tokenStandard fromBlockHash data fusedPlasma difficulty nonce publicKey signature").split()
+    transaction = {key: block[key] for key in fields}
+    ack = block["momentumAcknowledged"]
+    transaction["momentumAcknowledged"] = dict(hash=ack["hash"], height=ack["height"])
+    snapshot = decode(subject)
+    payload = dict(x402Version=2, resource=snapshot["resource"], accepted=snapshot["accepted"],
+                   payload=dict(transaction=transaction, intentDigest=intent))
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    require(len(raw) <= 4096)
+    return raw
+
+
+def plan_commit_pins(stream, selection_sha256, material_sha256, mark_stage=lambda _stage: None):
+    """Propose binding and digests for separate review without calling the payment encoder."""
+    selection, material = _read_block_return(stream, selection_sha256, material_sha256, mark_stage, lookup=False)
+    unsigned = _reviewed_unsigned(selection, material["unsignedBlockPin"], mark_stage)
+    mark_stage("COMMIT_PINS")
+    ports, buyer, provider, *_ = scenario_fields(selection["scenario"])
+    pair = prepare_task_purchase(buyer, provider, ports["https"])
+    requirements = _fixture_base64(pair["paymentRequiredHeader"])
+    challenge = decode(requirements.decode("utf-8"))
+    origin = "https://127.0.0.1:" + str(ports["https"])
+    require(set(challenge) == {"x402Version", "resource", "accepts"} and challenge["x402Version"] == 2
+            and challenge["resource"]["url"] == origin + "/funding"
+            and encode(challenge["accepts"]) == encode([provider["terms"]["requirement"]]))
+    payload = _payment_payload_bytes(unsigned, material["accountBlock"], challenge)
+    request = selection["funding"]["originalRequest"]
+    require(request["requestBodyBase64"] == "")
+    binding = dict(requestId=request["requestId"], contextId=request["contextId"],
+                   paymentHash=unsigned["hash"], origin=origin)
+    originals = dict(requestBody=b"", context=_fixture_base64(request["contextBase64"]),
+                     paymentRequirements=requirements, paymentPayload=payload)
+    digests = {name: pin(raw)["sha256"] for name, raw in originals.items()}
+    return encode(dict(version=1, status="COMMIT_PINS_PLANNED", authority="NONE", signatureValidation="NOT_PERFORMED",
+                       selectionSha256=selection_sha256, materialSha256=material_sha256,
+                       candidatePins=dict(binding=binding, digests=digests)))
+
+
+def _read_purchase_lookup(stream, selection_sha256, material_sha256, mark_stage):
+    selection, material = _read_block_return(stream, selection_sha256, material_sha256, mark_stage, lookup=True)
     _, lookup = _purchase_lookup(selection, material["accountBlock"], material["expectedPins"],
-                                 material["requestId"], mark_stage, unsigned_pin=block_pin)
+                                 material["requestId"], mark_stage, unsigned_pin=material["unsignedBlockPin"])
     return selection, material, lookup
 
 
@@ -1641,12 +1708,15 @@ def main():
         stage = name
 
     try:
-        if sys.argv[1:2] == ["--prepare-purchase-lookup"]:
+        if sys.argv[1:2] in (["--plan-commit-pins"], ["--prepare-purchase-lookup"]):
             require(len(sys.argv) == 6 and sys.argv[2] == "--selection-sha256" and sys.argv[4] == "--material-sha256"
                     and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in (sys.argv[3], sys.argv[5])))
             stage = "PRIVATE_OUTPUT"
             require(not sys.stdout.buffer.isatty())
-            _, _, output = _read_purchase_lookup(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage)
+            if sys.argv[1] == "--plan-commit-pins":
+                output = plan_commit_pins(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage)
+            else:
+                _, _, output = _read_purchase_lookup(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage)
         elif sys.argv[1:2] == ["--prepare-service-batches"]:
             require(len(sys.argv) == 6 and sys.argv[2] == "--channel-sha256"
                     and re.fullmatch(r"[0-9a-f]{64}", sys.argv[3]) and sys.argv[4] == "--batch-size")
