@@ -4623,9 +4623,32 @@ If the owner already has all four tables, use the
 [retained path](#prepare-the-clean-fixture-set-from-retained-responses)
 to check the message keys before registering any directories.
 
-Start with the [unsigned selection](#prepare-the-unsigned-funding-block),
-the chosen grant lookup ID and the four
-[observation fields](#prepare-the-managed-purchase-from-the-reviewed-block).
+Start with the [unsigned selection](#prepare-the-unsigned-funding-block)
+and the chosen grant lookup ID. For a new synthetic transaction, select
+its inclusion height and Momentum hash independently of the provider's
+poll and the [observer pages](#assemble-a-purchase-with-synthetic-observer-pages).
+The transaction hash is not needed in advance.
+
+```python
+observations = dict(
+    transport=deadlines, provider=provider, observerPlan=observer_plan,
+    inclusionPosition=dict(momentumHeight=104, momentumHash="38" * 32),
+)
+```
+
+Only this fresh flow accepts `inclusionPosition`. After unsigned review,
+it binds the approved block hash to the selected position. The provider
+poll, observer pages and confirmation depth must agree with that position
+before `read_block` receives the first request. Check the complete
+`inclusion` including `transactionHash` in `review_observations`.
+
+If the hash is already known, use the full
+[observation fields](#prepare-the-managed-purchase-from-the-reviewed-block)
+with `inclusion` instead. Supplying both fields or adding a transaction
+hash to `inclusionPosition` is refused. A mismatch in a supplied hash
+stops preparation before any response reader runs. Retained purchases
+always require the original three-field `inclusion`.
+
 Run the following inside the trusted owner process. It can run before
 task acquisition or after the [empty task check](#check-a-fresh-task-before-collecting-responses).
 Supply independent [review callbacks](#prepare-the-clean-fixture-set-from-retained-responses).
@@ -4651,7 +4674,7 @@ return only synthetic data. Each reader is called at most once.
 
 | Reader | When it runs | Required result |
 | --- | --- | --- |
-| `read_block(block_hash)` | After unsigned review, before the block return and commit plan reviews | One entry keyed by the 32-byte block hash |
+| `read_block(block_hash)` | After unsigned review and the inclusion checks, before block return review | One entry keyed by the 32-byte block hash |
 | `read_lookup(message)` | After review of both the material and lookup | A tuple of the 32 raw public bytes and a one-entry lookup table |
 | `read_messages(originals, observer)` | Inside the task, after channel and observer review | A tuple of a 100-entry service table and a one-entry observer table |
 
