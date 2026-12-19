@@ -3443,7 +3443,7 @@ The following example uses the same names as the managed owner calls.
 
 ```python
 material = dict(
-    version=1, serviceHeaders=ordered_headers, observerEnvelope=observer_envelope_json,
+    version=2, serviceHeaderBatches=returned_batches, observerEnvelope=observer_envelope_json,
     profileLimits=dict(recoveryDeadlineMs=recovery_deadline_ms,
                        journalOperationBudgetMs=journal_budget_ms,
                        maximumUnresolvedAgeDays=unresolved_days),
@@ -3452,8 +3452,21 @@ material = dict(
 material_line = (json.dumps(material, separators=(",", ":")) + "\n").encode("utf-8")
 ```
 
-`serviceHeaders` contains 100 strings in `originalRequests` order. The
-replay reuses the first. `observerEnvelope` is the independent canonical
+For version 2, supply one to 100 nonempty arrays in `serviceHeaderBatches`.
+Each array holds the exact `ServiceCredit` header strings as returned.
+For example, four groups of 25 can arrive in any order. The assembler
+reads the declared request ID, grant and ceiling from each canonical
+envelope. It requires exactly one match per original, even across groups.
+An empty group, duplicate, missing or foreign ID, or a changed binding
+stops assembly before output. The check does not verify signatures.
+
+Version 1 still takes `serviceHeaders`, a flat array of 100 strings in
+`originalRequests` order. Supply only the field for the selected version.
+Both paths preserve the exact header bytes and use the first **planned**
+request for replay and recovery. Changing group order changes the material
+pin. For the same headers and other inputs the three output lines agree.
+
+`observerEnvelope` is the independent canonical
 JSON string without LF. `privatePins` maps `credential`, `providerTls`
 and `rpcTls` to their respective `bytes` and `sha256` values. The command
 derives the [same profile checks](#prepare-a-candidate-on-the-selected-installation)
@@ -3708,11 +3721,16 @@ selection_bytes, staging_line = candidate["plan_installed_from_channel"](
 )
 ```
 
+For [out-of-order batches](#assemble-the-reviewed-channel-in-one-command),
+replace `service_headers=ordered_headers` with
+`service_header_batches=returned_batches`. The owner accepts lists or
+tuples for the groups and their contents. Supplying both forms fails.
+
 The planner checks the reviewed line digest and its exact input digest.
 It maps the headers by ID, takes the observer request from the reviewed
 line and uses only the selected source of replies. It then rebuilds the
 channel through the ordinary version-4 path. A different projection,
-misordered headers or inconsistent observer evidence prevents a result.
+misordered flat list or inconsistent observer evidence prevents a result.
 The call writes no files and does not create or verify signatures.
 
 Review the generated `bundleInput.profilePlan` inside `selection_bytes`.

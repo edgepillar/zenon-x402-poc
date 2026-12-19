@@ -255,8 +255,10 @@ def check_candidate():
                                                        task_scratch=scratch, require_channel=True)
     review = candidate["staging_report"](manifest, frames, pin(raw)["sha256"], complete=True)
     channel_line = encode(projected)
+    # Simulate four independently returned batches, with the replay target arriving last.
+    headers = json.loads(selection["bundleInput"]["serviceAuthorizations"])[::-1]
     material = encode(dict(
-        version=1, serviceHeaders=json.loads(selection["bundleInput"]["serviceAuthorizations"]),
+        version=2, serviceHeaderBatches=[headers[i:i + 25] for i in range(0, len(headers), 25)],
         observerEnvelope=selection["observerInput"]["envelope"],
         profileLimits=dict(recoveryDeadlineMs=500, journalOperationBudgetMs=1000, maximumUnresolvedAgeDays=1),
         bootstrapMs=selection["bootstrapMs"], totalMs=selection["totalMs"], privatePins=selection["privatePins"]))
