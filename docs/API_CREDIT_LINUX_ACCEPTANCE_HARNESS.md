@@ -3254,6 +3254,10 @@ establish a Node version. The candidate check still reads the actual files.
 
 ## Assemble the clean candidate manifest
 
+For a new synthetic purchase, the task owner can
+[generate the complete fixture set in one managed task](#generate-the-complete-fixture-set-in-one-managed-task).
+The separate calls below also support reviewing each intermediate output.
+
 Use the runner from the exact checkout selected for the clean Linux run. The
 source plan combines both application catalogs with the runner and its fixed
 probes. It validates the checked-out source bytes and the catalog admissions, including both WebSocket selections.
@@ -4488,6 +4492,71 @@ Never retry over it.
 
 This path leaves the credential and both TLS inputs separate. For an
 already registered manifest use the existing three-frame path below.
+
+### Generate the complete fixture set in one managed task
+
+Load `generate-clean-fixtures.py` inside the Linux task owner. It needs
+the live task handle, the reviewed installation and three trusted callbacks.
+It does not open a task, install packages, create keys, sign messages or
+run the target applications. Use disposable synthetic data only.
+
+Pass the [three compact inputs](#assemble-a-purchase-with-synthetic-observer-pages)
+in their original byte order. Keep the LF on both JSON lines and pass the
+unsigned selection unchanged through EOF. Pin each input separately.
+Supply the [private parts](#assemble-all-seventeen-synthetic-inputs-and-the-manifest)
+in memory. The owner can use the following call with an empty task.
+
+```python
+import io
+import runpy
+
+generate = runpy.run_path(str(repo / "qualification/generate-clean-fixtures.py"))["generate_clean_fixtures"]
+receipt, file_check = generate(
+    task, io.BytesIO(observations_line + purchase_material_line + unsigned_selection),
+    observations_sha256=reviewed_observations_sha256,
+    material_sha256=reviewed_material_sha256, selection_sha256=reviewed_unsigned_sha256,
+    node_path=str(target_node), runtime_pin=reviewed_node_pin,
+    source_pins_sha256=reviewed_source_pins_sha256, reserved_bytes=reserved_bytes,
+    max_database_bytes=max_database_bytes, workload=workload, batch_size=25,
+    issued_at=issued_at, valid_until=valid_until, profile_limits=profile_limits,
+    bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts,
+    review_channel=review_channel, read_responses=read_responses,
+    review_staging=review_staging, provision_layout=True,
+)
+```
+
+Omit `provision_layout=True` for an already registered layout. With it,
+the [three inventory writes and promotions](#prepare-a-candidate-on-the-selected-installation)
+take place before the first review. A refusal preserves that inventory.
+Keep every callback input and output private. The callbacks run in the
+owner process and share its trust boundary.
+
+1. `review_channel(request_bytes, channel_line)` checks the exact selection
+   and the projected channel, including the grant and 100 originals.
+   Return the independently approved SHA-256 of the complete channel line.
+2. `read_responses(service_lines, observer_line)` receives a tuple of service
+   message lines and one observer message line. The generator passes no
+   credential or TLS parts to this callback. Return the two Python objects
+   `(serviceProofBatches, observerResponse)` from
+   [version 4 assembly](#assemble-the-reviewed-channel-in-one-command).
+   With groups of 25, supply four responses keyed by the exported
+   `batchSha256` values. The replay reuses the first authorization.
+3. `review_staging(selection_bytes, staging_line)` checks the expanded
+   selection, file pins, device, space and time budgets. Return the
+   independently approved SHA-256 of the complete staging line.
+
+Both reviews require lowercase hex digests including the final LF in the
+hashed bytes. Never approve by echoing a digest computed from the incoming
+line. Raise on refusal and let the task owner preserve partial results
+without retry. The generator rechecks the task directory, private pins
+and closing time between steps. Only after both approvals does it stage
+17 fixtures and the version-11 manifest.
+
+Inspect both results as in the [separate calls](#prepare-a-candidate-on-the-selected-installation).
+The file check reads the manifest and fourteen text fixtures and checks
+metadata for the three private files. Check `fundingWindowFitsAtCheck`
+and `spendingCapacityFitsAtCheck` separately. Even a match with both flags
+true leaves signature verification and native acceptance unestablished.
 
 ### Prepare a candidate on the selected installation
 
