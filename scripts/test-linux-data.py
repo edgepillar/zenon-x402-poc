@@ -63,6 +63,9 @@ SUITES = {
     "ledger": (62, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (110, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (101, "RECORDED_FUNDING_MEMORY"),
+    "original-grant-inspection": (22, "G2_ORIGINAL_GRANT_INSPECTION_DATA"),
+    "issued-original-grant-admission": (28, "G2_ISSUED_ORIGINAL_GRANT_ADMISSION_DATA"),
+    "active-original-results": (25, "G2_ACTIVE_ORIGINAL_RESULTS_DATA"),
     "expired-funding-history": (28, "G1_G2_EXPIRED_FUNDING_HISTORY_DATA"),
     "response-provenance": (108, "G1_RECORDED_RESPONSE_PROVENANCE_DATA"),
     "budget": (139, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
@@ -74,6 +77,9 @@ SUITES = {
     "offer-refusal": (44, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
+    "original-grant-inspection": "qualification/original-grant-inspection.behavior.mjs",
+    "issued-original-grant-admission": "qualification/issued-original-grant-admission.behavior.mjs",
+    "active-original-results": "qualification/active-original-results.behavior.mjs",
     "expired-funding-history": "qualification/expired-funding-history.behavior.mjs",
     "operator-channel": "qualification/operator-command-byte-budget.behavior.mjs",
     "recorded-funding": "qualification/api-credit-recorded-funding.behavior.mjs",
@@ -83,6 +89,27 @@ SUITE_FILES = {
 ZERO = ("failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures",
         "sockets", "nonceSearches", "nodeChildren", "actualPrepare")
 REQUIRED = {
+    "original-grant-inspection": {
+        "original-grant-inspection-is-inert-and-takes-no-grant-or-payment-input",
+        "original-grant-inspection-pending-exhausted-and-inflight-enter-no-history-reader",
+        "original-grant-inspection-returns-existing-history-without-admission-or-dispatch",
+        "original-grant-inspection-row-or-outcome-drift-cannot-return-old-success",
+        "original-grant-inspection-lost-output-stays-held-without-automatic-read-or-admission",
+    },
+    "issued-original-grant-admission": {
+        "original-grant-inspection-and-admission-join-funding-at-each-boundary",
+        "original-grant-admission-refuses-an-unjoined-or-opaque-funding-read",
+        "original-grant-admission-pending-exhausted-and-inflight-never-enter-lookup",
+        "original-grant-admission-lost-admission-result-does-not-repeat",
+        "original-grant-admission-exhausted-100-unit-grant-still-replays-without-unit-reset",
+    },
+    "active-original-results": {
+        "active-original-results-rejects-new-request-ids-without-debit-or-execution",
+        "active-original-results-reconstructed-success-replays-canonical-cache-with-no-new-effect",
+        "active-original-results-cannot-upgrade-or-open-a-second-session",
+        "active-original-results-provider-or-row-drift-stops-before-result-admission",
+        "active-original-results-lost-command-output-never-enters-the-next-admission",
+    },
     "ledger": {
         "deferred receipts must match the real product and both durable request histories",
         "buyer recovery binds both private frames to the prepare reply and independent commit",
@@ -634,6 +661,25 @@ def validate_data(name, result):
     minimum, label = SUITES[name]
     require(result.get("qualification") == label, "wrong qualification")
     zero = ZERO + (("pythonHarnessExecutions", "installedSDKOrCoreEvaluation") if name == "provider" else ())
+    if name in ("original-grant-inspection", "issued-original-grant-admission", "active-original-results"):
+        zero += ("payouts",)
+        require(result.get("modelStateReconstruction") is True
+                and all(result.get(k) == "NOT_ESTABLISHED"
+                        for k in ("nativePersistence", "nativeFreshProcess", "physicalRelease", "LinuxAcceptance")),
+                f"wrong {name} reconstruction scope")
+        if name == "issued-original-grant-admission":
+            require(result.get("storeSessionListenerAndProofPorts") == "DECLARED_DATA_ONLY"
+                    and result.get("actualLocalAdmissionOwnerRecordedProviderAndReferenceLedger") is True
+                    and result.get("activationMetadata") == "UNAUTHENTICATED_TRUSTED_RECORD_DATA"
+                    and result.get("exhausted100UnitReplay") is True
+                    and result.get("externalOwnerFencing") == "NOT_ESTABLISHED",
+                    "wrong original grant admission scope")
+        else:
+            require(result.get("operationalPorts") == "DECLARED_MEMORY_ONLY", f"wrong {name} ports")
+        if name == "active-original-results":
+            require(result.get("activationMetadata") == "SYNTHETIC_UNAUTHENTICATED"
+                    and result.get("native100CallScenario") == "NOT_ESTABLISHED",
+                    "wrong active original results scope")
     if name in ("ledger", "budget"):
         expected = ("DECLARED_MEMORY_MODEL_AND_EXECUTION_CONTRACT" if name == "ledger"
                     else "DECLARED_MEMORY_SPENDING_JOURNAL_AND_LEDGER")

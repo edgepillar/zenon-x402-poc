@@ -13,6 +13,17 @@ from unittest.mock import Mock, patch
 CHECKS = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts" / "test-linux-data.py"))
 LINUX_CASES = sum(minimum for minimum, _ in CHECKS["SUITES"].values())
 EXCHANGE_CASES = 133
+GRANT_SCOPES = {
+    "original-grant-inspection": dict(operationalPorts="DECLARED_MEMORY_ONLY"),
+    "issued-original-grant-admission": dict(
+        storeSessionListenerAndProofPorts="DECLARED_DATA_ONLY",
+        actualLocalAdmissionOwnerRecordedProviderAndReferenceLedger=True,
+        activationMetadata="UNAUTHENTICATED_TRUSTED_RECORD_DATA",
+        exhausted100UnitReplay=True, externalOwnerFencing="NOT_ESTABLISHED"),
+    "active-original-results": dict(
+        operationalPorts="DECLARED_MEMORY_ONLY", activationMetadata="SYNTHETIC_UNAUTHENTICATED",
+        native100CallScenario="NOT_ESTABLISHED"),
+}
 
 
 def data(name):
@@ -30,6 +41,10 @@ def data(name):
         row.update(pythonHarnessExecutions=0, installedSDKOrCoreEvaluation=0)
     if name == "recorded-funding":
         row.update(pairedStoresWithMemoryPortsOnly=True, nativeReopenAcceptance="NOT_ESTABLISHED")
+    if name in GRANT_SCOPES:
+        row.update(GRANT_SCOPES[name], payouts=0, modelStateReconstruction=True,
+                   nativePersistence="NOT_ESTABLISHED", nativeFreshProcess="NOT_ESTABLISHED",
+                   physicalRelease="NOT_ESTABLISHED", LinuxAcceptance="NOT_ESTABLISHED")
     if name == "expired-funding-history":
         row.update(ports="DECLARED_MEMORY_ONLY", G1G2="OPEN", payouts=0, nativePersistence="NOT_ESTABLISHED",
                    nativeFreshProcess="NOT_ESTABLISHED", physicalRelease="NOT_ESTABLISHED", LinuxAcceptance="NOT_ESTABLISHED")
@@ -186,6 +201,18 @@ class ReceiptTests(unittest.TestCase):
             for change in ({}, {field: wrong}):
                 with self.subTest(field=field, change=change), self.assertRaises(ValueError):
                     CHECKS["validate_data"](name, {**result, **change})
+
+    def test_original_grant_receipts_require_memory_ports_and_no_native_claims(self):
+        common = ("payouts", "modelStateReconstruction", "nativePersistence", "nativeFreshProcess",
+                  "physicalRelease", "LinuxAcceptance")
+        for name, scope in GRANT_SCOPES.items():
+            for field in (*common, *scope):
+                result = data(name)
+                expected = result.pop(field)
+                wrong = {bool: 1, int: False, str: "PASS"}[type(expected)]
+                for change in ({}, {field: wrong}):
+                    with self.subTest(name=name, field=field, change=change), self.assertRaises(ValueError):
+                        CHECKS["validate_data"](name, {**result, **change})
 
     def test_expired_funding_history_requires_memory_ports_and_open_gates(self):
         name = "expired-funding-history"
@@ -357,6 +384,10 @@ class ReceiptTests(unittest.TestCase):
                     self.assertEqual(report["suites"]["provider"], 75)
                     self.assertEqual(report["suites"]["operator-channel"], 87)
                     paths = [call.args[0][-1] for call in run.call_args_list]
+                    for name, minimum in (("original-grant-inspection", 22), ("issued-original-grant-admission", 28),
+                                          ("active-original-results", 25)):
+                        self.assertEqual(report["suites"][name], minimum)
+                        self.assertEqual(paths.count(f"qualification/{name}.behavior.mjs"), 1)
                     self.assertEqual(paths.count("qualification/recorded-response-provenance.behavior.mjs"), 1)
                     self.assertEqual(paths.count("qualification/api-credit-recorded-result-inspection.behavior.mjs"), 1)
                     self.assertEqual(paths.count("qualification/api-credit-recorded-funding.behavior.mjs"), 1)
