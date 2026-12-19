@@ -413,7 +413,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 152 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 56 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 60 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -887,8 +887,8 @@ An SDK stage ends with the selected class or field, such as
 `exports-noble-sha512Sync` identifies the writable slot check. The
 diagnostics use fixed names and omit values supplied by packages.
 The SDK check inspects own data properties without invoking accessor
-functions. It does not validate the contents of model instances. No probe
-calls a package method or constructs a key or client. Package imports can
+functions. It does not validate the contents of model instances. The exports
+probe calls no package method and constructs no key or client. Package imports can
 run module initializers. This step does not run a CLI, a wallet or a funding
 flow. The catalogs pin selected modules, not every file installed by npm.
 
@@ -917,9 +917,39 @@ each package target must supply bytes to its role's guard. A failed
 `buyer-caller-N` or `provider-caller-N` stage identifies the import in the
 order above. The `-exports` suffix identifies an incomplete factory surface
 and `-observations` checks guard readiness, resolutions and loads. The other
-seven catalog requests are dynamic and remain resolution checks only.
+seven catalog requests are dynamic and outside this static import step.
 Offline tests parse the application imports and simulate loader callbacks
 with synthetic package bytes. They do not evaluate the callers.
+
+#### Check deferred imports through public asset resolution
+
+The separate manual proposal has an `asset_resolution` input, disabled by
+default. It would start two fresh processes, each with the corresponding
+catalog and the smoke tool's guard. It exercises
+[`resolveZenonAsset`](../src/zenon-payment.js) with four explicit inputs
+in order. The aliases `ZNN` and `QSR` must each return their fixed public
+token identifier. Passing each identifier back to the resolver must produce
+the same string via the SDK parser.
+
+| Mode | Required state before the first lookup |
+| --- | --- |
+| `buyer-assets` | The buyer package entry has already loaded the SDK and both Noble targets through its four static imports. |
+| `provider-assets` | None of those three package targets has loaded through the guard. |
+
+At `asset-caller`, the guard must have seen the payment module bytes and
+none of its three deferred requests. After the first lookup, both roles
+must have resolved all three requests from that module and supplied the
+expected target bytes. The buyer can reuse bytes observed during preload.
+The guard is checked after every lookup, even if the resolver returns the
+expected value. Stages identify the alias or parse step and any subsequent
+observation failure, for example `asset-QSR-parse-observations`.
+
+This option evaluates package and application code. The payment module
+sets Noble's process-local callback while loading its dependencies. The
+probe requests no wallet, key lease, signature, RPC or payment. The seventh
+dynamic request belongs to the key owner and remains outside this check.
+Offline tests substitute a resolver and loader callbacks. They establish
+neither installed SDK behavior nor admission by the actual CLIs.
 
 ### Check the installed buyer CLI before supplying a key
 

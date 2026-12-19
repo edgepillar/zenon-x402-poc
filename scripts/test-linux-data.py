@@ -44,7 +44,7 @@ RECOVERY = {
     "test/service-credit-sqlite-read-only-ownership.test.mjs": 34,
     "test/service-credit-ledger-writes.test.mjs": 65,
     DEMO_SOURCE: 9,
-    ISSUED_PROJECT: 24,
+    ISSUED_PROJECT: 28,
     PACKAGE_LINK: 28,
     "test/issued-x402-bridge.test.mjs": 4,
     "test/issued-provider-ledger-admission.test.mjs": 27,

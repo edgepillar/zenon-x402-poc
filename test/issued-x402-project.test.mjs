@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { checkApplicationImports, checkFundingReceipts, checkInstalledExports, checkInteropReceipt,
+import { checkApplicationImports, checkAssetResolution, checkFundingReceipts, checkInstalledExports, checkInteropReceipt,
   fullPackagePlan, installApplicationGuard, installSmokeGuard, requireReady } from '../qualification/full-package-smoke.mjs';
 import { staticImportSpecifiers } from './helpers/service-credit-source-boundaries.js';
 import recoverySummary from '../scripts/recovery-data-reporter.mjs';
@@ -77,7 +77,7 @@ function callerExample(fault) {
     });
     return installApplicationGuard({ rows, edges }, callbacks => { hooks = callbacks; }, path => sources.get(path));
   }
-  function visit(parent, specifier) {
+  function visit(parent, specifier, followStatic = true) {
     if (specifier.startsWith('node:')) return;
     const path = specifier.startsWith('.') ? new URL(specifier, url(parent)).href.slice(url('').length)
       : edges.find(edge => edge.parent === parent && edge.specifier === specifier)?.path;
@@ -85,6 +85,9 @@ function callerExample(fault) {
     const format = formats.get(path), result = { url: url(path), format };
     const external = path.startsWith('node_modules/');
     if (external) requests.push(specifier);
+    if (fault === 'late-refusal' && specifier === 'znn-typescript-sdk' && loaded.has(path)) {
+      result.url = url(parent);
+    }
     if (specifier === '@x402/core/client' && loaded.has(path)) {
       if (fault === 'missing-parent') return;
       if (fault === 'other-parent') parent = 'src/api-credit-native-package-entries.js';
@@ -95,7 +98,7 @@ function callerExample(fault) {
     loaded.add(path);
     const source = sources.get(path);
     hooks.load(result.url, { format }, () => ({ format, source }));
-    if (!external) for (const child of staticImportSpecifiers(source.toString())) visit(path, child);
+    if (!external && followStatic) for (const child of staticImportSpecifiers(source.toString())) visit(path, child);
   }
   function load(specifier) {
     // Simulate a caught refusal that still returns a plausible namespace.
@@ -106,7 +109,7 @@ function callerExample(fault) {
     return { createOfficialSelectedPaymentClient: unused, createOfficialSelectedSettlementServer: unused,
       createOfficialIssuedFundingPostSelectedSettlementServer: fault === 'missing-export' ? undefined : unused };
   }
-  return { load, install, requests, loaded };
+  return { load, install, requests, loaded, visit };
 }
 
 test('both caller catalogs cover the six static package requests with one load per target', async () => {
@@ -146,6 +149,98 @@ test('the caller probe requires the issued provider factory and accepts only kno
   const calls = [];
   await assert.rejects(checkApplicationImports('other', load, install, value => calls.push(value)));
   assert.deepEqual(calls, []);
+});
+
+// Only simulate the public resolver and its three deferred requests. The
+// separate source linker covers the payment module's local imports.
+const assetTokens = ['zts1znnxxxxxxxxxxxxx9z4ulx', 'zts1qsrxxxxxxxxxxxxxmrhjll'];
+const assetLookups = ['ZNN', assetTokens[0], 'QSR', assetTokens[1]];
+const assetImports = ['znn-typescript-sdk', '@noble/ed25519', '@noble/hashes/sha2'];
+function assetExample(fault, wrongAt) {
+  const fixture = callerExample(fault);
+  const payment = 'src/zenon-payment.js';
+  const entries = 'src/api-credit-native-package-entries.js';
+  const inputs = [], callers = [];
+  function load(specifier) {
+    callers.push(specifier);
+    if (specifier === '../' + entries) return fixture.load(specifier);
+    assert.equal(specifier, '../' + payment);
+    fixture.visit('qualification/full-package-smoke.mjs', specifier, false);
+    if (fault === 'early') fixture.visit(payment, assetImports[0]);
+    if (fault === 'unexpected-cache') {
+      fixture.visit('qualification/full-package-smoke.mjs', '../node_modules/znn-typescript-sdk/dist/index.js');
+    }
+    if (fault === 'missing-export') return {};
+    return { async resolveZenonAsset(input) {
+      if (inputs.length === 0) {
+        for (const name of assetImports) {
+          if (fault === 'omitted' && name === assetImports[2]) continue;
+          fixture.visit(fault === 'preload-only' ? entries : payment, name);
+        }
+      }
+      inputs.push(input);
+      if (inputs.length === 4 && fault === 'late-refusal') {
+        assert.throws(() => fixture.visit(payment, assetImports[0]), /API_CREDIT_MODULE_SOURCE_REFUSED/);
+      }
+      const index = assetLookups.indexOf(input);
+      assert.notEqual(index, -1);
+      const tokenIndex = index < 2 ? 0 : 1;
+      return assetTokens[index === wrongAt ? 1 - tokenIndex : tokenIndex];
+    } };
+  }
+  return { ...fixture, inputs, callers, load };
+}
+
+test('public asset resolution requires three deferred requests with cached and fresh targets', async () => {
+  for (const role of ['buyer', 'provider']) {
+    const example = assetExample();
+    await checkAssetResolution(role, example.load, example.install);
+    const buyer = role === 'buyer';
+    assert.deepEqual(example.callers, [
+      ...(buyer ? ['../src/api-credit-native-package-entries.js'] : []), '../src/zenon-payment.js']);
+    assert.deepEqual(example.requests, [
+      ...(buyer ? ['znn-typescript-sdk', '@x402/core/client', '@noble/ed25519', '@noble/hashes/sha2'] : []),
+      ...assetImports]);
+    assert.deepEqual(example.inputs, assetLookups);
+    assert.equal(example.loaded.size, buyer ? 6 : 4);
+  }
+});
+
+test('a preloaded package cannot stand in for a deferred payment request', async () => {
+  for (const [role, fault, stage] of [
+    ['buyer', 'preload-only', 'asset-ZNN-alias-observations'],
+    ['buyer', 'early', 'asset-caller'],
+    ['buyer', 'omitted', 'asset-ZNN-alias-observations'],
+    ['provider', 'unexpected-cache', 'asset-caller'],
+    ['provider', 'missing-package', 'asset-ZNN-alias-observations'],
+    ['provider', 'missing-export', 'asset-caller'],
+    ['provider', 'cached', 'asset-caller'],
+  ]) {
+    const example = assetExample(fault);
+    let last;
+    await assert.rejects(checkAssetResolution(role, example.load, example.install, tag => { last = tag; }));
+    assert.equal(last, stage);
+    if (fault === 'unexpected-cache') assert.ok(example.loaded.has('node_modules/znn-typescript-sdk/dist/index.js'));
+    assert.deepEqual(example.inputs, stage === 'asset-caller' ? [] : ['ZNN']);
+  }
+});
+
+test('a caught hook refusal on the last token parse invalidates otherwise correct asset results', async () => {
+  const example = assetExample('late-refusal');
+  let last;
+  await assert.rejects(checkAssetResolution('provider', example.load, example.install, tag => { last = tag; }));
+  assert.equal(last, 'asset-QSR-parse-observations');
+  assert.deepEqual(example.inputs, assetLookups);
+});
+
+test('incorrect asset aliases or token round trips stop before the next lookup', async () => {
+  for (const [index, stage] of ['ZNN-alias', 'ZNN-parse', 'QSR-alias', 'QSR-parse'].entries()) {
+    const example = assetExample(null, index);
+    let last;
+    await assert.rejects(checkAssetResolution('provider', example.load, example.install, tag => { last = tag; }));
+    assert.equal(last, 'asset-' + stage);
+    assert.deepEqual(example.inputs, assetLookups.slice(0, index + 1));
+  }
 });
 
 function smokeExample() {

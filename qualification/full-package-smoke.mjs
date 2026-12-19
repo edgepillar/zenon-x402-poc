@@ -583,11 +583,15 @@ export function installApplicationGuard(selected, register, source = readInstall
       return result;
     },
   });
-  return (path, required = []) => {
+  return (path, required = [], { deferred = [], cached = false } = {}) => {
     // A package may have caught a hook refusal, or a cached import may
     // have returned a namespace without ever providing bytes to the hook.
     assert.equal(guard.status(), 'READY');
     if (path !== undefined) assert.ok(seen.has(new URL(path, root).href));
+    for (const edge of deferred) {
+      assert.equal(resolved.get(key(new URL(edge.parent, root).href, edge.specifier)), false);
+      assert.equal(seen.has(new URL(edge.path, root).href), cached);
+    }
     for (const edge of required) {
       assert.equal(resolved.get(key(new URL(edge.parent, root).href, edge.specifier)), true);
       assert.ok(seen.has(new URL(edge.path, root).href));
@@ -629,6 +633,42 @@ export async function checkApplicationImports(role, load, install, mark = () => 
     for (const name of names) assert.equal(typeof namespace[name], 'function');
     mark(stage + '-observations');
     check(path, required);
+  }
+}
+
+// Separate opt-in processes. The buyer starts with cached package entries,
+// while the provider loads the SDK and Noble on the first public lookup.
+export async function checkAssetResolution(role, load, install, mark = () => {}) {
+  assert.ok(role === 'buyer' || role === 'provider');
+  mark('asset-plan');
+  const selected = planInputs(read)[role];
+  const payment = 'src/zenon-payment.js';
+  const deferred = selected.edges.filter(edge => edge.parent === payment);
+  assert.deepEqual(deferred.map(edge => edge.specifier), [...deferredBindings.keys()]);
+  mark('asset-guard');
+  const check = install(selected);
+  if (role === 'buyer') {
+    mark('asset-buyer-preload');
+    const entries = 'src/api-credit-native-package-entries.js';
+    const required = selected.edges.filter(edge => edge.parent === entries);
+    assert.equal(required.length, 4);
+    await load('../' + entries);
+    check(entries, required);
+  }
+  mark('asset-caller');
+  const namespace = await load('../' + payment);
+  check(payment, [], { deferred, cached: role === 'buyer' });
+  const resolveAsset = ownValue(namespace, 'resolveZenonAsset');
+  assert.equal(typeof resolveAsset, 'function');
+  for (const [name, token] of [['ZNN', 'zts1znnxxxxxxxxxxxxx9z4ulx'], ['QSR', 'zts1qsrxxxxxxxxxxxxxmrhjll']]) {
+    for (const input of [name, token]) {
+      const stage = 'asset-' + name + (input === name ? '-alias' : '-parse');
+      mark(stage);
+      const value = await resolveAsset(input);
+      assert.ok(value === token);
+      mark(stage + '-observations');
+      check(payment, deferred);
+    }
   }
 }
 
@@ -779,6 +819,11 @@ function checkExportSurface({ sdk, ed, hashes, client, server, http, schemas, ws
 }
 
 async function installed(mode, mark) {
+  if (mode === 'buyer-assets' || mode === 'provider-assets') {
+    assert.equal(process.env.X402_ASSET_RESOLUTION, 'true');
+    return checkAssetResolution(mode === 'buyer-assets' ? 'buyer' : 'provider', name => import(name),
+      selected => installApplicationGuard(selected, registerHooks), mark);
+  }
   if (mode === 'buyer-callers' || mode === 'provider-callers') {
     return checkApplicationImports(mode === 'buyer-callers' ? 'buyer' : 'provider', name => import(name),
       selected => installApplicationGuard(selected, registerHooks), mark);
@@ -862,7 +907,7 @@ if (import.meta.main) {
       assert.equal(process.platform, 'linux');
       assert.equal(process.versions.node, '24.19.0');
       assert.ok(['buyer', 'provider', 'exports', 'buyer-callers', 'provider-callers',
-        'receipt', 'funding-receipts', 'link-installed'].includes(mode));
+        'buyer-assets', 'provider-assets', 'receipt', 'funding-receipts', 'link-installed'].includes(mode));
       stage = mode;
       if (mode === 'link-installed') {
         const report = await linkSelectedSources({
