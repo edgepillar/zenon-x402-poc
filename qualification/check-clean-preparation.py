@@ -1,6 +1,6 @@
 """Check the offline clean transcript or the complete synthetic candidate in memory."""
 import io
-from base64 import urlsafe_b64decode, urlsafe_b64encode
+from base64 import b64decode, urlsafe_b64decode, urlsafe_b64encode
 from functools import partial
 import json
 import os
@@ -388,16 +388,36 @@ def build_example_fixtures(workload=None):
     # Use the original unsigned selection again. The shorter route must
     # reproduce both the independent lookup line and the compact request.
     material = encode(dict(returned, expectedPins=commit["expectedPins"], requestId=query["requestId"]))
-    command = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
-               "--prepare-purchase-lookup", "--selection-sha256", pin(original)["sha256"],
-               "--material-sha256", pin(material)["sha256"])
+    cli = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py")
+    pins = ("--selection-sha256", pin(original)["sha256"], "--material-sha256", pin(material)["sha256"])
+    command = (*cli, "--prepare-purchase-lookup", *pins)
     status, line = _capture(command, material + original, 16384)
     require(status == 0 and line == encode(result))
+
+    def example_proof(message, descriptor, reference_proof):
+        # Retain only the two inert stand-ins. Rebuild every other proof field from the export.
+        require(set(message) == {"messageBase64", "proofFields"})
+        require(b64decode(message["messageBase64"], validate=True)
+                == b"zenon-x402-service-credit-request-v1\0" + encode(descriptor)[:-1])
+        proof = dict(**message["proofFields"], publicKey=reference_proof["publicKey"],
+                     signature=reference_proof["signature"])
+        require(encode(proof) == encode(reference_proof))
+        return proof
+
     independent = compact["purchaseInput"]
-    observations = encode(example_purchase_observations(independent, pin(line)["sha256"]))
-    command = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
-               "--assemble-purchase-input", "--selection-sha256", pin(original)["sha256"],
-               "--material-sha256", pin(material)["sha256"], "--observations-sha256", pin(observations)["sha256"])
+    lookup_digest = pin(line)["sha256"]
+    export = (*cli, "--prepare-lookup-message", *pins, "--lookup-sha256", lookup_digest)
+    status, output = _capture(export, material + original, 16384)
+    require(status == 0)
+    lookup_message = candidate["decode"](output)
+    require(output == encode(lookup_message))
+    details = example_purchase_observations(independent, lookup_digest)
+    fields = {key: lookup_message.pop(key) for key in ("messageBase64", "proofFields")}
+    require(lookup_message == dict(version=1, authority="NONE", lookupSha256=lookup_digest,
+                                   capabilityCommitment=result["grant"]["capabilityCommitment"]))
+    details["proof"] = example_proof(fields, result["request"], details["proof"])
+    observations = encode(details)
+    command = (*cli, "--assemble-purchase-input", *pins, "--observations-sha256", pin(observations)["sha256"])
     status, purchase = _capture(command, observations + material + original, candidate["LIMIT"])
     require(status == 0 and purchase == encode(independent))
     request_input = encode(dict(compact, purchaseInput=json.loads(purchase)))
@@ -418,10 +438,9 @@ def build_example_fixtures(workload=None):
                                                        task_scratch=scratch, require_channel=True)
     review = candidate["staging_report"](manifest, frames, pin(raw)["sha256"], complete=True)
     channel_line = encode(projected)
-    # Only unsigned service descriptors leave this step. Use the inert proofs
-    # from the independent example and return the replay target last.
+    # Rebuild the original batch pins independently and return the replay target last.
     export = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
-              "--prepare-service-batches", "--channel-sha256", pin(channel_line)["sha256"], "--batch-size", "25")
+              "--prepare-service-messages", "--channel-sha256", pin(channel_line)["sha256"], "--batch-size", "25")
     status, output = _capture(export, channel_line + request_input, candidate["LIMIT"])
     lines = output.splitlines(keepends=True)
     require(status == 0 and len(output) <= candidate["LIMIT"] and len(lines) == 4)
@@ -429,14 +448,18 @@ def build_example_fixtures(workload=None):
     batches = []
     for index, line in enumerate(lines):
         start = index * 25
-        require(line == encode(dict(version=1, authority="NONE", batchSize=25, channelSha256=pin(channel_line)["sha256"],
-                                    capabilityCommitment=result["grant"]["capabilityCommitment"],
-                                    originalRequests=projected["originalRequests"][start:start + 25])))
+        descriptors = projected["originalRequests"][start:start + 25]
+        common = dict(version=1, authority="NONE", batchSize=25, channelSha256=pin(channel_line)["sha256"],
+                      capabilityCommitment=result["grant"]["capabilityCommitment"])
+        digest = pin(encode(dict(common, originalRequests=descriptors)))["sha256"]
+        messages = candidate["decode"](line)["messages"]
+        require(line == encode(dict(common, batchSha256=digest, messages=messages)))
         proofs = []
-        for header in headers[start:start + 25]:
+        for header, message, text in zip(headers[start:start + 25], messages, descriptors, strict=True):
             token = header.removeprefix("ServiceCredit ")
-            proofs.append(candidate["decode"](urlsafe_b64decode(token + "=" * (-len(token) % 4))))
-        batches.append(dict(batchSha256=pin(line)["sha256"], proofs=proofs[::-1]))
+            inert = candidate["decode"](urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+            proofs.append(example_proof(message, json.loads(text), inert))
+        batches.append(dict(batchSha256=digest, proofs=proofs[::-1]))
     material = encode(dict(
         version=3, serviceProofBatches=dict(batchSize=25, replies=batches[::-1]),
         observerEnvelope=selection["observerInput"]["envelope"],

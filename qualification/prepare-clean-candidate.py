@@ -687,6 +687,36 @@ def _read_purchase_lookup(stream, selection_sha256, material_sha256, mark_stage)
     return selection, material, lookup
 
 
+def _capability_messages(requests, mark_stage):
+    """Compare the application codec with an independent projection before releasing any message."""
+    mark_stage("CAPABILITY_MESSAGES")
+    payload = encode(requests)
+    require(len(requests) in (1, REQUEST_COUNT) and len(payload) <= 524288)
+    raw = node_line(("qualification/prepare-clean-purchase.mjs", "--capability-messages"), payload, 131072)
+    messages = decode(raw)
+    require(type(messages) is list and encode(messages) == raw)
+    result = []
+    for request, message in zip(requests, messages, strict=True):
+        # The proof covers sorted request fields, not the dispatcher's wire order or the line ending.
+        expected = b"zenon-x402-service-credit-request-v1\0" + encode(request)[:-1]
+        require(message == base64.b64encode(expected).decode("ascii"))
+        fields = {name: request[name] for name in ("grantId", "requestId", "maxCostUnits")}
+        result.append(dict(proofFields=dict(proofVersion=1, **fields), messageBase64=message))
+    return result
+
+
+def prepare_lookup_message(stream, *, selection_sha256, material_sha256, lookup_sha256,
+                           mark_stage=lambda _stage: None):
+    """Reproduce the reviewed lookup without passing its checkpoint or funding identity to the codec."""
+    _, _, line = _read_purchase_lookup(stream, selection_sha256, material_sha256, mark_stage)
+    mark_stage("LOOKUP_REVIEW")
+    require(pin(line)["sha256"] == lookup_sha256)
+    lookup = decode(line)
+    message, = _capability_messages([lookup["request"]], mark_stage)
+    return encode(dict(version=1, authority="NONE", lookupSha256=lookup_sha256,
+                       capabilityCommitment=lookup["grant"]["capabilityCommitment"], **message))
+
+
 def _check_lookup_proof_fields(proof, lookup):
     require(proof["grantId"] == lookup["grant"]["grantId"] and proof["requestId"] == lookup["request"]["requestId"]
             and encode(proof["maxCostUnits"]) == encode(lookup["request"]["maxCostUnits"]))
@@ -1450,6 +1480,25 @@ def prepare_service_batches(request_input, channel_line, *, service_plan_sha256,
     return tuple(line for line, _ in _service_batches(source, report["predictedGrantId"], service_plan_sha256, batch_size))
 
 
+def prepare_service_messages(request_input, channel_line, *, service_plan_sha256, batch_size,
+                             mark_stage=lambda _stage: None):
+    """Project all originals together and preserve the original version-1 batch identities for replies."""
+    lines = prepare_service_batches(request_input, channel_line, service_plan_sha256=service_plan_sha256,
+                                    batch_size=batch_size, mark_stage=mark_stage)
+    batches = [decode(line) for line in lines]
+    requests = [decode(text) for batch in batches for text in batch["originalRequests"]]
+    require(len(requests) == REQUEST_COUNT)
+    messages = _capability_messages(requests, mark_stage)
+    output = []
+    offset = 0
+    for line, batch in zip(lines, batches, strict=True):
+        end = offset + len(batch.pop("originalRequests"))
+        output.append(encode(dict(**batch, batchSha256=pin(line)["sha256"], messages=messages[offset:end])))
+        offset = end
+    require(offset == len(messages))
+    return tuple(output)
+
+
 def _returned_proofs(source, grant, digest, returned):
     """Bind each group to one exported line, even if replies and proofs arrive out of order."""
     require(type(returned) is dict and set(returned) == {"batchSize", "replies"})
@@ -1805,10 +1854,13 @@ def main():
         stage = name
 
     try:
-        if sys.argv[1:2] in (["--plan-commit-pins"], ["--prepare-purchase-lookup"], ["--assemble-purchase-input"]):
+        if sys.argv[1:2] in (["--plan-commit-pins"], ["--prepare-purchase-lookup"], ["--prepare-lookup-message"],
+                             ["--assemble-purchase-input"]):
             flags = ["--selection-sha256", "--material-sha256"]
             if sys.argv[1] == "--assemble-purchase-input":
                 flags.append("--observations-sha256")
+            elif sys.argv[1] == "--prepare-lookup-message":
+                flags.append("--lookup-sha256")
             require(len(sys.argv) == 2 + len(flags) * 2 and sys.argv[2::2] == flags
                     and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in sys.argv[3::2]))
             stage = "PRIVATE_OUTPUT"
@@ -1817,9 +1869,13 @@ def main():
                 output = plan_commit_pins(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage)
             elif sys.argv[1] == "--assemble-purchase-input":
                 output = assemble_purchase_input(sys.stdin.buffer, sys.argv[3], sys.argv[5], sys.argv[7], mark_stage)
+            elif sys.argv[1] == "--prepare-lookup-message":
+                output = prepare_lookup_message(sys.stdin.buffer, selection_sha256=sys.argv[3],
+                                                material_sha256=sys.argv[5], lookup_sha256=sys.argv[7],
+                                                mark_stage=mark_stage)
             else:
                 _, _, output = _read_purchase_lookup(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage)
-        elif sys.argv[1:2] == ["--prepare-service-batches"]:
+        elif sys.argv[1:2] in (["--prepare-service-batches"], ["--prepare-service-messages"]):
             require(len(sys.argv) == 6 and sys.argv[2] == "--channel-sha256"
                     and re.fullmatch(r"[0-9a-f]{64}", sys.argv[3]) and sys.argv[4] == "--batch-size")
             size = decimal(sys.argv[5])
@@ -1832,8 +1888,9 @@ def main():
             stage = "SELECTION"
             request = sys.stdin.buffer.read(LIMIT + 1)
             require(0 < len(request) <= LIMIT)
-            output = b"".join(prepare_service_batches(request, channel, service_plan_sha256=sys.argv[3],
-                                                      batch_size=size, mark_stage=mark_stage))
+            export = prepare_service_messages if sys.argv[1] == "--prepare-service-messages" else prepare_service_batches
+            output = b"".join(export(request, channel, service_plan_sha256=sys.argv[3],
+                                     batch_size=size, mark_stage=mark_stage))
             require(len(output) <= LIMIT)
         elif sys.argv[1:2] in (["--assemble-task-channel"], ["--assemble-handoff-refusal"]):
             require(len(sys.argv) == 6 and sys.argv[2] == "--channel-sha256" and sys.argv[4] == "--material-sha256"
