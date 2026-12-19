@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { linkApplicationSources, linkPackageModules } from './full-package-smoke.mjs';
+import { linkApplicationSources, linkPackageModules, linkRpcSources } from './full-package-smoke.mjs';
 
 const read = path => {
   assert.ok(!path.startsWith('node_modules/'));
@@ -44,10 +44,58 @@ test('link both full role catalogs once from the selected bytes without installe
     status: 'APPLICATION_SOURCES_LINKED',
     buyer: { modules: 181, relativeImports: 485, builtinImports: 336, packageImports: 5 },
     provider: { modules: 107, relativeImports: 321, builtinImports: 215, packageImports: 1 },
+    rpc: { modules: 72, relativeImports: 178, builtinImports: 127, packageImports: 1 },
     installedFilesChecked: 0, applicationsExecuted: 0,
   });
   for (const path of [buyer, provider, 'src/zenon/native-api-credit-operator-key.js']) assert.equal(counts.get(path), 1);
   assert.equal(counts.get('src/zenon-payment.js'), 2);
+  assert.equal(counts.get('qualification/api-credit-linux-rpc-server.mjs'), 1);
+  assert.equal(counts.get('qualification/api-credit-linux-rpc-fixture.mjs'), 1);
+});
+
+test('RPC linking requires the server, fixture and selected wrapper without starting a listener', async () => {
+  const server = 'qualification/api-credit-linux-rpc-server.mjs';
+  const fixture = 'qualification/api-credit-linux-rpc-fixture.mjs';
+  const wrapper = '../node_modules/ws/wrapper.mjs';
+  for (const [path, find, replacement, expected] of [
+    [server, wrapper, '../node_modules/other/wrapper.mjs', 'rpc-resolve-1'],
+    [server, wrapper, 'ws', 'rpc-resolve-1'],
+    [server, 'WebSocketServer', 'MissingServer', 'rpc-link-1'],
+    [fixture, 'sha256Hex', 'absent', 'rpc-link-1'],
+    [server, "import { WebSocketServer } from '" + wrapper + "';", '', 'rpc-inputs'],
+  ]) {
+    const updated = read(path).toString().replace(find, replacement);
+    assert.notEqual(updated, read(path).toString());
+    let stage;
+    await assert.rejects(linkApplicationSources(name => name === path ? Buffer.from(updated) : read(name),
+      value => { stage = value; }));
+    assert.equal(stage, expected);
+  }
+});
+
+test('the RPC entry binds the selected ESM wrapper without evaluating it or a same-name substitute', async () => {
+  const path = 'node_modules/ws/wrapper.mjs';
+  const selected = {};
+  for (const [role, catalog] of [['buyer', 'api-credit'], ['provider', 'issued-provider']]) {
+    const { rows } = JSON.parse(read('src/' + catalog + '-module-catalog.json'));
+    selected[role] = { modules: new Map(rows.filter(row => row.path.startsWith('src/'))
+      .map(row => [row.path, read(row.path).toString()])) };
+  }
+  for (const name of ['WebSocketServer', 'OtherServer']) {
+    const graph = packageGraph({}, [
+      [path, ['module', 'export class ' + name + ' {} throw Error();']],
+      ['node_modules/other/wrapper.mjs', ['module', 'export class WebSocketServer {}']],
+    ]);
+    const packages = await graph.run();
+    let stage;
+    const linking = linkRpcSources(selected, read, value => { stage = value; }, packages);
+    if (name === 'WebSocketServer') assert.equal((await linking).modules, 72);
+    else {
+      await assert.rejects(linking, { name: 'SyntaxError' });
+      assert.equal(stage, 'rpc-link-1');
+    }
+    assert.equal(packages.modules.get(path).status, 'linked');
+  }
 });
 
 test('top-level statements and dynamic imports remain unevaluated', async () => {
