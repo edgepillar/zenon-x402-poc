@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -224,7 +225,8 @@ def check_candidate():
     candidate = runpy.run_path(str(ROOT / "qualification/prepare-clean-candidate.py"))
     runner = candidate["RUNNER"]
     encode, pin, require = runner["canonical_line"], runner["pin"], runner["require"]
-    task_host = partial(candidate["task_host_selection"], Path("/simulated/new-task"))
+    task = SimpleNamespace(scratch=Path("/simulated/new-task"))
+    task_host = partial(candidate["task_host_selection"], task.scratch)
     selection = example_selection(runner, task_host=task_host)
     request = example_request_selection(selection, encode, channel=True)
     reference = request["channelInput"]
@@ -241,8 +243,17 @@ def check_candidate():
     require(projected["status"] == "TASK_CHANNEL_PLANNED" and projected["expectationsOnly"] is True)
     require(projected["requestPlan"] == selection["bundleInput"]["requestPlan"])
     require(projected["observerRequest"] == selection["observerInput"]["request"])
-    planned = example_planned_candidate(selection, request_input, projected, candidate)
-    raw = encode(planned)
+    # This example models both review steps in memory. A real owner supplies
+    # the independent digest of the approved line and the corresponding inputs.
+    channel_line = encode(projected)
+    raw, staging = candidate["plan_installed_from_channel"](
+        task, request_input, channel_line,
+        service_plan_sha256=pin(channel_line)["sha256"],
+        service_headers=json.loads(selection["bundleInput"]["serviceAuthorizations"]),
+        observer_envelope=selection["observerInput"]["envelope"],
+        profile_limits=dict(recoveryDeadlineMs=500, journalOperationBudgetMs=1000, maximumUnresolvedAgeDays=1),
+        bootstrap_ms=selection["bootstrapMs"], total_ms=selection["totalMs"], parts=example_binary_parts())
+    require(raw == encode(example_planned_candidate(selection, request_input, projected, candidate)))
     manifest, frames = candidate["prepare_candidate"](io.BytesIO(raw), pin(raw)["sha256"],
                                                        include_manifest=True, include_private=True)
     first = io.BytesIO(frames).readline()
@@ -253,6 +264,7 @@ def check_candidate():
     pins = plan["fixturePins"]
     require(plan["version"] == 11 and len(pins) == 17 and plan["sourcePins"] == runner["source_pin_plan"](ROOT))
     review = candidate["staging_report"](manifest, frames, pin(raw)["sha256"], complete=True)
+    require(encode(review) == staging)
     writes = review["writes"]
     require(review["version"] == 2 and len(writes) == review["stagingFiles"] == 18)
     require(writes[0] == dict(name="manifest.private.json", role="manifest", **pin(manifest)))

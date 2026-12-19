@@ -840,6 +840,66 @@ def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, 
     return raw, encode(report)
 
 
+def clean_profile_plan(buyer, originals, limits):
+    """Derive the one-unit check and distinct refusal fixtures from the reviewed purchase."""
+    require(type(limits) is dict and set(limits) == {
+        "recoveryDeadlineMs", "journalOperationBudgetMs", "maximumUnresolvedAgeDays"})
+    require(all(type(n) is int and 1 <= n <= 2**53 - 1 for n in limits.values()))
+    require(len(originals) == REQUEST_COUNT)
+    version = decode(buyer["purchaseExpectationJson"])["offer"]["offerVersion"]
+    require(type(version) is int and 1 <= version <= 2**53 - 1)
+    ids = {row["requestId"] for row in originals}
+    # At least one of these 101 choices is absent from the 100 originals.
+    for i in range(REQUEST_COUNT + 1):
+        changed = "acceptance.tampered" if i == 0 else f"acceptance.tampered.{i}"
+        if changed not in ids:
+            break
+    plan = dict(version=1, expectedCostUnits=1, foreignGrantId="acceptance.foreign", changedRequestId=changed,
+                changedMaxCostUnits=2 if originals[0]["maxCostUnits"] == 1 else 1,
+                refusedOfferVersion=2 if version == 1 else 1, **limits)
+    return encode(plan)[:-1].decode()
+
+
+def plan_installed_from_channel(task, request_input, channel_line, *, service_plan_sha256, service_headers,
+                                observer_envelope, profile_limits, bootstrap_ms, total_ms, parts,
+                                mark_stage=lambda _stage: None):
+    """Expand reviewed channel data into the ordinary v4 selection, then rebuild it before returning."""
+    mark_stage("CHANNEL_REVIEW")
+    require(type(channel_line) is bytes and 0 < len(channel_line) <= LIMIT
+            and type(service_plan_sha256) is str and pin(channel_line)["sha256"] == service_plan_sha256)
+    report = decode(channel_line.decode("utf-8"))
+    require(type(report) is dict and encode(report) == channel_line and report.get("status") == "TASK_CHANNEL_PLANNED"
+            and report.get("expectationsOnly") is True and report.get("authority") == "NONE"
+            and report.get("nativeExecutions") == 0 and report.get("grantActivation") == "NOT_ESTABLISHED")
+    require(type(request_input) is bytes and 0 < len(request_input) <= LIMIT)
+    source = read_selection(io.BytesIO(request_input), report.get("selectionSha256"), mark_stage)
+    mark_stage("PLANNED_OBSERVER")
+    fields = source.get("channelInput")
+    require(type(fields) is dict and ("observerPages" in fields) != ("observerReplies" in fields)
+            and "observerRequest" in report and report.get("attestationVerification") == "NOT_ESTABLISHED")
+    text_bytes(observer_envelope, OBSERVER_LIMIT)
+    observer = dict(request=report["observerRequest"], envelope=observer_envelope)
+    if "observerReplies" in fields:
+        observer["replies"] = fields["observerReplies"]
+
+    mark_stage("SERVICE_HEADERS")
+    require(type(service_headers) in (list, tuple) and len(service_headers) == REQUEST_COUNT)
+    originals = service_workload(source["workload"])
+    by_id = {}
+    for row, header in zip(originals, service_headers, strict=True):
+        RUNNER["require_service_proof_text"](header)
+        by_id[row["requestId"]] = header
+    templates = request_templates(source["bundleInput"], mark_stage)
+    mark_stage("PROFILE_LIMITS")
+    profile = clean_profile_plan(decode(templates["runProfile"]), originals, profile_limits)
+    # The v4 path checks the entire reproduced channel digest, every header binding
+    # and the observer before emitting a selection or staging plan. It writes nothing.
+    return plan_installed_candidate(
+        task, request_input, service_plan_sha256=service_plan_sha256, service_headers_by_id=by_id,
+        profile_plan=profile, observer_input=observer, bootstrap_ms=bootstrap_ms, total_ms=total_ms,
+        parts=parts, mark_stage=mark_stage)
+
+
 def plan_installed_candidate(task, request_input, *, service_plan_sha256, service_headers_by_id,
                              profile_plan, observer_input, bootstrap_ms, total_ms, parts, mark_stage=lambda _stage: None):
     """Keep binary contents in the owner process. Only their pins enter the version 4 selection."""
