@@ -23,6 +23,7 @@ const SOURCE_GUARD = 'src/api-credit-module-source-guard.js';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const read = path => readFileSync(new URL('../' + path, import.meta.url));
 const SMOKE_PARENT = 'qualification/full-package-smoke.mjs';
+const ISSUED_FIXTURE = 'qualification/issued-x402-interop.mjs';
 const RPC_SERVER = 'qualification/api-credit-linux-rpc-server.mjs';
 const RPC_FIXTURE = 'qualification/api-credit-linux-rpc-fixture.mjs';
 const WS_ENTRY = 'node_modules/ws/wrapper.mjs';
@@ -608,9 +609,9 @@ export function installSmokeGuard(packages, targets, register, source = readInst
   };
 }
 
-// Each role runs in a fresh process. Select only callers with static package
-// imports. Never invoke a factory, an operator or a lazy payment import.
-export async function checkApplicationImports(role, load, install, mark = () => {}) {
+// Each role runs in a fresh process. Only the split issued case adds
+// the shared synthetic fixture to the probe's private module map.
+async function loadCallers(role, load, install, mark, issued) {
   assert.ok(role === 'buyer' || role === 'provider');
   mark('caller-plan');
   const selected = planInputs(read)[role];
@@ -621,8 +622,13 @@ export async function checkApplicationImports(role, load, install, mark = () => 
     ['src/x402-official-selected-settlement-server.js', 1,
       ['createOfficialSelectedSettlementServer', 'createOfficialIssuedFundingPostSelectedSettlementServer']],
   ];
+  if (issued) {
+    const bytes = read(ISSUED_FIXTURE);
+    selected.rows.push({ path: ISSUED_FIXTURE, bytes: bytes.length, sha256: hash(bytes), format: 'module' });
+  }
   mark('caller-guard');
   const check = install(selected);
+  let adapter;
   for (const [index, [path, count, names]] of entries.entries()) {
     const stage = role + '-caller-' + (index + 1);
     mark(stage);
@@ -633,7 +639,32 @@ export async function checkApplicationImports(role, load, install, mark = () => 
     for (const name of names) assert.equal(typeof namespace[name], 'function');
     mark(stage + '-observations');
     check(path, required);
+    if (names.length) adapter = namespace;
   }
+  return { adapter, check };
+}
+
+// The import-only option never invokes a factory or an operator.
+export async function checkApplicationImports(role, load, install, mark = () => {}) {
+  await loadCallers(role, load, install, mark, false);
+}
+
+export async function checkIssuedExchange(role, load, install, line, mark = () => {}) {
+  assert.ok(role === 'buyer' ? line === undefined : role === 'provider' && typeof line === 'string');
+  const { adapter, check } = await loadCallers(role, load, install, mark, true);
+  mark('issued-fixture');
+  const fixture = await load('./issued-x402-interop.mjs');
+  check(ISSUED_FIXTURE);
+  mark('issued-' + role);
+  let output;
+  if (role === 'buyer') {
+    output = await fixture.issuedBuyerLine(adapter.createOfficialSelectedPaymentClient);
+  } else {
+    await fixture.checkIssuedProviderLine(adapter.createOfficialIssuedFundingPostSelectedSettlementServer, line);
+  }
+  mark('issued-' + role + '-observations');
+  check();
+  return output;
 }
 
 // Separate opt-in processes. The buyer starts with cached package entries,
@@ -907,9 +938,23 @@ if (import.meta.main) {
       assert.equal(process.platform, 'linux');
       assert.equal(process.versions.node, '24.19.0');
       assert.ok(['buyer', 'provider', 'exports', 'buyer-callers', 'provider-callers',
-        'buyer-assets', 'provider-assets', 'receipt', 'funding-receipts', 'link-installed'].includes(mode));
+        'buyer-assets', 'provider-assets', 'buyer-issued', 'provider-issued',
+        'receipt', 'funding-receipts', 'link-installed'].includes(mode));
       stage = mode;
-      if (mode === 'link-installed') {
+      if (mode === 'buyer-issued' || mode === 'provider-issued') {
+        assert.equal(process.env.X402_ISSUED_EXCHANGE, 'true');
+        assert.equal(process.permission.has('child'), false);
+        assert.equal(process.permission.has('fs.write'), false);
+        const buyer = mode === 'buyer-issued';
+        assert.ok(!(buyer ? process.stdout : process.stdin).isTTY);
+        let fetchCalls = 0;
+        globalThis.fetch = () => { fetchCalls++; throw new Error('Unexpected fetch'); };
+        const input = buyer ? undefined : await readReceipts(process.stdin, 8193);
+        const output = await checkIssuedExchange(buyer ? 'buyer' : 'provider', name => import(name),
+          selected => installApplicationGuard(selected, registerHooks), input, name => { stage = name; });
+        assert.equal(fetchCalls, 0);
+        process.stdout.write(buyer ? output : 'FULL_PACKAGE_CHECK_PASS provider-issued\n');
+      } else if (mode === 'link-installed') {
         const report = await linkSelectedSources({
           root: new URL('../', import.meta.url), resolve: import.meta.resolve, readPackage: readInstalled,
           resolveRequire: (name, parent) => createRequire(parent).resolve(name),
