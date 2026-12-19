@@ -2381,6 +2381,28 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                     commit_plan_sha256=pin(plan)["sha256"], request_id=parsed["requestId"], observations=observations)
         return original, returned, args, encode(lookup), expected
 
+    def retained_channel_case(self, request):
+        plan = self.plan_cli(request, "--plan-task-channel")
+        self.assertNotEqual(plan["predictedGrantId"], self.channel["predictedGrantId"])
+        channel = encode(plan)
+        originals = list(map(json.loads, plan["originalRequests"]))
+        messages = tuple(b"zenon-x402-service-credit-request-v1\0" + encode(row)[:-1] for row in originals)
+        retained = {messages[i]: bytes([i]) * 64 for i in reversed(range(100))}
+        observer = encode(self.observer_message_cli(channel, request))
+        observer_message = b64decode(json.loads(observer)["messageBase64"])
+        response = bytes(range(192, 256))
+        reference = []
+        for original, message in zip(originals, messages, strict=True):
+            proof = dict(self.expected_message(original)["proofFields"], publicKey="A" * 43,
+                         signature=urlsafe_b64encode(retained[message]).rstrip(b"=").decode())
+            token = urlsafe_b64encode(encode(proof)[:-1]).rstrip(b"=").decode()
+            reference.append("ServiceCredit " + token)
+        envelope = dict(json.loads(observer)["envelopeFields"],
+                        signature=urlsafe_b64encode(response).rstrip(b"=").decode())
+        material = self.response_line(channel, serviceHeaders=reference, observerEnvelope=encode(envelope)[:-1].decode())
+        expected = self.channel_cli(channel, material, request)
+        return channel, messages, observer, retained, {observer_message: response}, reference, expected
+
     def test_fixture_generator_matches_reordered_message_responses_to_every_staged_original(self):
         with self.installed_task() as obs, ExitStack() as reads:
             reference_input, args, request = self.message_inputs()
@@ -2414,28 +2436,10 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             args["workload"] = dict(originals=[
                 dict(requestId=f"job.{i:02d}", maxCostUnits=i + 1) for i in reversed(range(100))])
             request = encode(dict(json.loads(request), workload=args["workload"]))
-            plan = self.plan_cli(request, "--plan-task-channel")
-            self.assertNotEqual(plan["predictedGrantId"], self.channel["predictedGrantId"])
-            channel = encode(plan)
-            originals = list(map(json.loads, plan["originalRequests"]))
-            messages = tuple(b"zenon-x402-service-credit-request-v1\0" + encode(row)[:-1] for row in originals)
-            retained = {messages[i]: bytes([i]) * 64 for i in reversed(range(100))}
-            observer = encode(self.observer_message_cli(channel, request))
-            observer_message = b64decode(json.loads(observer)["messageBase64"])
-            response = bytes(range(192, 256))
+            channel, messages, observer, retained, responses, reference, expected = self.retained_channel_case(request)
             review_observer = Mock(return_value=pin(observer)["sha256"])
             reader = Mock(wraps=GENERATOR["retained_message_reader"](service_responses=retained,
-                observer_responses={observer_message: response}, review_observer=review_observer))
-            reference = []
-            for original, message in zip(originals, messages, strict=True):
-                proof = dict(self.expected_message(original)["proofFields"], publicKey="A" * 43,
-                             signature=urlsafe_b64encode(retained[message]).rstrip(b"=").decode())
-                token = urlsafe_b64encode(encode(proof)[:-1]).rstrip(b"=").decode()
-                reference.append("ServiceCredit " + token)
-            envelope = dict(json.loads(observer)["envelopeFields"],
-                            signature=urlsafe_b64encode(response).rstrip(b"=").decode())
-            material = self.response_line(channel, serviceHeaders=reference, observerEnvelope=encode(envelope)[:-1].decode())
-            expected = self.channel_cli(channel, material, request)
+                observer_responses=responses, review_observer=review_observer))
 
             def review_staging(selection, staging):
                 self.task.write.assert_not_called()
@@ -2455,6 +2459,109 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             calls = [c["input"] for c in commands if c["operation"] == "submitService"]
             self.assertEqual([c["authorizationHeader"] for c in calls], reference)
             self.assertEqual([c["input"] for c in commands if c["operation"] == "replayService"], calls[:1])
+
+    def retained_owner_inputs(self):
+        raw, stage, request = self.message_inputs()
+        original, returned, purchase, lookup, message = self.fixture_purchase_inputs(raw)
+        fields = json.loads(returned)
+        block = fields["accountBlock"]
+        prepare = dict(
+            selection_sha256=stage.pop("selection_sha256"), mark_stage=stage.pop("mark_stage"),
+            request_id=purchase["request_id"], observations=purchase["observations"],
+            block_responses={bytes.fromhex(block["hash"]): b64decode(block["signature"])},
+            lookup_public_key=bytes(32), lookup_responses={message: bytes(64)},
+            review_unsigned=Mock(return_value=fields["unsignedBlockPin"]["sha256"]),
+            review_block_return=Mock(return_value=purchase["block_return_sha256"]),
+            review_commit_plan=Mock(return_value=purchase["commit_plan_sha256"]),
+            review_lookup=Mock(return_value=(stage.pop("material_sha256"), pin(lookup)["sha256"])),
+            review_observations=Mock(return_value=stage.pop("observations_sha256")))
+        return original, prepare, stage, request
+
+    def test_retained_clean_owner_reproduces_the_whole_v11_manifest_in_a_fresh_task(self):
+        with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
+            original, inputs, options, request = self.retained_owner_inputs()
+            channel, _, observer, services, responses, _, expected = self.retained_channel_case(request)
+            review_observer = Mock(return_value=pin(observer)["sha256"])
+
+            def change_inputs(_):
+                # The purchase and all four tables must be fixed before the first review.
+                inputs["observations"]["inclusion"].clear()
+                for table in (inputs["block_responses"], inputs["lookup_responses"], services, responses):
+                    table.clear()
+                return inputs["review_unsigned"].return_value
+
+            inputs["review_unsigned"].side_effect = change_inputs
+            stage = GENERATOR["prepare_retained_clean_fixtures"](
+                original, **inputs, service_responses=services, observer_responses=responses,
+                review_observer=review_observer)
+            for name in ("unsigned", "block_return", "commit_plan", "lookup", "observations"):
+                inputs["review_" + name].assert_called_once()
+            review_observer.assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+            layout = registration.enter_context(self.fresh_layout())
+
+            def review_channel(actual, line):
+                self.assertEqual((actual, line), (request, channel))
+                self.assertEqual((len(layout.objects), self.task.preserve.call_count), (1, 3))
+                registration.close()
+                return pin(channel)["sha256"]
+
+            def review_staging(selection, line):
+                self.task.write.assert_not_called()
+                review_observer.assert_called_once_with(observer)
+                self.assertEqual((selection, line), tuple(expected[:2]))
+                obs.now = int(json.loads(line)["fundingStartWindowMs"]["opensAt"])
+                reads.enter_context(self.staged_files(obs))
+                return pin(expected[1])["sha256"]
+
+            options.update(review_channel=review_channel, review_staging=review_staging, provision_layout=True)
+            receipt, report = stage(self.task, **options)
+            self.assertEqual(self.files["manifest.private.json"], expected[2])
+            self.assertEqual((len(self.files), report["manifestVersion"], report["buyerCommandFrames"],
+                              report["buyerReplyFrames"], report["applicationProgramsExecuted"]), (18, 11, 106, 105, 0))
+            self.assertEqual((receipt["status"], receipt["files"]), ("SYNTHETIC_CANDIDATE_STAGED", 18))
+            with self.assertRaises(ValueError):
+                stage(None, **options)
+
+    def test_retained_clean_owner_stops_at_the_first_unapproved_line_before_a_task(self):
+        with self.installed_task() as obs:
+            original, inputs, _, _ = self.retained_owner_inputs()
+            inputs.update(service_responses={bytes([i]): bytes(64) for i in range(100)},
+                          observer_responses={b"observer": bytes(64)}, review_observer=Mock())
+            for changes, stage in (
+                (dict(lookup_public_key=bytes(31)), "RETAINED_RESPONSES"),
+                (dict(review_commit_plan=lambda _: None), "COMMIT_REVIEW"),
+                (dict(review_commit_plan=lambda line: pin(line[:-1])["sha256"]), "COMMIT_REVIEW"),
+                (dict(lookup_responses={b"other": bytes(64)}), "LOOKUP_RESPONSE"),
+                (dict(review_observations=lambda line: pin(line[:-1])["sha256"]), "OBSERVATIONS_REVIEW"),
+            ):
+                with self.subTest(stage=stage), self.assertRaises(ValueError):
+                    GENERATOR["prepare_retained_clean_fixtures"](original, **dict(inputs, **changes))
+                self.assertEqual(obs.stages[-1], stage)
+            inputs["review_observer"].assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+
+    def test_retained_clean_owner_consumes_the_staging_call_even_on_refusal(self):
+        with self.installed_task() as obs:
+            original, inputs, options, _ = self.retained_owner_inputs()
+            review = Mock(side_effect=AssertionError)
+            stage = GENERATOR["prepare_retained_clean_fixtures"](
+                original, **inputs, service_responses={bytes([i]): bytes(64) for i in range(100)},
+                observer_responses={b"observer": bytes(64)}, review_observer=review)
+            refuse = Mock(return_value=None)
+            options.update(review_channel=refuse, review_staging=review)
+            with self.assertRaises(ValueError):
+                stage(self.task, **options)
+            self.assertEqual(obs.stages[-1], "CHANNEL_REVIEW")
+            observed = len(obs.packages)
+            with self.assertRaises(ValueError):
+                stage(self.task, **options)
+            self.assertEqual(len(obs.packages), observed)
+            refuse.assert_called_once()
+            review.assert_not_called()
+            self.task.write.assert_not_called()
 
     def test_retained_message_reader_separates_observer_message_from_current_channel_approval(self):
         source = self.observer_channel()
