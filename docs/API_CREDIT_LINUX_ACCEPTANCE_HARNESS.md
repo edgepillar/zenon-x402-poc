@@ -406,7 +406,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 150 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project and full package selection | 2 | 20 |
+| Issued funding POST bridge, isolated project and full package selection | 2 | 24 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -728,6 +728,24 @@ incomplete interface. `guard-final` checks readiness again after inspecting
 exports. The offline project tests use captured callbacks, a repository
 fixture and synthetic package bytes. They install no hook or package.
 
+The independent `application_imports` input defaults to false. It proposes
+two fresh processes with separate source guards. The buyer process imports
+`api-credit-native-package-entries.js` and then
+`x402-official-selected-payment-client.js`. The provider process imports
+`x402-official-selected-settlement-server.js`. Importing these modules
+evaluates their initializers. The probe checks that the adapter factories
+are functions without calling them.
+
+All six static package requests must resolve from their cataloged parents.
+The two requests for `@x402/core/client` may share a load. Each caller and
+each package target must supply bytes to its role's guard. A failed
+`buyer-caller-N` or `provider-caller-N` stage identifies the import in the
+order above. The `-exports` suffix identifies an incomplete factory surface
+and `-observations` checks guard readiness, resolutions and loads. The other
+seven catalog requests are dynamic and remain resolution checks only.
+Offline tests parse the application imports and simulate loader callbacks
+with synthetic package bytes. They do not evaluate the callers.
+
 The optional `official_interop` input defaults to false. It adds four
 official suites with 4, 3, 6 and 4 tests respectively. These use mock
 signatures and include loopback HTTP. Each needs an exact success
@@ -735,8 +753,7 @@ summary and a zero exit. A disabled selection has no test outcome.
 
 The independent `zenon_funding` input also defaults to false. It selects
 the following SDK suites in order, using the same installation that
-passed the package checks. Enabling either input leaves the other off
-unless it is explicitly selected too.
+passed the package checks. Each input enables only its own selection.
 
 | Test file suffix after `test/service-credit-zenon-` | Required passes | Scope |
 | --- | ---: | --- |
