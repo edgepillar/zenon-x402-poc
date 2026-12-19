@@ -2193,12 +2193,136 @@ try {
             self.assertEqual(json.loads(reference[2])["fixturePins"],
                              {k: pin(self.files[name]) for k, name in RUNNER["FILES"].items()})
 
+    def message_inputs(self):
+        # Select a different synthetic purchase. The all-zero bytes, including
+        # the raw public key field, are inert data and never reach a verifier.
+        raw, args, request = self.generator_inputs()
+        obs, material, unsigned = map(json.loads, raw.split(b"\n", 2))
+        scenario = unsigned["scenario"]
+        projection = """
+import { deriveServiceCreditCapabilityCommitment } from './src/service-credit-capability.js';
+const digest = deriveServiceCreditCapabilityCommitment({ publicKey: 'A'.repeat(43) });
+process.stdout.write(JSON.stringify(digest) + '\\n');
+"""
+        commitment = json.loads(CANDIDATE["node_line"](
+            ("--input-type=module", "--eval", projection), b"", 128))
+        scenario["buyer"]["purchaseExpectation"]["selection"]["capabilityCommitment"] = commitment
+        scenario["provider"]["selection"]["capabilityCommitment"] = commitment
+        original = encode(unsigned)
+        projected = self.plan_cli(original, "--prepare-unsigned-block")
+        block = dict(projected["originalUnsignedBlock"], signature=material["accountBlock"]["signature"])
+        returned = dict(version=1, unsignedBlockPin=pin(encode(projected)), accountBlock=block)
+        pins = self.pin_plan_cli(original, encode(returned))["candidatePins"]
+        line = encode(dict(returned, expectedPins=pins, requestId=material["requestId"]))
+        lookup = self.lookup_cli(original, line)
+        obs["lookupSha256"] = pin(encode(lookup))["sha256"]
+        obs["proof"] = dict(self.expected_message(lookup["request"])["proofFields"],
+                            publicKey="A" * 43, signature="A" * 86)
+        obs["inclusion"]["transactionHash"] = block["hash"]
+        observations = encode(obs)
+        purchase = self.purchase_cli(original, line, observations)
+        args.update(observations_sha256=pin(observations)["sha256"], material_sha256=pin(line)["sha256"],
+                    selection_sha256=pin(original)["sha256"])
+        return observations + line + original, args, encode(dict(json.loads(request), purchaseInput=purchase))
+
+    def test_fixture_generator_matches_reordered_message_responses_to_every_staged_original(self):
+        with self.installed_task() as obs, ExitStack() as reads:
+            raw, args, request = self.message_inputs()
+            args["workload"] = dict(originals=[
+                dict(requestId=f"job.{i:02d}", maxCostUnits=i + 1) for i in reversed(range(100))])
+            request = encode(dict(json.loads(request), workload=args["workload"]))
+            plan = self.plan_cli(request, "--plan-task-channel")
+            self.assertNotEqual(plan["predictedGrantId"], self.channel["predictedGrantId"])
+            channel = encode(plan)
+            originals = list(map(json.loads, plan["originalRequests"]))
+            messages = tuple(b"zenon-x402-service-credit-request-v1\0" + encode(row)[:-1] for row in originals)
+            retained = {messages[i]: bytes([i]) * 64 for i in reversed(range(100))}
+            observer = encode(self.observer_message_cli(channel, request))
+            reply = dict(issuedAt=15, validUntil=75, messageSha256=pin(observer)["sha256"], signature="A" * 86)
+            reader = Mock(return_value=(retained, reply))
+            reference = []
+            for original, message in zip(originals, messages, strict=True):
+                proof = dict(self.expected_message(original)["proofFields"], publicKey="A" * 43,
+                             signature=urlsafe_b64encode(retained[message]).rstrip(b"=").decode())
+                token = urlsafe_b64encode(encode(proof)[:-1]).rstrip(b"=").decode()
+                reference.append("ServiceCredit " + token)
+            envelope = dict(json.loads(observer)["envelopeFields"], signature=reply["signature"])
+            material = self.response_line(channel, serviceHeaders=reference, observerEnvelope=encode(envelope)[:-1].decode())
+            expected = self.channel_cli(channel, material, request)
+
+            def review_staging(selection, staging):
+                self.task.write.assert_not_called()
+                self.assertEqual((selection, staging), tuple(expected[:2]))
+                obs.now = int(json.loads(staging)["fundingStartWindowMs"]["opensAt"])
+                reads.enter_context(self.staged_files(obs))
+                return pin(expected[1])["sha256"]
+
+            _, result = GENERATOR["generate_clean_fixtures"](
+                self.task, io.BytesIO(raw), **args, review_channel=Mock(return_value=pin(channel)["sha256"]),
+                read_signatures=reader, review_staging=review_staging)
+            reader.assert_called_once_with(messages, observer)
+            self.assertEqual((len(retained), len(self.files), result["applicationProgramsExecuted"]), (100, 18, 0))
+            self.assertEqual(self.files["manifest.private.json"], expected[2])
+            commands = list(map(json.loads, self.files["run-commands.jsonl"].splitlines()))
+            calls = [c["input"] for c in commands if c["operation"] == "submitService"]
+            self.assertEqual([c["authorizationHeader"] for c in calls], reference)
+            self.assertEqual([c["input"] for c in commands if c["operation"] == "replayService"], calls[:1])
+
+    def test_fixture_generator_rejects_unbound_lookup_bytes_before_registration(self):
+        with self.installed_task() as obs, self.fresh_layout() as layout:
+            raw, args, _ = self.message_inputs()
+            line, tail = raw.split(b"\n", 1)
+            selected = json.loads(line)
+            port = Mock(side_effect=AssertionError)
+            args.update(read_signatures=port, review_channel=port, review_staging=port, provision_layout=True)
+            for change in (dict(publicKey="B" + "A" * 42), dict(publicKey="A" * 42 + "B"),
+                           dict(publicKey="A" * 43 + "="), dict(signature="A" * 85 + "B"),
+                           dict(signature="A" * 85)):
+                edited = encode(dict(selected, proof=dict(selected["proof"], **change)))
+                with self.subTest(field=next(iter(change))), self.assertRaises(ValueError):
+                    GENERATOR["generate_clean_fixtures"](self.task, io.BytesIO(edited + tail),
+                        **dict(args, observations_sha256=pin(edited)["sha256"]))
+                self.assertEqual(obs.stages[-1], "LOOKUP_CAPABILITY")
+            self.assertFalse(layout.files or layout.objects or obs.packages)
+            self.task.write.assert_not_called()
+            port.assert_not_called()
+
+    def test_fixture_generator_refuses_wrong_message_sets_without_staging_or_fallback(self):
+        with self.installed_task() as obs:
+            raw, args, request = self.message_inputs()
+            channel = encode(self.plan_cli(request, "--plan-task-channel"))
+            digest = pin(channel)["sha256"]
+            services = self.service_batch_cli(channel, request, 33, messages=True)
+            observer = encode(self.observer_message_cli(channel, request))
+            reply = dict(issuedAt=15, validUntil=75, messageSha256=pin(observer)["sha256"], signature="A" * 86)
+            messages = [b64decode(item["messageBase64"]) for line in services for item in json.loads(line)["messages"]]
+            complete = dict.fromkeys(messages, bytes(64))
+            partial = dict(complete)
+            del partial[messages[-1]]
+            stopped = Mock(side_effect=AssertionError)
+            args.update(review_channel=Mock(return_value=digest), review_staging=stopped)
+            with patch.dict(CANDIDATE, plan_installed_channel=Mock(return_value=(request, channel)),
+                            prepare_channel_messages=Mock(return_value=(services, observer)),
+                            plan_installed_from_channel=stopped):
+                for table in (partial, {**complete, b"extra": bytes(64)}, {**partial, b"foreign": bytes(64)},
+                              {**partial, messages[-1]: bytes(63)}, {**partial, messages[-1]: bytes(65)},
+                              {**partial, messages[-1]: bytearray(64)}, list(complete.items())):
+                    reader = Mock(return_value=(table, reply))
+                    with self.assertRaises(ValueError):
+                        GENERATOR["generate_clean_fixtures"](self.task, io.BytesIO(raw), **args, read_signatures=reader)
+                    reader.assert_called_once_with(tuple(messages), observer)
+                    self.assertEqual(obs.stages[-1], "FIXTURE_RESPONSES")
+            self.task.write.assert_not_called()
+            stopped.assert_not_called()
+
     def test_fixture_generator_declines_invalid_inputs_before_layout_or_owner_calls(self):
         with self.installed_task() as obs, self.fresh_layout() as layout:
             raw, args, _ = self.generator_inputs()
             port = Mock(side_effect=AssertionError)
             args.update(provision_layout=True, review_channel=port, read_responses=port, review_staging=port)
-            for change, stage in ((dict(batch_size=True), "FIXTURE_INPUTS"), (dict(parts={}), "PRIVATE_PINS"),
+            for change, stage in ((dict(read_signatures=port), "FIXTURE_INPUTS"),
+                                  (dict(read_responses=None), "FIXTURE_INPUTS"),
+                                  (dict(batch_size=True), "FIXTURE_INPUTS"), (dict(parts={}), "PRIVATE_PINS"),
                                   (dict(observations_sha256="0" * 64), "PURCHASE_OBSERVATIONS"),
                                   (dict(total_ms=1), "PROFILE_LIMITS"), (dict(profile_limits={}), "PROFILE_LIMITS"),
                                   (dict(valid_until=15), "OBSERVER_WINDOW"), (dict(issued_at=False), "OBSERVER_WINDOW")):

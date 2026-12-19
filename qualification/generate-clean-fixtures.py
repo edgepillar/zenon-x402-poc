@@ -3,6 +3,7 @@
 This is an in-process owner entry point. It has no default responses, signer,
 review decisions, storage fallback or application launcher.
 """
+import base64
 import os
 from pathlib import Path
 import runpy
@@ -18,18 +19,66 @@ RUNNER = CANDIDATE["RUNNER"]
 require, pin, decode = CANDIDATE["require"], CANDIDATE["pin"], CANDIDATE["decode"]
 
 
+def _base64url(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _public_bytes(value, size):
+    require(type(value) is str and 0 < len(value) <= 2 * size)
+    raw = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+    require(len(raw) == size and _base64url(raw) == value)
+    return raw
+
+
+def _lookup_key(purchase):
+    """Reuse the lookup's declared public bytes only for the selected capability."""
+    proof = purchase["query"]["proof"]
+    raw = _public_bytes(proof["publicKey"], 32)
+    _public_bytes(proof["signature"], 64)
+    commitment = pin(b"zenon-x402-service-credit-capability-key-v1\0" + raw)["sha256"]
+    require(purchase["scenario"]["provider"]["selection"]["capabilityCommitment"] == "sha256:" + commitment)
+    return proof["publicKey"]
+
+
+def _service_responses(services, observer, public_key, read_signatures):
+    """Rebuild full proof batches from the reviewed exports and a message-indexed table."""
+    batches = [decode(line) for line in services]
+    groups = [tuple(base64.b64decode(item["messageBase64"], validate=True) for item in batch["messages"])
+              for batch in batches]
+    messages = tuple(message for group in groups for message in group)
+    expected = set(messages)
+    require(len(messages) == len(expected) == CANDIDATE["REQUEST_COUNT"])
+    signatures, response = read_signatures(messages, observer)
+    require(type(signatures) is dict and len(signatures) == len(messages))
+    signatures = signatures.copy()
+    require(all(type(message) is bytes and type(value) is bytes and len(value) == 64
+                for message, value in signatures.items()))
+    require(signatures.keys() == expected)
+
+    replies = []
+    for batch, group in zip(batches, groups, strict=True):
+        proofs = [dict(item["proofFields"], publicKey=public_key, signature=_base64url(signatures[message]))
+                  for item, message in zip(batch["messages"], group, strict=True)]
+        replies.append(dict(batchSha256=batch["batchSha256"], proofs=proofs))
+    return dict(batchSize=batches[0]["batchSize"], replies=replies), response
+
+
 def generate_clean_fixtures(task, stream, *, selection_sha256, material_sha256, observations_sha256,
                             node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
                             workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
-                            parts, review_channel, read_responses, review_staging, provision_layout=False,
+                            parts, review_channel, review_staging, read_responses=None, read_signatures=None,
+                            provision_layout=False,
                             mark_stage=lambda _stage: None):
     """Use the compact purchase stream, two independent reviews and retained synthetic responses.
 
-    The three owner callbacks receive immutable bytes. The response reader sees
-    only the two message exports. Any refusal escapes the task without retry.
+    Select exactly one reader. read_responses receives service batch lines,
+    read_signatures receives the original message bytes in request order.
+    Both receive the observer line. Any refusal escapes the task without retry.
     """
     mark_stage("FIXTURE_INPUTS")
-    require(all(callable(port) for port in (review_channel, read_responses, review_staging)))
+    require(callable(review_channel) and callable(review_staging))
+    require((read_responses is None and callable(read_signatures))
+            or (read_signatures is None and callable(read_responses)))
     require(type(batch_size) is int and 1 <= batch_size <= CANDIDATE["REQUEST_COUNT"])
     require(type(bootstrap_ms) is int and RUNNER["HISTORY_PAUSE_MS"] < bootstrap_ms <= 60000)
     require(type(profile_limits) is dict)
@@ -42,6 +91,9 @@ def generate_clean_fixtures(task, stream, *, selection_sha256, material_sha256, 
     private_pins = RUNNER["synthetic_fixture_pins"](parts)
     purchase = decode(CANDIDATE["assemble_purchase_input"](
         stream, selection_sha256, material_sha256, observations_sha256, mark_stage))
+    if read_signatures is not None:
+        mark_stage("LOOKUP_CAPABILITY")
+        public_key = _lookup_key(purchase)
     mark_stage("PROFILE_LIMITS")
     templates = CANDIDATE["task_profile_templates"](purchase["scenario"])
     buyer = decode(templates["runProfile"])
@@ -81,7 +133,10 @@ def generate_clean_fixtures(task, stream, *, selection_sha256, material_sha256, 
         issued_at=issued_at, valid_until=valid_until, mark_stage=mark_stage)
     check_owner()
     mark_stage("FIXTURE_RESPONSES")
-    batches, response = read_responses(services, observer)
+    if read_signatures is None:
+        batches, response = read_responses(services, observer)
+    else:
+        batches, response = _service_responses(services, observer, public_key, read_signatures)
     require(type(batches) is dict and batches.get("batchSize") == batch_size)
     require(type(response) is dict and response.get("messageSha256") == pin(observer)["sha256"])
 
