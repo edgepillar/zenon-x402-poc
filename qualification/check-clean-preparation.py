@@ -250,6 +250,22 @@ def check_candidate():
     pair = candidate["decode"](profiles)
     require(set(pair) == {"runProfile", "providerProfile"} and encode(pair) == profiles)
     require(all(pair[name] == templates[name] for name in ("runProfile", "providerProfile")))
+    # Derive the funding identity without sending the existing proof, grant
+    # identity or expected query digest to the preparation command.
+    commit = json.loads(reference["commitInput"])
+    query = json.loads(commit["originalGrantQueryProfile"])["query"]
+    lookup = encode(dict(version=1, scenario=request["bundleInput"]["scenario"],
+                         originalPayment=reference["originalPayment"], expectedPins=commit["expectedPins"],
+                         requestId=query["requestId"]))
+    status, line = _capture((sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
+                             "--selection-sha256", pin(lookup)["sha256"], "--prepare-grant-query"),
+                            lookup, 16384)
+    require(status == 0)
+    result = candidate["decode"](line)
+    require(encode(result) == line and result["originalFunding"] == templates["originalFunding"]
+            and result["request"]["canonicalBodyDigest"] == query["expectedQueryDigest"]
+            and result["grant"]["grantId"] == query["proof"]["grantId"])
+    request["bundleInput"]["originalFunding"] = result["originalFunding"]
     request_input = encode(request)
     projected = candidate["plan_service_requests"](io.BytesIO(request_input), pin(request_input)["sha256"], channel=True)
     require(projected["status"] == "TASK_CHANNEL_PLANNED" and projected["expectationsOnly"] is True)

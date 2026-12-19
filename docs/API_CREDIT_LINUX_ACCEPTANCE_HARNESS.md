@@ -2342,7 +2342,7 @@ Supply a canonical JSON object with exactly four string fields.
 | --- | --- |
 | `runProfile` | The same V3 loopback buyer profile used for preparation |
 | `providerProfile` | The matching V3 FRESH provider with JOURNAL_ONLY |
-| `originalFunding` | The canonical original funding identity from the reviewed grant lookup, without the proof |
+| `originalFunding` | The canonical original funding identity from the [reviewed grant lookup](#prepare-the-unsigned-grant-lookup), without the proof |
 | `inclusion` | The same canonical transaction hash, Momentum height and Momentum hash object used in RPC preparation |
 
 The grant, original request and RPC planners check storage compatibility
@@ -2521,7 +2521,7 @@ an existing proof. The builder accepts only the following fields.
 | `originalRequest` | Exact `requestId`, `contextId`, `contextBase64` and `requestBodyBase64` for the original funding POST |
 | `compiledSporkIds`, `policy`, `runtimeContextDigest` | The selected unsigned read context, including the non-DP fused resource policy |
 | `expectedPins` | Independently selected commit binding and digests. The caller must supply them even though the original payment also contains pins |
-| `query` | Grant lookup `requestId` and its existing `proof` |
+| `query` | Grant lookup `requestId` and its existing `proof`. [Prepare the lookup](#prepare-the-unsigned-grant-lookup) before obtaining the proof |
 | `transport` | Lookup `handshakeDeadlineMs`, `requestDeadlineMs` and `closeGraceMs` |
 
 For example, the owner can use the preparation module's canonical encoder.
@@ -3335,6 +3335,51 @@ uses no clock. It does not issue a challenge over HTTP, authenticate a
 provider, check current expiry, sign or initiate a payment, or qualify
 the host. The normal profile, funding-window and application checks
 still apply.
+
+### Prepare the unsigned grant lookup
+
+After retaining the synthetic payment, use this step to obtain the
+funding identity and the exact read request for the proof owner. It
+requires no inclusion observation, service grant or proof. Use a
+private UTF-8 JSON object with exactly these five fields.
+
+| Field | Reviewed input |
+| --- | --- |
+| `version` | Integer 1 |
+| `scenario` | The same [version-2 purchase scenario](#prepare-the-buyer-challenge-before-funding) used to build the original buyer challenge |
+| `originalPayment` | Canonical JSON string containing `resourceUrl`, `serializedCheckpoint` and `expectedPins`, without a final LF, at most 65,536 UTF-8 bytes |
+| `expectedPins` | Independent commit binding and digests selected for the [funding plan](#derive-the-prepare-and-commit-inputs). Keep this object separate from the payment |
+| `requestId` | The chosen read request ID for `fundingPlan.query.requestId` |
+
+Review and pin the exact input bytes, including any final LF. Keep the
+16 MiB selection and 128 KiB public purchase limits above. The reduced
+input to the lookup builder must fit 512 KiB. Provide a private capture
+pipe on descriptor 3.
+
+```bash
+python3 -I -S -B qualification/prepare-clean-candidate.py \
+  --selection-sha256 "$REVIEWED_LOOKUP_SHA256" --prepare-grant-query \
+  < "$LOOKUP" >&3
+```
+
+Require exit zero and one LF-terminated object of at most 16 KiB. The
+builder checks the retained checkpoint against both sets of pins, the
+loopback URL, buyer address and public key, and the exact reconstructed
+challenge header. It derives the funding identity from the offer and
+checks it against the payment before constructing the read request.
+
+* Keep the returned `originalFunding` string intact for
+  `bundleInput.originalFunding`. Supply `inclusion` independently.
+* Review `grant` and `request` together. The `funding_lookup_` ID
+  scopes the read to this transaction. It grants no service credit.
+  A different read ID changes `request.canonicalBodyDigest`.
+* The proof owner supplies the proof separately. Use only `requestId`
+  and that proof in `fundingPlan.query`. Preserve the original payment
+  and independent pins for channel planning.
+
+The command emits no checkpoint, proof or signature. It does not verify
+signatures, contact a provider, establish inclusion or start a payment.
+Run the full channel checks before staging.
 
 ### Plan service requests from the task templates
 

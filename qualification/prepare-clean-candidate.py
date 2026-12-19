@@ -75,24 +75,29 @@ def task_host_selection(scratch, *, node_path, reserved_bytes, max_database_byte
     return raw
 
 
-def prepare_task_purchase(buyer, provider, https_port):
-    """Send only the two parties' public terms to the clock-independent challenge builder."""
+def purchase_selection(buyer, provider, https_port):
     expected = buyer["purchaseExpectation"]
     require(type(expected) is dict)
-    payload = encode(dict(httpsPort=https_port, purchaseExpectation=expected,
-                          **{k: provider[k] for k in ("offer", "selection", "terms", "authorityRecord")}))
-    require(len(payload) <= 131072)
-    line = node_line(("qualification/prepare-clean-purchase.mjs",), payload, 32768)
+    terms = dict(httpsPort=https_port, purchaseExpectation=expected,
+                 **{k: provider[k] for k in ("offer", "selection", "terms", "authorityRecord")})
+    require(len(encode(terms)) <= 131072)
+    return terms
+
+
+def prepare_task_purchase(buyer, provider, https_port):
+    """Send only the two parties' public terms to the clock-independent challenge builder."""
+    terms = purchase_selection(buyer, provider, https_port)
+    line = node_line(("qualification/prepare-clean-purchase.mjs",), encode(terms), 32768)
     pair = decode(line.decode("utf-8"))
     require(type(pair) is dict and set(pair) == {"paymentRequiredHeader", "purchaseExpectationJson"}
-            and encode(pair) == line and pair["purchaseExpectationJson"] == encode(expected)[:-1].decode())
+            and encode(pair) == line
+            and pair["purchaseExpectationJson"] == encode(terms["purchaseExpectation"])[:-1].decode())
     text_bytes(pair["paymentRequiredHeader"], 5464)
     text_bytes(pair["purchaseExpectationJson"], 16384)
     return pair
 
 
-def task_profile_templates(scenario):
-    """Build the two path-free profiles for one fresh, synthetic 100-request purchase."""
+def scenario_fields(scenario):
     def fields(value, names):
         require(type(value) is dict and set(value) == set(names.split()))
         return value
@@ -102,8 +107,6 @@ def task_profile_templates(scenario):
     ports = fields(scenario["ports"], "https buyerRpc providerRpc")
     require(all(type(p) is int and 1024 <= p <= 65535 for p in ports.values())
             and len(set(ports.values())) == 3)
-    origin = f"https://127.0.0.1:{ports['https']}"
-    funding = origin + "/funding"
     purchase_fields = ("paymentRequiredHeader purchaseExpectationJson" if scenario["version"] == 1
                        else "purchaseExpectation")
     buyer = fields(scenario["buyer"], purchase_fields + " publicCaPem expectedPublicKey expectedAddress "
@@ -119,6 +122,49 @@ def task_profile_templates(scenario):
                      "idleSocketDeadlineMs startDeadlineMs closeGraceMs")
     durations = [v for k, v in timing.items() if k not in ("client", "ingress")]
     require(all(type(v) is int and v > 0 for v in [*durations, *client.values(), *ingress.values()]))
+    return ports, buyer, provider, timing, client, ingress
+
+
+def prepare_grant_query(selected):
+    """Bind the retained synthetic original before the lookup proof exists."""
+    require(set(selected) == {"version", "scenario", "originalPayment", "expectedPins", "requestId"}
+            and selected["version"] == 1 and selected["scenario"]["version"] == 2)
+    ports, buyer, provider, *_ = scenario_fields(selected["scenario"])
+    terms = purchase_selection(buyer, provider, ports["https"])
+    text_bytes(selected["originalPayment"], 65536)
+    text_bytes(selected["requestId"], 128)
+    lookup = {k: selected[k] for k in ("originalPayment", "expectedPins", "requestId")}
+    lookup.update(expectedAddress=buyer["expectedAddress"], expectedPublicKey=buyer["expectedPublicKey"])
+    payload = encode(dict(terms, lookup=lookup))
+    require(len(payload) <= 524288)
+    line = node_line(("qualification/prepare-clean-purchase.mjs", "--grant-query"), payload, 16384)
+    result = decode(line.decode("utf-8"))
+    require(type(result) is dict and set(result) == {"originalFunding", "grant", "request"} and encode(result) == line)
+    identity = decode(result["originalFunding"])
+    transaction = selected["expectedPins"]["binding"]["paymentHash"]
+    require(set(identity) == {"transactionId", "network", "chainProfile", "asset", "amount", "payee", "offerId",
+                              "offerVersion", "holderId", "capabilityCommitment", "paymentResourceDigest",
+                              "paymentRequirementDigest", "paymentIntentDigest", "grantFundingCommitment"}
+            and encode(identity)[:-1].decode() == result["originalFunding"]
+            and identity["transactionId"] == "zenontx:" + transaction
+            and identity["capabilityCommitment"] == result["grant"]["capabilityCommitment"]
+            and identity["holderId"] == buyer["expectedAddress"])
+    require(result["grant"] == dict(grantId="funding_lookup_" + transaction,
+                                    capabilityCommitment=provider["selection"]["capabilityCommitment"]))
+    digest = result["request"]["canonicalBodyDigest"]
+    require(re.fullmatch("sha256:[0-9a-f]{64}", digest))
+    require(encode(result["request"]) == encode(dict(
+        modelVersion=1, grantId=result["grant"]["grantId"], requestId=selected["requestId"],
+        method="GET", routeId="original-funding-grant-read-v1", canonicalBodyDigest=digest,
+        selectedContentType="application/json", maxCostUnits=1)))
+    return line
+
+
+def task_profile_templates(scenario):
+    """Build the two path-free profiles for one fresh, synthetic 100-request purchase."""
+    ports, buyer, provider, timing, client, ingress = scenario_fields(scenario)
+    origin = f"https://127.0.0.1:{ports['https']}"
+    funding = origin + "/funding"
     if scenario["version"] == 2:
         buyer = dict(buyer, **prepare_task_purchase(buyer, provider, ports["https"]))
 
@@ -1183,14 +1229,19 @@ def main():
         else:
             require(len(sys.argv) >= 3 and sys.argv[1] == "--selection-sha256"
                     and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"],
-                                        ["--prepare-task-profiles"], ["--plan-service-requests"], ["--plan-task-channel"]))
-            if sys.argv[3:] == ["--prepare-task-profiles"]:
+                                        ["--prepare-task-profiles"], ["--prepare-grant-query"],
+                                        ["--plan-service-requests"], ["--plan-task-channel"]))
+            if sys.argv[3:] in (["--prepare-task-profiles"], ["--prepare-grant-query"]):
                 stage = "PRIVATE_OUTPUT"
                 require(not sys.stdout.buffer.isatty())
-                scenario = read_selection(sys.stdin.buffer, sys.argv[2], mark_stage)
-                stage = "TASK_PROFILES"
-                require(scenario["version"] == 2)
-                output = encode(task_profile_templates(scenario))
+                selected = read_selection(sys.stdin.buffer, sys.argv[2], mark_stage)
+                if sys.argv[3] == "--prepare-grant-query":
+                    stage = "GRANT_QUERY"
+                    output = prepare_grant_query(selected)
+                else:
+                    stage = "TASK_PROFILES"
+                    require(selected["version"] == 2)
+                    output = encode(task_profile_templates(selected))
                 require(len(output) <= LIMIT)
             elif sys.argv[3:] in (["--plan-service-requests"], ["--plan-task-channel"]):
                 output = encode(plan_service_requests(sys.stdin.buffer, sys.argv[2], mark_stage,
