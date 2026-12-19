@@ -1,5 +1,5 @@
 """Exercise the real DATA producer, manifest builder and owner with a memory-only task."""
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 import io
 from functools import partial
 import json
@@ -1419,6 +1419,187 @@ try {
                          (18, 0, "NOT_ESTABLISHED"))
         self.assertEqual(len(self.files), 18)
         self.assertEqual(pin(self.files["manifest.private.json"]), plan["manifestPin"])
+
+    @contextmanager
+    def staged_files(self, obs):
+        # Intercept task paths only. Keep the real source and catalog readers.
+        env = CANDIDATE["RUNNER"]["check_staged_candidate"].__globals__
+        root = self.task.scratch
+        reads, stats = [], []
+        checked, checked_stat, optional = (env[k] for k in ("checked", "checked_stat", "optional_lstat"))
+        stat_method, lstat = Path.stat, Path.lstat
+
+        def read(path, cap, private=False):
+            if path.parent != root:
+                return checked(path, cap, private)
+            reads.append(path.name)
+            if path.name not in self.files:
+                raise FileNotFoundError()
+            return self.read(path, cap, private)
+
+        def metadata(path, cap, private):
+            if path.parent != root:
+                return checked_stat(path, cap, private)
+            stats.append(path.name)
+            return self.binary_stat(path, cap, private)
+
+        def lookup(path):
+            if root not in path.parents:
+                return optional(path)
+            return self.info if path.parent == root and path.name in self.files else self.lookup(path)
+
+        clock = SimpleNamespace(time_ns=lambda: obs.now * 1000000)
+        forbidden = Mock(side_effect=AssertionError("file check attempted execution or output"))
+        with patch.dict(env, checked=read, checked_stat=metadata, optional_lstat=lookup, time=clock,
+                        bounded_stage=forbidden, save=forbidden, exchange=forbidden), \
+                patch.object(Path, "stat", lambda path, **kw: self.info if path == root else stat_method(path, **kw)), \
+                patch.object(Path, "lstat", lambda path: self.info if path == root else lstat(path)):
+            yield reads, stats
+        forbidden.assert_not_called()
+
+    def test_staged_files_match_cli_with_no_environment_override_or_binary_read(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            obs.now = int(plan["fundingStartWindowMs"]["opensAt"])
+            line = encode(plan)
+            runner = CANDIDATE["RUNNER"]
+            with self.staged_files(obs) as (reads, stats), patch.dict(os.environ):
+                del os.environ["SPV_TASK_SCRATCH"]
+                with redirect_stdout(io.StringIO()) as silent:
+                    receipt, report = CANDIDATE["stage_and_check_installation"](
+                        self.task, raw, line, staging_sha256=pin(line)["sha256"], parts=self.parts,
+                        mark_stage=obs.stages.append)
+                self.assertEqual(silent.getvalue(), "")
+                self.assertNotIn("SPV_TASK_SCRATCH", os.environ)
+                self.assertEqual((obs.stages[-1], len(obs.packages)), ("STAGED_FILE_CHECK", 3 * 404))
+                self.assertEqual(receipt["manifestPin"], report["manifestPin"])
+                self.assertTrue(report["fundingWindowFitsAtCheck"] and report["spendingCapacityFitsAtCheck"])
+                self.assertEqual(report["spendingFixtureDeviceObservation"], "MATCH")
+                self.assertEqual((report["buyerCommandFrames"], report["buyerReplyFrames"]), (106, 105))
+                self.assertEqual(report["checkedSourceFiles"], len(self.plan))
+                self.assertEqual(report["checkedTextFixtures"], 14)
+                self.assertFalse(report["privateFixtureContentsChecked"])
+                self.assertEqual((report["applicationProgramsExecuted"], report["productAcceptance"]),
+                                 (0, "NOT_ESTABLISHED"))
+                private = {runner["FILES"][k] for k in runner["PRIVATE_FIXTURE_SIZES"]}
+                self.assertEqual(set(reads), set(self.files) - private)
+                self.assertTrue(private.issubset(stats))
+                os.environ["SPV_TASK_SCRATCH"] = str(self.task.scratch)
+                argv = ["runner", "--check-candidate", str(self.task.scratch / "manifest.private.json"),
+                        "--manifest-sha256", plan["manifestPin"]["sha256"]]
+                with patch.dict(runner["main"].__globals__, sys=SimpleNamespace(argv=argv)), \
+                        redirect_stdout(io.StringIO()) as output:
+                    runner["main"]()
+                self.assertEqual(output.getvalue().encode(), encode(report))
+            self.assertEqual(self.task.write.call_count, 18)
+
+    def test_staged_files_refuse_changed_inputs_without_rewriting_or_opening_secrets(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            line = encode(plan)
+            command_name = RUNNER["FILES"]["commands"]
+            original = {}
+
+            def change_after_writes(stage):
+                obs.stages.append(stage)
+                if stage == "STAGING_RECEIPT":
+                    original.update(self.files)
+                    self.files[command_name] += b" "
+
+            with self.staged_files(obs), self.assertRaises(ValueError):
+                CANDIDATE["stage_and_check_installation"](
+                    self.task, raw, line, staging_sha256=pin(line)["sha256"], parts=self.parts,
+                    mark_stage=change_after_writes)
+            self.assertEqual(obs.stages[-1], "FIXTURE_FILES")
+            self.assertEqual(self.files, {**original, command_name: original[command_name] + b" "})
+            self.assertEqual((len(original), self.task.write.call_count), (18, 18))
+
+    def test_staged_files_recheck_is_read_only_and_stops_at_the_failed_input(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            self.installed_stage(raw, plan)
+            original = dict(self.files)
+            check = CANDIDATE["RUNNER"]["check_staged_candidate"]
+            pinned = partial(check, self.task.scratch, plan["manifestPin"]["sha256"], obs.stages.append)
+            with self.staged_files(obs):
+                for name, stage in (("manifest.private.json", "MANIFEST"), ("credential.bin", "FIXTURE_FILES"),
+                                    ("provider-tls.bin", "FIXTURE_FILES"), ("rpc-tls.bin", "FIXTURE_FILES"),
+                                    ("linux-cli-acceptance", "OUTPUT_RESERVATION")):
+                    with self.subTest(name=name), patch.dict(self.files, {name: b""}):
+                        with self.assertRaises(ValueError):
+                            pinned()
+                        self.assertEqual(obs.stages[-1], stage)
+                with patch.dict(os.environ, SPV_TASK_SCRATCH="/other"), self.assertRaises(ValueError):
+                    pinned()
+                self.assertEqual(obs.stages[-1], "MANIFEST")
+                with patch.object(obs, "runtime", pin(bytes(123))), self.assertRaises(ValueError):
+                    pinned()
+                self.assertEqual(obs.stages[-1], "RUNTIME_PIN")
+                with patch.object(obs, "missing", 404), self.assertRaises(FileNotFoundError):
+                    pinned()
+                self.assertEqual(obs.stages[-1], "PACKAGE_404_MISSING")
+            self.assertEqual(self.files, original)
+            self.assertEqual(self.task.write.call_count, 18)
+
+    def test_staged_files_separate_file_matches_from_current_capacity_and_time(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            line = encode(plan)
+            window = plan["fundingStartWindowMs"]
+            required = int(plan["requiredAfterStagingBytes"])
+
+            def after_write(stage):
+                if stage == "STAGING_RECEIPT":
+                    obs.available = required - 1
+                    obs.now = int(window["closesBefore"])
+
+            with self.staged_files(obs):
+                _, report = CANDIDATE["stage_and_check_installation"](
+                    self.task, raw, line, staging_sha256=pin(line)["sha256"], parts=self.parts, mark_stage=after_write)
+                self.assertEqual(report["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
+                self.assertFalse(report["spendingCapacityFitsAtCheck"])
+                self.assertEqual(report["spendingShortfallBytes"], "1")
+                self.assertFalse(report["fundingWindowFitsAtCheck"])
+                self.assertEqual(report["fundingStartWindowMs"]["closesIn"], "0")
+                obs.available = required
+                obs.now = int(window["opensAt"]) - 1
+                earlier = CANDIDATE["RUNNER"]["check_staged_candidate"](
+                    self.task.scratch, plan["manifestPin"]["sha256"])
+                self.assertTrue(earlier["spendingCapacityFitsAtCheck"])
+                self.assertFalse(earlier["fundingWindowFitsAtCheck"])
+                self.assertEqual(earlier["fundingStartWindowMs"]["opensIn"], "1")
+                self.assertEqual(self.task.write.call_count, 18)
+
+    def test_staged_files_owner_cannot_select_execution_or_an_unscoped_directory(self):
+        runner = CANDIDATE["RUNNER"]
+        root = self.task.scratch
+        args = ["--execute-candidate", str(root / "manifest.private.json"), "--manifest-sha256", self.digest]
+        refuse = Mock(side_effect=AssertionError("unexpected manifest access"))
+        with patch.dict(runner["_candidate"].__globals__, sys=SimpleNamespace(platform="linux"), read_manifest=refuse):
+            with self.assertRaises(ValueError):
+                runner["_candidate"](args, lambda _: None, task_scratch=root)
+            for path in (Path("/"), Path("relative"), Path("/first/../second")):
+                with self.assertRaises(ValueError):
+                    runner["check_staged_candidate"](path, self.digest)
+        refuse.assert_not_called()
+
+    def test_staged_files_reject_task_replacement_during_readback(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            line = encode(plan)
+
+            def replace_at_end(stage):
+                obs.stages.append(stage)
+                if stage == "STAGED_FILE_CHECK":
+                    obs.device += 1
+
+            with self.staged_files(obs), self.assertRaises(ValueError):
+                CANDIDATE["stage_and_check_installation"](
+                    self.task, raw, line, staging_sha256=pin(line)["sha256"], parts=self.parts,
+                    mark_stage=replace_at_end)
+            self.assertEqual(obs.stages[-1], "STAGED_FILE_CHECK")
+            self.assertEqual(len(self.files), 18)
+            self.assertEqual(self.task.write.call_count, 18)
 
     def test_one_review_stages_the_exact_ordered_inventory_at_the_last_permitted_millisecond(self):
         with self.installed_task() as obs:

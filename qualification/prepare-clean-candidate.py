@@ -882,6 +882,28 @@ def stage_reviewed_installation(task, selection_bytes, staging_line, *, staging_
     return result
 
 
+def stage_and_check_installation(task, selection_bytes, staging_line, *, staging_sha256, parts,
+                                 mark_stage=lambda _stage: None):
+    """Stage once, then read the finished files through the acceptance runner without executing them."""
+    mark_stage("STAGED_TASK")
+    scratch = task.scratch
+    before = RUNNER["private_store_directory"](scratch)
+    staged = stage_reviewed_installation(task, selection_bytes, staging_line, staging_sha256=staging_sha256,
+                                         parts=parts, mark_stage=mark_stage)
+    mark_stage("STAGED_TASK")
+    plan = decode(staging_line)
+    require(task.scratch == scratch and str(before.st_dev) == plan["expectedDevice"])
+    report = RUNNER["check_staged_candidate"](scratch, plan["manifestPin"]["sha256"], mark_stage)
+    mark_stage("STAGED_FILE_CHECK")
+    after = RUNNER["private_store_directory"](scratch)
+    require(task.scratch == scratch and (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino))
+    require(report["status"] == "CANDIDATE_FILE_CHECKS_MATCHED"
+            and report["spendingRequiredFreeBytes"] == plan["requiredAfterStagingBytes"])
+    for field in ("manifestVersion", "manifestPin", "runtimeBinaryPin", "sourcePinsSha256"):
+        require(report[field] == plan[field])
+    return staged, report
+
+
 def _stage_installed(task, scratch, inputs, parts, mark_stage):
     manifest = decode(inputs["new_manifest"])
     mark_stage("PRIVATE_PINS")

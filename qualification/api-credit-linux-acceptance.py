@@ -2748,12 +2748,30 @@ def main(mark_stage=lambda _stage: None):
         manifest = prepare_candidate_manifest(Path(__file__).resolve().parents[1], selection)
         require(sys.stdout.buffer.write(manifest) == len(manifest))
         return
+    report = _candidate(args, mark_stage)
+    if report is not None:
+        print(canonical_line(report).decode("utf-8"), end="")
+
+
+def check_staged_candidate(scratch, manifest_sha256, mark_stage=lambda _stage: None):
+    """Read a managed candidate without changing process arguments or the environment."""
+    require(isinstance(scratch, Path) and scratch.anchor == "/" and scratch != scratch.parent
+            and ".." not in scratch.parts)
+    args = ["--check-candidate", str(scratch / "manifest.private.json"), "--manifest-sha256", manifest_sha256]
+    return _candidate(args, mark_stage, task_scratch=scratch)
+
+
+def _candidate(args, mark_stage, *, task_scratch=None):
     require(len(args) == 4 and args[0] in ("--check-candidate", "--execute-candidate", SPV_MODE, REFUSAL_MODE)
             and args[2] == "--manifest-sha256" and re.fullmatch(r"[a-f0-9]{64}", args[3]) is not None)
     check_only = args[0] == "--check-candidate"
     require(check_only or sys.platform == "linux")
     mark_stage("MANIFEST")
-    scratch = Path(os.environ["SPV_TASK_SCRATCH"])
+    if task_scratch is None:
+        scratch = Path(os.environ["SPV_TASK_SCRATCH"])
+    else:
+        require(check_only and os.environ.get("SPV_TASK_SCRATCH", str(task_scratch)) == str(task_scratch))
+        scratch = task_scratch
     manifest, manifest_pin = read_manifest(scratch, Path(args[1]), args[3])
     retained_funding = SPV_FIXTURE in manifest["fixturePins"]
     refusal = REFUSAL_PIN in manifest
@@ -2769,7 +2787,10 @@ def main(mark_stage=lambda _stage: None):
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
     mark_stage("SOURCE_PINS")
-    verify_sources(repo, manifest["sourcePins"])
+    if task_scratch is None:
+        verify_sources(repo, manifest["sourcePins"])
+    else:
+        verify_sources(repo, manifest["sourcePins"], mark_stage=mark_stage)
     if retained_funding:
         require(SPV_SOURCES.issubset(row["path"] for row in manifest["sourcePins"]))
     mark_stage("FIXTURE_FILES")
@@ -2824,23 +2845,22 @@ def main(mark_stage=lambda _stage: None):
         if not refusal:
             selection_report["recordedHistoryInputPin"] = history_input_pin
         now_ms = time.time_ns() // 1000000
-        print(canonical_line({**input_selection, **selection_report, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
-                              "spendingRequiredFreeBytes": str(required_bytes),
-                              "spendingAvailableFreeBytes": str(available_bytes),
-                              "spendingShortfallBytes": str(max(0, required_bytes - available_bytes)),
-                              "spendingCapacityFitsAtCheck": available_bytes >= required_bytes,
-                              "spendingFixtureDeviceObservation": fixture_device,
-                              "fundingWindowFitsAtCheck": opens_ms <= now_ms < closes_ms,
-                              "fundingStartWindowMs": {"opensIn": str(opens_ms - now_ms),
-                                                       "closesIn": str(closes_ms - now_ms)},
-                              "startupDeadlineAllowanceMs": manifest["totalMs"] - reserved_ms,
-                              "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
-                              "buyerCommandFrames": len(commands), "buyerReplyFrames": len(expected),
-                              "preflightPayloadBytes": len(payload),
-                              "maximumProbePayloadBytes": maximum_probe_bytes,
-                              "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
-                              "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}).decode("utf-8"), end="")
-        return
+        return {**input_selection, **selection_report, "status": "CANDIDATE_FILE_CHECKS_MATCHED",
+                "spendingRequiredFreeBytes": str(required_bytes),
+                "spendingAvailableFreeBytes": str(available_bytes),
+                "spendingShortfallBytes": str(max(0, required_bytes - available_bytes)),
+                "spendingCapacityFitsAtCheck": available_bytes >= required_bytes,
+                "spendingFixtureDeviceObservation": fixture_device,
+                "fundingWindowFitsAtCheck": opens_ms <= now_ms < closes_ms,
+                "fundingStartWindowMs": {"opensIn": str(opens_ms - now_ms),
+                                         "closesIn": str(closes_ms - now_ms)},
+                "startupDeadlineAllowanceMs": manifest["totalMs"] - reserved_ms,
+                "checkedSourceFiles": len(source_rows), "checkedTextFixtures": len(data),
+                "buyerCommandFrames": len(commands), "buyerReplyFrames": len(expected),
+                "preflightPayloadBytes": len(payload),
+                "maximumProbePayloadBytes": maximum_probe_bytes,
+                "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
+                "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}
     require(available_bytes >= required_bytes)
     started = time.monotonic()
     deadline = started + manifest["totalMs"] / 1000
