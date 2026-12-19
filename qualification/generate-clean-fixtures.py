@@ -108,16 +108,20 @@ def prepare_fixture_funding(selection, *, selection_sha256, block_responses, rev
     return returned, plan
 
 
+def _snapshot_observations(observations):
+    CANDIDATE["check_purchase_observations"](observations)
+    snapshot = encode(observations)
+    require(len(snapshot) <= LIMIT)
+    return decode(snapshot)
+
+
 def prepare_fixture_purchase(selection, block_return, *, selection_sha256, block_return_sha256,
                              commit_plan_sha256, request_id, observations, review_lookup, read_lookup,
                              mark_stage=lambda _stage: None):
     """Prepare the two private lines for either generator before opening a task."""
     mark_stage("PURCHASE_OBSERVATIONS")
     require(callable(review_lookup) and callable(read_lookup))
-    CANDIDATE["check_purchase_observations"](observations)
-    snapshot = encode(observations)
-    require(len(snapshot) <= LIMIT)
-    observed = decode(snapshot)
+    observed = _snapshot_observations(observations)
     material, lookup = CANDIDATE["plan_fixture_lookup"](
         selection, block_return, selection_sha256=selection_sha256, block_return_sha256=block_return_sha256,
         commit_plan_sha256=commit_plan_sha256, request_id=request_id, mark_stage=mark_stage)
@@ -148,6 +152,62 @@ def prepare_fixture_purchase(selection, block_return, *, selection_sha256, block
     line = encode(dict(observed, version=1, lookupSha256=lookup_digest, proof=proof))
     require(len(line) <= LIMIT)
     return line, material
+
+
+def prepare_retained_clean_fixtures(selection, *, selection_sha256, request_id, observations,
+                                    block_responses, lookup_public_key, lookup_responses,
+                                    service_responses, observer_responses, review_unsigned, review_block_return,
+                                    review_commit_plan, review_lookup, review_observations, review_observer,
+                                    mark_stage=lambda _stage: None):
+    """Review one synthetic purchase before acquiring a task. Return a single-use v11 staging call."""
+    mark_stage("RETAINED_RESPONSES")
+    require(all(callable(review) for review in (review_unsigned, review_block_return, review_commit_plan,
+                                                review_lookup, review_observations, review_observer)))
+    require(type(lookup_public_key) is bytes and len(lookup_public_key) == 32)
+    lookup = _signature_table(lookup_responses, 1)
+    reader = retained_message_reader(service_responses=service_responses, observer_responses=observer_responses,
+                                     review_observer=review_observer)
+    mark_stage("PURCHASE_OBSERVATIONS")
+    observed = _snapshot_observations(observations)
+    returned, plan = prepare_fixture_funding(
+        selection, selection_sha256=selection_sha256, block_responses=block_responses,
+        review_unsigned=review_unsigned, review_block_return=review_block_return, mark_stage=mark_stage)
+    mark_stage("COMMIT_REVIEW")
+    commit_digest = review_commit_plan(plan)
+    require(type(commit_digest) is str and commit_digest == pin(plan)["sha256"])
+
+    def read_lookup(message):
+        return lookup_public_key, _retained_signatures(lookup, {message})
+
+    # Funding and lookup have independently checked the returned block and
+    # material digests. Keep those exact bytes through the next two reviews.
+    line, material = prepare_fixture_purchase(
+        selection, returned, selection_sha256=selection_sha256, block_return_sha256=pin(returned)["sha256"],
+        commit_plan_sha256=commit_digest, request_id=request_id, observations=observed,
+        review_lookup=review_lookup, read_lookup=read_lookup, mark_stage=mark_stage)
+    mark_stage("OBSERVATIONS_REVIEW")
+    observations_digest = review_observations(line)
+    require(type(observations_digest) is str and observations_digest == pin(line)["sha256"])
+    material_digest = pin(material)["sha256"]
+    pending = [(line + material + selection, reader)]
+
+    def stage(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
+              workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
+              parts, review_channel, review_staging, provision_layout=False):
+        # Consume before entering task code, even if a later review refuses.
+        require(bool(pending))
+        raw, read_signatures = pending.pop()
+        with io.BytesIO(raw) as stream:
+            return generate_clean_fixtures(
+                task, stream, selection_sha256=selection_sha256, material_sha256=material_digest,
+                observations_sha256=observations_digest, read_signatures=read_signatures,
+                node_path=node_path, runtime_pin=runtime_pin, source_pins_sha256=source_pins_sha256,
+                reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes, workload=workload,
+                batch_size=batch_size, issued_at=issued_at, valid_until=valid_until, profile_limits=profile_limits,
+                bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts, review_channel=review_channel,
+                review_staging=review_staging, provision_layout=provision_layout, mark_stage=mark_stage)
+
+    return stage
 
 
 def _service_responses(services, observer, public_key, read_signatures):

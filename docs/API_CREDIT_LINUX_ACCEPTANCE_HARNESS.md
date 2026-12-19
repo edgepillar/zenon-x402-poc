@@ -3308,7 +3308,9 @@ establish a Node version. The candidate check still reads the actual files.
 
 ## Assemble the clean candidate manifest
 
-For a new synthetic purchase, the task owner can
+For a new synthetic purchase with retained responses,
+[prepare the clean set before opening a task](#prepare-the-clean-fixture-set-from-retained-responses).
+Owners with a reviewed compact purchase can
 [generate the complete fixture set in one managed task](#generate-the-complete-fixture-set-in-one-managed-task).
 The separate calls below also support reviewing each intermediate output.
 
@@ -4552,6 +4554,71 @@ Never retry over it.
 
 This path leaves the credential and both TLS inputs separate. For an
 already registered manifest use the existing three-frame path below.
+
+### Prepare the clean fixture set from retained responses
+
+Use this path for a fresh non-DP v11 purchase when all four synthetic
+response tables already exist. The first call runs before the owner opens
+a task. It assembles the funding return, commit plan, lookup proof and
+observation line in memory. The owner no longer has to concatenate private
+lines or carry their digests between preparation commands.
+
+```python
+import runpy
+
+generator = runpy.run_path(str(repo / "qualification/generate-clean-fixtures.py"))
+stage = generator["prepare_retained_clean_fixtures"](
+    unsigned_selection, selection_sha256=reviewed_unsigned_sha256,
+    request_id=chosen_grant_read_id, observations=observations,
+    block_responses=retained_blocks, lookup_public_key=retained_public_key,
+    lookup_responses=retained_lookups, service_responses=retained_services,
+    observer_responses=retained_observers,
+    review_unsigned=review_unsigned, review_block_return=review_block_return,
+    review_commit_plan=review_commit_plan, review_lookup=review_lookup,
+    review_observations=review_observations, review_observer=review_observer,
+)
+```
+
+Pass the exact unsigned selection bytes, the four
+[observation fields](#prepare-the-managed-purchase-from-the-reviewed-block)
+and the 32 raw public bytes for the lookup. Use byte keys and 64-byte
+values for every table. Supply one [block hash](#prepare-managed-funding-from-a-retained-response),
+one lookup message, 100 original service messages and one observer message
+in separate dictionaries. Keep the domain prefix and zero byte in the
+message keys. The replay uses the first service response.
+
+Before returning the staging call, the helper requires independent reviews
+of the unsigned projection, returned block, [commit plan](#review-the-synthetic-commit-pins-before-assembly),
+material and lookup pair, and complete observation line, in that order.
+Each reviewer receives the corresponding private bytes. Return the
+independently approved lowercase SHA-256 including the final LF, or raise.
+The lookup reviewer returns two digests in material then lookup order.
+Never approve a line just by hashing what the helper provided.
+
+Once the owner has a fresh empty managed task, use the returned call
+inside that task. Keep the private parts and host selection with the
+owner until this point.
+
+```python
+receipt, file_check = stage(
+    task, node_path=str(target_node), runtime_pin=reviewed_node_pin,
+    source_pins_sha256=reviewed_source_pins_sha256, reserved_bytes=reserved_bytes,
+    max_database_bytes=max_database_bytes, workload=workload, batch_size=25,
+    issued_at=issued_at, valid_until=valid_until, profile_limits=profile_limits,
+    bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts,
+    review_channel=review_channel, review_staging=review_staging, provision_layout=True,
+)
+```
+
+The [channel and staging reviews](#generate-the-complete-fixture-set-in-one-managed-task)
+still apply. Between them the retained reader requires a separate review
+of the [current observer export](#use-raw-responses-for-both-service-and-observer-messages).
+The staging call is consumed on entry, including on refusal. Propagate
+errors to the task owner and preserve partial inventory and writes.
+Expect `SYNTHETIC_CANDIDATE_STAGED` and 18 files including the manifest.
+Inspect the readback, capacity and funding window separately. Matching
+message keys does not verify signatures. The helper never opens a task,
+generates keys, starts a service or runs a payment.
 
 ### Prepare managed funding from a retained response
 
