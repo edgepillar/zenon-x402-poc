@@ -116,6 +116,7 @@ BUYER_SERVICE_PAUSE_MS = 1050
 # The read-only history owner waits one window plus one millisecond after
 # 64 starts. It uses the same outer deadline, outside the funding window.
 HISTORY_PAUSE_MS = 1001
+MIN_HISTORY_BOOTSTRAP_MS = HISTORY_PAUSE_MS + 1
 HISTORY_LINE_BYTES = 262144
 BUYER_SERVICE_PAUSE_SECONDS = BUYER_SERVICE_PAUSE_MS / 1000
 FUNDING_SUBMIT_INDEX = 2
@@ -260,8 +261,12 @@ def require(condition):
         raise ValueError("API_CREDIT_LINUX_ACCEPTANCE_REFUSED")
 
 
+def remaining_whole_ms(deadline):
+    return int((deadline - time.monotonic()) * 1000)
+
+
 def remaining_bootstrap_ms(bootstrap_ms, deadline):
-    remaining = int((deadline - time.monotonic()) * 1000)
+    remaining = remaining_whole_ms(deadline)
     require(remaining >= 1)
     return min(bootstrap_ms, remaining)
 
@@ -1442,7 +1447,7 @@ class ProviderProcess:
                             # Readiness can arrive after the observer has closed.
                             # Recheck each fragment of the single ACTIVATE frame.
                             require_service_window(writer["window"], self.deadline, writer["pauseMs"],
-                                                   self.report, "ACTIVATE", writer["offset"])
+                                                   self.report, "ACTIVATE", writer["offset"], recovery=True)
                         try:
                             count = os.write(key.fd, memoryview(writer["data"])[writer["offset"]:])
                         except BlockingIOError:
@@ -1767,20 +1772,25 @@ def funding_window_covers_budget(window, now_ms, budget_ms, service_pause_ms=0):
     return opens <= now_ms < closes
 
 
-def funding_budget_fits(deadline, required_ms):
+def admission_budget_fits(deadline, required_ms, *, recovery):
+    if recovery:
+        # Recovery gets a whole-millisecond bootstrap allowance. A fractional
+        # millisecond above the reader's maximum pause cannot admit it.
+        return remaining_whole_ms(deadline) >= required_ms + MIN_HISTORY_BOOTSTRAP_MS
     # Compare the projected end with the deadline. Subtracting two
     # timestamps can round a boundary up to more than the allowed time.
     return time.monotonic() + required_ms / 1000 < deadline
 
 
-def require_service_window(window, deadline, pause_ms, report, stage, offset):
-    # The initial attestation has already been committed. Only the purchase
-    # and overall deadline must still cover the unspent admission pause.
+def require_service_window(window, deadline, pause_ms, report, stage, offset, *, recovery):
+    # The purchase covers only live service. Stopped history needs time
+    # on the same monotonic deadline but may run after purchase expiry.
     now_ms = time.time_ns() // 1000000
     purchase_ok = 0 <= now_ms and now_ms + pause_ms < window["purchaseExpiresAtMs"]
-    budget_ok = time.monotonic() + pause_ms / 1000 < deadline
+    budget_ok = admission_budget_fits(deadline, pause_ms, recovery=recovery)
     if not purchase_ok or not budget_ok:
         report["serviceWindowRefusal"] = dict(stage=stage, frameBytesWritten=offset, requiredPauseMs=pause_ms,
+                                               minimumRecoveryBootstrapMs=MIN_HISTORY_BOOTSTRAP_MS if recovery else 0,
                                                purchaseTimeRefused=not purchase_ok, deadlineRefused=not budget_ok)
     require(purchase_ok and budget_ok)
 
@@ -1900,7 +1910,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                      "--input-fd", str(command_read), "--output-fd", str(output_write)]
         allowance = remaining_bootstrap_ms(bootstrap_ms, deadline)
         if name == "recovery":
-            require(allowance > HISTORY_PAUSE_MS)
+            require(allowance >= MIN_HISTORY_BOOTSTRAP_MS)
         args += ["--bootstrap-ms", str(allowance)]
         launch_start = begin_launch(report, deadline)
         child = subprocess.Popen(args, cwd=repo, env=environment, stdin=subprocess.DEVNULL,
@@ -1968,15 +1978,15 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                         extra_ms = BUYER_SERVICE_PAUSE_MS if pause_before is not None else 0
                         report["fundingWindowRefused"] = not funding_window_covers_budget(
                             funding_window, now_ms, funding_budget_ms, extra_ms)
-                        recovery_ms = HISTORY_PAUSE_MS if pause_before is not None else 0
-                        report["fundingBudgetRefused"] = not funding_budget_fits(
-                            deadline, funding_budget_ms + extra_ms + recovery_ms)
+                        report["fundingBudgetRefused"] = not admission_budget_fits(
+                            deadline, funding_budget_ms + extra_ms, recovery=receipts is not None)
                         require(not report["fundingWindowRefused"] and not report["fundingBudgetRefused"])
                     if peer is not None and writer is command_writer and FUNDING_SUBMIT_INDEX < command_index < len(expected):
                         require(output_read in selector.get_map() and child.poll() is None)
                         remaining_pause = BUYER_SERVICE_PAUSE_MS if pause_before is not None and command_index < pause_before else 0
                         stage = "HANDOFF" if command_index == FUNDING_SUBMIT_INDEX + 1 else "SERVICE"
-                        require_service_window(funding_window, deadline, remaining_pause, report, stage, writer["offset"])
+                        require_service_window(funding_window, deadline, remaining_pause, report, stage,
+                                               writer["offset"], recovery=receipts is not None)
                     try:
                         count = os.write(fd, memoryview(writer["data"])[writer["offset"]:])
                     except BlockingIOError:
@@ -2069,7 +2079,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                         require(child.poll() is None and time.monotonic() < deadline)
                                         report["providerObserverPreparedBeforeActivation"] = True
                                         reserved_pause = BUYER_SERVICE_PAUSE_MS if pause_before is not None else 0
-                                        require_service_window(funding_window, deadline, reserved_pause, report, "ACTIVATE", 0)
+                                        require_service_window(funding_window, deadline, reserved_pause, report,
+                                                               "ACTIVATE", 0, recovery=receipts is not None)
                                         peer.activate(funding_window, reserved_pause)
                                         report["providerActivationMatchedBeforeHandoff"] = True
                                 command_index = at + 1; command_writer["data"] = commands[command_index]; command_writer["offset"] = 0
@@ -2078,8 +2089,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                     resume_service_at = pause_start + BUYER_SERVICE_PAUSE_SECONDS
                                     finish_interval("firstBatch", pause_start)
                                     report["serviceAdmissionPauseEntered"] = True
-                                    require(resume_service_at < deadline and time.time_ns() // 1000000 + BUYER_SERVICE_PAUSE_MS
-                                            < funding_window["purchaseExpiresAtMs"])
+                                    require_service_window(funding_window, deadline, BUYER_SERVICE_PAUSE_MS,
+                                                           report, "PAUSE", 0, recovery=True)
                                 else:
                                     selector.register(command_writer["fd"], selectors.EVENT_WRITE, command_writer)
                                 # Sample only after a complete match, before the next command can write.
@@ -2206,7 +2217,7 @@ def observe_retained_funding(node, repo, outdir, original, data, deadline, envir
     selection = {"inputPin": pin(payload), "selectionPin": pin(data[SPV_FIXTURE]),
                  "observerPreparationPin": pin(data["observerPreparation"]), "maximumOpenMs": maximum_open_ms}
     save(outdir / (SPV_STAGE + ".input.private.json"), selection)
-    require(funding_budget_fits(deadline, observer_budget_ms))
+    require(admission_budget_fits(deadline, observer_budget_ms, recovery=False))
     bounded_stage(node, repo, outdir, payload, deadline, environment, SPV_STAGE)
     expected = {"version": 2, "status": "CONTENT_INCLUSION_OBSERVED", "authority": "NONE",
                 "inputSha256": selection["inputPin"]["sha256"]}
@@ -2948,7 +2959,7 @@ def _candidate(args, mark_stage, *, task_scratch=None):
         mark_stage("FUNDING_WINDOW")
         require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000,
                                              funding_budget_ms + observer_budget_ms, BUYER_SERVICE_PAUSE_MS)
-                and funding_budget_fits(deadline, funding_and_pause_ms + observer_budget_ms + recovery_pause_ms))
+                and admission_budget_fits(deadline, funding_and_pause_ms + observer_budget_ms, recovery=not refusal))
 
     def admit_startup(stage):
         # Source reads, evidence writes and peer startup consume the same budget.
