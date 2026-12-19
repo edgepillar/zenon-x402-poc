@@ -44,6 +44,9 @@ the target flow. The summary reports the actual platform and runtimes.
 | Ledger | 62 |
 | Recorded result inspection | 110 |
 | Paired payer and provider history | 101 |
+| [Original grant inspection](ISSUED_PROVIDER_OPERATOR_CLI.md#read-original-grant-without-service-admission) | 22 |
+| Original grant admission | 28 |
+| [Recorded results for active grants](ISSUED_PROVIDER_OPERATOR_CLI.md#explicit-original-result-only-admission) | 25 |
 | [Expired funding and buyer reconciliation](EXPIRED_FUNDING_HISTORY.md) | 28 |
 | Buyer response provenance | 108 |
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 139 |
@@ -54,6 +57,13 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 44 |
 | Simulated exchange | 133 |
+
+The original grant checks use an in-memory provider and ledger. They verify
+that a pending or in-flight payment cannot start a grant lookup. For a
+settled payment, each read takes the binding and official outcome from one
+snapshot and checks them again after the lookup. Result-only admission
+allows replay of a recorded response and refuses new work. These checks
+leave persistence and fresh-process recovery unverified.
 
 The ledger cases compare 100 distinct receipts and a replay with a stopped
 [provider grant read](API_CREDIT_FUNDING_INSPECTION.md#compare-stopped-receipts-using-a-local-provider-read).

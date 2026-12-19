@@ -18,8 +18,21 @@ async function known(options={}){const f=await fixture(options);f.ledger.activat
 async function held(f){assert.throws(()=>f.owner.inspectOriginalCommittedServiceGrant());assert.equal(f.owner.snapshot().held,true);await assert.rejects(f.owner.close());assert.equal(f.t.admissions,0);assert.equal(f.s.sessions+f.s.replaySessions,0);}
 function powerless(r){assert.equal(r.authority,'NONE');assert.equal(r.grantAuthority,'NOT_REVALIDATED');assert.equal(r.deliveryLiability,'NOT_QUERIED');assert.equal(r.spendingReservation,'UNCHANGED');assert.equal(r.reconciliationRequired,true);for(const k of ['mayStartPayment','maySignPayment','mayDispatchService','mayActivateGrant'])assert.equal(r[k],false);}
 
-check('original-grant-inspection-is-inert-and-takes-no-grant-or-payment-input',async()=>{
- const f=await fixture();assert.equal(f.t.lookups+f.t.admissions+f.t.loads,0);assert.throws(()=>f.owner.inspectOriginalCommittedServiceGrant('grant.foreign'));assert.equal(f.t.lookups,0);assert.equal(f.owner.snapshot().attempts,0);await f.owner.close();
+function assertNoGrantAccess(t) {
+  assert.equal(t.fundingReads, 0);
+  assert.equal(t.lookups, 0);
+  assert.equal(t.admissions, 0);
+  assert.equal(t.resultAdmissions, 0);
+  assert.deepEqual(t.trace, []);
+}
+
+check('original-grant-inspection-is-inert-and-takes-no-grant-or-payment-input', async () => {
+  const f = await fixture();
+  assertNoGrantAccess(f.t);
+  assert.throws(() => f.owner.inspectOriginalCommittedServiceGrant('grant.foreign'));
+  assertNoGrantAccess(f.t);
+  assert.equal(f.owner.snapshot().attempts, 0);
+  await f.owner.close();
 });
 check('original-grant-inspection-returns-existing-history-without-admission-or-dispatch',async()=>{
  const f=await known(),before=canonicalJson(f.ledger.m.exportState()),r=f.owner.inspectOriginalCommittedServiceGrant();powerless(r);assert.equal(r.status,'RECORDED');assert.equal(r.originalFunding.transactionId,'zenontx:'+f.root.snapshot().binding.transactionHash);assert.equal(f.t.admissions+f.s.sessions+f.s.replaySessions+f.s.debits+f.s.executions,0);assert.equal(f.owner.snapshot().admissionEntered,false);assert.equal(f.owner.snapshot().inspectionCalls,1);assert.equal(canonicalJson(f.ledger.m.exportState()),before);await f.owner.close();
@@ -39,8 +52,14 @@ check('original-grant-inspection-and-admission-share-the-existing-sixteen-attemp
 check('original-grant-inspection-does-not-implicitly-admit-but-allows-a-later-explicit-admission',async()=>{
  const f=await known(),r=f.owner.inspectOriginalCommittedServiceGrant();assert.equal(f.t.admissions,0);assert.equal(f.owner.snapshot().admissionEntered,false);const admitted=f.owner.admitOriginalCommittedServiceGrant();assert.equal(admitted.grantId,r.record.grantId);assert.equal(f.t.admissions,1);assert.equal(f.owner.snapshot().attempts,2);assert.throws(()=>f.owner.inspectOriginalCommittedServiceGrant());await f.owner.close();
 });
-check('original-grant-inspection-pending-exhausted-and-inflight-enter-no-history-reader',async()=>{
- for(const phase of ['PENDING','EXHAUSTED','FIRST_IN_FLIGHT','OBSERVATION_IN_FLIGHT']){const f=await fixture({provider:{phase}});assert.equal(f.owner.inspectOriginalCommittedServiceGrant().status,'NOT_READY');assert.equal(f.t.lookups+f.t.loads+f.t.outcomeReads+f.t.admissions,0);await f.owner.close();}
+check('original-grant-inspection-pending-exhausted-and-inflight-enter-no-history-reader', async () => {
+  for (const phase of ['PENDING', 'EXHAUSTED', 'FIRST_IN_FLIGHT', 'OBSERVATION_IN_FLIGHT']) {
+    const f = await fixture({ provider: { phase } });
+    const result = f.owner.inspectOriginalCommittedServiceGrant();
+    assert.deepEqual(result, { status: 'NOT_READY', authority: 'NONE' }, phase);
+    assertNoGrantAccess(f.t);
+    await f.owner.close();
+  }
 });
 check('original-grant-inspection-independent-bound-and-outcome-pins-precede-lookup',async()=>{
  for(const key of ['boundRowDigest','outcomeRecordDigest']){const f=await known({configure(c){c.expectation={...c.expectation,[key]:'sha256:'+'0'.repeat(64)};}});await held(f);assert.equal(f.t.lookups,0);}

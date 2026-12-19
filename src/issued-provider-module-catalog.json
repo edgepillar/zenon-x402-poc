@@ -2511,8 +2511,8 @@
     },
     {
       "path": "src/issued-original-grant-admission-owner.js",
-      "bytes": 16123,
-      "sha256": "15a25b382df0c63f58da6a6bc8c396d3f162651724ae7fd2b53c48c3b7624c6a",
+      "bytes": 19643,
+      "sha256": "0f090195ab5ddb4e2dce1965f595fb3bdf885bdcc98aaea8c4d8f1c07eed5b42",
       "format": "module"
     },
     {
@@ -2595,8 +2595,8 @@
     },
     {
       "path": "src/issued-provider-operator-control.js",
-      "bytes": 21253,
-      "sha256": "89ca3704c14c80eee584710cfa94f9daa8e5d3d6f1a3d6c2774cf912fd280e30",
+      "bytes": 25416,
+      "sha256": "aa97766282cf206749fd945ba6750a8f2ca524c06cdfdf4ab3328f75d65c74f8",
       "format": "module"
     },
     {
