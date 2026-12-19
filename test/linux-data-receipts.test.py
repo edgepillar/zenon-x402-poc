@@ -287,7 +287,7 @@ class ReceiptTests(unittest.TestCase):
     def test_recovery_runs_each_selected_file_once_and_withholds_partial_results(self):
         main, suites = CHECKS["main"], CHECKS["RECOVERY"]
         link_suite = "qualification/full-package-link.behavior.mjs"
-        self.assertEqual(suites[link_suite], 6)
+        self.assertEqual(suites[link_suite], 11)
         results = [plan(), *recovery_receipts()]
         with patch.object(sys, "argv", ["check", "--recovery-contracts"]), patch.object(sys, "stdout", io.StringIO()) as out:
             with patch.dict(main.__globals__, {"receipt": Mock(side_effect=[*results[:-1], results[1]])}):

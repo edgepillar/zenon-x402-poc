@@ -396,6 +396,8 @@ three demo references. Both use VM modules to parse imports without
 linking the selected application modules. The [catalog link suite](../qualification/full-package-link.behavior.mjs)
 links each role separately without evaluating the modules. It reads the
 dependency contract and manifests but does not use the import helper.
+Its package cases use a small in-memory graph to check cycles, syntax,
+resolutions, byte changes and missing exports without an installation.
 The native suites reuse the same import rules. No child permission is
 needed for the offline checks.
 
@@ -408,7 +410,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 150 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 30 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 35 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -729,16 +731,36 @@ check both source graphs in a fresh hosted main checkout before a full
 `npm ci --ignore-scripts`.
 It carries the pre-install digest across steps and compares the installed
 files before loading packages and again after the selected checks succeed.
+
+After the first comparison, `link-installed` checks each file's length
+and digest again. It links 168 ES modules, compiles 157 CommonJS sources
+for syntax only and parses 79 JSON files. It checks 414 static requests
+to ES modules, 13 to CommonJS and 25 to builtins. Each request resolves
+from its own parent. The linker checks namespace keys at seven package
+entry points and binds the six static package imports across both
+application catalogs to the selected ES modules.
+
+`SELECTED_PACKAGE_SOURCES_LINKED` leaves admission at `NOT_ESTABLISHED`.
+The linker never evaluates application or package code. CommonJS boundaries
+supply a default export and, where needed, assumed names (`bech32`,
+`derivePath`, `getPublicKey`). Runtime CommonJS exports, dynamic imports,
+initializers and callable values remain unchecked. For a failure at
+`package-read-N`, `package-parse-N`, `package-resolve-N` or `package-link-N`,
+count from one in the same 404 package rows, including all formats.
+`package-vm` checks the required VM APIs and `package-exports-<label>`
+identifies an entry in `smokeImports`.
+
 Each CLI admission runs once in its own process because both install
 process-lifetime hooks. Both the opening and the subsequent state must be
 `READY`. A third process checks SDK, Noble and core imports outside either
-hook. Only this process uses `--experimental-import-meta-resolve` for the
+hook. Both the package linker and the exports probe use
+`--experimental-import-meta-resolve` for the
 [explicit parent URL](https://nodejs.org/api/esm.html#importmetaresolvespecifier).
-It first checks that Node honors the supplied caller. It then resolves all
+Each first checks that Node honors the supplied caller. It then resolves all
 nine buyer and four provider imports from the original source URLs. Even
 shared package names must match their catalog targets from each caller.
 
-Before loading any package, this process also resolves its own seven
+Before loading any package, the exports probe also resolves its own seven
 imports against those same targets and the selected HTTP and schema files.
 It then installs the [shared source guard](../src/api-credit-module-source-guard.js)
 with the smoke file as the caller, seven direct edges and the 404 shared

@@ -2,7 +2,7 @@ diff --git a/.github/workflows/package-smoke.yml b/.github/workflows/package-smo
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/package-smoke.yml
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,159 @@
 +name: Installed package smoke
 +
 +on:
@@ -80,6 +80,16 @@ new file mode 100644
 +          npm ci --ignore-scripts --no-audit --no-fund --cache "$cache"
 +          test -d node_modules && test ! -L node_modules
 +          python3 -I -S -B qualification/api-credit-linux-acceptance.py --check-installed-packages --source-pins-sha256 "$PINS"
++
++      - name: Link the two application catalogs with the selected package sources without evaluation
++        run: |
++          set -euo pipefail
++          env -i PATH="$PATH" LANG=C X402_PACKAGE_SMOKE=hosted \
++            node --no-addons --no-experimental-sqlite --experimental-import-meta-resolve \
++            --experimental-vm-modules --permission --allow-fs-read=src --allow-fs-read=qualification \
++            --allow-fs-read=scripts/x402-runtime-dependency-contract.mjs --allow-fs-read=node_modules \
++            --allow-fs-read=package.json --allow-fs-read=package-lock.json \
++            qualification/full-package-smoke.mjs link-installed
 +
 +      - name: Require both admissions, catalog import targets and SDK, Noble and core exports
 +        run: |
