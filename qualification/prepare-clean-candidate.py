@@ -970,27 +970,63 @@ def stage_installed_candidate(task, stream, *, selection_sha256, header_sha256, 
     return _stage_installed(task, scratch, inputs, parts, mark_stage)
 
 
-def stage_reviewed_installation(task, selection_bytes, staging_line, *, staging_sha256, parts,
-                                mark_stage=lambda _stage: None):
-    """Stage the full channel only when the rebuilt private v2 plan matches one independent review."""
+def _reviewed_plan(selection_bytes, staging_line, staging_sha256, mark_stage):
     mark_stage("STAGING_REVIEW")
     require(type(staging_sha256) is str and re.fullmatch(r"[0-9a-f]{64}", staging_sha256))
     require(type(staging_line) is bytes and 0 < len(staging_line) <= RUNNER["MANIFEST_CAP"])
     require(pin(staging_line)["sha256"] == staging_sha256)
     reviewed = decode(staging_line.decode("utf-8"))
-    require(type(reviewed) is dict and reviewed.get("version") == 2
+    require(type(reviewed) is dict and type(reviewed.get("version")) is int and reviewed["version"] == 2
             and reviewed.get("status") == "SYNTHETIC_STAGING_PLANNED" and encode(reviewed) == staging_line)
-    require(type(selection_bytes) is bytes and 0 < len(selection_bytes) <= LIMIT and type(parts) is dict)
-    digest = pin(selection_bytes)["sha256"]
-    require(digest == reviewed["selectionSha256"])
+    require(type(selection_bytes) is bytes and 0 < len(selection_bytes) <= LIMIT
+            and pin(selection_bytes)["sha256"] == reviewed["selectionSha256"])
+    return reviewed
+
+
+def _read_channel_capture(output, assembly_exit, staging_sha256, parts, mark_stage):
+    """Consume one complete private CLI result before accessing the task or running any planners."""
+    mark_stage("CHANNEL_CAPTURE")
+    cap = RUNNER["MANIFEST_CAP"]
+    require(type(assembly_exit) is int and assembly_exit == 0)
+    require(type(output) is bytes and 0 < len(output) <= LIMIT + 2 * cap
+            and output.endswith(b"\n") and output.count(b"\n") == 3 and b"\r" not in output)
+    selection, staging, manifest = output.splitlines(keepends=True)
+    require(len(selection) <= LIMIT and len(staging) <= cap and len(manifest) <= cap)
+    reviewed = _reviewed_plan(selection, staging, staging_sha256, mark_stage)
+    mark_stage("CHANNEL_MANIFEST")
+    expected = reviewed["manifestPin"]
+    RUNNER["require_pin"](expected, 1, cap)
+    document, actual = RUNNER["decode_manifest"](manifest, expected["sha256"])
+    require(actual == expected and encode(document) == manifest and document["version"] == RUNNER["MANIFEST_VERSION"])
+    fixtures = document["fixturePins"]
+    RUNNER["require_fixture_pins"](fixtures)
+    require(set(fixtures) == set(RUNNER["FILES"]))
+    mark_stage("PRIVATE_PINS")
+    require(all(fixtures[role] == value for role, value in RUNNER["synthetic_fixture_pins"](parts).items()))
+    return selection, reviewed, manifest
+
+
+def stage_reviewed_installation(task, selection_bytes, staging_line, *, staging_sha256, parts,
+                                mark_stage=lambda _stage: None):
+    """Stage the full channel only when the rebuilt private v2 plan matches one independent review."""
+    reviewed = _reviewed_plan(selection_bytes, staging_line, staging_sha256, mark_stage)
+    return _stage_reviewed(task, selection_bytes, reviewed, parts, mark_stage)
+
+
+def _stage_reviewed(task, selection_bytes, reviewed, parts, mark_stage, captured_manifest=None):
+    require(type(parts) is dict)
+    digest = reviewed["selectionSha256"]
     mark_stage("FUNDING_WINDOW")
     require(time.time_ns() // 1000000 < decimal(reviewed["fundingStartWindowMs"]["closesBefore"]))
     scratch = task.scratch
     manifest, frames = prepare_candidate(io.BytesIO(selection_bytes), digest, mark_stage, include_manifest=True,
                                          include_private=True, task_scratch=scratch, require_channel=True)
+    if captured_manifest is not None:
+        mark_stage("CHANNEL_MANIFEST")
+        require(manifest == captured_manifest)
     mark_stage("STAGING_REVIEW")
     plan = staging_report(manifest, frames, digest, complete=True)
-    require(encode(plan) == staging_line)
+    require(encode(plan) == encode(reviewed))
     inputs = BUILDER["reviewed_staging_inputs"](
         io.BytesIO(frames), selection_sha256=plan["headerPin"]["sha256"],
         manifest_sha256=plan["manifestPin"]["sha256"], runner=RUNNER)
@@ -1003,16 +1039,25 @@ def stage_reviewed_installation(task, selection_bytes, staging_line, *, staging_
     return result
 
 
+def stage_assembled_channel(task, output, *, assembly_exit, staging_sha256, parts, mark_stage=lambda _stage: None):
+    """Stage and read back one reviewed --assemble-task-channel capture in its original managed task."""
+    selection, plan, manifest = _read_channel_capture(output, assembly_exit, staging_sha256, parts, mark_stage)
+    return _stage_and_check(task, selection, plan, parts, mark_stage, manifest)
+
+
 def stage_and_check_installation(task, selection_bytes, staging_line, *, staging_sha256, parts,
                                  mark_stage=lambda _stage: None):
     """Stage once, then read the finished files through the acceptance runner without executing them."""
+    plan = _reviewed_plan(selection_bytes, staging_line, staging_sha256, mark_stage)
+    return _stage_and_check(task, selection_bytes, plan, parts, mark_stage)
+
+
+def _stage_and_check(task, selection_bytes, plan, parts, mark_stage, captured_manifest=None):
     mark_stage("STAGED_TASK")
     scratch = task.scratch
     before = RUNNER["private_store_directory"](scratch)
-    staged = stage_reviewed_installation(task, selection_bytes, staging_line, staging_sha256=staging_sha256,
-                                         parts=parts, mark_stage=mark_stage)
+    staged = _stage_reviewed(task, selection_bytes, plan, parts, mark_stage, captured_manifest)
     mark_stage("STAGED_TASK")
-    plan = decode(staging_line)
     require(task.scratch == scratch and str(before.st_dev) == plan["expectedDevice"])
     report = RUNNER["check_staged_candidate"](scratch, plan["manifestPin"]["sha256"], mark_stage)
     mark_stage("STAGED_FILE_CHECK")

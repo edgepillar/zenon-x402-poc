@@ -1801,12 +1801,89 @@ try {
         self.assertEqual(len(json.loads(manifest)["fixturePins"]), 17)
         with self.installed_task() as obs:
             obs.now = int(plan["fundingStartWindowMs"]["opensAt"])
-            with self.staged_files(obs):
-                receipt, report = CANDIDATE["stage_and_check_installation"](
-                    self.task, raw, staging, staging_sha256=pin(staging)["sha256"], parts=self.parts)
+            with self.staged_files(obs), redirect_stdout(io.StringIO()) as silent:
+                receipt, report = CANDIDATE["stage_assembled_channel"](
+                    self.task, raw + staging + manifest, assembly_exit=0,
+                    staging_sha256=pin(expected[1])["sha256"], parts=self.parts)
+            self.assertEqual(silent.getvalue(), "")
         self.assertEqual(self.files["manifest.private.json"], manifest)
+        self.assertEqual(plan["writes"], [dict(name=k, role=v, **pin(self.files[k])) for k, v in self.expected_writes()])
+        self.assertEqual(report["manifestPin"], plan["manifestPin"])
         self.assertEqual((receipt["files"], report["buyerCommandFrames"], report["buyerReplyFrames"],
                           report["applicationProgramsExecuted"]), (18, 106, 105, 0))
+
+    def channel_capture(self):
+        request = encode(self.observer_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        return self.channel_cli(line, self.response_line(line), request)
+
+    def test_channel_capture_checks_all_lines_and_private_parts_before_task_access(self):
+        raw, staging, manifest = self.channel_capture()
+        output = raw + staging + manifest
+        stage = CANDIDATE["stage_assembled_channel"]
+        options = dict(assembly_exit=0, staging_sha256=pin(staging)["sha256"], parts=self.parts)
+
+        def refuse(data, expected, **changes):
+            stages = []
+            with self.assertRaises(ValueError):
+                stage(None, data, **dict(options, **changes), mark_stage=stages.append)
+            self.assertEqual(stages[-1], expected)
+
+        with patch.dict(stage.__globals__, node_line=Mock(side_effect=AssertionError)):
+            for code in (None, False, 1, -1, 0.0):
+                refuse(output, "CHANNEL_CAPTURE", assembly_exit=code)
+            for data in (b"", bytearray(output), output[:-1], output + b"\n", raw + staging,
+                         raw + staging + manifest[:-1] + b"\r\n", output + output):
+                refuse(data, "CHANNEL_CAPTURE")
+            refuse(output, "STAGING_REVIEW", staging_sha256="0" * 64)
+            refuse(staging + raw + manifest, "STAGING_REVIEW")
+            refuse(b" " + output, "STAGING_REVIEW")
+            refuse(raw + staging + b" " + manifest, "CHANNEL_MANIFEST")
+            refuse(output, "PRIVATE_PINS", parts=dict(self.parts, credential=b"x" * 32))
+            refuse(output, "PRIVATE_PINS", parts=dict(self.parts, providerTls=self.parts["rpcTls"]))
+            with patch.dict(stage.__globals__, LIMIT=len(raw) - 1):
+                refuse(output, "CHANNEL_CAPTURE")
+            with patch.dict(CANDIDATE["RUNNER"], MANIFEST_CAP=len(manifest) - 1):
+                refuse(output, "CHANNEL_CAPTURE")
+        self.task.write.assert_not_called()
+
+    def test_channel_capture_rebuilds_even_a_separately_pinned_manifest_before_writing(self):
+        raw, staging, manifest = self.channel_capture()
+        changed = encode(dict(json.loads(manifest), bootstrapMs=json.loads(manifest)["bootstrapMs"] + 1))
+        plan = json.loads(staging)
+        plan["manifestPin"] = pin(changed)
+        plan["writes"][0].update(pin(changed))
+        review = encode(plan)
+        with self.installed_task() as obs, self.assertRaises(ValueError):
+            CANDIDATE["stage_assembled_channel"](
+                self.task, raw + review + changed, assembly_exit=0, staging_sha256=pin(review)["sha256"],
+                parts=self.parts, mark_stage=obs.stages.append)
+        self.assertIn("BUNDLE", obs.stages)
+        self.assertEqual((obs.stages[-1], obs.packages), ("CHANNEL_MANIFEST", []))
+        self.task.write.assert_not_called()
+
+    def test_channel_capture_preserves_partial_staging_without_retry_or_readback(self):
+        raw, staging, manifest = self.channel_capture()
+        stop = RUNNER["FILES"]["rpcTls"]
+
+        def interrupted(name, data, *, disposable):
+            if name == stop:
+                raise OSError("interrupted")
+            return self.write(name, data, disposable=disposable)
+
+        self.task.write.side_effect = interrupted
+        readback = Mock(side_effect=AssertionError)
+        with self.installed_task(), patch.dict(CANDIDATE["RUNNER"], check_staged_candidate=readback), \
+                self.assertRaisesRegex(OSError, "interrupted"):
+            CANDIDATE["stage_assembled_channel"](
+                self.task, raw + staging + manifest, assembly_exit=0,
+                staging_sha256=pin(staging)["sha256"], parts=self.parts)
+        writes = json.loads(staging)["writes"]
+        self.assertEqual(writes[16]["name"], stop)
+        self.assertEqual(writes[:16], [dict(name=k, role=v, **pin(self.files[k])) for k, v in self.expected_writes()])
+        self.assertNotIn(RUNNER["FILES"]["credential"], self.files)
+        self.assertEqual(self.task.write.call_count, 17)
+        readback.assert_not_called()
 
     def test_channel_cli_preserves_noncanonical_request_bytes_and_retained_replies(self):
         request = json.dumps(self.observer_channel(), indent=2).encode()
