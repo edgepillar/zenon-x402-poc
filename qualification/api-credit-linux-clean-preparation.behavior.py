@@ -2152,7 +2152,8 @@ try {
         read = runner["read_pinned_source"]
         packages = []
         self.observed = SimpleNamespace(available=int(receipt["availableBytes"]), device=123,
-            runtime=receipt["runtimeBinaryPin"], missing=None, packages=packages, stages=[], now=0, occupied=False)
+            runtime=receipt["runtimeBinaryPin"], missing=None, packages=packages, stages=[], now=0, occupied=False,
+            scratch_inode=1)
         obs = self.observed
         self.channel_args = dict(node_path=host["nodePath"], runtime_pin=receipt["runtimeBinaryPin"],
             reserved_bytes=host["reservedBytes"], max_database_bytes=host["maxDatabaseBytes"],
@@ -2175,7 +2176,7 @@ try {
 
         def directory(root):
             self.assertIsNotNone(self.lookup(root))
-            return SimpleNamespace(st_dev=obs.device, st_ino=1 if root == self.task.scratch else len(root.parts))
+            return SimpleNamespace(st_dev=obs.device, st_ino=obs.scratch_inode if root == self.task.scratch else len(root.parts))
 
         clock = SimpleNamespace(time_ns=lambda: obs.now * 1000000)
         with patch.dict(env, sys=SimpleNamespace(platform="linux"), read_pinned_source=source,
@@ -2185,6 +2186,7 @@ try {
                 patch.object(Path, "iterdir", lambda p: iter(["busy"] if obs.occupied and p.name == "observers" else [])), \
                 patch.dict(runner, stage_clean_fixtures=stage,
                            stage_handoff_refusal_fixtures=partial(stage, writer="stage_handoff_refusal_fixtures"),
+                           spending_available_bytes=lambda spending: obs.available,
                            private_store_directory=directory), \
                 patch.dict(CANDIDATE["stage_installed_candidate"].__globals__, time=clock), \
                 patch.dict(GENERATOR["generate_clean_fixtures"].__globals__, time=clock):
@@ -3415,6 +3417,81 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                         staging_sha256=pin(encode(plan))["sha256"], parts=self.parts, mark_stage=mark)
                 self.assertEqual((len(obs.packages), obs.stages[-1]), (count, "FUNDING_WINDOW"))
         self.task.write.assert_not_called()
+
+    def test_installed_writes_stop_at_the_exclusive_deadline_and_preserve_the_prefix(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            closes = int(plan["fundingStartWindowMs"]["closesBefore"])
+            for stop in (0, 1, 7, 15, 16, 17):
+                with self.subTest(writes=stop):
+                    obs.now = closes - 1
+                    self.files = {}
+                    self.task.write.reset_mock()
+
+                    def mark(stage):
+                        obs.stages.append(stage)
+                        if stage == "STAGING" and len(self.files) == stop:
+                            obs.now = closes
+
+                    with self.assertRaises(ValueError):
+                        self.installed_stage(raw, plan, mark_stage=mark)
+                    self.assertEqual(obs.stages[-1], "FUNDING_WINDOW")
+                    self.assertEqual(self.task.write.call_count, stop)
+                    self.assertEqual([dict(name=k, role=v, **pin(self.files[k])) for k, v in self.expected_writes()],
+                                     plan["writes"][:stop])
+                    self.assertNotIn("credential.bin", self.files)
+
+    def test_installed_writes_charge_only_the_unwritten_bytes_at_exact_capacity(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            obs.available = int(plan["requiredBeforeStagingBytes"])
+
+            def write(name, data, *, disposable):
+                obs.available -= len(data)
+                return self.write(name, data, disposable=disposable)
+
+            self.task.write.side_effect = write
+            self.assertEqual(self.installed_stage(raw, plan)["files"], 18)
+            self.assertEqual(obs.available, int(plan["requiredAfterStagingBytes"]))
+
+    def test_installed_writes_stop_on_same_device_scratch_replacement(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+
+            def write(name, data, *, disposable):
+                obs.scratch_inode += 1
+                return self.write(name, data, disposable=disposable)
+
+            self.task.write.side_effect = write
+            with self.assertRaises(ValueError):
+                self.installed_stage(raw, plan)
+            self.assertEqual(obs.stages[-1], "STAGED_TASK")
+            self.assertEqual(list(self.files), ["manifest.private.json"])
+            self.task.write.assert_called_once()
+
+    def test_installed_writes_refuse_the_last_handoff_file_one_byte_below_capacity(self):
+        request = encode(self.planned_poll_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        raw, staging, manifest = self.channel_cli(line, self.response_line(line), request, refusal=True)
+        plan = json.loads(staging)
+        with self.installed_task() as obs:
+            obs.available = int(plan["requiredBeforeStagingBytes"])
+
+            def write(name, data, *, disposable):
+                obs.available -= len(data)
+                if name == "rpc-tls.bin":
+                    obs.available -= 1
+                return self.write(name, data, disposable=disposable)
+
+            self.task.write.side_effect = write
+            with self.assertRaises(ValueError):
+                CANDIDATE["stage_assembled_handoff_refusal"](
+                    self.task, raw + staging + manifest, assembly_exit=0, staging_sha256=pin(staging)["sha256"],
+                    handoff_refusal_sha256=plan["handoffRefusalSha256"], parts=self.parts, mark_stage=obs.stages.append)
+            self.assertEqual(obs.stages[-1], "STAGING_CAPACITY")
+            self.assertEqual(self.task.write.call_count, 17)
+            self.assertEqual(list(self.files), [row["name"] for row in plan["writes"][:-1]])
+            self.assertNotIn("credential.bin", self.files)
 
     def test_one_review_preserves_writes_and_never_retries_a_mismatched_receipt(self):
         with self.installed_task() as obs:
