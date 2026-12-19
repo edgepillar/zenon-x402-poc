@@ -3154,6 +3154,9 @@ using the [purchase preparation command](#prepare-the-buyer-challenge-before-fun
 compares them byte for byte with the independently written DATA profiles,
 projects the grant and the 100 originals, checks the full buyer channel
 and RPC cycle, then runs the observer and bundle producers.
+It exports four batches of 25 requests and returns the existing inert
+proofs in reverse order, including the groups. It compares the complete
+result with the ordered header example.
 It compares every planned request string with the
 corresponding buyer command and checks the first request's exact replay.
 The Python reader checks the fourteen texts, exact replay and recovery
@@ -3654,6 +3657,8 @@ A funding or budget refusal at `FUNDING_FRAMES` or a cycle refusal at
 `RPC_CYCLE` emits no plan. The planner sends no RPCs and executes no
 buyer commands. Keep the planning output private.
 
+To collect raw proof objects instead of formatting each header, first
+[export the service batches](#prepare-unsigned-service-batches).
 After obtaining the independent responses, use the
 [channel assembly command](#assemble-the-reviewed-channel-in-one-command)
 to produce the candidate selection, staging plan and manifest together.
@@ -3697,6 +3702,48 @@ omits the raw replies. These synthetic replies provide no evidence of a
 live chain observation or a verified attestation. For independently
 recorded raw replies use `observerReplies` to retain their exact bytes.
 
+### Prepare unsigned service batches
+
+Use a reviewed channel with planned observations. Retain the exact
+`TASK_CHANNEL_PLANNED` line including LF and the original input through
+EOF. Keep each within 16 MiB. The owner supplies a private capture pipe
+on descriptor 3. The command refuses terminal output.
+
+```bash
+set -euo pipefail
+cat -- "$CHANNEL_PLAN" "$ORIGINAL_REQUEST_INPUT" |
+  python3 -I -S -B qualification/prepare-clean-candidate.py --prepare-service-batches \
+    --channel-sha256 "$REVIEWED_CHANNEL_SHA256" --batch-size 25 >&3
+```
+
+The exporter checks both digests and rebuilds the full channel before
+emitting anything. A different projection stops at `CHANNEL_REVIEW`.
+Choose an integer batch size from 1 through 100. Keep only a complete
+successful capture. With size 25 expect four LF-terminated JSON lines.
+With size 33 the last of four lines has one request.
+
+Each line has `version` 1, `authority` set to `NONE`, the reviewed
+`channelSha256`, the selected `batchSize`, the funding
+`capabilityCommitment` and an ordered `originalRequests` array.
+Each string is the exact service request descriptor. Preserve the
+inner JSON bytes and the digest of each entire line including LF.
+The first request will be reused for replay and recovery. Neither
+operation needs another proof. No funding commands, host paths,
+observer material or credentials are included.
+
+For the managed owner, the same operation returns a tuple of private
+byte strings, one per batch.
+
+```python
+lines = candidate["prepare_service_batches"](
+    request_bytes, channel_line, service_plan_sha256=reviewed_channel_sha256, batch_size=25,
+)
+```
+
+Keep each line separate from its returned proof objects. The digest
+identifies a group for assembly. It cannot authenticate the response.
+The exporter neither handles a signing key nor authorizes signing.
+
 ### Assemble the reviewed channel in one command
 
 Use a reviewed `TASK_CHANNEL_PLANNED` line with either `observerPages`
@@ -3719,6 +3766,28 @@ material = dict(
 material_line = (json.dumps(material, separators=(",", ":")) + "\n").encode("utf-8")
 ```
 
+For raw proof objects from the [batch export](#prepare-unsigned-service-batches),
+use version 3. In the example above replace the first two fields as follows.
+
+```python
+material.pop("serviceHeaderBatches")
+material.update(version=3, serviceProofBatches=dict(batchSize=25, replies=returned_groups))
+material_line = (json.dumps(material, separators=(",", ":")) + "\n").encode("utf-8")
+```
+
+Each member of `replies` has exactly two fields. Supply `batchSha256`
+as the lowercase SHA-256 hex digest of the corresponding exported line
+including LF, and `proofs` as the array of existing version-1 objects.
+Each proof contains only `proofVersion`, `grantId`, `requestId`,
+`maxCostUnits`, `publicKey` and `signature`. Replies and their proofs
+may arrive in any order. Missing, duplicate or foreign groups, a request
+in the wrong group, inconsistent public keys or a different binding stop
+assembly at `SERVICE_PROOF_BATCHES`. The assembler encodes each checked
+object as canonical JSON and unpadded base64url under `ServiceCredit`.
+The declared public key must be the same across all 100 responses.
+Checking the key against the commitment and verifying signatures remain
+separate native preflight steps.
+
 For version 2, supply one to 100 nonempty arrays in `serviceHeaderBatches`.
 Each array holds the exact `ServiceCredit` header strings as returned.
 For example, four groups of 25 can arrive in any order. The assembler
@@ -3729,9 +3798,10 @@ stops assembly before output. The check does not verify signatures.
 
 Version 1 still takes `serviceHeaders`, a flat array of 100 strings in
 `originalRequests` order. Supply only the field for the selected version.
-Both paths preserve the exact header bytes and use the first **planned**
-request for replay and recovery. Changing group order changes the material
-pin. For the same headers and other inputs the three output lines agree.
+Versions 1 and 2 preserve the exact header bytes. All three paths use
+the first **planned** request for replay and recovery. Changing group
+order changes the material pin. For the same headers and other inputs
+the three output lines agree.
 
 `observerEnvelope` is the independent canonical
 JSON string without LF. `privatePins` maps `credential`, `providerTls`
@@ -3997,7 +4067,9 @@ selection_bytes, staging_line = candidate["plan_installed_from_channel"](
 For [out-of-order batches](#assemble-the-reviewed-channel-in-one-command),
 replace `service_headers=ordered_headers` with
 `service_header_batches=returned_batches`. The owner accepts lists or
-tuples for the groups and their contents. Supplying both forms fails.
+tuples for the groups and their contents. For raw proof objects, replace
+the header argument with `service_proof_batches=dict(batchSize=25, replies=returned_groups)`
+using version-3 lists as above. Supply only one form.
 
 The planner checks the reviewed line digest and its exact input digest.
 It maps the headers by ID, takes the observer request from the reviewed

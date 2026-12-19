@@ -1,5 +1,6 @@
 """Check the offline clean transcript or the complete synthetic candidate in memory."""
 import io
+from base64 import urlsafe_b64decode
 from functools import partial
 import json
 import os
@@ -337,10 +338,27 @@ def check_candidate():
                                                        task_scratch=scratch, require_channel=True)
     review = candidate["staging_report"](manifest, frames, pin(raw)["sha256"], complete=True)
     channel_line = encode(projected)
-    # Simulate four independently returned batches, with the replay target arriving last.
-    headers = json.loads(selection["bundleInput"]["serviceAuthorizations"])[::-1]
+    # Only unsigned service descriptors leave this step. Use the inert proofs
+    # from the independent example and return the replay target last.
+    export = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
+              "--prepare-service-batches", "--channel-sha256", pin(channel_line)["sha256"], "--batch-size", "25")
+    status, output = _capture(export, channel_line + request_input, candidate["LIMIT"])
+    lines = output.splitlines(keepends=True)
+    require(status == 0 and len(output) <= candidate["LIMIT"] and len(lines) == 4)
+    headers = json.loads(selection["bundleInput"]["serviceAuthorizations"])
+    batches = []
+    for index, line in enumerate(lines):
+        start = index * 25
+        require(line == encode(dict(version=1, authority="NONE", batchSize=25, channelSha256=pin(channel_line)["sha256"],
+                                    capabilityCommitment=result["grant"]["capabilityCommitment"],
+                                    originalRequests=projected["originalRequests"][start:start + 25])))
+        proofs = []
+        for header in headers[start:start + 25]:
+            token = header.removeprefix("ServiceCredit ")
+            proofs.append(candidate["decode"](urlsafe_b64decode(token + "=" * (-len(token) % 4))))
+        batches.append(dict(batchSha256=pin(line)["sha256"], proofs=proofs[::-1]))
     material = encode(dict(
-        version=2, serviceHeaderBatches=[headers[i:i + 25] for i in range(0, len(headers), 25)],
+        version=3, serviceProofBatches=dict(batchSize=25, replies=batches[::-1]),
         observerEnvelope=selection["observerInput"]["envelope"],
         profileLimits=dict(recoveryDeadlineMs=500, journalOperationBudgetMs=1000, maximumUnresolvedAgeDays=1),
         bootstrapMs=selection["bootstrapMs"], totalMs=selection["totalMs"], privatePins=selection["privatePins"]))
@@ -396,6 +414,7 @@ def check_candidate():
                 placeholderPrivatePins=len(selection["privatePins"]), plannedWrites=len(writes),
                 stagedFiles=0, host="SIMULATED", commands=len(commands),
                 replies=len(replies), originals=len(history), exactReplays=len(replays), observerRevisions=revisions,
+                serviceBatches=len(batches), signaturesVerified=0,
                 sourcePins=len(plan["sourcePins"]), installedPackagesChecked=0,
                 attestationVerification="NOT_ESTABLISHED", nativeExecutions=0, G1="OPEN")
 

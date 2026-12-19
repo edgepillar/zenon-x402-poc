@@ -2343,6 +2343,123 @@ try {
         self.assertEqual(self.task.write.call_count, 17)
         readback.assert_not_called()
 
+    def service_batch_cli(self, line, request, size, *, failure=None, digest=None, tty=False):
+        args = ["prepare-clean-candidate.py", "--prepare-service-batches", "--channel-sha256",
+                digest or pin(line)["sha256"], "--batch-size", str(size)]
+        output, errors = io.BytesIO(), io.StringIO()
+        system = SimpleNamespace(argv=args, stdin=SimpleNamespace(buffer=io.BytesIO(line + request)),
+                                 stdout=SimpleNamespace(buffer=output), stderr=errors)
+        main = CANDIDATE["main"]
+        with patch.dict(main.__globals__, sys=system), patch.object(output, "isatty", return_value=tty):
+            status = main()
+        if failure:
+            self.assertEqual((status, output.getvalue()), (1, b""))
+            self.assertEqual(errors.getvalue(), f"CLEAN_CANDIDATE_PREPARATION_UNKNOWN\nstage={failure}\n")
+            return
+        self.assertEqual((status, errors.getvalue()), (0, ""))
+        return output.getvalue().splitlines(keepends=True)
+
+    @staticmethod
+    def inert_replies(lines, size):
+        replies = []
+        for line in reversed(lines):
+            proofs = []
+            for text in reversed(json.loads(line)["originalRequests"]):
+                call = json.loads(text)
+                proofs.append(dict(proofVersion=1, requestId=call["requestId"], grantId=call["grantId"],
+                                   maxCostUnits=call["maxCostUnits"], publicKey="placeholder", signature="placeholder"))
+            replies.append(dict(batchSha256=pin(line)["sha256"], proofs=proofs))
+        return dict(batchSize=size, replies=replies)
+
+    def test_service_batches_export_only_the_reviewed_originals_and_commitment(self):
+        compact, expanded = self.purchase_channel()
+        request = json.dumps(compact, indent=1).encode()
+        plan = self.plan_cli(request, "--plan-task-channel")
+        line = encode(plan)
+        commitment = json.loads(expanded["bundleInput"]["originalFunding"])["capabilityCommitment"]
+        batches = self.service_batch_cli(line, request, 33)
+        self.assertEqual(len(batches), 4)
+        for i, batch in enumerate(batches):
+            self.assertEqual(batch, encode(dict(version=1, authority="NONE", batchSize=33,
+                channelSha256=pin(line)["sha256"], capabilityCommitment=commitment,
+                originalRequests=plan["originalRequests"][33 * i:33 * (i + 1)])))
+        self.assertEqual(len(json.loads(batches[-1])["originalRequests"]), 1)
+        self.task.write.assert_not_called()
+
+    def test_service_batches_check_channel_selection_and_output_before_releasing_any_original(self):
+        request = encode(self.page_channel())
+        plan = self.plan_cli(request, "--plan-task-channel")
+        line = encode(plan)
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            for size in ("0", "01", "-1", "1.0", 101):
+                self.service_batch_cli(line, request, size, failure="ARGUMENTS")
+            self.service_batch_cli(line, request, 1, tty=True, failure="PRIVATE_OUTPUT")
+            self.service_batch_cli(line, request, 100, digest="e" * 64, failure="CHANNEL_REVIEW")
+            self.service_batch_cli(line, request + b" ", 1, failure="SELECTION")
+            self.service_batch_cli(line[:-1], b"", 1, failure="CHANNEL_REVIEW")
+            self.service_batch_cli(line, b"", 1, failure="SELECTION")
+            with patch.dict(CANDIDATE["main"].__globals__, LIMIT=len(line) - 1):
+                self.service_batch_cli(line, request, 1, failure="CHANNEL_REVIEW")
+            ports["node_line"].assert_not_called()
+        # Even a newly pinned channel must match the regenerated plan in full.
+        plan["originalRequests"][-1] = plan["originalRequests"][0]
+        self.service_batch_cli(encode(plan), request, 1, failure="CHANNEL_REVIEW")
+        self.task.write.assert_not_called()
+
+    def test_proof_batches_emit_the_same_selection_review_and_manifest_as_ordered_headers(self):
+        request = encode(self.observer_channel())
+        plan = self.plan_cli(request, "--plan-task-channel")
+        line = encode(plan)
+        headers = [self.inert_header(plan["predictedGrantId"], row) for row in json.loads(plan["requestPlan"])["originals"]]
+        expected = self.channel_cli(line, self.response_line(line, serviceHeaders=headers), request)
+        material = json.loads(self.response_line(line))
+        del material["serviceHeaders"]
+        for size in (1, 100):
+            groups = self.service_batch_cli(line, request, size)
+            self.assertEqual(len(groups), 100 // size)
+            returned = self.inert_replies(groups, size)
+            result = self.channel_cli(line, encode(dict(material, version=3, serviceProofBatches=returned)), request)
+            self.assertEqual(result, expected)
+        self.task.write.assert_not_called()
+
+    def test_proof_batches_refuse_wrong_group_missing_duplicate_mixed_and_foreign_responses(self):
+        request = encode(self.page_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        groups = self.service_batch_cli(line, request, 25)
+        returned = self.inert_replies(groups, 25)
+        replies = returned["replies"]
+        material = json.loads(self.response_line(line))
+        headers = material.pop("serviceHeaders")
+        material.update(version=3, serviceProofBatches=returned)
+        first, second = replies[0], replies[1]
+        a, b = first["proofs"], second["proofs"]
+        invalid = [dict(returned, batchSize=x) for x in (True, 0, 101, 24)]
+        invalid += [dict(returned, extra=None), dict(returned, replies=replies[1:]),
+                    dict(returned, replies=[second, *replies[1:]])]
+        foreign = encode(dict(json.loads(groups[-1]), channelSha256="a" * 64))
+        for changes in (dict(batchSha256=pin(foreign)["sha256"]),
+                        dict(batchSha256=pin(groups[-1].rstrip())["sha256"]), dict(extra=True),
+                        dict(proofs=a[1:]), dict(proofs=a[1:] + a[1:2])):
+            invalid.append(dict(returned, replies=[dict(first, **changes), *replies[1:]]))
+        # All IDs are present exactly once, but two proofs changed groups.
+        invalid.append(dict(returned, replies=[dict(first, proofs=b), dict(second, proofs=a), *replies[2:]]))
+        for change in (dict(grantId="grant_" + "0" * 64), dict(requestId="missing"), dict(maxCostUnits=True),
+                       dict(publicKey="other"), dict(signature=""), dict(extra=None), dict(proofVersion=2)):
+            changed = dict(first, proofs=[dict(a[0], **change), *a[1:]])
+            invalid.append(dict(returned, replies=[changed, *replies[1:]]))
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            for changed in invalid:
+                self.channel_cli(line, encode(dict(material, serviceProofBatches=changed)), request,
+                                 failure="SERVICE_PROOF_BATCHES")
+            for changed in (dict(material, serviceHeaders=headers), dict(material, serviceHeaderBatches=[headers]),
+                            dict(material, serviceProofBatches=None), dict(material, version=2)):
+                self.channel_cli(line, encode(changed), request, failure="CHANNEL_MATERIAL")
+            with self.assertRaises(ValueError):
+                CANDIDATE["plan_installed_from_channel"](
+                    self.task, request, line, service_proof_batches=returned, **self.channel_material(line))
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
     def test_channel_header_batches_match_all_three_ordered_frames(self):
         request = json.dumps(self.observer_channel(), indent=2).encode()
         line = encode(self.plan_cli(request, "--plan-task-channel"))
@@ -2587,6 +2704,11 @@ try {
             returned = tuple(reversed(headers))
             raw, staging = CANDIDATE["plan_installed_from_channel"](
                 self.task, request, line, service_header_batches=(returned[:41], returned[41:]), **args)
+            batches = CANDIDATE["prepare_service_batches"](request, line, service_plan_sha256=pin(line)["sha256"],
+                                                           batch_size=41)
+            rebuilt = CANDIDATE["plan_installed_from_channel"](
+                self.task, request, line, service_proof_batches=self.inert_replies(batches, 41), **args)
+            self.assertEqual(rebuilt, (raw, staging))
             self.task.write.assert_not_called()
             obs.now = int(json.loads(staging)["fundingStartWindowMs"]["opensAt"])
             with self.staged_files(obs):
