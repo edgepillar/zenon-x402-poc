@@ -1282,7 +1282,7 @@ def _check_layout_capacity(scratch, policy, mark_stage):
     require(RUNNER["spending_available_bytes"](spending) >= required + 2 * len(LAYOUT_BYTES))
 
 
-def _provision_layout(task, scratch, identities, policy, mark_stage):
+def _provision_layout(task, scratch, identities, policy, mark_stage, closes_before_ms):
     """Use registered writes and promotion so empty parents stay owned by the task."""
     directories = [scratch]
     inventory = pin(LAYOUT_BYTES)
@@ -1293,6 +1293,11 @@ def _provision_layout(task, scratch, identities, policy, mark_stage):
         _check_layout(task, scratch, directories, identities)
         relative = step[-1] + "/layout.json"
         marker = scratch / relative
+        # Projection and the previous promotion can consume the last permitted
+        # start. Finish any write already begun, but do not start the next one.
+        if closes_before_ms is not None and time.time_ns() // 1_000_000 >= closes_before_ms:
+            mark_stage("FUNDING_WINDOW")
+            require(False)
         require(task.write(relative, LAYOUT_BYTES, disposable=False) == marker)
         directories.extend(scratch / name for name in step)
         mark_stage("LAYOUT_PRESERVE")
@@ -1331,7 +1336,7 @@ def installed_task_host(scratch, host, runtime_pin, source_sha256, mark_stage):
     return _observe_task_host(scratch, host, runtime_pin, mark_stage)
 
 
-def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage):
+def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, closes_before_ms):
     """Validate the entire DATA channel before registering the first directory."""
     source = request["sourcePinsSha256"]
     _check_installation(runtime_pin, source, mark_stage)
@@ -1357,7 +1362,7 @@ def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage):
     _check_installation(runtime_pin, source, mark_stage)
     mark_stage("RUNTIME_MATCH")
     require(RUNNER["binary_pin"](Path(selection["nodePath"])) == runtime_pin)
-    _provision_layout(task, scratch, identities, policy, mark_stage)
+    _provision_layout(task, scratch, identities, policy, mark_stage, closes_before_ms)
     observed = _observe_task_host(scratch, host, runtime_pin, mark_stage, layout=(task, identities))
     mark_stage("HOST_INPUTS")
     complete = dict(request, hostReceipt=encode(observed).decode())
@@ -1372,7 +1377,7 @@ def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage):
 
 def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes,
                            max_database_bytes, workload, bundle_input=None, channel_input=None,
-                           purchase_input=None, provision_layout=False,
+                           purchase_input=None, provision_layout=False, layout_closes_before_ms=None,
                            mark_stage=lambda _stage: None):
     """Return the exact private request bytes and the channel plan line for independent review."""
     # Validate and snapshot the selection before any optional layout writes.
@@ -1392,6 +1397,8 @@ def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, 
     inputs = decode(snapshot)
     mark_stage("HOST_SELECTION")
     require(type(provision_layout) is bool)
+    require(layout_closes_before_ms is None or
+            (provision_layout and type(layout_closes_before_ms) is int and layout_closes_before_ms > 0))
     scratch = task.scratch
     host = task_host_selection(scratch, node_path=node_path, reserved_bytes=reserved_bytes,
                                max_database_bytes=max_database_bytes)
@@ -1399,7 +1406,7 @@ def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, 
                    sourcePinsSha256=source_pins_sha256, workload=workload, **inputs)
     if provision_layout:
         require(type(runtime_pin) is dict)
-        return _plan_fresh_channel(task, scratch, host, dict(runtime_pin), request, mark_stage)
+        return _plan_fresh_channel(task, scratch, host, dict(runtime_pin), request, mark_stage, layout_closes_before_ms)
     observed = installed_task_host(scratch, host, runtime_pin, source_pins_sha256, mark_stage)
     mark_stage("SELECTION")
     raw = encode(dict(request, hostReceipt=encode(observed).decode()))
