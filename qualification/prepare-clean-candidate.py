@@ -75,6 +75,22 @@ def task_host_selection(scratch, *, node_path, reserved_bytes, max_database_byte
     return raw
 
 
+def prepare_task_purchase(buyer, provider, https_port):
+    """Send only the two parties' public terms to the clock-independent challenge builder."""
+    expected = buyer["purchaseExpectation"]
+    require(type(expected) is dict)
+    payload = encode(dict(httpsPort=https_port, purchaseExpectation=expected,
+                          **{k: provider[k] for k in ("offer", "selection", "terms", "authorityRecord")}))
+    require(len(payload) <= 131072)
+    line = node_line(("qualification/prepare-clean-purchase.mjs",), payload, 32768)
+    pair = decode(line.decode("utf-8"))
+    require(type(pair) is dict and set(pair) == {"paymentRequiredHeader", "purchaseExpectationJson"}
+            and encode(pair) == line and pair["purchaseExpectationJson"] == encode(expected)[:-1].decode())
+    text_bytes(pair["paymentRequiredHeader"], 5464)
+    text_bytes(pair["purchaseExpectationJson"], 16384)
+    return pair
+
+
 def task_profile_templates(scenario):
     """Build the two path-free profiles for one fresh, synthetic 100-request purchase."""
     def fields(value, names):
@@ -82,14 +98,16 @@ def task_profile_templates(scenario):
         return value
 
     fields(scenario, "version ports buyer provider timing")
-    require(type(scenario["version"]) is int and scenario["version"] == 1)
+    require(type(scenario["version"]) is int and scenario["version"] in (1, 2))
     ports = fields(scenario["ports"], "https buyerRpc providerRpc")
     require(all(type(p) is int and 1024 <= p <= 65535 for p in ports.values())
             and len(set(ports.values())) == 3)
     origin = f"https://127.0.0.1:{ports['https']}"
     funding = origin + "/funding"
-    buyer = fields(scenario["buyer"], "paymentRequiredHeader purchaseExpectationJson publicCaPem "
-                   "expectedPublicKey expectedAddress assetInfo paymentId storeId ownerId policy")
+    purchase_fields = ("paymentRequiredHeader purchaseExpectationJson" if scenario["version"] == 1
+                       else "purchaseExpectation")
+    buyer = fields(scenario["buyer"], purchase_fields + " publicCaPem expectedPublicKey expectedAddress "
+                   "assetInfo paymentId storeId ownerId policy")
     provider = fields(scenario["provider"], "offer selection terms authorityRecord observerCatchUp "
                       "chainSelection generation ledgerDomain executionSetup")
     # Do not infer the provider's offer or the spending policy from the buyer's challenge.
@@ -101,6 +119,8 @@ def task_profile_templates(scenario):
                      "idleSocketDeadlineMs startDeadlineMs closeGraceMs")
     durations = [v for k, v in timing.items() if k not in ("client", "ingress")]
     require(all(type(v) is int and v > 0 for v in [*durations, *client.values(), *ingress.values()]))
+    if scenario["version"] == 2:
+        buyer = dict(buyer, **prepare_task_purchase(buyer, provider, ports["https"]))
 
     def endpoint(name):
         route = dict(hostname="localhost", ipv4Address="127.0.0.1", path="/rpc/" + name)
@@ -145,7 +165,10 @@ def task_profile_templates(scenario):
         journal=dict(maxFileBytes=4194304, maxRecords=1),
         control=dict(maxCommands=2, maxInputBytes=1048576, maxOutputBytes=1048576, maxLineBytes=16384,
                      closeWaitMs=timing["closeWaitMs"], operationBudgetMs=timing["operationBudgetMs"]))
-    return dict(runProfile=encode(run)[:-1].decode(), providerProfile=encode(server)[:-1].decode())
+    profiles = dict(runProfile=encode(run)[:-1].decode(), providerProfile=encode(server)[:-1].decode())
+    for name, text in profiles.items():
+        text_bytes(text, RUNNER["CAPS"][name])
+    return profiles
 
 
 def bind_task_paths(buyer, provider, host, task_scratch):
@@ -1160,8 +1183,16 @@ def main():
         else:
             require(len(sys.argv) >= 3 and sys.argv[1] == "--selection-sha256"
                     and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"],
-                                        ["--plan-service-requests"], ["--plan-task-channel"]))
-            if sys.argv[3:] in (["--plan-service-requests"], ["--plan-task-channel"]):
+                                        ["--prepare-task-profiles"], ["--plan-service-requests"], ["--plan-task-channel"]))
+            if sys.argv[3:] == ["--prepare-task-profiles"]:
+                stage = "PRIVATE_OUTPUT"
+                require(not sys.stdout.buffer.isatty())
+                scenario = read_selection(sys.stdin.buffer, sys.argv[2], mark_stage)
+                stage = "TASK_PROFILES"
+                require(scenario["version"] == 2)
+                output = encode(task_profile_templates(scenario))
+                require(len(output) <= LIMIT)
+            elif sys.argv[3:] in (["--plan-service-requests"], ["--plan-task-channel"]):
                 output = encode(plan_service_requests(sys.stdin.buffer, sys.argv[2], mark_stage,
                                                       channel=sys.argv[3] == "--plan-task-channel"))
                 require(len(output) <= LIMIT)
