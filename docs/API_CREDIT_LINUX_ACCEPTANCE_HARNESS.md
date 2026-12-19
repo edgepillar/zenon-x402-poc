@@ -387,13 +387,15 @@ store. A failed grant read cannot run twice. A refused opening guard cannot
 open a file, and a failed snapshot leaves the inspection profile consumed.
 These cases use declared data and exercise no cryptographic verification.
 
-The 30 suites run separately so their hooks cannot affect each
+The 31 suites run separately so their hooks cannot affect each
 other. Each process can read its test and reporter. The [demo source
 suite](../test/service-credit-demo-source.test.js) and the [issued POST
 project checks](../test/issued-x402-project.test.mjs) also read the import
 helper, dependency contract and manifests. Only the demo suite reads the
 three demo references. Both use VM modules to parse imports without
-linking the selected application modules.
+linking the selected application modules. The [catalog link suite](../qualification/full-package-link.behavior.mjs)
+links each role separately without evaluating the modules. It reads the
+dependency contract and manifests but does not use the import helper.
 The native suites reuse the same import rules. No child permission is
 needed for the offline checks.
 
@@ -406,7 +408,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 150 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project and full package selection | 2 | 24 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 30 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -655,6 +657,41 @@ reads no installed files and performs no package resolution.
 node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs --plan
 ```
 
+To catch a missing named import or re-export even when the target file
+exists, link each role's source modules before installation. Use a Node 24
+runtime with the experimental VM module APIs enabled.
+
+```sh
+node --no-addons --no-experimental-sqlite --experimental-vm-modules --permission \
+  --allow-fs-read=src --allow-fs-read=qualification \
+  --allow-fs-read=scripts/x402-runtime-dependency-contract.mjs \
+  --allow-fs-read=package.json --allow-fs-read=package-lock.json \
+  qualification/full-package-smoke.mjs --link-sources
+```
+
+Expect `APPLICATION_SOURCES_LINKED` and the following static request counts.
+Modules shared by both roles count once per role.
+
+| Role | Source modules | Relative imports | Builtin imports | Package imports |
+| --- | ---: | ---: | ---: | ---: |
+| Buyer | 181 | 485 | 336 | 5 |
+| Provider | 107 | 321 | 215 | 1 |
+
+V8 links the checked source bytes in separate module maps without
+evaluating application code. Relative requests stay within the role's
+catalog. Package requests must match the declaring parent. The check uses
+export names from selected Node builtins and stand-ins for SQLite
+(`DatabaseSync`) and the packages. The two x402 adapters bind four names
+that the installed probe checks later. Namespace imports do not establish
+that any particular export exists. The check includes source files reached
+only after bootstrap but never follows a dynamic import. It checks no
+installed bytes and cannot establish package admission.
+
+A `source-vm` failure indicates missing VM APIs or flags. For each role,
+`parse-N` and `resolve-N` identify the source being parsed or its imports.
+`link-N` identifies the root being linked. A missing export may be deeper
+in that graph. Count from one among the role's `src/` rows in catalog order.
+
 Before installing anything, retain `sourcePinsSha256` from the reviewed
 [`--source-pin-plan`](#assemble-the-clean-candidate-manifest) output. On a separately
 authorized installation, check the selected files with that value before
@@ -688,7 +725,8 @@ scopes. The check stops at the first error and emits no partial receipt.
 
 The [separate manual proposal](../qualification/full-package-smoke.workflow.diff)
 is inactive. It does not change the three integration patches. It would
-use a fresh hosted main checkout and a full `npm ci --ignore-scripts`.
+check both source graphs in a fresh hosted main checkout before a full
+`npm ci --ignore-scripts`.
 It carries the pre-install digest across steps and compares the installed
 files before loading packages and again after the selected checks succeed.
 Each CLI admission runs once in its own process because both install

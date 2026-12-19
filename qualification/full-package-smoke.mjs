@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { isBuiltin, registerHooks } from 'node:module';
+import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as vm from 'node:vm';
 import { inspectX402RuntimeDependencyText } from '../scripts/x402-runtime-dependency-contract.mjs';
 import { createApiCreditModuleSourceGuard } from '../src/api-credit-module-source-guard.js';
 
@@ -14,7 +16,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const read = path => readFileSync(new URL('../' + path, import.meta.url));
 const SMOKE_PARENT = 'qualification/full-package-smoke.mjs';
 
-function catalog(role, source) {
+function catalog(role, source, retainModules) {
   const raw = source('src/' + role + '-module-catalog.json');
   const admission = source('src/' + role + '-native-package-admission.js').toString('utf8');
   const sha256 = hash(raw);
@@ -28,12 +30,18 @@ function catalog(role, source) {
   assert.equal(packages.length, 404);
   assert.equal(hash(JSON.stringify(packages) + '\n'), PACKAGES);
   assert.ok(rows.some(row => row.path === 'package.json'));
+  const modules = new Map();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
   for (const row of rows) {
     if (row.path.startsWith('node_modules/')) continue;
     assert.match(row.path, /^(?:package\.json|src\/(?:[\w-]+\/)*[\w-]+\.js)$/);
     const bytes = source(row.path);
     assert.equal(bytes.length, row.bytes);
     assert.equal(hash(bytes), row.sha256);
+    if (retainModules && row.path.startsWith('src/')) {
+      assert.equal(row.format, 'module');
+      modules.set(row.path, decoder.decode(bytes));
+    }
   }
   assert.ok(Array.isArray(edges));
   assert.equal(edges.length, role === 'api-credit' ? 9 : 4);
@@ -42,16 +50,16 @@ function catalog(role, source) {
     assert.ok(parent.startsWith('src/') && paths.has(parent));
     assert.ok(path.startsWith('node_modules/') && paths.has(path));
   }
-  return { sha256, sources: rows.length - packages.length, rows, packages, edges };
+  return { sha256, sources: rows.length - packages.length, rows, packages, edges, modules };
 }
 
-function planInputs(source) {
+function planInputs(source, retainModules = false) {
   const lock = source('package-lock.json');
   assert.equal(hash(lock), LOCK);
   const { coreVersion } = inspectX402RuntimeDependencyText(source('package.json').toString(), lock.toString());
   const sdkVersion = JSON.parse(lock).packages['node_modules/znn-typescript-sdk'].version;
-  const buyer = catalog('api-credit', source);
-  const provider = catalog('issued-provider', source);
+  const buyer = catalog('api-credit', source, retainModules);
+  const provider = catalog('issued-provider', source, retainModules);
   assert.deepEqual(buyer.packages, provider.packages);
   return { buyer, provider, coreVersion, sdkVersion };
 }
@@ -80,6 +88,86 @@ const smokeImports = Object.freeze({
   sdk: 'znn-typescript-sdk', ed: '@noble/ed25519', hashes: '@noble/hashes/sha2',
   client: '@x402/core/client', server: '@x402/core/server', http: '@x402/core/http', schemas: '@x402/core/schemas',
 });
+
+// The source check supplies only names. The later installed probe requires
+// the same named x402 exports to be callable. Namespace imports bind no names.
+const packageNames = new Map([
+  [smokeImports.sdk, []], [smokeImports.ed, []], [smokeImports.hashes, []],
+  [smokeImports.client, ['x402Client', 'x402HTTPClient']],
+  [smokeImports.server, ['x402ResourceServer', 'x402HTTPResourceServer']],
+]);
+const sourceBuiltins = new Set([
+  'node:async_hooks', 'node:buffer', 'node:crypto', 'node:events', 'node:fs', 'node:fs/promises', 'node:http',
+  'node:https', 'node:net', 'node:path', 'node:perf_hooks', 'node:process', 'node:stream', 'node:timers',
+  'node:tls', 'node:url', 'node:util',
+]);
+
+async function linkRole(role, { modules, edges }, mark) {
+  const local = new Map(), external = new Map();
+  const counts = { modules: modules.size, relativeImports: 0, builtinImports: 0, packageImports: 0 };
+  const context = vm.createContext();
+  for (const [identifier, source] of modules) {
+    mark(role + '-parse-' + (local.size + 1));
+    local.set(identifier, new vm.SourceTextModule(source, { identifier, context }));
+  }
+  function boundary(specifier, names) {
+    if (!external.has(specifier)) {
+      external.set(specifier, new vm.SyntheticModule(names, () => assert.fail('unexpected evaluation'),
+        { identifier: specifier, context }));
+    }
+    return external.get(specifier);
+  }
+  async function resolve(parent, { specifier, phase, attributes }) {
+    assert.equal(phase, 'evaluation');
+    assert.equal(Object.keys(attributes).length, 0);
+    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+      assert.match(specifier, /^[\w./-]+\.js$/);
+      const target = local.get(posix.join(posix.dirname(parent.identifier), specifier));
+      assert.ok(target);
+      counts.relativeImports++;
+      return target;
+    }
+    if (specifier.startsWith('node:')) {
+      counts.builtinImports++;
+      if (specifier === 'node:sqlite') return boundary(specifier, ['DatabaseSync']);
+      assert.ok(sourceBuiltins.has(specifier) && isBuiltin(specifier));
+      return external.get(specifier) ?? boundary(specifier, Object.keys(await import(specifier)));
+    }
+    assert.ok(edges.some(edge => edge.parent === parent.identifier && edge.specifier === specifier));
+    assert.ok(packageNames.has(specifier));
+    counts.packageImports++;
+    return boundary(specifier, packageNames.get(specifier));
+  }
+  // Include modules reached only after bootstrap, without executing the
+  // dynamic import sites. V8 checks named imports and re-exports in cycles.
+  const all = [...local.values()];
+  for (const [index, mod] of all.entries()) {
+    mark(role + '-resolve-' + (index + 1));
+    const imports = [];
+    for (const request of mod.moduleRequests) imports.push(await resolve(mod, request));
+    mod.linkRequests(imports);
+  }
+  for (const [index, mod] of all.entries()) {
+    mark(role + '-link-' + (index + 1));
+    if (mod.status === 'unlinked') mod.instantiate();
+    assert.equal(mod.status, 'linked');
+  }
+  return counts;
+}
+
+export async function linkApplicationSources(source = read, mark = () => {}) {
+  mark('source-inputs');
+  const { buyer, provider } = planInputs(source, true);
+  mark('source-vm');
+  assert.equal(typeof vm.SourceTextModule?.prototype.linkRequests, 'function');
+  assert.equal(typeof vm.SourceTextModule?.prototype.instantiate, 'function');
+  return {
+    status: 'APPLICATION_SOURCES_LINKED',
+    buyer: await linkRole('buyer', buyer, mark),
+    provider: await linkRole('provider', provider, mark),
+    installedFilesChecked: 0, applicationsExecuted: 0,
+  };
+}
 
 // Only the hosted import probes read installed bytes. The guard bounds
 // each expected size and the aggregate reads before calling this port.
@@ -324,6 +412,9 @@ if (import.meta.main) {
     assert.equal(process.argv.length, mode === 'receipt' ? 4 : 3);
     if (mode === '--plan') {
       process.stdout.write(JSON.stringify(fullPackagePlan()) + '\n');
+    } else if (mode === '--link-sources') {
+      const result = await linkApplicationSources(read, name => { stage = name; });
+      process.stdout.write(JSON.stringify(result) + '\n');
     } else {
       assert.equal(process.env.X402_PACKAGE_SMOKE, 'hosted');
       assert.equal(process.platform, 'linux');

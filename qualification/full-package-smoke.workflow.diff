@@ -2,7 +2,7 @@ diff --git a/.github/workflows/package-smoke.yml b/.github/workflows/package-smo
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/package-smoke.yml
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,149 @@
 +name: Installed package smoke
 +
 +on:
@@ -60,6 +60,11 @@ new file mode 100644
 +          bash scripts/test-offline-integration.sh node-version
 +          bash scripts/test-offline-integration.sh source-tree
 +          node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs --plan
++          node --no-addons --no-experimental-sqlite --experimental-vm-modules --permission \
++            --allow-fs-read=src --allow-fs-read=qualification \
++            --allow-fs-read=scripts/x402-runtime-dependency-contract.mjs \
++            --allow-fs-read=package.json --allow-fs-read=package-lock.json \
++            qualification/full-package-smoke.mjs --link-sources
 +          pins=$(python3 -I -S -B qualification/api-credit-linux-acceptance.py --source-pin-plan |
 +            python3 -I -S -B -c 'import json, sys; print(json.load(sys.stdin)["sourcePinsSha256"])')
 +          [[ $pins =~ ^[0-9a-f]{64}$ ]]

@@ -12,15 +12,17 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_RECEIPT = 64 * 1024
 NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
         "--allow-fs-read=src", "--allow-fs-read=qualification")
-# These two suites parse module requests without linking the selected modules.
+# The source suites never evaluate the selected application modules.
 DEMO_SOURCE = "test/service-credit-demo-source.test.js"
 ISSUED_PROJECT = "test/issued-x402-project.test.mjs"
-SOURCE_OPTIONS = ("--experimental-vm-modules", "--allow-fs-read=test/helpers/service-credit-source-boundaries.js",
-                  "--allow-fs-read=scripts/x402-runtime-dependency-contract.mjs",
-                  "--allow-fs-read=package.json", "--allow-fs-read=package-lock.json")
+PACKAGE_LINK = "qualification/full-package-link.behavior.mjs"
+LINK_OPTIONS = ("--experimental-vm-modules", "--allow-fs-read=scripts/x402-runtime-dependency-contract.mjs",
+                "--allow-fs-read=package.json", "--allow-fs-read=package-lock.json")
+SOURCE_OPTIONS = LINK_OPTIONS + ("--allow-fs-read=test/helpers/service-credit-source-boundaries.js",)
 DEMO_REFERENCES = ("--allow-fs-read=PROJECT_REFERENCE.md", "--allow-fs-read=SECURITY_REFERENCE.md",
                    "--allow-fs-read=docs/IMPLEMENTATION_PLAN.md")
-READ_OPTIONS = {DEMO_SOURCE: SOURCE_OPTIONS + DEMO_REFERENCES, ISSUED_PROJECT: SOURCE_OPTIONS}
+READ_OPTIONS = {DEMO_SOURCE: SOURCE_OPTIONS + DEMO_REFERENCES, ISSUED_PROJECT: SOURCE_OPTIONS,
+                PACKAGE_LINK: LINK_OPTIONS}
 # Separate processes keep the in-memory database and file hooks local to each suite.
 REPORTER = "scripts/recovery-data-reporter.mjs"
 RECOVERY = {
@@ -43,6 +45,7 @@ RECOVERY = {
     "test/service-credit-ledger-writes.test.mjs": 63,
     DEMO_SOURCE: 9,
     ISSUED_PROJECT: 20,
+    PACKAGE_LINK: 6,
     "test/issued-x402-bridge.test.mjs": 4,
     "test/issued-provider-ledger-admission.test.mjs": 27,
     "qualification/service-credit-execution-contract.cases.mjs": 38,
