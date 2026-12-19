@@ -236,6 +236,21 @@ def example_observer_pages(selection, encode):
                        pages=[reply["momentums"]["list"] for reply in replies]))[:-1].decode()
 
 
+def example_purchase_request(request, account_block):
+    """Select just the reviewed purchase inputs from the independent expanded example."""
+    bundle, channel = request["bundleInput"], request["channelInput"]
+    plan = json.loads(channel["fundingPlan"])
+    cycle = json.loads(channel["rpcCycle"])
+    purchase = dict(
+        scenario=bundle["scenario"], accountBlock=account_block, inclusion=json.loads(bundle["inclusion"]),
+        funding={k: plan[k] for k in ("originalRequest", "compiledSporkIds", "policy", "runtimeContextDigest")},
+        expectedPins=plan["expectedPins"], query=plan["query"], transport=plan["transport"],
+        observations={k: cycle[k] for k in ("frontierMomentum", "frontierAccountBlock", "buyer")},
+        provider=cycle["provider"], observerPages=json.loads(channel["observerPages"]))
+    return dict({k: request[k] for k in ("version", "hostSelection", "hostReceipt", "sourcePinsSha256", "workload")},
+                purchaseInput=purchase)
+
+
 def example_planned_candidate(selection, request_input, projected, candidate):
     """Pair the example's inert headers by ID. JSON key order carries no request order."""
     inputs = selection["bundleInput"]
@@ -304,8 +319,13 @@ def check_candidate():
             and result["request"]["canonicalBodyDigest"] == query["expectedQueryDigest"]
             and result["grant"]["grantId"] == query["proof"]["grantId"])
     request["bundleInput"]["originalFunding"] = result["originalFunding"]
-    request_input = encode(request)
-    projected = candidate["plan_service_requests"](io.BytesIO(request_input), pin(request_input)["sha256"], channel=True)
+    compact = example_purchase_request(request, blocks["accountBlock"])
+    request_input = encode(compact)
+    projected = prepare("--plan-task-channel", compact, candidate["LIMIT"])
+    require(projected["selectionSha256"] == pin(request_input)["sha256"])
+    reference_input = encode(request)
+    expanded = candidate["plan_service_requests"](io.BytesIO(reference_input), pin(reference_input)["sha256"], channel=True)
+    require(encode(projected) == encode(dict(expanded, selectionSha256=pin(request_input)["sha256"])))
     require(projected["status"] == "TASK_CHANNEL_PLANNED" and projected["expectationsOnly"] is True)
     require(projected["requestPlan"] == selection["bundleInput"]["requestPlan"])
     require(projected["observerRequest"] == selection["observerInput"]["request"])
