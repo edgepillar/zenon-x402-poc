@@ -418,8 +418,11 @@ class CleanPreparation(unittest.TestCase):
         self.ports["bounded_stage"].assert_not_called()
 
     def plan_cli(self, raw, flag, *, failure=None, digest=None, tty=False):
-        output, errors = io.BytesIO(), io.StringIO()
         args = ["prepare-clean-candidate.py", "--selection-sha256", digest or pin(raw)["sha256"], flag]
+        return self.json_cli(args, raw, failure=failure, tty=tty)
+
+    def json_cli(self, args, raw, *, failure=None, tty=False):
+        output, errors = io.BytesIO(), io.StringIO()
         system = SimpleNamespace(argv=args,
                                  stdin=SimpleNamespace(buffer=io.BytesIO(raw)), stdout=SimpleNamespace(buffer=output),
                                  stderr=errors)
@@ -712,6 +715,72 @@ class CleanPreparation(unittest.TestCase):
         query = json.loads(commit["originalGrantQueryProfile"])["query"]
         return dict(version=1, scenario=self.purchase_scenario(), originalPayment=inputs["originalPayment"],
                     expectedPins=commit["expectedPins"], requestId=query["requestId"]), query
+
+    def lookup_inputs(self):
+        raw = json.dumps(self.unsigned_selection(), indent=1).encode()
+        payment = json.loads(self.payment_input)
+        unsigned = encode(self.plan_cli(raw, "--prepare-unsigned-block"))
+        lookup, _ = self.grant_query_selection()
+        material = dict(version=1, unsignedBlockPin=pin(unsigned), accountBlock=payment["accountBlock"],
+                        expectedPins=lookup["expectedPins"], requestId=lookup["requestId"])
+        return raw, material
+
+    def lookup_cli(self, raw, line, *, selection_pin=None, material_pin=None, **kwargs):
+        args = ["prepare-clean-candidate.py", "--prepare-purchase-lookup",
+                "--selection-sha256", selection_pin or pin(raw)["sha256"],
+                "--material-sha256", material_pin or pin(line)["sha256"]]
+        return self.json_cli(args, line + raw, **kwargs)
+
+    def test_purchase_lookup_matches_separate_steps_without_disclosing_checkpoint_or_proof(self):
+        raw, material = self.lookup_inputs()
+        selected, _ = self.grant_query_selection()
+        expected = self.plan_cli(encode(selected), "--prepare-grant-query")
+        original = CANDIDATE["main"].__globals__["node_line"]
+        with patch.dict(CANDIDATE["RUNNER"], prepare_host_inputs=Mock(side_effect=AssertionError)), \
+                patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(wraps=original)) as ports:
+            result = self.lookup_cli(raw, encode(material))
+            calls = ports["node_line"].call_args_list
+        self.assertEqual([c.args[0][-1] for c in calls], ["--unsigned-block", "--original-payment", "--grant-query"])
+        self.assertNotIn(b'"accountBlock"', calls[0].args[1])
+        self.assertNotIn(b'"expectedPins"', calls[0].args[1])
+        self.assertEqual(result, expected)
+        for field in (b'"originalUnsignedBlock"', b'"originalPayment"', b'"proof"', b'"serializedCheckpoint"'):
+            self.assertNotIn(field, encode(result))
+        self.task.write.assert_not_called()
+
+    def test_purchase_lookup_rejects_mixed_unreviewed_or_oversized_inputs_before_projection(self):
+        raw, material = self.lookup_inputs()
+        line = encode(material)
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            for options, stage in ((dict(tty=True), "PRIVATE_OUTPUT"), (dict(material_pin="invalid"), "ARGUMENTS"),
+                                   (dict(material_pin="0" * 64), "PURCHASE_MATERIAL"),
+                                   (dict(selection_pin=pin(raw + b"\n")["sha256"]), "SELECTION")):
+                self.lookup_cli(raw, line, failure=stage, **options)
+            for changed in (b'{"version":1,' + line[1:], line[:-1], b"\xff\n", encode(dict(material, version=True)),
+                            encode(dict(material, proof={})), encode(dict(material, originalPayment="unused")),
+                            encode(dict(material, unsignedBlockPin=None)),
+                            encode(dict(material, unsignedBlockPin=dict(material["unsignedBlockPin"], bytes=True)))):
+                self.lookup_cli(raw, changed, failure="PURCHASE_MATERIAL")
+            self.lookup_cli(raw + b"{}", line, failure="SELECTION")
+            self.lookup_cli(encode(dict(self.unsigned_selection(), accountBlock={})), line, failure="UNSIGNED_BLOCK")
+            with patch.dict(CANDIDATE["main"].__globals__, LIMIT=len(line)):
+                self.lookup_cli(raw, b" " + line, failure="PURCHASE_MATERIAL")
+                self.lookup_cli(b"x" * (len(line) + 1), line, failure="SELECTION")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_purchase_lookup_never_repairs_a_changed_block_or_independent_pins(self):
+        raw, material = self.lookup_inputs()
+        block_pin, pins = material["unsignedBlockPin"], material["expectedPins"]
+        for change in (dict(sha256="0" * 64), dict(bytes=block_pin["bytes"] - 1)):
+            changed = dict(material, unsignedBlockPin=dict(block_pin, **change))
+            with patch.dict(CANDIDATE["main"].__globals__, prepare_original_payment=Mock()) as ports:
+                self.lookup_cli(raw, encode(changed), failure="UNSIGNED_BLOCK")
+                ports["prepare_original_payment"].assert_not_called()
+        for changed in (dict(material, accountBlock=dict(material["accountBlock"], amount="6")),
+                        dict(material, expectedPins=dict(pins, digests=dict(pins["digests"], paymentPayload="0" * 64)))):
+            self.lookup_cli(raw, encode(changed), failure="ORIGINAL_PAYMENT")
+        self.task.write.assert_not_called()
 
     def test_grant_query_matches_original_before_proof_or_inclusion(self):
         selected, query = self.grant_query_selection()
@@ -1039,6 +1108,31 @@ class CleanPreparation(unittest.TestCase):
             target[key] = value
             with self.subTest(path=path):
                 self.plan_cli(encode(selected), "--plan-task-channel", failure=stage)
+        self.task.write.assert_not_called()
+
+    def test_purchase_lookup_owner_binds_returned_proof_to_the_reviewed_line_and_inclusion(self):
+        raw, material = self.lookup_inputs()
+        line = encode(material)
+        lookup = encode(self.lookup_cli(raw, line))
+        selected, _ = self.purchase_channel()
+        expected = selected["purchaseInput"]
+        inputs = dict(selection_sha256=pin(raw)["sha256"], material_sha256=pin(line)["sha256"],
+                      lookup_sha256=pin(lookup)["sha256"], proof=expected["query"]["proof"],
+                      transport=expected["transport"], inclusion=expected["inclusion"],
+                      provider=expected["provider"], observer_pages=expected["observerPages"])
+        join = CANDIDATE["purchase_input_from_lookup"]
+        purchase = join(io.BytesIO(line + raw), **inputs)
+        self.assertEqual(encode(purchase), encode(expected))
+        for change, stage in ((dict(lookup_sha256=pin(lookup[:-1])["sha256"]), "LOOKUP_REVIEW"),
+                              (dict(proof=dict(inputs["proof"], requestId="other")), "LOOKUP_REVIEW"),
+                              (dict(proof=dict(inputs["proof"], maxCostUnits=True)), "LOOKUP_REVIEW"),
+                              (dict(inclusion=dict(inputs["inclusion"], transactionHash="0" * 64)), "PURCHASE_INPUT")):
+            stages = []
+            with self.assertRaises(ValueError):
+                join(io.BytesIO(line + raw), mark_stage=stages.append, **dict(inputs, **change))
+            self.assertEqual(stages[-1], stage)
+        inputs["proof"]["requestId"] = "changed-after-return"
+        self.assertEqual(purchase["query"]["proof"]["requestId"], material["requestId"])
         self.task.write.assert_not_called()
 
     def test_purchase_channel_installed_owner_reuses_the_pinned_request_through_readback(self):
