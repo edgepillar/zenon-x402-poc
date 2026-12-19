@@ -1758,6 +1758,104 @@ try {
                                         maximumUnresolvedAgeDays=1),
                     bootstrap_ms=self.template["bootstrapMs"], total_ms=self.template["totalMs"], parts=self.parts)
 
+    def response_line(self, line, **changes):
+        args = self.channel_material(line)
+        fields = dict(version=1, serviceHeaders=args["service_headers"], observerEnvelope=args["observer_envelope"],
+                      profileLimits=args["profile_limits"], bootstrapMs=args["bootstrap_ms"], totalMs=args["total_ms"],
+                      privatePins=self.template["privatePins"])
+        return encode(dict(fields, **changes))
+
+    def channel_cli(self, line, material, request, *, channel_pin=None, material_pin=None, failure=None, tty=False):
+        main = CANDIDATE["main"]
+        args = ["prepare-clean-candidate.py", "--assemble-task-channel", "--channel-sha256",
+                channel_pin or pin(line)["sha256"], "--material-sha256", material_pin or pin(material)["sha256"]]
+        output, errors = io.BytesIO(), io.StringIO()
+        source = io.BytesIO(line + material + request)
+        system = SimpleNamespace(argv=args, stdin=SimpleNamespace(buffer=source),
+                                 stdout=SimpleNamespace(buffer=output), stderr=errors)
+        with patch.dict(main.__globals__, sys=system), patch.object(output, "isatty", return_value=tty):
+            status = main()
+        if failure:
+            self.assertEqual((status, output.getvalue()), (1, b""))
+            self.assertEqual(errors.getvalue(), f"CLEAN_CANDIDATE_PREPARATION_UNKNOWN\nstage={failure}\n")
+            return
+        self.assertEqual((status, errors.getvalue()), (0, ""))
+        frames = output.getvalue().splitlines(keepends=True)
+        self.assertEqual(len(frames), 3)
+        for frame in frames:
+            self.assertEqual(frame, encode(json.loads(frame)))
+        return frames
+
+    def test_channel_cli_reproduces_owner_bytes_and_stages_all_eighteen_files_in_memory(self):
+        request = encode(self.planned_poll_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        expected = CANDIDATE["plan_installed_from_channel"](self.task, request, line, **self.channel_material(line))
+        with patch.dict(CANDIDATE["RUNNER"], synthetic_fixture_pins=Mock(side_effect=AssertionError)):
+            raw, staging, manifest = self.channel_cli(line, self.response_line(line), request)
+        self.assertEqual((raw, staging), expected)
+        for role in ("providerTls", "rpcTls"):
+            self.assertNotIn(self.parts[role]["cert"], raw + staging + manifest)
+        self.task.write.assert_not_called()
+        plan = json.loads(staging)
+        self.assertEqual((plan["selectionSha256"], plan["manifestPin"]), (pin(raw)["sha256"], pin(manifest)))
+        self.assertEqual(len(json.loads(manifest)["fixturePins"]), 17)
+        with self.installed_task() as obs:
+            obs.now = int(plan["fundingStartWindowMs"]["opensAt"])
+            with self.staged_files(obs):
+                receipt, report = CANDIDATE["stage_and_check_installation"](
+                    self.task, raw, staging, staging_sha256=pin(staging)["sha256"], parts=self.parts)
+        self.assertEqual(self.files["manifest.private.json"], manifest)
+        self.assertEqual((receipt["files"], report["buyerCommandFrames"], report["buyerReplyFrames"],
+                          report["applicationProgramsExecuted"]), (18, 106, 105, 0))
+
+    def test_channel_cli_preserves_noncanonical_request_bytes_and_retained_replies(self):
+        request = json.dumps(self.observer_channel(), indent=2).encode()
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        raw, staging, manifest = self.channel_cli(line, self.response_line(line), request)
+        selected = json.loads(raw)
+        self.assertEqual(selected["requestInput"].encode(), request)
+        self.assertEqual(selected["observerInput"], self.template["observerInput"])
+        self.assertEqual(json.loads(staging), self.plan_cli(raw, "--synthetic-staging-plan"))
+        self.assertEqual(json.loads(manifest)["version"], 11)
+        self.task.write.assert_not_called()
+
+    def test_channel_cli_refuses_unreviewed_inputs_and_terminal_output_before_projection(self):
+        request = encode(self.page_channel())
+        line = encode(self.plan_cli(request, "--plan-task-channel"))
+        material = self.response_line(line)
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)):
+            for options, stage in ((dict(tty=True), "PRIVATE_OUTPUT"), (dict(channel_pin="invalid"), "ARGUMENTS"),
+                                   (dict(channel_pin="0" * 64), "CHANNEL_REVIEW"),
+                                   (dict(material_pin="0" * 64), "CHANNEL_MATERIAL")):
+                self.channel_cli(line, material, request, failure=stage, **options)
+            for changed in (request + b"\n", request[:-1], b""):
+                self.channel_cli(line, material, changed, failure="SELECTION")
+            for changed in (self.response_line(line, version=True), self.response_line(line, credential="unused"),
+                            b'{"version":1,' + material[1:], material[:-1], b"\xff\n"):
+                self.channel_cli(line, changed, request, failure="CHANNEL_MATERIAL")
+            self.channel_cli(line, self.response_line(line, privatePins={}), request, failure="PRIVATE_PINS")
+        self.task.write.assert_not_called()
+
+    def test_channel_cli_bounds_each_input_before_assembly(self):
+        material = self.response_line(b"unused")
+        cap = len(material)
+        oversized = b"x" * cap + b"\n"
+        with patch.dict(CANDIDATE["main"].__globals__, LIMIT=cap, _channel_supplement=Mock(side_effect=AssertionError)):
+            self.channel_cli(oversized, material, b"{}", failure="CHANNEL_REVIEW")
+            self.channel_cli(b"{}\n", oversized, b"{}", failure="CHANNEL_MATERIAL")
+            self.channel_cli(b"{}\n", material, oversized, failure="SELECTION")
+
+    def test_channel_cli_never_emits_partial_output_for_inconsistent_reviewed_data(self):
+        request = encode(self.page_channel())
+        report = self.plan_cli(request, "--plan-task-channel")
+        line = encode(report)
+        changed = encode(dict(report, minimumProviderStateBytes=report["minimumProviderStateBytes"] + 1))
+        self.channel_cli(changed, self.response_line(changed), request, failure="SERVICE_PLAN")
+        headers = self.channel_material(line)["service_headers"]
+        self.channel_cli(line, self.response_line(line, serviceHeaders=headers[::-1]), request, failure="BUNDLE")
+        self.channel_cli(line, self.response_line(line, totalMs=0), request, failure="MANIFEST")
+        self.task.write.assert_not_called()
+
     def test_channel_assembly_matches_explicit_selection_for_pages_and_recorded_replies(self):
         example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
         recorded = dict(self.observer_channel(), bundleInput=self.channel_input["bundleInput"])

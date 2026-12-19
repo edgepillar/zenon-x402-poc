@@ -860,10 +860,9 @@ def clean_profile_plan(buyer, originals, limits):
     return encode(plan)[:-1].decode()
 
 
-def plan_installed_from_channel(task, request_input, channel_line, *, service_plan_sha256, service_headers,
-                                observer_envelope, profile_limits, bootstrap_ms, total_ms, parts,
-                                mark_stage=lambda _stage: None):
-    """Expand reviewed channel data into the ordinary v4 selection, then rebuild it before returning."""
+def _channel_supplement(request_input, channel_line, *, service_plan_sha256, service_headers,
+                        observer_envelope, profile_limits, mark_stage):
+    """Bind the ordered responses to the exact reviewed channel and its original request bytes."""
     mark_stage("CHANNEL_REVIEW")
     require(type(channel_line) is bytes and 0 < len(channel_line) <= LIMIT
             and type(service_plan_sha256) is str and pin(channel_line)["sha256"] == service_plan_sha256)
@@ -892,12 +891,19 @@ def plan_installed_from_channel(task, request_input, channel_line, *, service_pl
     templates = request_templates(source["bundleInput"], mark_stage)
     mark_stage("PROFILE_LIMITS")
     profile = clean_profile_plan(decode(templates["runProfile"]), originals, profile_limits)
-    # The v4 path checks the entire reproduced channel digest, every header binding
-    # and the observer before emitting a selection or staging plan. It writes nothing.
+    return dict(service_headers_by_id=by_id, profile_plan=profile, observer_input=observer)
+
+
+def plan_installed_from_channel(task, request_input, channel_line, *, service_plan_sha256, service_headers,
+                                observer_envelope, profile_limits, bootstrap_ms, total_ms, parts,
+                                mark_stage=lambda _stage: None):
+    """Expand reviewed channel data into the ordinary v4 selection, then rebuild it before returning."""
+    supplement = _channel_supplement(
+        request_input, channel_line, service_plan_sha256=service_plan_sha256, service_headers=service_headers,
+        observer_envelope=observer_envelope, profile_limits=profile_limits, mark_stage=mark_stage)
     return plan_installed_candidate(
-        task, request_input, service_plan_sha256=service_plan_sha256, service_headers_by_id=by_id,
-        profile_plan=profile, observer_input=observer, bootstrap_ms=bootstrap_ms, total_ms=total_ms,
-        parts=parts, mark_stage=mark_stage)
+        task, request_input, service_plan_sha256=service_plan_sha256, **supplement,
+        bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts, mark_stage=mark_stage)
 
 
 def plan_installed_candidate(task, request_input, *, service_plan_sha256, service_headers_by_id,
@@ -906,13 +912,50 @@ def plan_installed_candidate(task, request_input, *, service_plan_sha256, servic
     mark_stage("SERVICE_PLAN")
     require(type(request_input) is bytes and 0 < len(request_input) <= LIMIT)
     mark_stage("PRIVATE_PINS")
-    private = RUNNER["synthetic_fixture_pins"](parts)
+    raw, staging, _ = _channel_candidate(
+        request_input, service_plan_sha256=service_plan_sha256, service_headers_by_id=service_headers_by_id,
+        profile_plan=profile_plan, observer_input=observer_input, bootstrap_ms=bootstrap_ms, total_ms=total_ms,
+        private_pins=RUNNER["synthetic_fixture_pins"](parts), task_scratch=task.scratch, mark_stage=mark_stage)
+    return raw, staging
+
+
+def _channel_candidate(request_input, *, service_plan_sha256, service_headers_by_id, profile_plan, observer_input,
+                       bootstrap_ms, total_ms, private_pins, task_scratch, mark_stage):
+    """Rebuild the channel and fourteen text fixtures. The three private inputs remain pins."""
     mark_stage("SELECTION")
     raw = encode(dict(version=4, requestInput=request_input.decode(), servicePlanSha256=service_plan_sha256,
                       serviceHeadersById=service_headers_by_id, bundleInput=dict(profilePlan=profile_plan),
-                      observerInput=observer_input, privatePins=private, bootstrapMs=bootstrap_ms, totalMs=total_ms))
-    report = staging_plan(io.BytesIO(raw), pin(raw)["sha256"], mark_stage, complete=True, task_scratch=task.scratch)
-    return raw, encode(report)
+                      observerInput=observer_input, privatePins=private_pins, bootstrapMs=bootstrap_ms, totalMs=total_ms))
+    digest = pin(raw)["sha256"]
+    manifest, frames = prepare_candidate(io.BytesIO(raw), digest, mark_stage, include_manifest=True,
+                                         include_private=True, task_scratch=task_scratch, require_channel=True)
+    mark_stage("STAGING_PLAN")
+    staging = encode(staging_report(manifest, frames, digest, complete=True))
+    require(len(staging) <= RUNNER["MANIFEST_CAP"])
+    return raw, staging, manifest
+
+
+def assemble_task_channel(stream, channel_sha256, material_sha256, mark_stage=lambda _stage: None):
+    """Read two pinned lines and the exact request through EOF. No task handle or binary contents."""
+    mark_stage("CHANNEL_REVIEW")
+    channel = stream.readline(LIMIT + 1)
+    require(0 < len(channel) <= LIMIT and channel.endswith(b"\n") and pin(channel)["sha256"] == channel_sha256)
+    mark_stage("CHANNEL_MATERIAL")
+    line = stream.readline(LIMIT + 1)
+    require(0 < len(line) <= LIMIT and line.endswith(b"\n") and pin(line)["sha256"] == material_sha256)
+    material = decode(line.decode("utf-8"))
+    fields = {"version", "serviceHeaders", "observerEnvelope", "profileLimits", "bootstrapMs", "totalMs", "privatePins"}
+    require(type(material) is dict and set(material) == fields
+            and type(material["version"]) is int and material["version"] == 1)
+    mark_stage("SELECTION")
+    request = stream.read(LIMIT + 1)
+    require(0 < len(request) <= LIMIT)
+    supplement = _channel_supplement(
+        request, channel, service_plan_sha256=channel_sha256, service_headers=material["serviceHeaders"],
+        observer_envelope=material["observerEnvelope"], profile_limits=material["profileLimits"], mark_stage=mark_stage)
+    return _channel_candidate(
+        request, service_plan_sha256=channel_sha256, **supplement, bootstrap_ms=material["bootstrapMs"],
+        total_ms=material["totalMs"], private_pins=material["privatePins"], task_scratch=None, mark_stage=mark_stage)
 
 
 def stage_installed_candidate(task, stream, *, selection_sha256, header_sha256, manifest_sha256,
@@ -1021,18 +1064,25 @@ def main():
         stage = name
 
     try:
-        require(len(sys.argv) >= 3 and sys.argv[1] == "--selection-sha256"
-                and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"],
-                                    ["--plan-service-requests"], ["--plan-task-channel"]))
-        if sys.argv[3:] in (["--plan-service-requests"], ["--plan-task-channel"]):
-            output = encode(plan_service_requests(sys.stdin.buffer, sys.argv[2], mark_stage,
-                                                  channel=sys.argv[3] == "--plan-task-channel"))
-            require(len(output) <= LIMIT)
-        elif sys.argv[3:]:
-            output = encode(staging_plan(sys.stdin.buffer, sys.argv[2], mark_stage,
-                                         complete=sys.argv[3] == "--synthetic-staging-plan"))
+        if sys.argv[1:2] == ["--assemble-task-channel"]:
+            require(len(sys.argv) == 6 and sys.argv[2] == "--channel-sha256" and sys.argv[4] == "--material-sha256"
+                    and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in (sys.argv[3], sys.argv[5])))
+            stage = "PRIVATE_OUTPUT"
+            require(not sys.stdout.buffer.isatty())
+            output = b"".join(assemble_task_channel(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage))
         else:
-            output, _ = prepare_candidate(sys.stdin.buffer, sys.argv[2], mark_stage)
+            require(len(sys.argv) >= 3 and sys.argv[1] == "--selection-sha256"
+                    and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"],
+                                        ["--plan-service-requests"], ["--plan-task-channel"]))
+            if sys.argv[3:] in (["--plan-service-requests"], ["--plan-task-channel"]):
+                output = encode(plan_service_requests(sys.stdin.buffer, sys.argv[2], mark_stage,
+                                                      channel=sys.argv[3] == "--plan-task-channel"))
+                require(len(output) <= LIMIT)
+            elif sys.argv[3:]:
+                output = encode(staging_plan(sys.stdin.buffer, sys.argv[2], mark_stage,
+                                             complete=sys.argv[3] == "--synthetic-staging-plan"))
+            else:
+                output, _ = prepare_candidate(sys.stdin.buffer, sys.argv[2], mark_stage)
         stage = "OUTPUT"
         require(sys.stdout.buffer.write(output) == len(output))
         sys.stdout.buffer.flush()
