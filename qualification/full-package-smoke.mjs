@@ -12,6 +12,7 @@ const LOCK = '44bf8922c9937b7d1175a666017f0a2fcbc48f1f8f8a3ccb39e2c31b5b205e91';
 const PACKAGES = 'c0d46a22c2122e1a7dda5e5f5bc46d1316b9b464efae67029160f8d124ce6623';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const read = path => readFileSync(new URL('../' + path, import.meta.url));
+const SMOKE_PARENT = 'qualification/full-package-smoke.mjs';
 
 function catalog(role, source) {
   const raw = source('src/' + role + '-module-catalog.json');
@@ -41,7 +42,7 @@ function catalog(role, source) {
     assert.ok(parent.startsWith('src/') && paths.has(parent));
     assert.ok(path.startsWith('node_modules/') && paths.has(path));
   }
-  return { sha256, sources: rows.length - packages.length, packages, edges };
+  return { sha256, sources: rows.length - packages.length, rows, packages, edges };
 }
 
 function planInputs(source) {
@@ -80,7 +81,7 @@ const smokeImports = Object.freeze({
   client: '@x402/core/client', server: '@x402/core/server', http: '@x402/core/http', schemas: '@x402/core/schemas',
 });
 
-// Only the hosted exports process reads installed bytes. The guard bounds
+// Only the hosted import probes read installed bytes. The guard bounds
 // each expected size and the aggregate reads before calling this port.
 function readInstalled(path, expected) {
   const file = fileURLToPath(new URL('../' + path, import.meta.url));
@@ -103,34 +104,82 @@ function readInstalled(path, expected) {
   }
 }
 
-// Use the same synchronous resolve/load checks as the CLIs, with the real
-// smoke caller and only the shared package rows. Never rewrite a parent URL.
-export function installSmokeGuard(packages, targets, register, source = readInstalled) {
+// Give the probe its own caller row. Keep the selected catalog's application
+// parents intact so a resolution from a different caller cannot count.
+export function installApplicationGuard(selected, register, source = readInstalled) {
   const root = new URL('../', import.meta.url);
-  const parent = 'qualification/full-package-smoke.mjs';
-  assert.equal(new URL(parent, root).href, import.meta.url);
-  const bytes = read(parent);
-  const rows = [{ path: parent, bytes: bytes.length, sha256: hash(bytes), format: 'module' }, ...packages];
-  const edges = Array.from(targets, ([specifier, path]) => ({ parent, specifier, path }));
+  assert.equal(new URL(SMOKE_PARENT, root).href, import.meta.url);
+  const bytes = read(SMOKE_PARENT);
+  const { edges } = selected;
+  const rows = [{ path: SMOKE_PARENT, bytes: bytes.length, sha256: hash(bytes), format: 'module' }, ...selected.rows];
   const guard = createApiCreditModuleSourceGuard(root.href, { version: 1, rows, edges },
     Object.freeze((path, expected) => ({ mode: 'SOURCE', source: source(path, expected) })),
     Object.freeze(name => isBuiltin(name)));
   assert.equal(guard.preflight(), 'READY');
   const seen = new Set();
+  const key = (url, specifier) => url + '\n' + specifier;
+  const resolved = new Map(edges.map(edge => [key(new URL(edge.parent, root).href, edge.specifier), false]));
   register({
-    resolve: guard.resolve,
+    resolve(specifier, context, next) {
+      const result = guard.resolve(specifier, context, next);
+      // The guard checked the original parent and the catalog target.
+      const caller = key(context.parentURL, specifier);
+      if (resolved.has(caller)) resolved.set(caller, true);
+      return result;
+    },
     load(url, context, next) {
       const result = guard.load(url, context, next);
       seen.add(url);
       return result;
     },
   });
-  return specifier => {
+  return (path, required = []) => {
     // A package may have caught a hook refusal, or a cached import may
     // have returned a namespace without ever providing bytes to the hook.
     assert.equal(guard.status(), 'READY');
-    if (specifier !== undefined) assert.ok(seen.has(new URL(targets.get(specifier), root).href));
+    if (path !== undefined) assert.ok(seen.has(new URL(path, root).href));
+    for (const edge of required) {
+      assert.equal(resolved.get(key(new URL(edge.parent, root).href, edge.specifier)), true);
+      assert.ok(seen.has(new URL(edge.path, root).href));
+    }
   };
+}
+
+export function installSmokeGuard(packages, targets, register, source = readInstalled) {
+  const edges = Array.from(targets, ([specifier, path]) => ({ parent: SMOKE_PARENT, specifier, path }));
+  const check = installApplicationGuard({ rows: packages, edges }, register, source);
+  return specifier => {
+    if (specifier !== undefined) assert.ok(targets.has(specifier));
+    check(targets.get(specifier));
+  };
+}
+
+// Each role runs in a fresh process. Select only callers with static package
+// imports. Never invoke a factory, an operator or a lazy payment import.
+export async function checkApplicationImports(role, load, install, mark = () => {}) {
+  assert.ok(role === 'buyer' || role === 'provider');
+  mark('caller-plan');
+  const selected = planInputs(read)[role];
+  const entries = role === 'buyer' ? [
+    ['src/api-credit-native-package-entries.js', 4, []],
+    ['src/x402-official-selected-payment-client.js', 1, ['createOfficialSelectedPaymentClient']],
+  ] : [
+    ['src/x402-official-selected-settlement-server.js', 1,
+      ['createOfficialSelectedSettlementServer', 'createOfficialIssuedFundingPostSelectedSettlementServer']],
+  ];
+  mark('caller-guard');
+  const check = install(selected);
+  for (const [index, [path, count, names]] of entries.entries()) {
+    const stage = role + '-caller-' + (index + 1);
+    mark(stage);
+    const required = selected.edges.filter(edge => edge.parent === path);
+    assert.equal(required.length, count);
+    const namespace = await load('../' + path);
+    mark(stage + '-exports');
+    for (const name of names) assert.equal(typeof namespace[name], 'function');
+    mark(stage + '-observations');
+    check(path, required);
+  }
 }
 
 // The smoke module and the application callers can have different resolution roots.
@@ -200,6 +249,10 @@ function checkExportSurface({ sdk, ed, hashes, client, server, http, schemas }, 
 }
 
 async function installed(mode, mark) {
+  if (mode === 'buyer-callers' || mode === 'provider-callers') {
+    return checkApplicationImports(mode === 'buyer-callers' ? 'buyer' : 'provider', name => import(name),
+      selected => installApplicationGuard(selected, registerHooks), mark);
+  }
   if (mode === 'exports') {
     return checkInstalledExports(import.meta.resolve, name => import(name),
       (packages, targets) => installSmokeGuard(packages, targets, registerHooks), mark);
@@ -275,7 +328,8 @@ if (import.meta.main) {
       assert.equal(process.env.X402_PACKAGE_SMOKE, 'hosted');
       assert.equal(process.platform, 'linux');
       assert.equal(process.versions.node, '24.19.0');
-      assert.ok(['buyer', 'provider', 'exports', 'receipt', 'funding-receipts'].includes(mode));
+      assert.ok(['buyer', 'provider', 'exports', 'buyer-callers', 'provider-callers',
+        'receipt', 'funding-receipts'].includes(mode));
       stage = mode;
       if (mode === 'receipt') {
         checkInteropReceipt(file, await readReceipts(process.stdin, 1024));

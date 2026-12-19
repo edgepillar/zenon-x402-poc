@@ -2,12 +2,17 @@ diff --git a/.github/workflows/package-smoke.yml b/.github/workflows/package-smo
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/package-smoke.yml
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,144 @@
 +name: Installed package smoke
 +
 +on:
 +  workflow_dispatch:
 +    inputs:
++      application_imports:
++        description: Import the buyer package entries and both x402 adapters without invoking their factories
++        required: true
++        type: boolean
++        default: false
 +      official_interop:
 +        description: Also run four official suites with synthetic signatures and loopback HTTP
 +        required: true
@@ -79,6 +84,17 @@ new file mode 100644
 +            if [[ $mode == exports ]]; then flags+=(--experimental-import-meta-resolve); fi
 +            env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted \
 +              node --no-addons --no-experimental-sqlite "${flags[@]}" qualification/full-package-smoke.mjs "$mode" \
++              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS %s\n' "$mode")
++            printf 'Verified %s\n' "$mode"
++          done
++
++      - name: Check static imports from the selected application callers
++        if: inputs.application_imports
++        run: |
++          set -euo pipefail
++          for mode in buyer-callers provider-callers; do
++            env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted \
++              node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs "$mode" \
 +              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS %s\n' "$mode")
 +            printf 'Verified %s\n' "$mode"
 +          done

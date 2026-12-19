@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { checkFundingReceipts, checkInstalledExports, checkInteropReceipt, fullPackagePlan, installSmokeGuard, requireReady }
-  from '../qualification/full-package-smoke.mjs';
+import { checkApplicationImports, checkFundingReceipts, checkInstalledExports, checkInteropReceipt,
+  fullPackagePlan, installApplicationGuard, installSmokeGuard, requireReady } from '../qualification/full-package-smoke.mjs';
+import { staticImportSpecifiers } from './helpers/service-credit-source-boundaries.js';
 import recoverySummary from '../scripts/recovery-data-reporter.mjs';
 import { applicationSources, checkBytes, packageRows, projectFiles, projectInputs }
   from '../qualification/issued-x402-project.mjs';
@@ -54,6 +55,97 @@ test('each admission needs one opening and a separate ready observation', () => 
     else assert.throws(run, { message: opening === 'REFUSED' ? 'ADMISSION_REFUSED' : 'ADMISSION_UNKNOWN' });
     assert.deepEqual(calls, opening === 'READY' ? ['admit', 'state'] : ['admit']);
   }
+});
+
+// Parse the actual callers without linking or evaluating them. Substitute
+// package bytes only and simulate a loader that loads each URL once.
+function callerExample(fault) {
+  const url = path => new URL('../' + path, import.meta.url).href;
+  const smoke = 'qualification/full-package-smoke.mjs';
+  const sources = new Map([[smoke, readFileSync(new URL(url(smoke)))]]);
+  const formats = new Map(), loaded = new Set(), requests = [];
+  let hooks, edges;
+  function install(selected) {
+    edges = selected.edges;
+    const rows = selected.rows.map(row => {
+      const { path, format } = row;
+      formats.set(path, format);
+      const synthetic = path.startsWith('node_modules/');
+      const bytes = synthetic ? Buffer.from(path) : readFileSync(new URL(url(path)));
+      sources.set(path, bytes);
+      return synthetic ? { ...row, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') } : row;
+    });
+    return installApplicationGuard({ rows, edges }, callbacks => { hooks = callbacks; }, path => sources.get(path));
+  }
+  function visit(parent, specifier) {
+    if (specifier.startsWith('node:')) return;
+    const path = specifier.startsWith('.') ? new URL(specifier, url(parent)).href.slice(url('').length)
+      : edges.find(edge => edge.parent === parent && edge.specifier === specifier)?.path;
+    assert.ok(formats.has(path));
+    const format = formats.get(path), result = { url: url(path), format };
+    const external = path.startsWith('node_modules/');
+    if (external) requests.push(specifier);
+    if (specifier === '@x402/core/client' && loaded.has(path)) {
+      if (fault === 'missing-parent') return;
+      if (fault === 'other-parent') parent = 'src/api-credit-native-package-entries.js';
+      if (fault === 'wrong-target') result.url = url(parent);
+    }
+    assert.equal(hooks.resolve(specifier, { parentURL: url(parent) }, () => result), result);
+    if (loaded.has(path) || (external && fault === 'missing-package') || (parent === smoke && fault === 'cached')) return;
+    loaded.add(path);
+    const source = sources.get(path);
+    hooks.load(result.url, { format }, () => ({ format, source }));
+    if (!external) for (const child of staticImportSpecifiers(source.toString())) visit(path, child);
+  }
+  function load(specifier) {
+    // Simulate a caught refusal that still returns a plausible namespace.
+    if (fault === 'wrong-target' && specifier.endsWith('-payment-client.js')) {
+      assert.throws(() => visit(smoke, specifier), /API_CREDIT_MODULE_SOURCE_REFUSED/);
+    } else visit(smoke, specifier);
+    const unused = () => assert.fail('unexpected factory invocation');
+    return { createOfficialSelectedPaymentClient: unused, createOfficialSelectedSettlementServer: unused,
+      createOfficialIssuedFundingPostSelectedSettlementServer: fault === 'missing-export' ? undefined : unused };
+  }
+  return { load, install, requests, loaded };
+}
+
+test('both caller catalogs cover the six static package requests with one load per target', async () => {
+  const buyer = callerExample(), provider = callerExample();
+  await checkApplicationImports('buyer', buyer.load, buyer.install);
+  await checkApplicationImports('provider', provider.load, provider.install);
+  assert.deepEqual(buyer.requests, ['znn-typescript-sdk', '@x402/core/client', '@noble/ed25519',
+    '@noble/hashes/sha2', '@x402/core/client']);
+  assert.deepEqual(provider.requests, ['@x402/core/server']);
+  assert.deepEqual([buyer.loaded.size, provider.loaded.size], [4 + 4, 10 + 1]);
+});
+
+test('a shared package load cannot replace a resolution from the second buyer caller', async () => {
+  for (const fault of ['missing-parent', 'other-parent', 'wrong-target']) {
+    const { load, install, requests } = callerExample(fault);
+    let stage;
+    await assert.rejects(checkApplicationImports('buyer', load, install, value => { stage = value; }));
+    assert.equal(stage, 'buyer-caller-2-observations');
+    assert.equal(requests.filter(name => name === '@x402/core/client').length, 2);
+  }
+});
+
+test('caller and dependency bytes must both reach the guard even when a namespace exists', async () => {
+  for (const fault of ['cached', 'missing-package']) {
+    const { load, install } = callerExample(fault);
+    let stage;
+    await assert.rejects(checkApplicationImports('provider', load, install, value => { stage = value; }));
+    assert.equal(stage, 'provider-caller-1-observations');
+  }
+});
+
+test('the caller probe requires the issued provider factory and accepts only known roles', async () => {
+  const { load, install } = callerExample('missing-export');
+  let stage;
+  await assert.rejects(checkApplicationImports('provider', load, install, value => { stage = value; }));
+  assert.equal(stage, 'provider-caller-1-exports');
+  const calls = [];
+  await assert.rejects(checkApplicationImports('other', load, install, value => calls.push(value)));
+  assert.deepEqual(calls, []);
 });
 
 function smokeExample() {
