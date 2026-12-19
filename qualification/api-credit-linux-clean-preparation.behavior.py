@@ -527,6 +527,88 @@ class CleanPreparation(unittest.TestCase):
         buyer["purchaseExpectation"] = json.loads(buyer.pop("purchaseExpectationJson"))
         return scenario
 
+    def grant_query_selection(self):
+        inputs = self.channel_input["channelInput"]
+        commit = json.loads(inputs["commitInput"])
+        query = json.loads(commit["originalGrantQueryProfile"])["query"]
+        return dict(version=1, scenario=self.purchase_scenario(), originalPayment=inputs["originalPayment"],
+                    expectedPins=commit["expectedPins"], requestId=query["requestId"]), query
+
+    def test_grant_query_matches_original_before_proof_or_inclusion(self):
+        selected, query = self.grant_query_selection()
+        raw = encode(selected)
+        for key in (b'"originalFunding"', b'"proof"', b'"inclusion"', b'"expectedQueryDigest"'):
+            self.assertNotIn(key, raw)
+        with patch.dict(CANDIDATE["RUNNER"], prepare_host_inputs=Mock(side_effect=AssertionError)):
+            result = self.plan_cli(raw, "--prepare-grant-query")
+        original = self.channel_input["bundleInput"]["originalFunding"]
+        scope = query["proof"]["grantId"]
+        self.assertEqual(result, dict(
+            originalFunding=original,
+            grant=dict(grantId=scope, capabilityCommitment=json.loads(original)["capabilityCommitment"]),
+            request=dict(modelVersion=1, grantId=scope, requestId=query["requestId"], method="GET",
+                         routeId="original-funding-grant-read-v1", canonicalBodyDigest=query["expectedQueryDigest"],
+                         selectedContentType="application/json", maxCostUnits=1)))
+        other = self.plan_cli(encode(dict(selected, requestId="second-read")), "--prepare-grant-query")
+        self.assertNotEqual(result["request"]["canonicalBodyDigest"], other["request"]["canonicalBodyDigest"])
+        self.assertEqual(other, dict(result, request=dict(result["request"], requestId="second-read",
+                                                        canonicalBodyDigest=other["request"]["canonicalBodyDigest"])))
+        self.task.write.assert_not_called()
+
+    def test_grant_query_refuses_drift_in_checkpoint_pins_buyer_or_offer(self):
+        selected, _ = self.grant_query_selection()
+        original = json.loads(selected["originalPayment"])
+        for payment in (selected["originalPayment"] + " ", encode(dict(original, serializedCheckpoint="{}"))[:-1].decode(),
+                        encode(dict(original, resourceUrl="https://127.0.0.1:4444/funding"))[:-1].decode()):
+            self.plan_cli(encode(dict(selected, originalPayment=payment)), "--prepare-grant-query", failure="GRANT_QUERY")
+        for path, value in ((("expectedPins", "binding", "paymentHash"), "0" * 64),
+                            (("expectedPins", "digests", "context"), "0" * 64),
+                            (("scenario", "buyer", "expectedPublicKey"), "A" * 43 + "="),
+                            (("scenario", "buyer", "expectedAddress"), "other"),
+                            (("scenario", "provider", "offer", "offerVersion"), 2),
+                            (("requestId",), "")):
+            changed = json.loads(encode(selected))
+            target = changed
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            with self.subTest(path=path):
+                self.plan_cli(encode(changed), "--prepare-grant-query", failure="GRANT_QUERY")
+        # Agreement between supplied copies of a pin cannot override the retained bytes.
+        selected["expectedPins"]["digests"]["requestBody"] = "1" * 64
+        original["expectedPins"] = selected["expectedPins"]
+        selected["originalPayment"] = encode(original)[:-1].decode()
+        self.plan_cli(encode(selected), "--prepare-grant-query", failure="GRANT_QUERY")
+        self.task.write.assert_not_called()
+
+    def test_grant_query_refuses_mixed_or_unreviewed_inputs_before_node(self):
+        selected, query = self.grant_query_selection()
+        raw = encode(selected)
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            self.plan_cli(raw, "--prepare-grant-query", digest="0" * 64, failure="SELECTION")
+            self.plan_cli(raw, "--prepare-grant-query", tty=True, failure="PRIVATE_OUTPUT")
+            self.plan_cli(b'{"version":1,' + raw[1:], "--prepare-grant-query", failure="SELECTION")
+            for change in (dict(version=2), dict(scenario=self.scenario_input["scenario"]), dict(proof=query["proof"]),
+                           dict(originalFunding="{}"), dict(originalPayment="x" * 65537)):
+                self.plan_cli(encode(dict(selected, **change)), "--prepare-grant-query", failure="GRANT_QUERY")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_grant_query_checks_builder_reply_before_forwarding(self):
+        selected, _ = self.grant_query_selection()
+        raw = encode(selected)
+        valid = self.plan_cli(raw, "--prepare-grant-query")
+        extra = dict(json.loads(valid["originalFunding"]), serializedCheckpoint="{}")
+        for drift in (dict(originalFunding=encode(extra)[:-1].decode()), dict(grant=dict(valid["grant"], grantId="other")),
+                      dict(request=dict(valid["request"], maxCostUnits=True)),
+                      dict(request=dict(valid["request"], canonicalBodyDigest="other")),
+                      dict(request=dict(valid["request"], requestId="unrelated")),
+                      dict(request=dict(valid["request"], proof={})), dict(originalPayment="{}")):
+            with patch.dict(CANDIDATE["main"].__globals__,
+                            node_line=Mock(return_value=encode(dict(valid, **drift)))):
+                self.plan_cli(raw, "--prepare-grant-query", failure="GRANT_QUERY")
+        self.task.write.assert_not_called()
+
     def test_purchase_scenario_reproduces_the_checkpoint_header_before_funding(self):
         scenario = self.purchase_scenario()
         raw = json.dumps(scenario, indent=1).encode()
