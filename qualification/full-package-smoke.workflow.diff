@@ -2,7 +2,7 @@ diff --git a/.github/workflows/package-smoke.yml b/.github/workflows/package-smo
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/package-smoke.yml
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,228 @@
 +name: Installed package smoke
 +
 +on:
@@ -10,6 +10,11 @@ new file mode 100644
 +    inputs:
 +      application_imports:
 +        description: Import the buyer package entries and both x402 adapters without invoking their factories
++        required: true
++        type: boolean
++        default: false
++      asset_resolution:
++        description: Resolve public ZNN and QSR identifiers with the installed SDK through each application catalog
 +        required: true
 +        type: boolean
 +        default: false
@@ -127,6 +132,20 @@ new file mode 100644
 +          set -euo pipefail
 +          for mode in buyer-callers provider-callers; do
 +            env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted \
++              node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs "$mode" \
++              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS %s\n' "$mode")
++            printf 'Verified %s\n' "$mode"
++          done
++
++      - name: Check deferred package imports through public asset resolution
++        if: inputs.asset_resolution
++        env:
++          X402_ASSET_RESOLUTION: ${{ inputs.asset_resolution }}
++        run: |
++          set -euo pipefail
++          for mode in buyer-assets provider-assets; do
++            env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted \
++              X402_ASSET_RESOLUTION="$X402_ASSET_RESOLUTION" \
 +              node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs "$mode" \
 +              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS %s\n' "$mode")
 +            printf 'Verified %s\n' "$mode"
