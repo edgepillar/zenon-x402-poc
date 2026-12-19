@@ -1973,7 +1973,10 @@ def _stage_installed(task, scratch, inputs, parts, mark_stage):
     mark_stage("FUNDING_WINDOW")
     _, closes = start_window(buyer, provider, inputs["observer_preparation"])
     require(time.time_ns() // 1000000 < closes)
-    policy = buyer["spendingFile"]["filePolicy"]
+    spending = buyer["spendingFile"]
+    policy = spending["filePolicy"]
+    mark_stage("STAGED_TASK")
+    original = RUNNER["private_store_directory"](scratch)
     runtime = manifest["node"]
     host = task_host_selection(scratch, node_path=runtime["path"], reserved_bytes=policy["reservedBytes"],
                                max_database_bytes=policy["maxDatabaseBytes"])
@@ -1981,18 +1984,34 @@ def _stage_installed(task, scratch, inputs, parts, mark_stage):
                                    pin(encode(manifest["sourcePins"]))["sha256"], mark_stage)
     require(observed["filePolicy"] == policy and task.scratch == scratch)
     roots = decode(host)
-    require(buyer["spendingFile"]["allowedRoot"] == roots["spendingRoot"]
+    require(spending["allowedRoot"] == roots["spendingRoot"]
             and provider["journal"]["allowedRoot"] == roots["journalRoot"])
     mark_stage("STAGING_CAPACITY")
     total = len(inputs["new_manifest"]) + sum(row["bytes"] for row in manifest["fixturePins"].values())
-    require(int(observed["availableBytes"]) >= int(observed["requiredFreeBytes"]) + total)
+    required = int(observed["requiredFreeBytes"])
+    require(int(observed["availableBytes"]) >= required + total)
+
+    def before_write(remaining):
+        # Source checks, readback and earlier registered writes can consume
+        # the last permitted start or the spare space on this device.
+        mark_stage("STAGED_TASK")
+        require(task.scratch == scratch and os.environ.get("SPV_TASK_SCRATCH", str(scratch)) == str(scratch))
+        current = RUNNER["private_store_directory"](scratch)
+        require((current.st_dev, current.st_ino) == (original.st_dev, original.st_ino))
+        mark_stage("STAGING_CAPACITY")
+        require(RUNNER["spending_available_bytes"](spending) >= required + remaining)
+        mark_stage("STAGING")
+        if time.time_ns() // 1_000_000 >= closes:
+            mark_stage("FUNDING_WINDOW")
+            require(False)
+
     # A future start is still useful. Once the last permitted start has
     # passed, preserve the empty task instead of staging expired material.
     mark_stage("FUNDING_WINDOW")
     require(time.time_ns() // 1000000 < closes)
     mark_stage("STAGING")
     writer = "stage_handoff_refusal_fixtures" if "handoff_refusal" in inputs else "stage_clean_fixtures"
-    return RUNNER[writer](task, synthetic_parts=parts, **inputs)
+    return RUNNER[writer](task, synthetic_parts=parts, before_write=before_write, **inputs)
 
 
 def main():

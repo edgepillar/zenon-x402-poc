@@ -2624,22 +2624,22 @@ def check_prepared_handoff_refusal(profile, commands, replies, selected, digest)
 
 
 def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_preparation,
-                         new_manifest=None, synthetic_parts=None):
+                         new_manifest=None, synthetic_parts=None, before_write=None):
     """Stage reviewed clean inputs. Adding synthetic binaries requires a fresh manifest."""
     return _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparation,
-                           new_manifest, synthetic_parts, None)
+                           new_manifest, synthetic_parts, None, before_write)
 
 
 def stage_handoff_refusal_fixtures(task, *, manifest_sha256, profiles, prepared, observer_preparation,
-                                   new_manifest, synthetic_parts, handoff_refusal):
+                                   new_manifest, synthetic_parts, handoff_refusal, before_write=None):
     """Require a fresh, complete v12 candidate. Never replace an existing clean manifest."""
     require(new_manifest is not None and synthetic_parts is not None and type(handoff_refusal) is dict)
     return _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparation,
-                           new_manifest, synthetic_parts, handoff_refusal)
+                           new_manifest, synthetic_parts, handoff_refusal, before_write)
 
 
 def _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparation,
-                    new_manifest, synthetic_parts, handoff_refusal):
+                    new_manifest, synthetic_parts, handoff_refusal, before_write):
     require(type(manifest_sha256) is str and re.fullmatch(r"[a-f0-9]{64}", manifest_sha256))
     scratch = task.scratch
     manifest_path = scratch / "manifest.private.json"
@@ -2679,13 +2679,22 @@ def _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparat
     require(optional_lstat(scratch / "linux-cli-acceptance") is None)
     require(all(optional_lstat(scratch / FILES[name]) is None for name in (*data, *binaries)))
 
-    # Let the task manager enforce exclusive writes and quota. Preserve partial output on error.
+    # Include the current file in the owner's check. The task manager still
+    # enforces exclusive writes and quota, and retains partial output on error.
+    remaining = total
+
+    def write(path, raw):
+        nonlocal remaining
+        if before_write is not None:
+            before_write(remaining)
+        require(task.write(path.name, raw, disposable=False) == path)
+        remaining -= len(raw)
+
     if new_manifest is not None:
-        require(task.write(manifest_path.name, new_manifest, disposable=False) == manifest_path)
+        write(manifest_path, new_manifest)
         read_manifest(scratch, manifest_path, manifest_sha256)
     for name, raw in data.items():
-        target = task.write(FILES[name], raw, disposable=False)
-        require(target == scratch / FILES[name])
+        write(scratch / FILES[name], raw)
     for name in data:
         require(pin(checked(scratch / FILES[name], CAPS[name], True)) == pins[name])
     read_manifest(scratch, manifest_path, manifest_sha256)
@@ -2695,13 +2704,13 @@ def _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparat
         require(spending_available_bytes(spending) >= required + binary_size)
         for role, raw in binaries.items():
             path = scratch / FILES[role]
-            require(task.write(path.name, raw, disposable=False) == path)
+            write(path, raw)
             info = checked_stat(path, PRIVATE_FIXTURE_SIZES[role][1], True)
             require(info.st_size == len(raw) and stat.S_IMODE(info.st_mode) == 0o600
                     and str(info.st_dev) == spending["filePolicy"]["expectedDevice"])
         read_manifest(scratch, manifest_path, manifest_sha256)
         status = "SYNTHETIC_CANDIDATE_STAGED" if handoff_refusal is None else "HANDOFF_REFUSAL_CANDIDATE_STAGED"
-    require(spending_available_bytes(spending) >= required)
+    require(remaining == 0 and spending_available_bytes(spending) >= required)
     return dict(version=1, status=status, manifestPin=manifest_pin,
                 files=len(data) + len(binaries) + int(new_manifest is not None),
                 bytes=total, applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")

@@ -5080,6 +5080,18 @@ runtime, device, spending policy and available space must still match the
 requirements. The owner checks expiry before and after the installation
 checks. Staging for a future window is allowed.
 
+For both the installed clean and handoff refusal candidates, the owner
+rechecks the task directory's device and inode before each of the 18
+writes. Available space must cover `requiredAfterStagingBytes` plus the
+logical bytes of the current file and all later files. The owner samples
+the clock again after the space check. At or after `closesBefore`, the
+next write is refused, even if only the credential remains.
+
+These observations reserve neither time nor disk space. A write already
+in progress can finish after the deadline. Preserve all completed or
+partial output in the task and do not retry there. Check the time and
+capacity flags on readback even if every write succeeded.
+
 The owner checks the `SYNTHETIC_CANDIDATE_STAGED` receipt against the plan,
 including the manifest pin and both counts. It then uses the same reader as
 `--check-candidate` on the staged manifest and files. This rereads the
