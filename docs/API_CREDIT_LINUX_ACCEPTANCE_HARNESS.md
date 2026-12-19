@@ -2937,6 +2937,38 @@ and proof verification. Top-level counts still describe the reference.
 Only the nested counts describe the alternative. Neither set is evidence of
 a run.
 
+### Rehearse the handoff refusal in memory
+
+Run this example from the repository root with Node 24 and Python 3.10
+or later. It needs no installed packages, keys, task directory or Linux host.
+
+```sh
+python3 -I -S -B qualification/check-clean-preparation.py --handoff-refusal
+```
+
+The command builds and checks the clean v11 reference first. It sends
+the same channel plan, response material and original request to the
+separate refusal assembler. It checks the returned selection, staging
+plan and v12 manifest against the reference and the derived selector.
+All 17 fixture files remain byte-identical. Only the planned manifest
+changes. No files are written.
+
+On success the single JSON line reports `HANDOFF_REFUSAL_CANDIDATE_DATA_MATCHED`.
+Read the two sections separately.
+
+| Section | What to check |
+| --- | --- |
+| `reference` | The complete 106 commands and 105 replies include 100 original requests and one exact replay. |
+| `expectedHandoff` | The first three pairs stay intact. A changed payment hash in the fourth command selects `INPUT_REFUSED` with `PAYMENT_HASH_MISMATCH`. The plan contains zero provider activation commands. |
+
+For a [custom workload](#try-a-custom-g1-workload-in-memory), replace
+`--candidate` with `--handoff-refusal` and keep the same input and
+`--workload-sha256`. The Python helper accepts
+`build_example_fixtures(workload, handoff_refusal=True)` to return the
+v12 manifest and full reference files in memory. The four pairs are
+expectations only. The example uses inert proofs and observes no buyer
+or provider process. `nativeExecutions` remains zero and G1 stays open.
+
 ### Assemble and stage a separate handoff refusal
 
 For compact purchase inputs, use the

@@ -58,8 +58,11 @@ Run `python3 -I -S -B qualification/check-clean-preparation.py --candidate`
 to assemble the 17 synthetic inputs and v11 manifest without installing
 packages or writing files. The [workload example](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#try-a-custom-g1-workload-in-memory)
 shows how to supply your own 100 request IDs and cost limits, inspect
-the resulting bytes and check replay and recovery. The example uses
-invalid credentials and proofs. Linux acceptance remains open.
+the resulting bytes and check replay and recovery. Use
+[`--handoff-refusal`](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#rehearse-the-handoff-refusal-in-memory)
+to compare that reference with the expected v12 response to a changed
+payment hash. Both examples use invalid credentials and proofs.
+Linux acceptance remains open.
 
 ### Capacity checks and runtime dependencies
 

@@ -1,4 +1,4 @@
-"""Check the offline clean transcript or the complete synthetic candidate in memory."""
+"""Rehearse the clean transcript, v11 candidate or v12 handoff refusal in memory."""
 import io
 from base64 import b64decode, urlsafe_b64decode, urlsafe_b64encode
 from functools import partial
@@ -313,11 +313,40 @@ def _example_files(runner, manifest, pins, data, review):
     return files
 
 
-def build_example_fixtures(workload=None):
+def _refusal_example(candidate, raw, frames, assemble, summary, files):
+    """Keep all 17 reference fixtures intact. Only the planned buyer exchange is shorter."""
+    runner = candidate["RUNNER"]
+    encode, pin, require = runner["canonical_line"], runner["pin"], runner["require"]
+    reference = files["manifest.private.json"]
+    manifest, review = candidate["_channel_plan"](reference, frames, raw, lambda _stage: None, refusal=True)
+    digest = review["handoffRefusalSha256"]
+    require(review["referenceManifestPin"] == pin(reference))
+    require(manifest == encode(dict(json.loads(reference), version=12, handoffRefusalSha256=digest)))
+    assemble("--assemble-handoff-refusal", manifest, review, refusal_digest=digest)
+
+    data = {role: files[name] for role, name in runner["FILES"].items() if role in runner["CAPS"]}
+    alternative = _example_files(runner, manifest, json.loads(reference)["fixturePins"], data, review)
+    require(alternative == {**files, "manifest.private.json": manifest})
+    selector = review["handoffRefusal"]
+    commands, replies = runner["check_prepared_handoff_refusal"](
+        data["runProfile"], data["commands"], data["runReplies"], selector, digest)
+    reply = json.loads(replies[-1])
+    expected = dict(commands=len(commands), replies=len(replies), outcome=reply["outcome"],
+                    reason=reply["result"]["reason"], providerActivationCommands=selector["providerActivationCommands"])
+    require(expected == dict(commands=4, replies=4, outcome="INPUT_REFUSED",
+                             reason="PAYMENT_HASH_MISMATCH", providerActivationCommands=0))
+    return dict(status="HANDOFF_REFUSAL_CANDIDATE_DATA_MATCHED", manifestVersion=12,
+                reference=summary, expectedHandoff=expected, plannedWrites=len(alternative),
+                stagingBytes=review["stagingBytes"], stagedFiles=0, host="SIMULATED",
+                nativeExecutions=0, G1="OPEN"), alternative
+
+
+def build_example_fixtures(workload=None, *, handoff_refusal=False):
     """Return the checked summary and named bytes in memory. No task, signer or target executable."""
     candidate = runpy.run_path(str(ROOT / "qualification/prepare-clean-candidate.py"))
     runner = candidate["RUNNER"]
     encode, pin, require = runner["canonical_line"], runner["pin"], runner["require"]
+    require(type(handoff_refusal) is bool)
     # Validate and copy the entire workload before invoking a DATA producer.
     rows = candidate["service_workload"](workload) if workload is not None else None
     limits = dict(recoveryDeadlineMs=500, journalOperationBudgetMs=1000, maximumUnresolvedAgeDays=1)
@@ -476,14 +505,18 @@ def build_example_fixtures(workload=None):
         version=4, serviceProofBatches=dict(batchSize=25, replies=batches[::-1]), observerResponse=response,
         profileLimits=limits,
         bootstrapMs=selection["bootstrapMs"], totalMs=selection["totalMs"], privatePins=selection["privatePins"]))
-    command = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
-               "--assemble-task-channel", "--channel-sha256", pin(channel_line)["sha256"],
-               "--material-sha256", pin(material)["sha256"])
-    status, output = _capture(command, channel_line + material + request_input,
-                              candidate["LIMIT"] + 2 * runner["MANIFEST_CAP"])
-    selected, checked, supplied = candidate["_read_channel_capture"](
-        output, status, pin(encode(review))["sha256"], example_binary_parts(), lambda _stage: None)
-    require(selected == raw and encode(checked) == encode(review) and supplied == manifest)
+
+    def assemble(mode, expected_manifest, expected_review, *, refusal_digest=None):
+        command = (*cli, mode, "--channel-sha256", pin(channel_line)["sha256"],
+                   "--material-sha256", pin(material)["sha256"])
+        status, output = _capture(command, channel_line + material + request_input,
+                                  candidate["LIMIT"] + 2 * runner["MANIFEST_CAP"])
+        selected, checked, supplied = candidate["_read_channel_capture"](
+            output, status, pin(encode(expected_review))["sha256"], example_binary_parts(), lambda _stage: None,
+            refusal_digest=refusal_digest)
+        require(selected == raw and encode(checked) == encode(expected_review) and supplied == expected_manifest)
+
+    assemble("--assemble-task-channel", manifest, review)
     first = io.BytesIO(frames).readline()
     inputs = candidate["BUILDER"]["reviewed_staging_inputs"](
         io.BytesIO(frames), selection_sha256=pin(first)["sha256"], manifest_sha256=pin(manifest)["sha256"],
@@ -531,19 +564,25 @@ def build_example_fixtures(workload=None):
                         longestLine=max(map(len, commands + replies)) - 1)
         require(measured == projected["buyerChannelBytes"])
         summary.update(buyerChannelBytes=measured, stagingBytes=review["stagingBytes"])
-    return summary, _example_files(runner, manifest, pins, data, review)
+    files = _example_files(runner, manifest, pins, data, review)
+    if handoff_refusal:
+        return _refusal_example(candidate, raw, frames, assemble, summary, files)
+    return summary, files
 
 
-def check_candidate():
-    return build_example_fixtures()[0]
+def check_candidate(workload=None, *, handoff_refusal=False):
+    return build_example_fixtures(workload, handoff_refusal=handoff_refusal)[0]
 
 
 def run_example(args, stream):
     if not args:
         return check()
-    if args == ["--candidate"]:
-        return check_candidate()
-    if len(args) != 3 or args[:2] != ["--candidate", "--workload-sha256"]:
+    if args[0] not in ("--candidate", "--handoff-refusal"):
+        raise ValueError()
+    refusal = args[0] == "--handoff-refusal"
+    if len(args) == 1:
+        return check_candidate(handoff_refusal=refusal)
+    if len(args) != 3 or args[1] != "--workload-sha256":
         raise ValueError()
     runner = runpy.run_path(str(ROOT / "qualification/api-credit-linux-acceptance.py"))
     raw = stream.read(WORKLOAD_LIMIT + 1)
@@ -551,7 +590,7 @@ def run_example(args, stream):
     workload = json.loads(raw.decode("utf-8"), object_pairs_hook=runner["unique_json_members"],
                           parse_constant=runner["reject_json_constant"])
     runner["require"](type(workload) is dict)
-    return build_example_fixtures(workload)[0]
+    return check_candidate(workload, handoff_refusal=refusal)
 
 
 if __name__ == "__main__":
