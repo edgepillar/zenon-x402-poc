@@ -3811,6 +3811,10 @@ It emits only `originalFunding`, `grant` and `request`. Review and pin
 that line including its LF. Keep the inputs private and retain the
 original blocks separately. No signature is generated or verified.
 
+To build synthetic pages from hash and timestamp pairs, use the
+[purchase assembly command](#assemble-a-purchase-with-synthetic-observer-pages).
+For complete observer pages use the following owner call.
+
 After obtaining the separate proof and observations, the owner can
 replay the same two inputs from a fresh binary stream. This produces
 the [ten-field purchase](#plan-the-channel-from-one-synthetic-purchase)
@@ -3834,6 +3838,70 @@ the inclusion transaction hash. The [channel planner](#prepare-a-candidate-on-th
 still checks the complete purchase and observation cycle. The
 [in-memory example](../qualification/check-clean-preparation.py) compares
 both the lookup and compact input byte for byte with the separate steps.
+
+### Assemble a purchase with synthetic observer pages
+
+Use this option for a fresh synthetic purchase with one transaction
+header in the inclusion Momentum and no other members. Retain the two
+inputs to [the compact lookup](#reuse-the-unsigned-selection-for-the-grant-lookup)
+unchanged. Review a third private JSON line including LF. The following
+example uses a checkpoint at height 103 and ends at height 105.
+
+```python
+observer_plan = dict(
+    version=1, checkpointPreviousHash="00" * 32, checkpointTimestamp=103,
+    pages=[[dict(hash="38" * 32, timestamp=104)],
+           [dict(hash="39" * 32, timestamp=105)]],
+)
+observations = dict(
+    version=1, lookupSha256=reviewed_lookup_sha256, proof=lookup_proof,
+    transport=deadlines, inclusion=inclusion, provider=provider,
+    observerPlan=observer_plan,
+)
+```
+
+Use the full lookup output including LF for `lookupSha256`. Supply the
+existing six-field version-1 lookup proof, three transport deadlines,
+independent inclusion position and the provider's version-3 observations
+with [pollPlan](#generate-provider-lookups-from-the-retained-transaction).
+Use the same values as for [purchaseInput](#plan-the-channel-from-one-synthetic-purchase).
+The example requires the independent position at 104, matching hash
+and timestamp in the final poll, and two confirmations.
+
+```bash
+set -euo pipefail
+cat -- "$OBSERVATIONS_LINE" "$PURCHASE_MATERIAL_LINE" "$UNSIGNED_SELECTION" |
+  python3 -I -S -B qualification/prepare-clean-candidate.py \
+    --assemble-purchase-input --selection-sha256 "$REVIEWED_UNSIGNED_SHA256" \
+    --material-sha256 "$REVIEWED_MATERIAL_SHA256" \
+    --observations-sha256 "$REVIEWED_OBSERVATIONS_SHA256" >&3
+```
+
+Use a private pipe on descriptor 3. Require exit zero and one complete
+LF-terminated JSON object. Each input and the output must fit 16 MiB.
+The command reproduces the lookup from the two original inputs and
+checks the proof's grant, request ID and ceiling. It takes the checkpoint
+height and hash from the selected authority record. The checkpoint
+must be at or after the acknowledged Momentum, with the same hash at
+equal height. Use distinct lowercase 64-digit hex labels and strictly
+increasing positive integer timestamps. Keep one to four nonempty
+pages within the selected catch-up limits. The generated pages must
+fit 262,144 bytes.
+
+The builder links each parent and inserts the retained block's address,
+hash and height only at the independently selected inclusion position.
+The final depth must meet the authority threshold and agree with the
+provider's confirmation. A mismatch stops assembly at `OBSERVER_PLAN`.
+To use the same generator from Python, replace `observer_pages` with
+`observer_plan` in the owner call above. Supply exactly one.
+
+Review the returned ten-field object as `purchaseInput` before channel
+planning. Preserve page boundaries because the observer revision and
+attestation request depend on them. The version-1 Momentum labels,
+empty signature fields and fixed producer are synthetic test values.
+No chain observation, proof verification, grant activation or task write
+takes place. The channel planner still checks the full RPC cycle and
+replays the generated observations.
 
 ### Plan service requests from the task templates
 

@@ -1301,9 +1301,125 @@ class CleanPreparation(unittest.TestCase):
         self.assertEqual(purchase["query"]["proof"]["requestId"], material["requestId"])
         self.task.write.assert_not_called()
 
+    def compact_observations(self, purchase):
+        raw, material = self.lookup_inputs()
+        line = encode(material)
+        lookup = encode(self.lookup_cli(raw, line))
+        example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+        return raw, line, example["example_purchase_observations"](purchase, pin(lookup)["sha256"])
+
+    def purchase_cli(self, raw, line, observations, *, observations_pin=None, material_pin=None,
+                     selection_pin=None, **kwargs):
+        args = ["prepare-clean-candidate.py", "--assemble-purchase-input",
+                "--selection-sha256", selection_pin or pin(raw)["sha256"],
+                "--material-sha256", material_pin or pin(line)["sha256"],
+                "--observations-sha256", observations_pin or pin(observations)["sha256"]]
+        return self.json_cli(args, observations + line + raw, **kwargs)
+
+    def test_purchase_observations_generate_membership_once_across_page_breaks(self):
+        expected = self.purchase_channel()[0]["purchaseInput"]
+        raw, line, compact = self.compact_observations(expected)
+        plan = compact["observerPlan"]
+        self.assertNotIn(b'"content"', encode(plan))
+        self.assertNotIn(b'"height"', encode(plan))
+        self.assertEqual(self.purchase_cli(raw, line, encode(compact)), expected)
+        pages = expected["observerPages"]["pages"]
+        plan["pages"] = [sum(plan["pages"], [])]
+        purchase = self.purchase_cli(raw, line, encode(compact))
+        self.assertEqual(purchase["observerPages"]["pages"], [sum(pages, [])])
+        self.assertEqual(purchase["provider"], expected["provider"])
+        selected = self.purchase_channel()[0]
+        report = self.plan_cli(encode(dict(selected, purchaseInput=purchase)), "--plan-task-channel")
+        self.assertEqual(report["observerRevision"], 3)
+        self.assertEqual(report["predictedGrantId"], self.channel["predictedGrantId"])
+        self.task.write.assert_not_called()
+
+    def test_synthetic_observer_handles_later_inclusion_and_checks_every_link(self):
+        purchase = self.purchase_channel()[0]["purchaseInput"]
+        provider, block = purchase["provider"], purchase["accountBlock"]
+        position = dict(purchase["inclusion"], momentumHeight=105)
+        provider["pollPlan"]["confirmationDetail"].update(momentumHeight=105, momentumTimestamp=106)
+        labels = ["41" * 32, position["momentumHash"], "42" * 32]
+        plan = dict(version=1, checkpointTimestamp=103, checkpointPreviousHash="00" * 32,
+                    pages=[[dict(hash=digest, timestamp=104 + 2 * i)] for i, digest in enumerate(labels)])
+        result = CANDIDATE["synthetic_observer_pages"](plan, purchase["scenario"], block, position, provider)
+        rows = [p[0] for p in result["pages"]]
+        self.assertEqual([r["previousHash"] for r in rows], [result["checkpoint"]["hash"], *labels[:2]])
+        self.assertEqual([r["height"] for r in rows], [104, 105, 106])
+        self.assertEqual([r["content"] for r in rows], [[], [{k: block[k] for k in ("address", "height", "hash")}], []])
+        self.task.write.assert_not_called()
+
+    def test_purchase_observations_check_all_three_inputs_before_projection(self):
+        raw, line, compact = self.compact_observations(self.purchase_channel()[0]["purchaseInput"])
+        observations = encode(compact)
+        with patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            for options, stage in ((dict(tty=True), "PRIVATE_OUTPUT"), (dict(observations_pin="bad"), "ARGUMENTS"),
+                                   (dict(observations_pin=pin(observations[:-1])["sha256"]), "PURCHASE_OBSERVATIONS"),
+                                   (dict(material_pin=pin(line[:-1])["sha256"]), "PURCHASE_MATERIAL"),
+                                   (dict(selection_pin=pin(raw + b"\n")["sha256"]), "SELECTION")):
+                self.purchase_cli(raw, line, observations, failure=stage, **options)
+            for bad in (b'{"version":1,' + observations[1:], observations[:-1],
+                        b" " * CANDIDATE["LIMIT"] + b"\n", encode(dict(compact, version=True)),
+                        encode(dict(compact, observerPages={})), encode(dict(compact, proof=dict(compact["proof"], extra=1))),
+                        encode(dict(compact, provider=dict(compact["provider"], polls=[])))):
+                self.purchase_cli(raw, line, bad, failure="PURCHASE_OBSERVATIONS")
+            ports["node_line"].assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_purchase_observations_refuse_conflicting_reviews_without_partial_output(self):
+        expected = self.purchase_channel()[0]["purchaseInput"]
+        raw, line, compact = self.compact_observations(expected)
+        for changed in (dict(lookupSha256="0" * 64), dict(proof=dict(compact["proof"], requestId="another"))):
+            self.purchase_cli(raw, line, encode(dict(compact, **changed)), failure="LOOKUP_REVIEW")
+        for path, value in (
+            (("inclusion", "transactionHash"), "0" * 64), (("inclusion", "momentumHeight"), 103),
+            (("inclusion", "momentumHash"), "a" * 64), (("observerPlan", "version"), True),
+            (("observerPlan", "checkpointTimestamp"), 104), (("observerPlan", "checkpointPreviousHash"), "bad"),
+            (("observerPlan", "pages", 0, 0, "content"), []), (("observerPlan", "pages", 1, 0, "timestamp"), 104),
+            (("observerPlan", "pages", 1, 0, "hash"), compact["inclusion"]["momentumHash"]),
+            (("provider", "pollPlan", "confirmationDetail", "numConfirmations"), 2.0),
+            (("provider", "pollPlan", "confirmationDetail", "momentumTimestamp"), 105),
+        ):
+            changed = json.loads(encode(compact))
+            target = changed
+            for part in path[:-1]:
+                target = target[part]
+            target[path[-1]] = value
+            with self.subTest(path=path):
+                self.purchase_cli(raw, line, encode(changed), failure="OBSERVER_PLAN")
+        self.task.write.assert_not_called()
+
+    def test_synthetic_pages_respect_catch_up_limits_and_confirmation_policy(self):
+        purchase = self.purchase_channel()[0]["purchaseInput"]
+        plan = self.compact_observations(purchase)[2]["observerPlan"]
+        first, last = plan["pages"]
+        provider = purchase["provider"]
+        provider["pollPlan"]["confirmationDetail"]["numConfirmations"] = 1
+        for pages in ([], [first, []], [first] * 5, [first + last + last], [first]):
+            with self.subTest(count=len(pages)), self.assertRaises(ValueError):
+                CANDIDATE["synthetic_observer_pages"](dict(plan, pages=pages), purchase["scenario"],
+                                                       purchase["accountBlock"], purchase["inclusion"], provider)
+        self.task.write.assert_not_called()
+
+    def test_purchase_owner_accepts_exactly_one_source_of_observer_pages(self):
+        expected = self.purchase_channel()[0]["purchaseInput"]
+        raw, material, compact = self.compact_observations(expected)
+        options = dict(selection_sha256=pin(raw)["sha256"], material_sha256=pin(material)["sha256"],
+                       lookup_sha256=compact["lookupSha256"], proof=compact["proof"], transport=expected["transport"],
+                       inclusion=expected["inclusion"], provider=expected["provider"])
+        for inputs in ({}, dict(observer_pages=expected["observerPages"], observer_plan=compact["observerPlan"])):
+            stages = []
+            with self.assertRaises(ValueError):
+                CANDIDATE["purchase_input_from_lookup"](io.BytesIO(material + raw), **options, **inputs,
+                                                        mark_stage=stages.append)
+            self.assertEqual(stages[-1], "OBSERVER_PLAN")
+        self.task.write.assert_not_called()
+
     def test_purchase_channel_installed_owner_reuses_the_pinned_request_through_readback(self):
         selected, _ = self.purchase_channel()
-        purchase = selected["purchaseInput"]
+        raw, material, compact = self.compact_observations(selected["purchaseInput"])
+        purchase = self.purchase_cli(raw, material, encode(compact))
+        self.assertEqual(encode(purchase), encode(selected["purchaseInput"]))
         with self.installed_task() as obs:
             with self.assertRaises(ValueError):
                 self.fresh_channel(purchase_input=purchase)

@@ -692,13 +692,81 @@ def _check_lookup_proof_fields(proof, lookup):
             and encode(proof["maxCostUnits"]) == encode(lookup["request"]["maxCostUnits"]))
 
 
+def synthetic_observer_pages(plan, scenario, block, inclusion, provider):
+    """Expand a single-member synthetic lineage. Never change the independent position or poll."""
+    require(type(plan) is dict and set(plan) == {"version", "checkpointPreviousHash", "checkpointTimestamp", "pages"}
+            and type(plan["version"]) is int and plan["version"] == 1)
+    require(type(inclusion) is dict and set(inclusion) == {"transactionHash", "momentumHeight", "momentumHash"}
+            and inclusion["transactionHash"] == block["hash"] and type(inclusion["momentumHeight"]) is int)
+    config = scenario["provider"]
+    authority = decode(config["authorityRecord"])
+    start = authority["bootstrapCheckpoint"]
+    acknowledged = block["momentumAcknowledged"]
+    minimum = authority["confirmationPolicy"]["minimumConfirmations"]
+    limits = config["observerCatchUp"]
+    require(type(start["height"]) is int and start["height"] >= acknowledged["height"]
+            and (start["height"] != acknowledged["height"] or start["hash"] == acknowledged["hash"])
+            and type(minimum) is int and minimum >= 1
+            and type(limits["maximumPageEntries"]) is int and type(limits["maximumBackfillSpan"]) is int
+            and type(limits["maximumMembersPerMomentum"]) is int and limits["maximumMembersPerMomentum"] >= 1)
+    page_limit = min(64, limits["maximumPageEntries"], limits["maximumBackfillSpan"])
+    pages = plan["pages"]
+    require(type(pages) is list and 1 <= len(pages) <= 4)
+    previous = plan["checkpointPreviousHash"]
+    require(type(previous) is str and re.fullmatch(r"[0-9a-f]{64}", previous))
+    seen = {previous}
+
+    def momentum(height, digest, parent, timestamp, content):
+        require(type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest) and digest not in seen
+                and 0 < height <= 2**53 - 1 and type(timestamp) is int and 0 < timestamp <= 2**53 - 1)
+        seen.add(digest)
+        # These are declared DATA labels, with the same inert fields as the independent example.
+        return dict(version=1, chainIdentifier=block["chainIdentifier"], height=height, hash=digest,
+                    previousHash=parent, timestamp=timestamp, content=content, changesHash="0" * 64,
+                    data="", producer="producer.fixture", publicKey="", signature="")
+
+    checkpoint = momentum(start["height"], start["hash"], previous, plan["checkpointTimestamp"], [])
+    cursor, included, expanded = checkpoint, None, []
+    for page in pages:
+        require(type(page) is list and 1 <= len(page) <= page_limit)
+        rows = []
+        for entry in page:
+            require(type(entry) is dict and set(entry) == {"hash", "timestamp"})
+            height = cursor["height"] + 1
+            content = []
+            if height == inclusion["momentumHeight"]:
+                require(entry["hash"] == inclusion["momentumHash"])
+                content.append({k: block[k] for k in ("address", "hash", "height")})
+            row = momentum(height, entry["hash"], cursor["hash"], entry["timestamp"], content)
+            require(row["timestamp"] > cursor["timestamp"])
+            if content:
+                included = row
+            rows.append(row)
+            cursor = row
+        expanded.append(rows)
+    require(included is not None)
+    depth = cursor["height"] - included["height"] + 1
+    require(depth >= minimum)
+    expected = dict(momentumHeight=included["height"], momentumHash=included["hash"],
+                    momentumTimestamp=included["timestamp"], numConfirmations=depth)
+    require(encode(provider["pollPlan"]["confirmationDetail"]) == encode(expected))
+    result = dict(version=1, checkpoint=checkpoint, pages=expanded)
+    require(len(encode(result)) - 1 <= OBSERVER_LIMIT)
+    return result
+
+
 def purchase_input_from_lookup(stream, *, selection_sha256, material_sha256, lookup_sha256, proof, transport,
-                               inclusion, provider, observer_pages, mark_stage=lambda _stage: None):
+                               inclusion, provider, observer_pages=None, observer_plan=None, mark_stage=lambda _stage: None):
     """Join separately supplied observations and proof metadata to the reviewed read request."""
     selection, material, line = _read_purchase_lookup(stream, selection_sha256, material_sha256, mark_stage)
     mark_stage("LOOKUP_REVIEW")
     require(pin(line)["sha256"] == lookup_sha256)
     _check_lookup_proof_fields(proof, decode(line))
+    mark_stage("OBSERVER_PLAN")
+    require((observer_pages is None) != (observer_plan is None))
+    if observer_plan is not None:
+        observer_pages = synthetic_observer_pages(observer_plan, selection["scenario"], material["accountBlock"],
+                                                   inclusion, provider)
     mark_stage("PURCHASE_INPUT")
     purchase = dict(scenario=selection["scenario"], funding=selection["funding"], observations=selection["observations"],
                     accountBlock=material["accountBlock"], expectedPins=material["expectedPins"],
@@ -709,6 +777,35 @@ def purchase_input_from_lookup(stream, *, selection_sha256, material_sha256, loo
     raw = encode(purchase)
     require(len(raw) <= LIMIT)
     return decode(raw)
+
+
+def assemble_purchase_input(stream, selection_sha256, material_sha256, observations_sha256, mark_stage):
+    """Join a reviewed synthetic observation line to the original two lookup inputs."""
+    mark_stage("PURCHASE_OBSERVATIONS")
+    line = stream.readline(LIMIT + 1)
+    require(0 < len(line) <= LIMIT and line.endswith(b"\n") and pin(line)["sha256"] == observations_sha256)
+    supplied = decode(line.decode("utf-8"))
+    require(type(supplied) is dict and set(supplied) == {
+        "version", "lookupSha256", "proof", "transport", "inclusion", "provider", "observerPlan"})
+    require(type(supplied["version"]) is int and supplied["version"] == 1
+            and type(supplied["lookupSha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", supplied["lookupSha256"]))
+    provider = supplied["provider"]
+    provider_fields = {"networkInfo", "syncInfo", "heightTwo", "accountInfo", "unconfirmed", "pollPlan"}
+    require(type(provider) is dict and set(provider) in (provider_fields, provider_fields | {"token"})
+            and type(provider["pollPlan"]) is dict
+            and set(provider["pollPlan"]) == {"beforeConfirmation", "basePlasma", "confirmationDetail"})
+    proof = supplied["proof"]
+    require(type(proof) is dict and set(proof) == {
+        "proofVersion", "grantId", "requestId", "maxCostUnits", "publicKey", "signature"}
+        and type(proof["proofVersion"]) is int and proof["proofVersion"] == 1)
+    text_bytes(proof["signature"], 256)
+    text_bytes(proof["publicKey"], 256)
+    result = purchase_input_from_lookup(
+        stream, selection_sha256=selection_sha256, material_sha256=material_sha256,
+        lookup_sha256=supplied["lookupSha256"], proof=proof, transport=supplied["transport"],
+        inclusion=supplied["inclusion"], provider=provider, observer_plan=supplied["observerPlan"],
+        mark_stage=mark_stage)
+    return encode(result)
 
 
 def expand_purchase_request(selected, mark_stage):
@@ -1708,13 +1805,18 @@ def main():
         stage = name
 
     try:
-        if sys.argv[1:2] in (["--plan-commit-pins"], ["--prepare-purchase-lookup"]):
-            require(len(sys.argv) == 6 and sys.argv[2] == "--selection-sha256" and sys.argv[4] == "--material-sha256"
-                    and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in (sys.argv[3], sys.argv[5])))
+        if sys.argv[1:2] in (["--plan-commit-pins"], ["--prepare-purchase-lookup"], ["--assemble-purchase-input"]):
+            flags = ["--selection-sha256", "--material-sha256"]
+            if sys.argv[1] == "--assemble-purchase-input":
+                flags.append("--observations-sha256")
+            require(len(sys.argv) == 2 + len(flags) * 2 and sys.argv[2::2] == flags
+                    and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in sys.argv[3::2]))
             stage = "PRIVATE_OUTPUT"
             require(not sys.stdout.buffer.isatty())
             if sys.argv[1] == "--plan-commit-pins":
                 output = plan_commit_pins(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage)
+            elif sys.argv[1] == "--assemble-purchase-input":
+                output = assemble_purchase_input(sys.stdin.buffer, sys.argv[3], sys.argv[5], sys.argv[7], mark_stage)
             else:
                 _, _, output = _read_purchase_lookup(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage)
         elif sys.argv[1:2] == ["--prepare-service-batches"]:

@@ -253,6 +253,17 @@ def example_purchase_request(request, account_block):
                 purchaseInput=purchase)
 
 
+def example_purchase_observations(purchase, lookup_sha256):
+    """Select the labels and page breaks only. The independent reference retains the complete headers."""
+    pages = purchase["observerPages"]
+    plan = dict(version=1, checkpointTimestamp=pages["checkpoint"]["timestamp"],
+                checkpointPreviousHash=pages["checkpoint"]["previousHash"],
+                pages=[[dict(hash=row["hash"], timestamp=row["timestamp"]) for row in page] for page in pages["pages"]])
+    return dict(version=1, lookupSha256=lookup_sha256, proof=purchase["query"]["proof"],
+                transport=purchase["transport"], inclusion=purchase["inclusion"],
+                provider=purchase["provider"], observerPlan=plan)
+
+
 def example_planned_candidate(selection, request_input, projected, candidate):
     """Pair the example's inert headers by ID. JSON key order carries no request order."""
     inputs = selection["bundleInput"]
@@ -383,12 +394,13 @@ def build_example_fixtures(workload=None):
     status, line = _capture(command, material + original, 16384)
     require(status == 0 and line == encode(result))
     independent = compact["purchaseInput"]
-    purchase = candidate["purchase_input_from_lookup"](
-        io.BytesIO(material + original), selection_sha256=pin(original)["sha256"],
-        material_sha256=pin(material)["sha256"], lookup_sha256=pin(encode(result))["sha256"],
-        proof=query["proof"], transport=independent["transport"], inclusion=independent["inclusion"],
-        provider=independent["provider"], observer_pages=independent["observerPages"])
-    request_input = encode(dict(compact, purchaseInput=purchase))
+    observations = encode(example_purchase_observations(independent, pin(line)["sha256"]))
+    command = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
+               "--assemble-purchase-input", "--selection-sha256", pin(original)["sha256"],
+               "--material-sha256", pin(material)["sha256"], "--observations-sha256", pin(observations)["sha256"])
+    status, purchase = _capture(command, observations + material + original, candidate["LIMIT"])
+    require(status == 0 and purchase == encode(independent))
+    request_input = encode(dict(compact, purchaseInput=json.loads(purchase)))
     require(request_input == encode(compact))
     projected = prepare("--plan-task-channel", compact, candidate["LIMIT"])
     require(projected["selectionSha256"] == pin(request_input)["sha256"])
