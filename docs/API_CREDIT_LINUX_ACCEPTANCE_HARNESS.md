@@ -4573,6 +4573,75 @@ Never retry over it.
 This path leaves the credential and both TLS inputs separate. For an
 already registered manifest use the existing three-frame path below.
 
+### Prepare a first clean fixture set from the unsigned selection
+
+Use `prepare_clean_fixture_flow` for a fresh non-DP v11 purchase when the
+owner needs the exact message bytes to obtain synthetic responses. This
+path needs no earlier Linux task, assembled channel or response tables.
+If the owner already has all four tables, use the
+[retained path](#prepare-the-clean-fixture-set-from-retained-responses)
+to check the message keys before registering any directories.
+
+Start with the [unsigned selection](#prepare-the-unsigned-funding-block),
+the chosen grant lookup ID and the four
+[observation fields](#prepare-the-managed-purchase-from-the-reviewed-block).
+Run the following inside the trusted owner process before acquiring a task.
+Supply independent [review callbacks](#prepare-the-clean-fixture-set-from-retained-responses).
+Each must check the complete private input against the approved selection.
+
+```python
+import runpy
+
+generator = runpy.run_path(str(repo / "qualification/generate-clean-fixtures.py"))
+stage = generator["prepare_clean_fixture_flow"](
+    unsigned_selection, selection_sha256=reviewed_unsigned_sha256,
+    request_id=chosen_grant_read_id, observations=observations,
+    read_block=read_block, read_lookup=read_lookup, read_messages=read_messages,
+    review_unsigned=review_unsigned, review_block_return=review_block_return,
+    review_commit_plan=review_commit_plan, review_lookup=review_lookup,
+    review_observations=review_observations, review_observer=review_observer,
+)
+```
+
+All response tables are dictionaries keyed by the exact input bytes.
+Each value must be 64 raw bytes. Keep the three readers private and
+return only synthetic data. Each reader is called at most once.
+
+| Reader | When it runs | Required result |
+| --- | --- | --- |
+| `read_block(block_hash)` | After unsigned review, before the block return and commit plan reviews | One entry keyed by the 32-byte block hash |
+| `read_lookup(message)` | After review of both the material and lookup | A tuple of the 32 raw public bytes and a one-entry lookup table |
+| `read_messages(originals, observer)` | Inside the task, after channel and observer review | A tuple of a 100-entry service table and a one-entry observer table |
+
+The first call checks the lookup key commitment and submits the complete
+observation line for review. Keep the returned staging call in the same
+process. Use it once inside a fresh managed task.
+
+```python
+receipt, file_check = stage(
+    task, node_path=str(target_node), runtime_pin=reviewed_node_pin,
+    source_pins_sha256=reviewed_source_pins_sha256, reserved_bytes=reserved_bytes,
+    max_database_bytes=max_database_bytes, workload=workload, batch_size=25,
+    issued_at=issued_at, valid_until=valid_until, profile_limits=profile_limits,
+    bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts,
+    review_channel=review_channel, review_staging=review_staging, provision_layout=True,
+)
+```
+
+The task registers and preserves its three layout inventories before
+channel review. The generator checks both message encodings and sends the
+complete observer export to `review_observer`. After approval it rechecks
+task identity, private input pins and the funding deadline. Only then does
+`read_messages` receive the ordered tuple of 100 original messages and
+the observer message, including their domain prefixes and zero bytes.
+Replay and recovery reuse the first response. Table order is immaterial.
+
+Any missing, extra or mismatched entry stops assembly before staging
+review. Preserve task records on refusal. No automatic retry occurs.
+On success check the [readback and limits](#generate-the-complete-fixture-set-in-one-managed-task)
+for all 17 fixtures and the manifest. The generator provides no signer,
+does not verify signatures and never launches the applications.
+
 ### Prepare the clean fixture set from retained responses
 
 Use this path for a fresh non-DP v11 purchase when all four synthetic

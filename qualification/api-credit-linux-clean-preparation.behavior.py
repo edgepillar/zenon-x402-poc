@@ -2479,6 +2479,145 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             review_observations=Mock(return_value=stage.pop("observations_sha256")))
         return original, prepare, stage, request
 
+    def flow_inputs(self):
+        original, inputs, options, request = self.retained_owner_inputs()
+        block = inputs.pop("block_responses")
+        lookup = inputs.pop("lookup_responses")
+        key = inputs.pop("lookup_public_key")
+
+        def messages(originals, observer):
+            # No table exists before this call. Distinct inert values expose
+            # order errors, including at the last, single-item batch.
+            services = {originals[i]: bytes([i]) * 64 for i in reversed(range(len(originals)))}
+            return services, {observer: bytes(range(192, 256))}
+
+        inputs.update(read_block=Mock(return_value=block), read_lookup=Mock(return_value=(key, lookup)),
+                      read_messages=Mock(side_effect=messages), review_observer=Mock())
+        return original, inputs, options, request
+
+    def test_fixture_flow_collects_each_response_once_after_review_and_reproduces_the_independent_v11_set(self):
+        with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
+            original, inputs, options, request = self.flow_inputs()
+            channel, messages, observer, _, response, headers, expected = self.retained_channel_case(request)
+            inputs["review_observer"].return_value = pin(observer)["sha256"]
+            visits = Mock()
+            for name, callback in inputs.items():
+                if name.startswith(("read_", "review_")):
+                    visits.attach_mock(callback, name)
+            stage = GENERATOR["prepare_clean_fixture_flow"](original, **inputs)
+            self.assertEqual([call[0] for call in visits.mock_calls], [
+                "review_unsigned", "read_block", "review_block_return", "review_commit_plan",
+                "review_lookup", "read_lookup", "review_observations"])
+            inputs["read_block"].assert_called_once_with(*inputs["read_block"].return_value)
+            inputs["read_lookup"].assert_called_once_with(*inputs["read_lookup"].return_value[1])
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+            registration.enter_context(self.fresh_layout())
+
+            def review_channel(actual, line):
+                self.assertEqual((actual, line), (request, channel))
+                self.assertEqual(self.task.preserve.call_count, 3)
+                registration.close()
+                return pin(channel)["sha256"]
+
+            def review_staging(selection, line):
+                self.task.write.assert_not_called()
+                self.assertEqual((selection, line), tuple(expected[:2]))
+                obs.now = int(json.loads(line)["fundingStartWindowMs"]["opensAt"])
+                reads.enter_context(self.staged_files(obs))
+                return pin(expected[1])["sha256"]
+
+            visits.review_channel.side_effect = review_channel
+            visits.review_staging.side_effect = review_staging
+            options.update(provision_layout=True, review_channel=visits.review_channel, review_staging=visits.review_staging)
+            receipt, report = stage(self.task, **options)
+            self.assertEqual([call[0] for call in visits.mock_calls[7:]],
+                             ["review_channel", "review_observer", "read_messages", "review_staging"])
+            inputs["review_observer"].assert_called_once_with(observer)
+            inputs["read_messages"].assert_called_once_with(messages, *response)
+            self.assertEqual((receipt["files"], len(self.files), report["manifestVersion"],
+                              report["applicationProgramsExecuted"]), (18, 18, 11, 0))
+            self.assertEqual(self.files["manifest.private.json"], expected[2])
+            commands = list(map(json.loads, self.files["run-commands.jsonl"].splitlines()))
+            calls = [row["input"] for row in commands if row["operation"] == "submitService"]
+            self.assertEqual([item["authorizationHeader"] for item in calls], headers)
+            self.assertEqual([row["input"] for row in commands if row["operation"] == "replayService"], calls[:1])
+            with self.assertRaises(ValueError):
+                stage(self.task, **options)
+            inputs["read_messages"].assert_called_once()
+
+    def test_fixture_flow_rejects_incomplete_readers_unapproved_requests_and_unrelated_block_before_task(self):
+        with self.installed_task() as obs:
+            original, inputs, _, _ = self.flow_inputs()
+            for changes, failure, reads in (
+                (dict(read_messages=None), "FIXTURE_READERS", 0),
+                (dict(review_unsigned=lambda _: None), "UNSIGNED_REVIEW", 0),
+                (dict(read_block=Mock(return_value={b"other": bytes(64)})), "BLOCK_RESPONSE", 1),
+                (dict(review_commit_plan=lambda _: None), "COMMIT_REVIEW", 1),
+                (dict(review_lookup=lambda *_: None), "LOOKUP_REVIEW", 1),
+            ):
+                inputs["read_block"].reset_mock()
+                with self.subTest(stage=failure), self.assertRaises(ValueError):
+                    GENERATOR["prepare_clean_fixture_flow"](original, **dict(inputs, **changes))
+                reader = changes.get("read_block", inputs["read_block"])
+                self.assertEqual((obs.stages[-1], reader.call_count), (failure, reads))
+                inputs["read_lookup"].assert_not_called()
+                inputs["read_messages"].assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+
+    def test_fixture_flow_rechecks_owner_and_time_after_observer_review_before_collecting_messages(self):
+        with self.installed_task() as obs:
+            original, inputs, options, request = self.flow_inputs()
+            channel = encode(self.plan_cli(request, "--plan-task-channel"))
+            observer = encode(self.observer_message_cli(channel, request))
+            options.update(review_channel=Mock(return_value=pin(channel)["sha256"]), review_staging=Mock())
+            for failure in ("OBSERVER_REVIEW", "FUNDING_WINDOW", "FIXTURE_TASK"):
+                def review(line):
+                    self.assertEqual(line, observer)
+                    if failure == "FUNDING_WINDOW":
+                        obs.now = int(json.loads(observer)["fundingStartWindowMs"]["closesBefore"])
+                    elif failure == "FIXTURE_TASK":
+                        obs.scratch_inode += 1
+                    else:
+                        return pin(observer[:-1])["sha256"]
+                    return pin(observer)["sha256"]
+
+                obs.now = 0
+                stage = GENERATOR["prepare_clean_fixture_flow"](original, **dict(inputs, review_observer=review))
+                with self.subTest(stage=failure), self.assertRaises(ValueError):
+                    stage(self.task, **options)
+                self.assertEqual(obs.stages[-1], failure)
+                with self.assertRaises(ValueError):
+                    stage(self.task, **options)
+                inputs["read_messages"].assert_not_called()
+                options["review_staging"].assert_not_called()
+                self.task.write.assert_not_called()
+
+    def test_fixture_flow_refuses_partial_services_or_different_observer_without_retry_or_staging(self):
+        with self.installed_task() as obs:
+            original, inputs, options, request = self.flow_inputs()
+            channel = encode(self.plan_cli(request, "--plan-task-channel"))
+            observer = encode(self.observer_message_cli(channel, request))
+            inputs["review_observer"].return_value = pin(observer)["sha256"]
+            options.update(review_channel=Mock(return_value=pin(channel)["sha256"]), review_staging=Mock())
+            for partial_services in (True, False):
+                def read(messages, attestation):
+                    if partial_services:
+                        return dict.fromkeys(messages[:-1], bytes(64)), {attestation: bytes(64)}
+                    return dict.fromkeys(messages, bytes(64)), {attestation + b"\n": bytes(64)}
+
+                reader = Mock(side_effect=read)
+                stage = GENERATOR["prepare_clean_fixture_flow"](original, **dict(inputs, read_messages=reader))
+                with self.subTest(partial_services=partial_services), self.assertRaises(ValueError):
+                    stage(self.task, **options)
+                self.assertEqual(obs.stages[-1], "FIXTURE_RESPONSES")
+                with self.assertRaises(ValueError):
+                    stage(self.task, **options)
+                reader.assert_called_once()
+                options["review_staging"].assert_not_called()
+                self.task.write.assert_not_called()
+
     def test_retained_clean_owner_reproduces_the_whole_v11_manifest_in_a_fresh_task(self):
         with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
             original, inputs, options, request = self.retained_owner_inputs()
