@@ -50,6 +50,35 @@ def _retained_signatures(signatures, expected):
     return signatures
 
 
+def prepare_fixture_funding(selection, *, selection_sha256, block_responses, review_unsigned,
+                            review_block_return, mark_stage=lambda _stage: None):
+    """Build the private block return and commit plan from one retained synthetic response."""
+    mark_stage("FIXTURE_FUNDING")
+    require(type(selection) is bytes and 0 < len(selection) <= LIMIT)
+    require(callable(review_unsigned) and callable(review_block_return))
+    require(type(block_responses) is dict and len(block_responses) == 1)
+    responses = block_responses.copy()
+    selected = CANDIDATE["read_selection"](io.BytesIO(selection), selection_sha256, mark_stage)
+    mark_stage("UNSIGNED_BLOCK")
+    projection = CANDIDATE["prepare_unsigned_block"](selected)
+    projection_pin = pin(projection)
+    mark_stage("UNSIGNED_REVIEW")
+    approved = review_unsigned(projection)
+    require(type(approved) is str and approved == projection_pin["sha256"])
+
+    mark_stage("BLOCK_RESPONSE")
+    unsigned = decode(projection)["originalUnsignedBlock"]
+    block_hash = bytes.fromhex(unsigned["hash"])
+    response = _retained_signatures(responses, {block_hash})[block_hash]
+    block = dict(unsigned, signature=base64.b64encode(response).decode("ascii"))
+    returned = encode(dict(version=1, unsignedBlockPin=projection_pin, accountBlock=block))
+    mark_stage("BLOCK_RETURN_REVIEW")
+    digest = review_block_return(returned)
+    require(type(digest) is str and digest == pin(returned)["sha256"])
+    plan = CANDIDATE["plan_commit_pins"](io.BytesIO(returned + selection), selection_sha256, digest, mark_stage)
+    return returned, plan
+
+
 def prepare_fixture_purchase(selection, block_return, *, selection_sha256, block_return_sha256,
                              commit_plan_sha256, request_id, observations, review_lookup, read_lookup,
                              mark_stage=lambda _stage: None):
