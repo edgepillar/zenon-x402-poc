@@ -2421,15 +2421,19 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             messages = tuple(b"zenon-x402-service-credit-request-v1\0" + encode(row)[:-1] for row in originals)
             retained = {messages[i]: bytes([i]) * 64 for i in reversed(range(100))}
             observer = encode(self.observer_message_cli(channel, request))
-            reply = dict(issuedAt=15, validUntil=75, messageSha256=pin(observer)["sha256"], signature="A" * 86)
-            reader = Mock(return_value=(retained, reply))
+            observer_message = b64decode(json.loads(observer)["messageBase64"])
+            response = bytes(range(192, 256))
+            review_observer = Mock(return_value=pin(observer)["sha256"])
+            reader = Mock(wraps=GENERATOR["retained_message_reader"](service_responses=retained,
+                observer_responses={observer_message: response}, review_observer=review_observer))
             reference = []
             for original, message in zip(originals, messages, strict=True):
                 proof = dict(self.expected_message(original)["proofFields"], publicKey="A" * 43,
                              signature=urlsafe_b64encode(retained[message]).rstrip(b"=").decode())
                 token = urlsafe_b64encode(encode(proof)[:-1]).rstrip(b"=").decode()
                 reference.append("ServiceCredit " + token)
-            envelope = dict(json.loads(observer)["envelopeFields"], signature=reply["signature"])
+            envelope = dict(json.loads(observer)["envelopeFields"],
+                            signature=urlsafe_b64encode(response).rstrip(b"=").decode())
             material = self.response_line(channel, serviceHeaders=reference, observerEnvelope=encode(envelope)[:-1].decode())
             expected = self.channel_cli(channel, material, request)
 
@@ -2444,12 +2448,69 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 self.task, io.BytesIO(raw), **args, review_channel=Mock(return_value=pin(channel)["sha256"]),
                 read_signatures=reader, review_staging=review_staging)
             reader.assert_called_once_with(messages, observer)
+            review_observer.assert_called_once_with(observer)
             self.assertEqual((len(retained), len(self.files), result["applicationProgramsExecuted"]), (100, 18, 0))
             self.assertEqual(self.files["manifest.private.json"], expected[2])
             commands = list(map(json.loads, self.files["run-commands.jsonl"].splitlines()))
             calls = [c["input"] for c in commands if c["operation"] == "submitService"]
             self.assertEqual([c["authorizationHeader"] for c in calls], reference)
             self.assertEqual([c["input"] for c in commands if c["operation"] == "replayService"], calls[:1])
+
+    def test_retained_message_reader_separates_observer_message_from_current_channel_approval(self):
+        source = self.observer_channel()
+        request = encode(source)
+        channel = encode(self.plan_cli(request, "--plan-task-channel"))
+        export = self.observer_message_cli(channel, request)
+        line = encode(export)
+        messages = tuple(b"zenon-x402-service-credit-request-v1\0" + encode(json.loads(item))[:-1]
+                         for item in json.loads(channel)["originalRequests"])
+        services = dict.fromkeys(messages, bytes(64))
+        observer = {b64decode(export["messageBase64"]): bytes(64)}
+        review = Mock(return_value=pin(line)["sha256"])
+        reader = GENERATOR["retained_message_reader"](service_responses=services,
+            observer_responses=observer, review_observer=review)
+        services.clear()
+        observer.clear()
+
+        # Different host facts change the channel pin without changing the attestation bytes.
+        receipt = json.loads(source["hostReceipt"])
+        receipt["availableBytes"] = str(int(receipt["availableBytes"]) + 1)
+        other = encode(dict(source, hostReceipt=encode(receipt).decode()))
+        changed = encode(self.plan_cli(other, "--plan-task-channel"))
+        current = self.observer_message_cli(changed, other)
+        self.assertNotEqual(current["channelSha256"], export["channelSha256"])
+        self.assertEqual(current["messageBase64"], export["messageBase64"])
+        for stale in (pin(line)["sha256"], pin(encode(current)[:-1])["sha256"], True):
+            review.return_value = stale
+            with self.assertRaises(ValueError):
+                reader(messages, encode(current))
+        review.return_value = pin(encode(current))["sha256"]
+        table, response = reader(messages, encode(current))
+        self.assertEqual(table, dict.fromkeys(messages, bytes(64)))
+        self.assertEqual(response, dict(issuedAt=15, validUntil=75, messageSha256=review.return_value,
+                                        signature="A" * 86))
+        review.reset_mock()
+        later = self.observer_message_cli(changed, other, timing=encode(dict(version=1, issuedAt=16, validUntil=76)))
+        for keys, output in ((messages, later), (messages[:-1] + (messages[0],), current)):
+            with self.assertRaises(ValueError):
+                reader(keys, encode(output))
+        review.assert_not_called()
+        self.task.write.assert_not_called()
+
+    def test_retained_message_reader_checks_separate_response_tables_before_task_setup(self):
+        never = Mock(side_effect=AssertionError)
+        services = {bytes([i]): bytes(64) for i in range(100)}
+        options = dict(service_responses=services, observer_responses={b"observer": bytes(64)}, review_observer=never)
+        for change in (dict(review_observer=None), dict(service_responses={}), dict(observer_responses={}),
+                       dict(observer_responses={bytes([1]): bytes(64)}),
+                       dict(observer_responses={b"observer": bytes(64), b"extra": bytes(64)}),
+                       dict(observer_responses={b"observer": bytearray(64)}),
+                       dict(observer_responses={b"observer": bytes(63)}),
+                       dict(observer_responses={"observer": bytes(64)})):
+            with self.assertRaises(ValueError):
+                GENERATOR["retained_message_reader"](**dict(options, **change))
+        never.assert_not_called()
+        self.task.write.assert_not_called()
 
     def test_fixture_purchase_stops_before_review_for_changed_plan_or_observations(self):
         with self.installed_task() as obs:
@@ -2590,6 +2651,28 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertFalse(obs.packages or layout.files or layout.objects)
             self.task.write.assert_not_called()
             port.assert_not_called()
+
+    def test_fixture_generator_stops_before_each_layout_write_when_funding_time_runs_out(self):
+        for completed in range(3):
+            with self.subTest(completed=completed), self.installed_task() as obs, self.fresh_layout() as layout:
+                raw, args, _ = self.generator_inputs()
+                stopped = Mock(side_effect=AssertionError)
+                obs.now = 74499
+
+                def mark(stage):
+                    obs.stages.append(stage)
+                    if (not completed and stage == "RPC_CYCLE") or (
+                            completed and stage == "LAYOUT_PRESERVE" and self.task.write.call_count == completed):
+                        obs.now = 74500
+
+                args.update(provision_layout=True, mark_stage=mark, review_channel=stopped,
+                            read_responses=stopped, review_staging=stopped)
+                with self.assertRaises(ValueError):
+                    GENERATOR["generate_clean_fixtures"](self.task, io.BytesIO(raw), **args)
+                self.assertEqual(obs.stages[-1], "FUNDING_WINDOW")
+                self.assertEqual((self.task.write.call_count, self.task.preserve.call_count), (completed, completed))
+                self.assertEqual((len(layout.objects), len(layout.files)), (int(completed > 0), 0))
+                stopped.assert_not_called()
 
     def test_fixture_generator_preserves_inventory_on_channel_refusal_without_fetching_responses(self):
         with self.installed_task() as obs, self.fresh_layout() as layout:
@@ -2842,6 +2925,8 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
     def test_fresh_layout_refuses_before_writing_to_an_unqualified_or_nonempty_task(self):
         with self.installed_task() as obs, self.fresh_layout() as layout:
             for changes in (dict(provision_layout=1), dict(source_pins_sha256="0" * 64),
+                            dict(layout_closes_before_ms=True), dict(layout_closes_before_ms=0),
+                            dict(layout_closes_before_ms="74500"), dict(layout_closes_before_ms=1, provision_layout=False),
                             dict(runtime_pin=pin(bytes(122)))):
                 with self.assertRaises(ValueError):
                     self.fresh_channel(**changes)

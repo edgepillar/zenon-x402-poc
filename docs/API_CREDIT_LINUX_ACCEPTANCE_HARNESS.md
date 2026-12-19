@@ -4673,6 +4673,12 @@ receipt, file_check = generate(
 Omit `provision_layout=True` for an already registered layout. With it,
 the [three inventory writes and promotions](#prepare-a-candidate-on-the-selected-installation)
 take place before the first review. A refusal preserves that inventory.
+Both generators check the observer's exclusive funding start deadline
+again immediately before each inventory write. If the window closes
+during projection, no inventory is written. If it closes during a write,
+the owner still checks and preserves that entry before stopping. These
+checks allow preparation before the opening time. They reserve no time
+for staging, review or startup.
 Keep every callback input and output private. The callbacks run in the
 owner process and share its trust boundary.
 
@@ -4781,6 +4787,39 @@ before staging. Matching the message set checks the labels only. The
 generator cannot tell whether a signature belongs to its label or prove
 that a key holder authorized a request.
 
+#### Use raw responses for both service and observer messages
+
+For raw synthetic responses, construct the following reader before
+opening a task and pass it as `read_signatures` to either generator.
+The reader builds the version 4 observer response for the owner.
+
+```python
+import runpy
+
+generator = runpy.run_path(str(repo / "qualification/generate-clean-fixtures.py"))
+read_signatures = generator["retained_message_reader"](
+    service_responses=retained_service_signatures,
+    observer_responses={retained_observer_message: retained_observer_signature},
+    review_observer=review_observer,
+)
+```
+
+Use the 100 service entries described above. Keep one separate observer
+entry, keyed by the full decoded `messageBase64` bytes including the
+domain and zero byte. Its value is the raw 64-byte response. The reader
+copies both tables and checks the exact message keys against the current
+exports before calling `review_observer(observer_line)`.
+
+Review the [complete observer export](#prepare-the-observer-message),
+including the current channel digest, revision, envelope fields, message
+and funding window. Return the independently approved SHA-256 of that
+line including LF, or raise on refusal. Even a change in free space can
+change the channel digest while the underlying message bytes stay the
+same. A previous line's approval cannot authorize a different export.
+The reader takes the two times from the reviewed envelope fields and
+encodes the response as unpadded base64url. The assembler still
+reproduces the message and checks its digest. No signature is verified.
+
 ### Prepare a candidate on the selected installation
 
 If the task already has a complete reviewed command capture, use
@@ -4856,6 +4895,10 @@ The inventory contains no host values and stays outside the 18 staging entries.
 
 Allow for 162 logical bytes during registration and 81 retained bytes
 alongside the staged files, plus directory, allocation and metadata overhead.
+When calling `plan_installed_channel` directly with `provision_layout=True`,
+an optional positive integer `layout_closes_before_ms` sets the exclusive
+wall-clock cutoff in Unix milliseconds for starting inventory writes.
+The managed generators supply it from the selected funding window.
 The free-space check retains the spending floor and reservations before
 each write. The manager enforces its own limits. The owner verifies private
 directory identities, device and contents throughout registration and again

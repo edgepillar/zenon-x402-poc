@@ -41,13 +41,42 @@ def _lookup_key(proof, expected_commitment):
     return proof["publicKey"]
 
 
-def _retained_signatures(signatures, expected):
-    require(type(signatures) is dict and len(signatures) == len(expected))
+def _signature_table(signatures, count):
+    require(type(signatures) is dict and len(signatures) == count)
     signatures = signatures.copy()
     require(all(type(message) is bytes and type(value) is bytes and len(value) == 64
                 for message, value in signatures.items()))
+    return signatures
+
+
+def _retained_signatures(signatures, expected):
+    signatures = _signature_table(signatures, len(expected))
     require(signatures.keys() == expected)
     return signatures
+
+
+def retained_message_reader(*, service_responses, observer_responses, review_observer):
+    """Adapt raw synthetic responses to read_signatures for a freshly reviewed channel."""
+    require(callable(review_observer))
+    count = CANDIDATE["REQUEST_COUNT"]
+    services = _signature_table(service_responses, count)
+    observer = _signature_table(observer_responses, 1)
+    require(services.keys().isdisjoint(observer))
+
+    def read(messages, observer_line):
+        require(len(messages) == count and services.keys() == set(messages))
+        exported = decode(observer_line)
+        message = base64.b64decode(exported["messageBase64"], validate=True)
+        require(message in observer)
+        # The message covers the attestation. The complete export also binds
+        # this task's channel, revision and funding window. Review it separately.
+        digest = review_observer(observer_line)
+        require(type(digest) is str and digest == pin(observer_line)["sha256"])
+        fields = exported["envelopeFields"]
+        return services.copy(), dict(issuedAt=fields["issuedAt"], validUntil=fields["validUntil"],
+                                     messageSha256=digest, signature=_base64url(observer[message]))
+
+    return read
 
 
 def prepare_fixture_funding(selection, *, selection_sha256, block_responses, review_unsigned,
@@ -190,6 +219,7 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
     minimum = funding_ms + RUNNER["BUYER_SERVICE_PAUSE_MS"] + RUNNER["HISTORY_PAUSE_MS"]
     require(type(total_ms) is int and minimum < total_ms <= 120000)
     _, _, window = CANDIDATE["observer_window"](templates, issued_at, valid_until, mark_stage)
+    closes_before_ms = int(window["closesBefore"])
 
     mark_stage("FIXTURE_TASK")
     root = task.scratch
@@ -203,13 +233,14 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         mark_stage("PRIVATE_PINS")
         require(RUNNER["synthetic_fixture_pins"](parts) == private_pins)
         mark_stage("FUNDING_WINDOW")
-        require(time.time_ns() // 1_000_000 < int(window["closesBefore"]))
+        require(time.time_ns() // 1_000_000 < closes_before_ms)
 
     check_owner()
     request, channel = CANDIDATE["plan_installed_channel"](
         task, node_path=node_path, runtime_pin=runtime_pin, source_pins_sha256=source_pins_sha256,
         reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes, workload=workload,
-        purchase_input=purchase, provision_layout=provision_layout, mark_stage=mark_stage)
+        purchase_input=purchase, provision_layout=provision_layout, mark_stage=mark_stage,
+        layout_closes_before_ms=closes_before_ms if provision_layout else None)
     check_owner()
     mark_stage("CHANNEL_REVIEW")
     channel_digest = review_channel(request, channel)
