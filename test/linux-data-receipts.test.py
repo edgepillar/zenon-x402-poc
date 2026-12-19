@@ -286,6 +286,8 @@ class ReceiptTests(unittest.TestCase):
 
     def test_recovery_runs_each_selected_file_once_and_withholds_partial_results(self):
         main, suites = CHECKS["main"], CHECKS["RECOVERY"]
+        link_suite = "qualification/full-package-link.behavior.mjs"
+        self.assertEqual(suites[link_suite], 6)
         results = [plan(), *recovery_receipts()]
         with patch.object(sys, "argv", ["check", "--recovery-contracts"]), patch.object(sys, "stdout", io.StringIO()) as out:
             with patch.dict(main.__globals__, {"receipt": Mock(side_effect=[*results[:-1], results[1]])}):
@@ -303,8 +305,13 @@ class ReceiptTests(unittest.TestCase):
                 self.assertIn("--no-addons", cmd)
                 self.assertIn("--allow-fs-read=" + cmd[-1], cmd)
                 source = cmd[-1] == "test/service-credit-demo-source.test.js"
+                linker = cmd[-1] == link_suite
                 for flag in CHECKS["SOURCE_OPTIONS"]:
-                    self.assertEqual(flag in cmd, source or cmd[-1] == "test/issued-x402-project.test.mjs")
+                    self.assertEqual(flag in cmd, source or cmd[-1] == "test/issued-x402-project.test.mjs"
+                                     or (linker and flag in CHECKS["LINK_OPTIONS"]))
+                if linker:
+                    self.assertIn("--experimental-vm-modules", cmd)
+                    self.assertNotIn("--allow-fs-read=test/helpers/service-credit-source-boundaries.js", cmd)
                 for flag in CHECKS["DEMO_REFERENCES"]:
                     self.assertEqual(flag in cmd, source)
                 self.assertFalse(any(flag.startswith(("--allow-child-process", "--allow-fs-write"))
