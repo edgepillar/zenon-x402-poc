@@ -4573,6 +4573,47 @@ Never retry over it.
 This path leaves the credential and both TLS inputs separate. For an
 already registered manifest use the existing three-frame path below.
 
+### Check a fresh task before collecting responses
+
+For a clean v11 run with an approved Linux installation, the owner can
+check the empty managed task before requesting any synthetic responses.
+Use the same task for staging. If the first two responses are already
+available, run this check just before the single-use staging call instead.
+Keep the observation and any capacity diagnostics private.
+
+```python
+import runpy
+
+generator = runpy.run_path(str(repo / "qualification/generate-clean-fixtures.py"))
+host = dict(node_path=str(target_node), runtime_pin=reviewed_node_pin,
+            source_pins_sha256=reviewed_source_pins_sha256,
+            reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes)
+check = generator["check_fresh_task"](task, **host, mark_stage=record_stage)
+```
+
+Supply a stage recorder that retains just the last stage name. The check
+compares both catalogs and all 404 installed files, including 77 package
+manifests, against the [reviewed plan](#check-the-full-package-selection-before-g1).
+It reads the target ELF without executing it. The task must support
+registered writes and preservation. Its private scratch must be empty
+and have the same device and inode before and after the scan.
+
+| Last stage on refusal | What to inspect |
+| --- | --- |
+| `FRESH_TASK` or `FRESH_TASK_IDENTITY` | Linux task interface, scratch binding, ownership, contents and identity |
+| `PACKAGE_404_MISSING` (example) | Entry 404 in the reviewed package order |
+| `RUNTIME_MATCH` | Target ELF and independently selected binary pin |
+| `LAYOUT_DEVICE` or `LAYOUT_SPACE_READ` | Device number, current directory or filesystem measurement |
+| `LAYOUT_CAPACITY` | Read `required_bytes`, `available_bytes` and `shortfall_bytes` on `generator["LayoutCapacityError"]`, then propagate the exception |
+
+`FRESH_TASK_INPUTS_MATCHED` records a point-in-time observation.
+`layoutRequiredBytes` includes 10 GiB, reservations, twice the database
+limit, 65,536 bytes and room for two inventory copies. It excludes the
+later fixture set and manifest. This call reserves no space, checks no
+task quota and creates no files. It cannot establish module admission or
+Linux acceptance. Staging repeats the checks and only uses a host receipt
+obtained after layout registration. Propagate all refusals to the owner.
+
 ### Prepare a first clean fixture set from the unsigned selection
 
 Use `prepare_clean_fixture_flow` for a fresh non-DP v11 purchase when the
@@ -4585,7 +4626,8 @@ to check the message keys before registering any directories.
 Start with the [unsigned selection](#prepare-the-unsigned-funding-block),
 the chosen grant lookup ID and the four
 [observation fields](#prepare-the-managed-purchase-from-the-reviewed-block).
-Run the following inside the trusted owner process before acquiring a task.
+Run the following inside the trusted owner process. It can run before
+task acquisition or after the [empty task check](#check-a-fresh-task-before-collecting-responses).
 Supply independent [review callbacks](#prepare-the-clean-fixture-set-from-retained-responses).
 Each must check the complete private input against the approved selection.
 
@@ -5046,8 +5088,9 @@ compact purchase above. With existing directories the owner checks both
 catalogs and all 404 installed file pins, measures the host and compares
 the ELF pin before projecting requests.
 
-With `provision_layout=True`, the owner first checks the installation,
-Linux host, empty private scratch, reviewed ELF pin and available space.
+With `provision_layout=True`, the owner first binds the empty private
+Linux scratch, then checks the installation, reviewed ELF pin and
+available space and rechecks the original scratch identity and contents.
 It uses the scratch device and planned paths to build the buyer and
 provider profiles in memory. Both the original and expanded inputs must
 fit the 16 MiB limit with room for a 19-digit free-space measurement.

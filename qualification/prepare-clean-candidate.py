@@ -1262,28 +1262,67 @@ def _check_layout(task, scratch, directories, identities, marker=None):
     require(len(set(identities.values())) == len(directories))
 
 
-def _fresh_layout_inputs(task, scratch, selection, runtime_pin, mark_stage):
+def _fresh_layout_inputs(task, scratch, selection, runtime_pin, source_sha256, mark_stage):
     """Observe the empty task without claiming that any store directory exists."""
-    mark_stage("FRESH_TASK")
-    require(sys.platform == "linux" and callable(getattr(task, "write", None))
-            and callable(getattr(task, "preserve", None)))
     identities = {}
-    _check_layout(task, scratch, [scratch], identities)
+
+    def observe_empty(stage):
+        mark_stage(stage)
+        require(sys.platform == "linux" and callable(getattr(task, "write", None))
+                and callable(getattr(task, "preserve", None)))
+        _check_layout(task, scratch, [scratch], identities)
+
+    # Bind the scratch identity before scanning either catalog. A replacement
+    # on the same device must not become our initial observation.
+    observe_empty("FRESH_TASK")
+    installation = _check_installation(runtime_pin, source_sha256, mark_stage)
     mark_stage("RUNTIME_MATCH")
-    require(RUNNER["binary_pin"](Path(selection["nodePath"])) == runtime_pin)
+    runtime = RUNNER["binary_pin"](Path(selection["nodePath"]))
+    require(runtime == runtime_pin)
+    mark_stage("LAYOUT_DEVICE")
     device = identities[scratch][0]
     require(0 <= device <= 2**63 - 1)
     policy = dict(expectedDevice=str(device), reservedBytes=selection["reservedBytes"],
                   maxDatabaseBytes=selection["maxDatabaseBytes"])
-    _check_layout_capacity(scratch, policy, mark_stage)
-    return identities, policy
+    required, available = _check_layout_capacity(scratch, policy, mark_stage)
+    observe_empty("FRESH_TASK_IDENTITY")
+    report = dict(version=1, status="FRESH_TASK_INPUTS_MATCHED", installation=installation,
+                  runtimeBinaryPin=runtime, filePolicy=policy, layoutRequiredBytes=str(required),
+                  availableBytes=str(available), applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
+    return identities, report
+
+
+def check_fresh_task(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes,
+                     max_database_bytes, mark_stage=lambda _stage: None):
+    """Check a fresh v11 task without purchase inputs, response readers, writes or a Node launch."""
+    mark_stage("HOST_SELECTION")
+    scratch = task.scratch
+    host = task_host_selection(scratch, node_path=node_path, reserved_bytes=reserved_bytes,
+                               max_database_bytes=max_database_bytes)
+    require(type(runtime_pin) is dict)
+    _, report = _fresh_layout_inputs(task, scratch, decode(host), dict(runtime_pin), source_pins_sha256, mark_stage)
+    return report
+
+
+class LayoutCapacityError(ValueError):
+    """A successful measurement fell short of the layout floor."""
+
+    def __init__(self, required, available):
+        super().__init__("API_CREDIT_LINUX_ACCEPTANCE_REFUSED")
+        self.required_bytes = required
+        self.available_bytes = available
+        self.shortfall_bytes = required - available
 
 
 def _check_layout_capacity(scratch, policy, mark_stage):
-    mark_stage("LAYOUT_CAPACITY")
+    mark_stage("LAYOUT_SPACE_READ")
     spending = dict(allowedRoot=str(scratch), filePolicy=policy)
-    required = RUNNER["spending_required_bytes"](policy)
-    require(RUNNER["spending_available_bytes"](spending) >= required + 2 * len(LAYOUT_BYTES))
+    required = RUNNER["spending_required_bytes"](policy) + 2 * len(LAYOUT_BYTES)
+    available = RUNNER["spending_available_bytes"](spending)
+    mark_stage("LAYOUT_CAPACITY")
+    if available < required:
+        raise LayoutCapacityError(required, available)
+    return required, available
 
 
 def _provision_layout(task, scratch, identities, policy, mark_stage, closes_before_ms):
@@ -1316,7 +1355,7 @@ def _provision_layout(task, scratch, identities, policy, mark_stage, closes_befo
 def _check_installation(runtime_pin, source_sha256, mark_stage):
     mark_stage("HOST_SELECTION")
     RUNNER["require_pin"](runtime_pin, 120, 268435456)
-    RUNNER["check_installed_packages"](HERE.parent, source_sha256, False, mark_stage)
+    return RUNNER["check_installed_packages"](HERE.parent, source_sha256, False, mark_stage)
 
 
 def _observe_task_host(scratch, host, runtime_pin, mark_stage, *, layout=None):
@@ -1355,9 +1394,9 @@ def _check_layout_messages(templates, report, retained, mark_stage):
 def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, closes_before_ms, layout_messages):
     """Validate the entire DATA channel before registering the first directory."""
     source = request["sourcePinsSha256"]
-    _check_installation(runtime_pin, source, mark_stage)
     selection = decode(host)
-    identities, policy = _fresh_layout_inputs(task, scratch, selection, runtime_pin, mark_stage)
+    identities, observation = _fresh_layout_inputs(task, scratch, selection, runtime_pin, source, mark_stage)
+    policy = observation["filePolicy"]
 
     # Reserve room for even the longest possible post-registration free-space
     # measurement. This size bound is never used as an observation.

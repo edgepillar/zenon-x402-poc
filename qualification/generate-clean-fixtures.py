@@ -19,6 +19,8 @@ CANDIDATE = runpy.run_path(str(Path(__file__).resolve().with_name("prepare-clean
 RUNNER = CANDIDATE["RUNNER"]
 require, pin, decode = CANDIDATE["require"], CANDIDATE["pin"], CANDIDATE["decode"]
 encode, LIMIT = CANDIDATE["encode"], CANDIDATE["LIMIT"]
+check_fresh_task = CANDIDATE["check_fresh_task"]
+LayoutCapacityError = CANDIDATE["LayoutCapacityError"]
 
 
 def _base64url(raw):
