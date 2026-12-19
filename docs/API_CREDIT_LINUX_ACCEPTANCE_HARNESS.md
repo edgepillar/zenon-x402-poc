@@ -3529,7 +3529,7 @@ Supply that digest to the owner. Computing it from a replacement plan at
 write time would discard the independent review.
 
 ```python
-receipt = candidate["stage_reviewed_installation"](
+receipt, file_check = candidate["stage_and_check_installation"](
     task, selection_bytes, staging_line, parts=parts, staging_sha256=reviewed_staging_sha256,
 )
 ```
@@ -3539,12 +3539,35 @@ selection digest and expiry before starting the DATA producers. The rebuilt
 inventory must match the entire line before a new installation check. The
 runtime, device, spending policy and available space must still match the
 requirements. The owner checks expiry before and after the installation
-checks. Staging for a future window is allowed. Always recheck timing and
-files with `--check-candidate` before any separately authorized execution.
+checks. Staging for a future window is allowed.
 
 The owner checks the `SYNTHETIC_CANDIDATE_STAGED` receipt against the plan,
-including the manifest pin and both counts. A `STAGING_RECEIPT` failure
-can occur after all writes. Preserve the task and do not retry in place.
+including the manifest pin and both counts. It then uses the same reader as
+`--check-candidate` on the staged manifest and files. This rereads the
+runtime, sources, installed packages and fourteen text fixtures, reconstructs
+the buyer and history inputs and checks only metadata for the credential
+and two TLS bundles. The manifest, source and runtime pins and the spending
+requirement must still match the reviewed plan. Keep both results private.
+
+`CANDIDATE_FILE_CHECKS_MATCHED` can coincide with a closed funding window
+or insufficient space. Inspect `fundingWindowFitsAtCheck`,
+`spendingCapacityFitsAtCheck`, `spendingShortfallBytes` and
+`spendingFixtureDeviceObservation` separately. This call reserves neither
+time nor space. Recheck the files before any separately authorized execution.
+For a later file-only observation of a successfully staged task, use the
+original reviewed manifest digest without staging again.
+
+```python
+file_check = candidate["RUNNER"]["check_staged_candidate"](
+    task.scratch, reviewed_manifest_sha256,
+)
+```
+
+The file reader uses the supplied scratch directory and refuses a conflicting
+`SPV_TASK_SCRATCH`. It does not change the environment, start the application
+or write output files. A receipt or readback failure can occur after all 18
+writes. Preserve the task and do not retry staging in place.
+`stage_reviewed_installation` remains available for staging alone.
 The earlier `stage_installed_candidate` entry point still accepts the three
 individual digests. These calls neither install packages nor
 create keys. File matches do not establish package loading, proof
