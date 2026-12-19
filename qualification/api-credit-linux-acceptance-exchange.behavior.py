@@ -25,6 +25,13 @@ FUNDING_WINDOW = dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUn
                       maximumFutureSkewSeconds=2, maximumInitialAgeSeconds=3)
 
 
+def elf_fixture(machine):
+    # Only a header and zero-filled table. No executable instructions or process.
+    header = b"\x7fELF\x02\x01\x01\x00" + bytes(8)
+    fields = struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 4096, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+    return header + fields + bytes(56)
+
+
 def receipt_frame(code, request_id, *, history=False):
     def encode(value):
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
@@ -523,13 +530,7 @@ class ExchangeTests(unittest.TestCase):
         scope = runpy.run_path(str(HARNESS))
         binary_pin = scope["binary_pin"]
         source = Path("/selected/node")
-        # Only a header and zero-filled table. No executable instructions or process.
-        def file_bytes(machine):
-            header = b"\x7fELF\x02\x01\x01\x00" + bytes(8)
-            fields = struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 4096, 64, 0, 0, 64, 56, 1, 0, 0, 0)
-            return header + fields + bytes(56)
-
-        data = file_bytes(62)
+        data = elf_fixture(62)
         current = data
         metadata = SimpleNamespace(st_mode=stat.S_IFREG | 0o700, st_size=len(data),
                                    st_uid=12, st_nlink=1, st_ino=3, st_dev=4, st_mtime_ns=5)
@@ -547,7 +548,7 @@ class ExchangeTests(unittest.TestCase):
                                       O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)}), patch.object(Path, "lstat", return_value=metadata):
             self.assertEqual(binary_pin(source), scope["pin"](data))
             open_file.assert_called_once_with(source, 3)
-            current = file_bytes(183)
+            current = elf_fixture(183)
             self.assertEqual(binary_pin(source), scope["pin"](current))
             platform.platform = "linux"
             host.machine = "aarch64"
@@ -564,7 +565,7 @@ class ExchangeTests(unittest.TestCase):
             host.machine = "unknown"
             with self.assertRaises(ValueError):
                 binary_pin(source)
-            current = file_bytes(21)
+            current = elf_fixture(21)
             host.machine = "ppc64le"
             for system in ("linux", "darwin"):
                 platform.platform = system
@@ -691,9 +692,7 @@ class ExchangeTests(unittest.TestCase):
         output, diagnostic = io.BytesIO(), io.StringIO()
         system = SimpleNamespace(argv=argv, platform=platform, stdin=SimpleNamespace(buffer=io.BytesIO(raw)),
                                  stdout=SimpleNamespace(buffer=output), stderr=diagnostic)
-        # As in the ELF reader test, only a header and a zero-filled table exist.
-        header = b"\x7fELF\x02\x01\x01\x00" + bytes(8)
-        data = header + struct.pack("<HHIQQQIHHHHHH", 3, machine, 1, 4096, 64, 0, 0, 64, 56, 1, 0, 0, 0) + bytes(56)
+        data = elf_fixture(machine)
         runtime = SimpleNamespace(st_mode=stat.S_IFREG | 0o700, st_uid=12, st_nlink=1, st_size=len(data),
                                   st_dev=3, st_ino=4, st_mtime_ns=5)
         stream = io.BytesIO(data)
@@ -4281,20 +4280,59 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(report["commandsWritten"], 0)
         self.assertEqual(report["repliesMatched"], 0)
 
-    def test_installed_buyer_measures_the_whole_selected_runtime_without_executing_it(self):
+    def installed_runtime(self, data, *, observed=None, changed=None, mark=None):
         check = runpy.run_path(str(HARNESS.with_name("installed-buyer-startup.py")))["check_node"]
-        data = b"a" * 65536 + b"b"
-        digest = self.harness.__globals__["pin"](data)["sha256"]
+        harness = self.harness.__globals__
         node = Path("/runtime/bin/node")
-        with patch.dict(check.__globals__, {"os": SimpleNamespace(access=lambda *_: True, X_OK=1)}), \
-                patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_size=len(data))):
-            with patch.object(Path, "open", return_value=io.BytesIO(data)):
-                check(node, digest)
-            for other in (data[:-1], data + b"x", data[:-1] + b"c"):
-                with patch.object(Path, "open", return_value=io.BytesIO(other)), self.assertRaises(ValueError):
-                    check(node, digest)
+        info = SimpleNamespace(st_mode=stat.S_IFREG | 0o755, st_size=len(data), st_uid=0,
+                               st_dev=3, st_ino=4, st_mtime_ns=5, st_ctime_ns=6, st_nlink=1)
+        replaced = SimpleNamespace(**dict(vars(info), st_ino=7))
+        named = Mock(side_effect=[info, replaced if changed == "path" else info])
+        directory = SimpleNamespace(st_mode=stat.S_IFLNK if changed == "parent" else stat.S_IFDIR)
+        stream = io.BytesIO(data if observed is None else observed)
+        stream.fileno = lambda: 99
+        port = SimpleNamespace(open=Mock(return_value=99), fdopen=lambda *_: stream,
+                               fstat=Mock(side_effect=[replaced if changed == "open" else info,
+                                                       replaced if changed == "read" else info]),
+                               access=lambda *_: True, X_OK=1, O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2,
+                               uname=lambda: SimpleNamespace(machine="x86_64"))
+        with patch.dict(check.__globals__, {"os": port}), \
+                patch.dict(harness, {"sys": SimpleNamespace(platform="linux"), "os": port}), \
+                patch.object(Path, "lstat", lambda path: named() if path == node else directory):
+            try:
+                return check(harness, node, harness["pin"](data)["sha256"], mark or Mock())
+            finally:
+                if changed == "parent":
+                    port.open.assert_not_called()
+                else:
+                    port.open.assert_called_once_with(node, 3)
+                    self.assertTrue(stream.closed)
 
-    def package_startup(self, ports, *, provider=False, overrides=None, packages=None, runtime=None):
+    def test_installed_buyer_measures_the_whole_selected_runtime_without_executing_it(self):
+        data = elf_fixture(62) + bytes(65536) + b"b"
+        self.assertEqual(self.installed_runtime(data)[:3], (3, 4, 0))
+        for other in (data[:-1], data + b"x", data[:-1] + b"c"):
+            stages = []
+            with self.assertRaises(ValueError):
+                self.installed_runtime(data, observed=other, mark=stages.append)
+            self.assertEqual(stages[-1], "RUNTIME_DIGEST")
+
+    def test_installed_runtime_checks_linux_format_even_when_digest_matches(self):
+        for data in (b"invalid", elf_fixture(183), elf_fixture(62)[:-1]):
+            stages = []
+            with self.assertRaises(ValueError):
+                self.installed_runtime(data, mark=stages.append)
+            self.assertEqual(stages[-1], "RUNTIME_ELF")
+
+    def test_installed_runtime_rejects_changed_file_observations_and_linked_parents(self):
+        for changed in ("parent", "open", "read", "path"):
+            stages = []
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                self.installed_runtime(elf_fixture(62), changed=changed, mark=stages.append)
+            self.assertEqual(stages[-1], "RUNTIME_IDENTITY")
+
+    def package_startup(self, ports, *, provider=False, overrides=None, packages=None, runtime=None,
+                        directory=None, contents=((), ()), mark=None):
         check = runpy.run_path(str(HARNESS.with_name("installed-buyer-startup.py")))["check_startup"]
         env = dict(RUNNER_ENVIRONMENT="github-hosted", GITHUB_EVENT_NAME="workflow_dispatch",
                    GITHUB_REF="refs/heads/main", RUNNER_TEMP="/runner",
@@ -4308,13 +4346,56 @@ class ExchangeTests(unittest.TestCase):
         env.update(overrides or {})
         ports.expected_bootstrap_ms = 10000
         ports.spawn = Mock(wraps=ports.spawn)
-        with ports.patched_ports(self.harness), patch.object(Path, "iterdir", return_value=iter(())), \
+        with ports.patched_ports(self.harness), patch.object(Path, "iterdir", side_effect=contents), \
                 patch.dict(check.__globals__, {"sys": SimpleNamespace(platform="linux"),
                                                "time": SimpleNamespace(monotonic=lambda: 0),
                                                "check_node": runtime or Mock()}):
             harness = dict(self.harness.__globals__, check_installed_packages=packages or Mock(),
-                           private_store_directory=Mock())
-            check(harness, env, lambda _: None, provider=provider)
+                           private_store_directory=directory or Mock())
+            check(harness, env, mark or Mock(), provider=provider)
+
+    def test_installed_startup_requires_direct_paths_before_scanning_packages(self):
+        for role in ("BUYER", "PROVIDER"):
+            for overrides in ({role + "_NODE": "/runtime/../bin/node"}, {role + "_NODE": "/runtime//bin/node"},
+                              {role + "_NODE": "/runtime/bin/other"}, {"RUNNER_TEMP": "/runner/."},
+                              {role + "_SCRATCH": f"/runner/./{role.lower()}-startup.example"}):
+                ports, packages, stages = Transcript([]), Mock(), []
+                with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                    self.package_startup(ports, provider=role == "PROVIDER", overrides=overrides,
+                                         packages=packages, mark=stages.append)
+                self.assertEqual(stages[-1], "RUNTIME_IDENTITY" if role + "_NODE" in overrides else role + "_SCRATCH")
+                packages.assert_not_called()
+                ports.spawn.assert_not_called()
+
+    def test_installed_startup_rechecks_empty_private_scratch_after_package_scan(self):
+        original = SimpleNamespace(st_dev=1, st_ino=2)
+        for role in ("BUYER", "PROVIDER"):
+            for current, entries in ((original, ("unexpected",)), (SimpleNamespace(st_dev=1, st_ino=3), ()),
+                                     (SimpleNamespace(st_dev=2, st_ino=2), ()), (ValueError, ())):
+                ports, runtime, stages = Transcript([]), Mock(), []
+                with self.subTest(role=role, current=current), self.assertRaises(ValueError):
+                    self.package_startup(ports, provider=role == "PROVIDER", runtime=runtime, mark=stages.append,
+                                         directory=Mock(side_effect=[original, current]), contents=((), entries))
+                self.assertEqual(stages[-1], role + "_SCRATCH")
+                runtime.assert_called_once()
+                ports.spawn.assert_not_called()
+
+    def test_installed_startup_does_not_accept_replacement_after_expected_exit(self):
+        original = SimpleNamespace(st_dev=1, st_ino=2)
+        other = SimpleNamespace(st_dev=1, st_ino=3)
+        for provider, code, marker in (
+                (False, 1, b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"),
+                (True, 4, b"ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED\nISSUED_PROVIDER_HELD\n")):
+            for change in ("exit", "runtime", "final"):
+                ports = Transcript([("profile", b"{}"), *closed_streams(marker)], exit_code=code)
+                directory = Mock(side_effect=[original, original, other if change == "exit" else original,
+                                              other if change == "final" else original])
+                runtime = Mock(side_effect=[(4, 5), (4, 6) if change == "runtime" else (4, 5)])
+                with self.subTest(provider=provider, change=change), self.assertRaises(ValueError):
+                    self.package_startup(ports, provider=provider, directory=directory, runtime=runtime)
+                ports.spawn.assert_called_once()
+                self.assertEqual(runtime.call_count, 1 if change == "exit" else 2)
+                self.assertFalse(ports.open_fds)
 
     def test_installed_provider_enters_profile_decode_without_tls_or_commands(self):
         marker = b"ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED\nISSUED_PROVIDER_HELD\n"

@@ -53,7 +53,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 125 |
+| Simulated exchange | 130 |
 
 The ledger cases compare 100 distinct receipts and a replay with a stopped
 [provider grant read](API_CREDIT_FUNDING_INSPECTION.md#compare-stopped-receipts-using-a-local-provider-read).
@@ -931,6 +931,22 @@ It requires a manual hosted main run. The workflow records the selected
 Node executable's digest before installation. The probe checks that
 digest and the same source and installed package pins before launch and
 again after the expected exit.
+
+Both startup probes check the selected Node file against the Linux
+ELF header and host architecture used by the acceptance runner. They
+compare the open file with its directory entry across each read and
+require the same file identity across the two checks. A preinstalled
+toolchain can belong to a different user. The full G1 runner retains
+its own ownership requirements. The failure stages distinguish
+`RUNTIME_ELF`, `RUNTIME_DIGEST` and `RUNTIME_IDENTITY`.
+
+Each role needs an empty private directory immediately under
+`RUNNER_TEMP`. The probe checks it before the package scan and again
+before starting the CLI. After the child exits, the directory can contain
+the probe's observations. Its device, inode, ownership and permissions
+must still match through the final checks. A failure reports
+`BUYER_SCRATCH` or `PROVIDER_SCRATCH` without a path. These observations
+cannot exclude changes between checks.
 
 The probe uses the acceptance runner's anonymous pipes with a two-byte
 public profile (`{}`), empty credential and command pipes, and no expected
