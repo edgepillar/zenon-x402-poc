@@ -6,6 +6,7 @@ import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, real
 import { isBuiltin, registerHooks } from 'node:module';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { types } from 'node:util';
 import * as vm from 'node:vm';
 import { inspectX402RuntimeDependencyText } from '../scripts/x402-runtime-dependency-contract.mjs';
 import { createApiCreditModuleSourceGuard } from '../src/api-credit-module-source-guard.js';
@@ -95,9 +96,26 @@ const packageNames = new Map([
   [smokeImports.client, ['x402Client', 'x402HTTPClient']],
   [smokeImports.server, ['x402ResourceServer', 'x402HTTPResourceServer']],
 ]);
+// Use the same SDK names at link time and at runtime. Only the latter
+// has initialized values. Never construct a key or invoke a method here.
+const sdkClasses = {
+  Address: { statics: ['parse', 'fromPublicKey'], methods: ['getBytes', 'toString'] },
+  TokenStandard: { statics: ['parse'], methods: ['getBytes', 'toString'] },
+  Hash: { statics: ['parse', 'digest'], methods: ['getBytes', 'toString'] },
+  HashHeight: { methods: ['getBytes'] },
+  KeyPair: { statics: ['fromPrivateKey'], methods: ['getPublicKey', 'getAddress', 'sign', 'clear'] },
+  AccountBlockTemplate: { statics: ['send', 'fromJson'], methods: ['toJson'] },
+  Zenon: { statics: ['getInstance', 'setNetworkID', 'setChainID'] },
+  AccountInfo: {}, BalanceInfoListItem: {}, Token: {},
+};
+const sdkInstances = { EMPTY_ADDRESS: 'Address', EMPTY_HASH: 'Hash', ZNN_ZTS: 'TokenStandard', QSR_ZTS: 'TokenStandard' };
+const sdkFields = [
+  ['Address', 'coreSize', 20], ['Address', 'userByte', 0], ['TokenStandard', 'coreSize', 10],
+  ['BlockTypeEnum', 'UserSend', 2], ['SyncState', 'SyncDone', 2],
+];
 const entryNames = new Map([
   ...packageNames,
-  [smokeImports.sdk, ['Address', 'KeyPair', 'Hash', 'AccountBlockTemplate', 'Zenon']],
+  [smokeImports.sdk, new Set([...Object.keys(sdkClasses), ...Object.keys(sdkInstances), ...sdkFields.map(([name]) => name)])],
   [smokeImports.ed, ['verify', 'etc']],
   [smokeImports.hashes, ['sha512']],
   [smokeImports.http, ['decodePaymentRequiredHeader']],
@@ -436,15 +454,52 @@ export async function checkInstalledExports(resolve, load, install, mark = () =>
   check();
 }
 
+function ownValue(receiver, name) {
+  assert.ok(receiver !== null && (typeof receiver === 'object' || typeof receiver === 'function') && !types.isProxy(receiver));
+  const slot = Object.getOwnPropertyDescriptor(receiver, name);
+  assert.ok(slot && Object.hasOwn(slot, 'value') && !types.isProxy(slot.value));
+  return slot.value;
+}
+
+function checkSdkSurface(sdk, mark) {
+  // Diagnostics use only the fixed interface names, never values supplied by a package.
+  const prototypes = new Map();
+  for (const [name, { statics = [], methods = [] }] of Object.entries(sdkClasses)) {
+    const stage = 'exports-sdk-' + name;
+    mark(stage);
+    const type = ownValue(sdk, name);
+    assert.equal(typeof type, 'function');
+    const prototype = ownValue(type, 'prototype');
+    assert.ok(prototype !== null && typeof prototype === 'object');
+    prototypes.set(name, prototype);
+    for (const [receiver, keys] of [[type, statics], [prototype, methods]]) {
+      for (const key of keys) {
+        mark(stage + '-' + key);
+        assert.equal(typeof ownValue(receiver, key), 'function');
+      }
+    }
+  }
+  for (const [name, field, expected] of sdkFields) {
+    mark('exports-sdk-model-' + name + '-' + field);
+    assert.equal(ownValue(ownValue(sdk, name), field), expected);
+  }
+  for (const [name, type] of Object.entries(sdkInstances)) {
+    mark('exports-sdk-model-' + name);
+    const value = ownValue(sdk, name);
+    assert.ok(value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === prototypes.get(type));
+  }
+}
+
 function checkExportSurface({ sdk, ed, hashes, client, server, http, schemas }, mark) {
-  mark('exports-sdk');
-  for (const entry of [sdk.Address, sdk.KeyPair, sdk.Address?.parse, sdk.Hash?.digest, sdk.AccountBlockTemplate?.send,
-    sdk.AccountBlockTemplate?.fromJson, sdk.Zenon?.getInstance, sdk.KeyPair?.fromPrivateKey,
-    sdk.KeyPair?.prototype?.getPublicKey, sdk.KeyPair?.prototype?.getAddress, sdk.KeyPair?.prototype?.clear]) {
+  checkSdkSurface(sdk, mark);
+  mark('exports-noble');
+  const etc = ownValue(ed, 'etc');
+  for (const entry of [ownValue(ed, 'verify'), ownValue(etc, 'concatBytes'), ownValue(hashes, 'sha512')]) {
     assert.equal(typeof entry, 'function');
   }
-  mark('exports-noble');
-  for (const entry of [ed.verify, ed.etc?.concatBytes, hashes.sha512]) assert.equal(typeof entry, 'function');
+  // The payment module assigns this slot on first use. Inspect it without mutating the package.
+  mark('exports-noble-sha512Sync');
+  assert.equal(Object.getOwnPropertyDescriptor(etc, 'sha512Sync')?.writable, true);
   mark('exports-x402');
   const { x402Client: Client, x402HTTPClient: HttpClient } = client;
   const { x402ResourceServer: Server, x402HTTPResourceServer: HttpServer } = server;
