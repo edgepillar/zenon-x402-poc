@@ -3680,6 +3680,8 @@ For a fresh compact purchase, retain the complete selection and output
 line. Once the commit pins have been reviewed, you can
 [prepare the lookup from those bytes](#reuse-the-unsigned-selection-for-the-grant-lookup)
 without manually assembling the checkpoint and query.
+The [in-process funding helper](#prepare-managed-funding-from-a-retained-response)
+also builds the block return and commit plan from the same selection.
 
 ### Review the synthetic commit pins before assembly
 
@@ -4541,6 +4543,44 @@ Never retry over it.
 
 This path leaves the credential and both TLS inputs separate. For an
 already registered manifest use the existing three-frame path below.
+
+### Prepare managed funding from a retained response
+
+For a fresh non-DP fixture, the owner can start with the exact private
+[unsigned selection](#prepare-the-unsigned-funding-block) and an existing
+synthetic response. Use the following call before opening a task. It
+replaces the unsigned projection and commit planner commands and the
+manual assembly of the three-field block return between them.
+
+```python
+import runpy
+
+funding = runpy.run_path(str(repo / "qualification/generate-clean-fixtures.py"))["prepare_fixture_funding"]
+block_return_line, commit_plan_line = funding(
+    unsigned_selection, selection_sha256=reviewed_unsigned_sha256,
+    block_responses={bytes.fromhex(retained_block_hash): retained_response_bytes},
+    review_unsigned=review_unsigned, review_block_return=review_block_return,
+)
+```
+
+Keep exactly one entry, keyed by the 32 raw bytes of the retained
+UserSend hash. The value is the 64 raw response bytes. Both reviews
+receive a single private JSON line and must return its independently
+approved lowercase SHA-256 including the final LF, or raise on refusal.
+
+1. In `review_unsigned`, check the projected block, empty signature and
+   authority fields. The helper matches the hash with the retained entry
+   and inserts only the response in standard base64.
+2. In `review_block_return`, compare the new line with the approved
+   projection pin and retained block, including the response. Keep the
+   approved digest as `reviewed_block_return_sha256`. The planner then
+   reproduces the unsigned projection from the unchanged selection.
+
+Independently [review the resulting commit plan](#review-the-synthetic-commit-pins-before-assembly)
+before using its digest as `reviewed_commit_plan_sha256` below. Keep the
+selection digest separate from the projection digest. The helper writes
+no files and neither creates nor verifies signatures. Never use it to
+replace an existing checkpoint.
 
 ### Prepare the managed purchase from the reviewed block
 

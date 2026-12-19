@@ -827,6 +827,69 @@ class CleanPreparation(unittest.TestCase):
         raw, material = self.lookup_inputs()
         return raw, {k: material[k] for k in ("version", "unsignedBlockPin", "accountBlock")}
 
+    def test_fixture_funding_matches_the_separate_commands_with_binary_response_and_exact_selection(self):
+        raw, material = self.pin_inputs()
+        projection = encode(self.plan_cli(raw, "--prepare-unsigned-block"))
+        block = material["accountBlock"]
+        block_hash = bytes.fromhex(block["hash"])
+        response = bytes(range(192, 256))
+        block["signature"] = b64encode(response).decode("ascii")
+        returned = encode(material)
+        expected = encode(self.pin_plan_cli(raw, returned))
+        responses = {block_hash: response}
+        stages = []
+
+        def review_unsigned(line):
+            self.assertEqual(line, projection)
+            self.assertEqual(json.loads(line)["originalUnsignedBlock"], dict(block, signature=""))
+            responses.clear()
+            return material["unsignedBlockPin"]["sha256"]
+
+        review_return = Mock(return_value=pin(returned)["sha256"])
+        with patch.dict(CANDIDATE["plan_commit_pins"].__globals__,
+                        prepare_original_payment=Mock(side_effect=AssertionError)):
+            result = GENERATOR["prepare_fixture_funding"](
+                raw, selection_sha256=pin(raw)["sha256"], block_responses=responses,
+                review_unsigned=review_unsigned, review_block_return=review_return, mark_stage=stages.append)
+        review_return.assert_called_once_with(returned)
+        self.assertEqual(result, (returned, expected))
+        self.assertEqual(stages.count("UNSIGNED_REVIEW"), 1)
+        self.assertLess(stages.index("UNSIGNED_REVIEW"), stages.index("BLOCK_RETURN_REVIEW"))
+        self.assertLess(stages.index("BLOCK_RETURN_REVIEW"), stages.index("COMMIT_PINS"))
+        self.task.write.assert_not_called()
+
+    def test_fixture_funding_requires_exact_review_and_one_response_for_this_block_before_planning(self):
+        raw, material = self.pin_inputs()
+        block = material["accountBlock"]
+        key = bytes.fromhex(block["hash"])
+        value = b64decode(block["signature"])
+        other = bytes([key[0] ^ 1]) + key[1:]
+        projection = encode(self.plan_cli(raw, "--prepare-unsigned-block"))
+        returned = encode(material)
+        stages = []
+        refused = Mock(side_effect=AssertionError)
+        unsigned = Mock(return_value=pin(projection)["sha256"])
+        options = dict(selection_sha256=pin(raw)["sha256"], block_responses={key: value},
+                       review_unsigned=unsigned, review_block_return=refused, mark_stage=stages.append)
+        with patch.dict(CANDIDATE, plan_commit_pins=refused):
+            for changes, stage in (
+                    (dict(selection_sha256=pin(raw + b"\n")["sha256"], review_unsigned=refused), "SELECTION"),
+                    (dict(block_responses={}, review_unsigned=refused), "FIXTURE_FUNDING"),
+                    (dict(block_responses={key: value, other: value}, review_unsigned=refused), "FIXTURE_FUNDING"),
+                    (dict(review_unsigned=lambda _: pin(projection[:-1])["sha256"]), "UNSIGNED_REVIEW"),
+                    (dict(review_unsigned=lambda _: True), "UNSIGNED_REVIEW"),
+                    (dict(block_responses={other: value}), "BLOCK_RESPONSE"),
+                    (dict(block_responses={key.hex(): value}), "BLOCK_RESPONSE"),
+                    (dict(block_responses={key: value[:-1]}), "BLOCK_RESPONSE"),
+                    (dict(block_responses={key: bytearray(value)}), "BLOCK_RESPONSE"),
+                    (dict(review_block_return=lambda _: pin(returned[:-1])["sha256"]), "BLOCK_RETURN_REVIEW"),
+                    (dict(review_block_return=lambda _: True), "BLOCK_RETURN_REVIEW")):
+                with self.subTest(stage=stage), self.assertRaises(ValueError):
+                    GENERATOR["prepare_fixture_funding"](raw, **dict(options, **changes))
+                self.assertEqual(stages[-1], stage)
+        refused.assert_not_called()
+        self.task.write.assert_not_called()
+
     def test_commit_pins_match_the_independent_fixture_without_encoder_or_checkpoint_input(self):
         raw, material = self.pin_inputs()
         line = encode(material)
@@ -2322,6 +2385,15 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         with self.installed_task() as obs, ExitStack() as reads:
             reference_input, args, request = self.message_inputs()
             original, returned, purchase, lookup, message = self.fixture_purchase_inputs(reference_input)
+            fields = json.loads(returned)
+            block = fields["accountBlock"]
+            prepared, plan = GENERATOR["prepare_fixture_funding"](
+                original, selection_sha256=purchase["selection_sha256"],
+                block_responses={bytes.fromhex(block["hash"]): b64decode(block["signature"])},
+                review_unsigned=Mock(return_value=fields["unsignedBlockPin"]["sha256"]),
+                review_block_return=Mock(return_value=purchase["block_return_sha256"]))
+            self.assertEqual(prepared, returned)
+            self.assertEqual(pin(plan)["sha256"], purchase["commit_plan_sha256"])
             lookup_reader = Mock(return_value=(bytes(32), {message: bytes(64)}))
             observed, material = reference_input.split(b"\n", 2)[:2]
 
@@ -2333,7 +2405,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 return args["material_sha256"], json.loads(observed)["lookupSha256"]
 
             line, selected = GENERATOR["prepare_fixture_purchase"](
-                original, returned, **purchase, review_lookup=review_lookup, read_lookup=lookup_reader)
+                original, prepared, **purchase, review_lookup=review_lookup, read_lookup=lookup_reader)
             lookup_reader.assert_called_once_with(message)
             self.assertFalse(obs.packages)
             self.task.write.assert_not_called()
