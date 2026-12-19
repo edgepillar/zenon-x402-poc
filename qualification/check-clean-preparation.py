@@ -300,8 +300,8 @@ def check_candidate():
     blocks = example_payment_selection(scenario, reference, encode)
     cycle = json.loads(reference["rpcCycle"])
     observations = {key: cycle[key] for key in ("frontierMomentum", "frontierAccountBlock", "buyer")}
-    unsigned = prepare("--prepare-unsigned-block", dict(version=1, scenario=scenario, funding=blocks["funding"],
-                                                      observations=observations), 16384)
+    selection_input = dict(version=1, scenario=scenario, funding=blocks["funding"], observations=observations)
+    unsigned = prepare("--prepare-unsigned-block", selection_input, 16384)
     require(unsigned["authority"] == "NONE" and unsigned["originalUnsignedBlock"] == blocks["originalUnsignedBlock"])
     blocks["originalUnsignedBlock"] = unsigned["originalUnsignedBlock"]
     payment = prepare("--prepare-original-payment", blocks, 131072)
@@ -321,7 +321,24 @@ def check_candidate():
             and result["grant"]["grantId"] == query["proof"]["grantId"])
     request["bundleInput"]["originalFunding"] = result["originalFunding"]
     compact = example_purchase_request(request, blocks["accountBlock"])
-    request_input = encode(compact)
+    # Use the original unsigned selection again. The shorter route must
+    # reproduce both the independent lookup line and the compact request.
+    original = encode(selection_input)
+    material = encode(dict(version=1, unsignedBlockPin=pin(encode(unsigned)), accountBlock=blocks["accountBlock"],
+                           expectedPins=commit["expectedPins"], requestId=query["requestId"]))
+    command = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py",
+               "--prepare-purchase-lookup", "--selection-sha256", pin(original)["sha256"],
+               "--material-sha256", pin(material)["sha256"])
+    status, line = _capture(command, material + original, 16384)
+    require(status == 0 and line == encode(result))
+    independent = compact["purchaseInput"]
+    purchase = candidate["purchase_input_from_lookup"](
+        io.BytesIO(material + original), selection_sha256=pin(original)["sha256"],
+        material_sha256=pin(material)["sha256"], lookup_sha256=pin(encode(result))["sha256"],
+        proof=query["proof"], transport=independent["transport"], inclusion=independent["inclusion"],
+        provider=independent["provider"], observer_pages=independent["observerPages"])
+    request_input = encode(dict(compact, purchaseInput=purchase))
+    require(request_input == encode(compact))
     projected = prepare("--plan-task-channel", compact, candidate["LIMIT"])
     require(projected["selectionSha256"] == pin(request_input)["sha256"])
     reference_input = encode(request)

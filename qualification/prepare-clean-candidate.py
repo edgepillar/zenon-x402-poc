@@ -570,6 +570,72 @@ def check_purchase_input(purchase):
             and "pollPlan" in purchase["provider"] and "polls" not in purchase["provider"])
 
 
+def _purchase_lookup(selection, account_block, pins, request_id, mark_stage, *, unsigned_pin=None, inclusion=None):
+    # Keep the returned block and provider observations out of the unsigned
+    # projection. The buyer supplies the commit pins independently.
+    mark_stage("UNSIGNED_BLOCK")
+    unsigned_line = prepare_unsigned_block(selection)
+    if unsigned_pin is not None:
+        require(encode(unsigned_pin) == encode(pin(unsigned_line)))
+    unsigned = decode(unsigned_line)["originalUnsignedBlock"]
+    mark_stage("ORIGINAL_PAYMENT")
+    require(unsigned["hash"] == pins["binding"]["paymentHash"])
+    if inclusion is not None:
+        require(unsigned["hash"] == inclusion["transactionHash"])
+    scenario = selection["scenario"]
+    payment = decode(prepare_original_payment(dict(version=1, scenario=scenario, funding=selection["funding"],
+                                                   originalUnsignedBlock=unsigned, accountBlock=account_block,
+                                                   expectedPins=pins)))["originalPayment"]
+    mark_stage("GRANT_QUERY")
+    lookup = prepare_grant_query(dict(version=1, scenario=scenario, originalPayment=payment,
+                                      expectedPins=pins, requestId=request_id))
+    return payment, lookup
+
+
+def _read_purchase_lookup(stream, selection_sha256, material_sha256, mark_stage):
+    """Read the private return line and the original unsigned selection through EOF."""
+    mark_stage("PURCHASE_MATERIAL")
+    line = stream.readline(LIMIT + 1)
+    require(0 < len(line) <= LIMIT and line.endswith(b"\n") and pin(line)["sha256"] == material_sha256)
+    material = decode(line.decode("utf-8"))
+    require(type(material) is dict and set(material) == {
+        "version", "unsignedBlockPin", "accountBlock", "expectedPins", "requestId"})
+    require(type(material["version"]) is int and material["version"] == 1
+            and all(type(material[k]) is dict for k in ("unsignedBlockPin", "accountBlock", "expectedPins")))
+    block_pin = material["unsignedBlockPin"]
+    require(set(block_pin) == {"bytes", "sha256"} and type(block_pin["bytes"]) is int
+            and 0 < block_pin["bytes"] <= 16384 and re.fullmatch(r"[0-9a-f]{64}", block_pin["sha256"]))
+    text_bytes(material["requestId"], 128)
+    selection = read_selection(stream, selection_sha256, mark_stage)
+    _, lookup = _purchase_lookup(selection, material["accountBlock"], material["expectedPins"],
+                                 material["requestId"], mark_stage, unsigned_pin=block_pin)
+    return selection, material, lookup
+
+
+def _check_lookup_proof_fields(proof, lookup):
+    require(proof["grantId"] == lookup["grant"]["grantId"] and proof["requestId"] == lookup["request"]["requestId"]
+            and encode(proof["maxCostUnits"]) == encode(lookup["request"]["maxCostUnits"]))
+
+
+def purchase_input_from_lookup(stream, *, selection_sha256, material_sha256, lookup_sha256, proof, transport,
+                               inclusion, provider, observer_pages, mark_stage=lambda _stage: None):
+    """Join separately supplied observations and proof metadata to the reviewed read request."""
+    selection, material, line = _read_purchase_lookup(stream, selection_sha256, material_sha256, mark_stage)
+    mark_stage("LOOKUP_REVIEW")
+    require(pin(line)["sha256"] == lookup_sha256)
+    _check_lookup_proof_fields(proof, decode(line))
+    mark_stage("PURCHASE_INPUT")
+    purchase = dict(scenario=selection["scenario"], funding=selection["funding"], observations=selection["observations"],
+                    accountBlock=material["accountBlock"], expectedPins=material["expectedPins"],
+                    query=dict(requestId=material["requestId"], proof=proof), transport=transport,
+                    inclusion=inclusion, provider=provider, observerPages=observer_pages)
+    check_purchase_input(purchase)
+    require(inclusion["transactionHash"] == material["expectedPins"]["binding"]["paymentHash"])
+    raw = encode(purchase)
+    require(len(raw) <= LIMIT)
+    return decode(raw)
+
+
 def expand_purchase_request(selected, mark_stage):
     """Derive the ordinary channel in memory. Always pin and retain the unexpanded selection."""
     if "purchaseInput" not in selected:
@@ -584,28 +650,18 @@ def expand_purchase_request(selected, mark_stage):
     scenario, funding, observations = (purchase[k] for k in ("scenario", "funding", "observations"))
     pins, query, inclusion = (purchase[k] for k in ("expectedPins", "query", "inclusion"))
 
-    # Neither the retained transaction nor the provider's observations participate
-    # in the buyer's unsigned projection. Never synthesize the independent pins.
-    mark_stage("UNSIGNED_BLOCK")
-    unsigned = decode(prepare_unsigned_block(dict(version=1, scenario=scenario, funding=funding,
-                                                  observations=observations)))["originalUnsignedBlock"]
-    mark_stage("ORIGINAL_PAYMENT")
-    require(unsigned["hash"] == inclusion["transactionHash"] == pins["binding"]["paymentHash"])
-    payment = decode(prepare_original_payment(dict(version=1, scenario=scenario, funding=funding,
-                                                   originalUnsignedBlock=unsigned, accountBlock=purchase["accountBlock"],
-                                                   expectedPins=pins)))["originalPayment"]
-    mark_stage("GRANT_QUERY")
-    lookup = decode(prepare_grant_query(dict(version=1, scenario=scenario, originalPayment=payment,
-                                             expectedPins=pins, requestId=query["requestId"])))
-    proof = query["proof"]
-    require(proof["grantId"] == lookup["grant"]["grantId"] and proof["requestId"] == lookup["request"]["requestId"]
-            and encode(proof["maxCostUnits"]) == encode(lookup["request"]["maxCostUnits"]))
+    selection = dict(version=1, scenario=scenario, funding=funding, observations=observations)
+    payment, line = _purchase_lookup(selection, purchase["accountBlock"], pins, query["requestId"], mark_stage,
+                                     inclusion=inclusion)
+    lookup = decode(line)
+    _check_lookup_proof_fields(query["proof"], lookup)
 
     def canonical(value):
         return encode(value)[:-1].decode()
 
     plan = dict(version=1, **funding, expectedPins=pins, query=query, transport=purchase["transport"])
-    cycle = dict(version=3, **observations, provider=purchase["provider"], originalTransactionHash=unsigned["hash"])
+    cycle = dict(version=3, **observations, provider=purchase["provider"],
+                 originalTransactionHash=inclusion["transactionHash"])
     bundle = dict(scenario=scenario, originalFunding=lookup["originalFunding"], inclusion=canonical(inclusion))
     inputs = dict(originalPayment=payment, fundingPlan=canonical(plan), rpcCycle=canonical(cycle),
                   observerPages=canonical(purchase["observerPages"]))
@@ -1508,7 +1564,13 @@ def main():
         stage = name
 
     try:
-        if sys.argv[1:2] == ["--prepare-service-batches"]:
+        if sys.argv[1:2] == ["--prepare-purchase-lookup"]:
+            require(len(sys.argv) == 6 and sys.argv[2] == "--selection-sha256" and sys.argv[4] == "--material-sha256"
+                    and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in (sys.argv[3], sys.argv[5])))
+            stage = "PRIVATE_OUTPUT"
+            require(not sys.stdout.buffer.isatty())
+            _, _, output = _read_purchase_lookup(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage)
+        elif sys.argv[1:2] == ["--prepare-service-batches"]:
             require(len(sys.argv) == 6 and sys.argv[2] == "--channel-sha256"
                     and re.fullmatch(r"[0-9a-f]{64}", sys.argv[3]) and sys.argv[4] == "--batch-size")
             size = decimal(sys.argv[5])

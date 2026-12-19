@@ -3479,6 +3479,10 @@ block with a signature field and independent commit pins are still
 required. A changed frontier can change the hash. Never use the new
 projection to update an existing checkpoint.
 
+For a fresh compact purchase, retain the complete selection and output
+line. [Prepare the lookup from those bytes](#reuse-the-unsigned-selection-for-the-grant-lookup)
+to skip the next two manual steps.
+
 ### Assemble the synthetic original payment
 
 Use this step for a fresh clean non-DP fixture when the synthetic block
@@ -3574,6 +3578,66 @@ checks it against the payment before constructing the read request.
 The command emits no checkpoint, proof or signature. It does not verify
 signatures, contact a provider, establish inclusion or start a payment.
 Run the full channel checks before staging.
+
+### Reuse the unsigned selection for the grant lookup
+
+For a fresh non-DP purchase, keep the exact input of
+[`--prepare-unsigned-block`](#prepare-the-unsigned-funding-block) and
+review its complete output line. This route builds the checkpoint in
+memory. If you already have a retained checkpoint, use
+[`--prepare-grant-query`](#prepare-the-unsigned-grant-lookup) directly.
+
+Prepare a private, single-line UTF-8 JSON object with exactly five fields.
+
+| Field | Value |
+| --- | --- |
+| `version` | Integer 1 |
+| `unsignedBlockPin` | `bytes` and lowercase `sha256` of the complete reviewed unsigned output, including its final LF |
+| `accountBlock` | The corresponding retained synthetic block with its existing signature field |
+| `expectedPins` | Independently selected commit binding and digests as in [payment preparation](#assemble-the-synthetic-original-payment) |
+| `requestId` | The chosen grant read ID |
+
+Review the material line including its LF and the original selection
+separately. Each input must fit 16 MiB. Feed the material first, then
+the unchanged selection through EOF. Keep descriptor 3 private.
+
+```bash
+cat -- "$PURCHASE_MATERIAL_LINE" "$UNSIGNED_SELECTION" |
+  python3 -I -S -B qualification/prepare-clean-candidate.py \
+    --prepare-purchase-lookup --selection-sha256 "$REVIEWED_UNSIGNED_SHA256" \
+    --material-sha256 "$REVIEWED_MATERIAL_SHA256" >&3
+```
+
+Require exit zero and one LF-terminated line matching the
+[ordinary lookup format](#prepare-the-unsigned-grant-lookup). The
+command checks the reproduced unsigned output before encoding a payment.
+It emits only `originalFunding`, `grant` and `request`. Review and pin
+that line including its LF. Keep the inputs private and retain the
+original blocks separately. No signature is generated or verified.
+
+After obtaining the separate proof and observations, the owner can
+replay the same two inputs from a fresh binary stream. This produces
+the [ten-field purchase](#plan-the-channel-from-one-synthetic-purchase)
+before any installation or task layout is needed.
+
+```python
+import runpy
+
+candidate = runpy.run_path(str(repo / "qualification/prepare-clean-candidate.py"))
+purchase = candidate["purchase_input_from_lookup"](
+    material_then_selection, selection_sha256=reviewed_unsigned_sha256,
+    material_sha256=reviewed_material_sha256, lookup_sha256=reviewed_lookup_sha256,
+    proof=lookup_proof, transport=deadlines, inclusion=inclusion,
+    provider=provider, observer_pages=observer_pages,
+)
+```
+
+The helper compares the regenerated lookup with the reviewed digest,
+checks the proof's grant ID, request ID and cost ceiling, and matches
+the inclusion transaction hash. The [channel planner](#prepare-a-candidate-on-the-selected-installation)
+still checks the complete purchase and observation cycle. The
+[in-memory example](../qualification/check-clean-preparation.py) compares
+both the lookup and compact input byte for byte with the separate steps.
 
 ### Plan service requests from the task templates
 
