@@ -1,4 +1,5 @@
 """Exercise the real DATA producer, manifest builder and owner with a memory-only task."""
+from base64 import urlsafe_b64encode
 from contextlib import contextmanager, redirect_stdout
 import io
 from functools import partial
@@ -964,6 +965,75 @@ try {
         self.assertEqual(json.loads(report["requestPlan"])["originals"],
                          [dict(requestId=key, maxCostUnits=17) for key in expected])
 
+    def test_explicit_workload_matches_compact_output_but_requires_its_own_review(self):
+        rows = json.loads(self.channel["requestPlan"])["originals"]
+
+        def compare(source, expected, flag):
+            raw = encode(dict(source, workload=dict(originals=rows)))
+            report = self.plan_cli(raw, flag)
+            self.assertNotEqual(report["selectionSha256"], expected["selectionSha256"])
+            self.assertEqual(report, dict(expected, selectionSha256=pin(raw)["sha256"]))
+            return raw, report
+
+        compare(self.request_input, self.projected, "--plan-service-requests")
+        raw, report = compare(self.channel_input, self.channel, "--plan-task-channel")
+        selected = dict(self.channel_candidate, requestInput=raw.decode())
+        self.plan_cli(encode(selected), "--synthetic-staging-plan", failure="SERVICE_PLAN")
+        selected["servicePlanSha256"] = pin(encode(report))["sha256"]
+        staged = self.plan_cli(encode(selected), "--synthetic-staging-plan")
+        compact = self.plan_cli(encode(self.channel_candidate), "--synthetic-staging-plan")
+        self.assertEqual(staged["manifestPin"], compact["manifestPin"])
+        reordered = encode(dict(self.channel_input, workload=dict(originals=rows[::-1])))
+        self.plan_cli(encode(dict(selected, requestInput=reordered.decode())),
+                      "--synthetic-staging-plan", failure="SERVICE_PLAN")
+
+        # Re-reviewing a changed plan cannot make an old header match a new ceiling.
+        rows[-1]["maxCostUnits"] += 1
+        raw = encode(dict(self.channel_input, workload=dict(originals=rows)))
+        selected["requestInput"] = raw.decode()
+        self.plan_cli(encode(selected), "--synthetic-staging-plan", failure="SERVICE_PLAN")
+        changed = self.plan_cli(raw, "--plan-task-channel")
+        selected["servicePlanSha256"] = pin(encode(changed))["sha256"]
+        self.plan_cli(encode(selected), "--synthetic-staging-plan", failure="BUNDLE")
+
+    def test_invalid_explicit_workload_stops_before_layout_or_projection(self):
+        rows = json.loads(self.channel["requestPlan"])["originals"]
+        bad = [None, {}, rows[:-1], rows + [rows[0]]]
+        for last in (None, rows[0], dict(maxCostUnits=1), dict(requestId="last"),
+                     dict(rows[-1], grantId="other"), dict(rows[-1], requestId="a" * 129),
+                     dict(rows[-1], requestId="bad id"), dict(rows[-1], requestId=123),
+                     *(dict(rows[-1], maxCostUnits=n) for n in (0, True, 1.0, 2**53))):
+            bad.append(rows[:-1] + [last])
+        workloads = [dict(originals=items) for items in bad]
+        workloads.append(dict(self.channel_input["workload"], originals=rows))
+        with self.installed_task() as obs, self.fresh_layout() as layout, \
+                patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)) as ports:
+            for index, workload in enumerate(workloads):
+                with self.subTest(index=index):
+                    for source, flag in ((self.request_input, "--plan-service-requests"),
+                                         (self.channel_input, "--plan-task-channel")):
+                        self.plan_cli(encode(dict(source, workload=workload)), flag, failure="SELECTION")
+                    with self.assertRaises(ValueError):
+                        self.fresh_channel(workload=workload)
+                    self.assertEqual(obs.stages[-1], "WORKLOAD")
+            ports["node_line"].assert_not_called()
+            self.assertEqual((obs.packages, layout.objects, layout.files), ([], {}, {}))
+            self.task.write.assert_not_called()
+            self.task.preserve.assert_not_called()
+
+    def test_explicit_workload_projects_capacity_for_the_selected_originals(self):
+        rows = json.loads(self.channel["requestPlan"])["originals"]
+        rows[-1] = dict(requestId="X" * 128, maxCostUnits=2**53 - 1)
+        source = dict(self.request_input, workload=dict(originals=rows))
+        report = self.plan_cli(encode(source), "--plan-service-requests")
+        minimum = report["minimumProviderStateBytes"]
+        self.assertGreater(minimum, self.projected["minimumProviderStateBytes"])
+        fields = source["bundleInput"]
+        provider = json.loads(fields["providerProfile"])
+        provider["serviceStore"]["maxStateBytes"] = minimum - 1
+        source["bundleInput"] = dict(fields, providerProfile=encode(provider)[:-1].decode())
+        self.plan_cli(encode(source), "--plan-service-requests", failure="REQUEST_PROJECTION")
+
     def test_request_plan_rejects_ambiguous_inputs_before_projection(self):
         main = CANDIDATE["main"]
         selection = self.request_input
@@ -1679,6 +1749,68 @@ try {
                     staging_sha256=pin(encode(plan))["sha256"], parts=self.parts, mark_stage=obs.stages.append)
             once.assert_called_once()
             self.assertEqual((len(self.files), obs.stages[-1]), (18, "STAGING_RECEIPT"))
+
+    def test_installed_workload_preserves_order_ceilings_replay_and_history(self):
+        rows = [dict(requestId=f"batch:{(i + 71) % 100:02d}", maxCostUnits=i + 3) for i in range(100)]
+        rows[50]["requestId"] = "X" * 128
+        rows[-1]["maxCostUnits"] = 2**53 - 1
+        with self.installed_task() as obs:
+            supplied = [dict(row) for row in rows]
+
+            def change_after_selection(stage):
+                if stage == "HOST_SELECTION":
+                    supplied[0]["maxCostUnits"] += 1
+                    supplied.reverse()
+
+            self.channel_args.update(workload=dict(originals=supplied), mark_stage=change_after_selection)
+            request, line = CANDIDATE["plan_installed_channel"](self.task, **self.channel_args)
+            self.assertNotEqual(supplied, rows)
+            self.assertEqual(json.loads(request)["workload"], dict(originals=rows))
+            plan = json.loads(line)
+            for key in ("predictedGrantId", "fundingCommandsPin", "rpcFixturePin"):
+                self.assertEqual(plan[key], self.channel[key])
+            grant = plan["predictedGrantId"]
+            self.assertEqual(json.loads(plan["requestPlan"])["originals"], rows)
+
+            # Inert DATA envelopes, deliberately supplied out of order.
+            headers = {}
+            for row in reversed(rows):
+                proof = dict(row, proofVersion=1, grantId=grant, publicKey="placeholder", signature="placeholder")
+                text = urlsafe_b64encode(encode(proof)[:-1]).rstrip(b"=").decode("ascii")
+                headers[row["requestId"]] = "ServiceCredit " + text
+            selected = self.channel_candidate
+            raw, staging = CANDIDATE["plan_installed_candidate"](
+                self.task, request, service_plan_sha256=pin(line)["sha256"], service_headers_by_id=headers,
+                profile_plan=selected["bundleInput"]["profilePlan"], observer_input=selected["observerInput"],
+                bootstrap_ms=selected["bootstrapMs"], total_ms=selected["totalMs"], parts=self.parts)
+            obs.now = int(json.loads(staging)["fundingStartWindowMs"]["opensAt"])
+            with self.staged_files(obs):
+                receipt, report = CANDIDATE["stage_and_check_installation"](
+                    self.task, raw, staging, staging_sha256=pin(staging)["sha256"], parts=self.parts)
+        self.assertEqual(receipt["files"], 18)
+        data = {key: self.files[RUNNER["FILES"][key]]
+                for key in ("commands", "runReplies", "recoveryProfile", "recoveryReply")}
+        commands = data["commands"].splitlines(keepends=True)
+        self.assertEqual((len(commands), len(data["runReplies"].splitlines())), (106, 105))
+        self.assertEqual(plan["buyerChannelBytes"]["output"], len(data["runReplies"]))
+        calls = [json.loads(line) for line in commands]
+        expected = []
+        for row, call in zip(rows, calls[4:104], strict=True):
+            key = row["requestId"]
+            original = call["input"]
+            self.assertEqual(original["requestId"], key)
+            self.assertEqual(original["originalRequestJson"],
+                             RUNNER["service_request_text"](grant, key, row["maxCostUnits"]))
+            self.assertEqual(original["authorizationHeader"], headers[key])
+            expected.append(dict(requestId=key, authorizationHeader=headers[key]))
+        self.assertEqual(calls[104]["operation"], "replayService")
+        self.assertEqual(calls[104]["input"], calls[4]["input"])
+        recovery = json.loads(data["recoveryProfile"])
+        self.assertEqual(recovery["requestKey"], dict(grantId=grant, requestId=rows[0]["requestId"]))
+        self.assertEqual(recovery["authorizationHeader"], headers[rows[0]["requestId"]])
+        history, _ = RUNNER["recorded_history_plan"](data, commands)
+        self.assertEqual(json.loads(history)["requests"], expected)
+        self.assertEqual(pin(history), report["recordedHistoryInputPin"])
 
     def test_installed_scenario_reproduces_the_complete_reviewed_manifest(self):
         original = self.channel_candidate

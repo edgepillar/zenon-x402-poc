@@ -2370,10 +2370,11 @@ unchanged. Never substitute a projected value into a signed request.
 
 ## Plan the 100 original service requests
 
-For the fixed 100-request workload with one common ceiling, the
-[task planner](#plan-service-requests-from-the-task-templates) builds the
-grant and request selections together from version-3 templates. Use the
-individual planner below for custom IDs or different per-request ceilings.
+The [task planner](#plan-service-requests-from-the-task-templates) builds
+the grant and request selections together from version-3 templates.
+It supports both numbered requests with a common ceiling and an ordered
+list of 100 individual IDs and ceilings. Use the individual planner below
+to project requests directly from an existing grant selection.
 
 Before collecting the service proofs, check the selected grant, request
 order and provider capacity together. This optional step runs the same
@@ -3232,7 +3233,7 @@ Use these six fields only, within the same 16 MiB input limit.
 | `hostSelection`, `hostReceipt` | The original host input and the complete host receipt as strings |
 | `sourcePinsSha256` | The ordinary source plan digest |
 | `bundleInput` | Use the [scenario object](#generate-both-task-profiles-from-one-scenario) above or four canonical JSON strings. The strings are the path-free `runProfile` and `providerProfile` templates, the reviewed `originalFunding` identity and the independent `inclusion` position from [grant planning](#plan-the-clean-grant-before-preparing-service-requests) |
-| `workload` | An object containing `firstRequestId`, `remainingIdPrefix` and `maxCostUnits` |
+| `workload` | Either the three compact fields below or a single `originals` array |
 
 For example, `{"firstRequestId":"request.1","remainingIdPrefix":"item.","maxCostUnits":1}`
 selects `request.1` for the first call, replay and recovery. The other
@@ -3240,6 +3241,26 @@ originals run from `item.1` through `item.99` in numeric order. The prefix
 must contain 1 to 126 characters. Each resulting ID must be unique and
 match `[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`. The ceiling must be an integer
 from 1 through 9,007,199,254,740,991. The charge remains one unit.
+
+For individual ceilings or IDs, supply exactly 100 rows. Each row has
+only `requestId` and `maxCostUnits` with the same ID and integer limits.
+For example, the following selection starts with `batch:71` and wraps
+from `batch:99` to `batch:00`.
+
+```python
+workload = {"originals": [
+    {"requestId": f"batch:{(i + 71) % 100:02d}", "maxCostUnits": i + 3}
+    for i in range(100)
+]}
+```
+
+The array determines submission and recorded history order. Its first
+row selects the exact replay and single-request recovery. Supply headers
+by ID in `serviceHeadersById`. Each header must match the planned grant,
+request ID and ceiling. Header map order has no effect. Review a new
+selection and plan digest after any change, even when switching between
+equivalent compact and explicit inputs. Both CLI planners reject mixed
+forms, duplicate IDs and malformed rows at `SELECTION`.
 
 ```sh
 python3 -I -S -B qualification/prepare-clean-candidate.py \
@@ -3481,6 +3502,9 @@ request_bytes, channel_line = candidate["plan_installed_channel"](
 )
 ```
 
+The owner first validates and copies the
+[workload](#plan-service-requests-from-the-task-templates). A malformed
+workload stops at `WORKLOAD` before host inspection or layout writes.
 With provisioning enabled, the owner checks the source and installed
 packages, Linux host, empty private scratch and reviewed ELF pin before
 the first write. The task's `write` registers the missing parents of
