@@ -4281,6 +4281,98 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(report["commandsWritten"], 0)
         self.assertEqual(report["repliesMatched"], 0)
 
+    def test_installed_buyer_measures_the_whole_selected_runtime_without_executing_it(self):
+        check = runpy.run_path(str(HARNESS.with_name("installed-buyer-startup.py")))["check_node"]
+        data = b"a" * 65536 + b"b"
+        digest = self.harness.__globals__["pin"](data)["sha256"]
+        node = Path("/runtime/bin/node")
+        with patch.dict(check.__globals__, {"os": SimpleNamespace(access=lambda *_: True, X_OK=1)}), \
+                patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG, st_size=len(data))):
+            with patch.object(Path, "open", return_value=io.BytesIO(data)):
+                check(node, digest)
+            for other in (data[:-1], data + b"x", data[:-1] + b"c"):
+                with patch.object(Path, "open", return_value=io.BytesIO(other)), self.assertRaises(ValueError):
+                    check(node, digest)
+
+    def buyer_startup(self, ports, *, overrides=None, packages=None, runtime=None):
+        check = runpy.run_path(str(HARNESS.with_name("installed-buyer-startup.py")))["check_startup"]
+        env = dict(RUNNER_ENVIRONMENT="github-hosted", GITHUB_EVENT_NAME="workflow_dispatch",
+                   GITHUB_REF="refs/heads/main", X402_BUYER_STARTUP="true", RUNNER_TEMP="/runner",
+                   BUYER_SCRATCH="/runner/buyer-startup.example", BUYER_NODE="/runtime/bin/node",
+                   PINS="a" * 64, NODE_DIGEST="b" * 64)
+        env.update(overrides or {})
+        ports.expected_bootstrap_ms = 10000
+        ports.spawn = Mock(wraps=ports.spawn)
+        with ports.patched_ports(self.harness), patch.object(Path, "iterdir", return_value=iter(())), \
+                patch.dict(check.__globals__, {"sys": SimpleNamespace(platform="linux"),
+                                               "time": SimpleNamespace(monotonic=lambda: 0),
+                                               "check_node": runtime or Mock()}):
+            harness = dict(self.harness.__globals__, check_installed_packages=packages or Mock(),
+                           private_store_directory=Mock())
+            check(harness, env, lambda _: None)
+
+    def test_installed_buyer_enters_its_own_cli_with_only_an_invalid_public_profile(self):
+        marker = b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"
+        for prefix in (b"", self.harness.__globals__["sqlite_warning"](1)):
+            ports = Transcript([("profile", b"{"), ("profile", b"}"), *closed_streams(prefix + marker)], exit_code=1)
+            packages, runtime = Mock(), Mock()
+            self.buyer_startup(ports, packages=packages, runtime=runtime)
+            ports.spawn.assert_called_once()
+            args = ports.spawn.call_args.args[0]
+            self.assertEqual(args[:2], ["/runtime/bin/node", "src/api-credit-cli.js"])
+            self.assertEqual(args[2::2], ["--profile-fd", "--key-fd", "--input-fd", "--output-fd", "--bootstrap-ms"])
+            self.assertEqual(ports.spawn.call_args.kwargs["env"], self.harness.__globals__["acceptance_child_environment"](
+                Path("/runtime/bin/node"), Path("/runner/buyer-startup.example")))
+            for check in (packages, runtime):
+                self.assertEqual(check.call_count, 2)
+                self.assertEqual(*check.call_args_list)
+            self.assertEqual(ports.report["phase"], "package-startup")
+            self.assertEqual(ports.report["status"], "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS")
+            self.assertEqual(ports.report["commandsWritten"], 0)
+            self.assertEqual(ports.report["repliesMatched"], 0)
+            self.assertFalse(ports.open_fds)
+
+    def test_installed_buyer_rejects_other_startup_results_and_unsolicited_output(self):
+        marker = b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"
+        for code, stderr, unexpected in (
+                (1, b"API_CREDIT_OPERATOR_PACKAGES_REFUSED\n", []),
+                (4, b"API_CREDIT_OPERATOR_PACKAGES_UNKNOWN\n", []),
+                (1, b"API_CREDIT_OPERATOR_BOOTSTRAP_REFUSED\n", []),
+                (0, marker, []), (1, marker * 2, []),
+                (1, marker, [("output", b"x")]), (1, marker, [("stdout", b"x")])):
+            ports = Transcript([("profile", b"{}"), *unexpected, *closed_streams(stderr)], exit_code=code)
+            with self.assertRaises(ValueError):
+                self.buyer_startup(ports)
+            ports.spawn.assert_called_once()
+            self.assertEqual(ports.report["status"], "UNKNOWN")
+            self.assertFalse(ports.open_fds)
+
+    def test_installed_buyer_requires_manual_main_selection_and_runner_scratch(self):
+        for overrides in ({"X402_BUYER_STARTUP": "false"}, {"RUNNER_ENVIRONMENT": "self-hosted"},
+                          {"GITHUB_REF": "refs/heads/other"}, {"GITHUB_EVENT_NAME": "push"},
+                          {"BUYER_SCRATCH": "/elsewhere/buyer-startup.example"}):
+            ports = Transcript([])
+            with self.assertRaises(ValueError):
+                self.buyer_startup(ports, overrides=overrides)
+            ports.spawn.assert_not_called()
+
+    def test_installed_buyer_stops_at_failed_package_or_runtime_recheck_without_retry(self):
+        marker = b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"
+        for name in ("packages", "runtime"):
+            for before in (True, False):
+                ports = Transcript([("profile", b"{}"), *closed_streams(marker)], exit_code=1)
+                gate = Mock(side_effect=[ValueError] if before else [None, ValueError])
+                with self.assertRaises(ValueError):
+                    self.buyer_startup(ports, **{name: gate})
+                self.assertEqual(ports.spawn.call_count, 0 if before else 1)
+
+    def test_package_startup_cannot_take_a_different_profile_credentials_or_commands(self):
+        for profile, key, commands in ((PROFILE, b"", []), (b"{}", CREDENTIAL, []), (b"{}", b"", [CLOSE_COMMAND])):
+            ports = Transcript([])
+            with self.assertRaises(ValueError):
+                ports.exchange(self.harness, commands, [], phase="package-startup", profile=profile, credential=key)
+            self.assertEqual(ports.files_created, 0)
+            self.assertFalse(ports.pipe_writers)
 
     def installation(self, *, omit_provider_entry=False):
         # Keep the real package names, lengths and directory layout. Replace
