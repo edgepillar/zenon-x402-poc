@@ -3348,6 +3348,10 @@ A funding or budget refusal at `FUNDING_FRAMES` or a cycle refusal at
 `RPC_CYCLE` emits no plan. The planner sends no RPCs and executes no
 buyer commands. Keep the planning output private.
 
+After obtaining the independent responses, use the
+[channel assembly command](#assemble-the-reviewed-channel-in-one-command)
+to produce the candidate selection, staging plan and manifest together.
+
 ### Build synthetic observer pages
 
 For a clean synthetic version-2 or version-3 RPC cycle, supply the complete bootstrap
@@ -3386,6 +3390,69 @@ canonical JSON array of generated reply strings without LF. The plan
 omits the raw replies. These synthetic replies provide no evidence of a
 live chain observation or a verified attestation. For independently
 recorded raw replies use `observerReplies` to retain their exact bytes.
+
+### Assemble the reviewed channel in one command
+
+Use a reviewed `TASK_CHANNEL_PLANNED` line with either `observerPages`
+or `observerReplies`. Retain the original request input exactly. The
+command takes only the three private file pins. Keep the credential and
+both TLS bundles with the task owner.
+
+Prepare a single private UTF-8 JSON line with these seven fields and a
+final LF. Review and pin the complete line separately from the channel.
+The following example uses the same names as the managed owner calls.
+
+```python
+material = dict(
+    version=1, serviceHeaders=ordered_headers, observerEnvelope=observer_envelope_json,
+    profileLimits=dict(recoveryDeadlineMs=recovery_deadline_ms,
+                       journalOperationBudgetMs=journal_budget_ms,
+                       maximumUnresolvedAgeDays=unresolved_days),
+    bootstrapMs=bootstrap_ms, totalMs=total_ms, privatePins=private_pins,
+)
+material_line = (json.dumps(material, separators=(",", ":")) + "\n").encode("utf-8")
+```
+
+`serviceHeaders` contains 100 strings in `originalRequests` order. The
+replay reuses the first. `observerEnvelope` is the independent canonical
+JSON string without LF. `privatePins` maps `credential`, `providerTls`
+and `rpcTls` to their respective `bytes` and `sha256` values. The command
+derives the [same profile checks](#prepare-a-candidate-on-the-selected-installation)
+as the owner and validates the complete rebuilt channel before output.
+
+Supply the reviewed channel line, the material line and the original
+request bytes, in that order. Each is limited to 16 MiB. Both hashes
+include the final LF of their respective lines. The channel binds the
+remaining bytes through EOF, including any whitespace in the original
+request. Do not append a separator. For a shell caller, have the owner
+provide a private capture pipe on descriptor 3 before the command.
+
+```bash
+set -euo pipefail
+cat -- "$CHANNEL_PLAN" "$RESPONSE_MATERIAL" "$ORIGINAL_REQUEST_INPUT" |
+  python3 -I -S -B qualification/prepare-clean-candidate.py --assemble-task-channel \
+    --channel-sha256 "$REVIEWED_CHANNEL_SHA256" \
+    --material-sha256 "$REVIEWED_MATERIAL_SHA256" >&3
+```
+
+The output contains private headers and paths. Direct terminal output
+is refused. Require successful exits and exactly three LF-terminated
+lines. Keep up to 16 MiB for the first line and 256 KiB each for the
+other two. Preserve any failed capture separately from usable inputs.
+
+1. The version-4 candidate selection retains the original request bytes
+   as a string and maps the headers to request IDs.
+2. The version-2 `SYNTHETIC_STAGING_PLANNED` line binds the selection,
+   manifest and the 18 planned writes.
+3. The version-11 manifest covers all 17 fixtures. The command rebuilds
+   the fourteen texts in memory and uses the three supplied binary pins.
+
+Compare the first line's SHA-256 with `selectionSha256` and the third
+line's length and SHA-256 with `manifestPin`. Review the second line
+independently before supplying the first two lines and the reviewed
+staging digest to [the managed owner](#prepare-a-candidate-on-the-selected-installation).
+The command writes no task files, checks no live installation, and
+neither generates nor verifies signatures.
 
 ### Assemble a candidate from a reviewed service plan
 
