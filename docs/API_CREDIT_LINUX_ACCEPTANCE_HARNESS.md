@@ -4678,6 +4678,41 @@ The owner supplies all private synthetic inputs and responses. The call
 neither generates keys nor launches the applications. File checks alone
 do not establish acceptance.
 
+#### Prepare a different-payment refusal from an unsigned selection
+
+Use a **separate empty task** and its own selection, observations and
+reviews. Pass the same keywords as in the fresh v11 example above in
+`fresh_options`. This path collects the responses once and needs no
+prebuilt purchase stream. Supply two additional reviews.
+
+```python
+receipt, file_check = generator["generate_fresh_handoff_refusal_fixtures"](
+    refusal_task, unsigned_selection,
+    review_reference=review_reference,
+    review_handoff_refusal=review_handoff_refusal,
+    **fresh_options,
+)
+```
+
+After the message reader returns, the reviews run in this order.
+
+1. `review_reference` receives the complete canonical v11 manifest for
+   this task in memory. Inspect its fixture and host pins and return the
+   independently approved SHA-256 **including** the final LF.
+2. `review_staging` receives the selection and version-3 staging plan.
+   Check that `referenceManifestPin` matches the reviewed v11 bytes.
+   Check the larger v12 manifest pin, space requirement and selected
+   refusal. Return the approved staging line digest including its LF.
+3. `review_handoff_refusal` receives the
+   [canonical selector](#bind-the-refusal-to-the-complete-reference)
+   **without** an LF. Return its independently approved digest.
+
+Only v12 and the 17 reference fixtures are staged. A failed review stops
+before fixture writes. Preserve any registered layout inventories.
+The [expected readback](#generate-a-handoff-refusal-in-its-own-managed-task)
+describes the planned refusal. Observing the buyer reject the payment
+and confirming zero provider activations still require Linux execution.
+
 ### Prepare a first clean fixture set from the unsigned selection
 
 Use `prepare_clean_fixture_flow` for a fresh non-DP v11 purchase when the
@@ -5016,8 +5051,10 @@ true leaves signature verification and native acceptance unestablished.
 
 #### Generate a handoff refusal in its own managed task
 
-Choose this entry point for the different-payment case. Start a fresh
-task with its own inputs, host observations and reviews. Never reuse a
+Use this entry point with an assembled purchase stream. For an unsigned
+selection, use the [fresh refusal flow](#prepare-a-different-payment-refusal-from-an-unsigned-selection).
+Start a fresh task with its own inputs, host observations and reviews.
+Never reuse a
 staged positive task. Supply the same keyword arguments as in the
 [managed example](#generate-the-complete-fixture-set-in-one-managed-task),
 including exactly one response reader. Keep the version-11 reference

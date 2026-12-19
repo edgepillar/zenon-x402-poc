@@ -2274,19 +2274,22 @@ try {
             self.assertEqual(json.loads(reference[2])["fixturePins"],
                              {k: pin(self.files[name]) for k, name in RUNNER["FILES"].items()})
             if refusal:
-                selected = json.loads(reference[1])["handoffRefusal"]
-                digest = json.loads(reference[2])["handoffRefusalSha256"]
-                self.assertEqual((receipt["status"], report["manifestVersion"], report["executionMode"]),
-                                 ("HANDOFF_REFUSAL_CANDIDATE_STAGED", 12, RUNNER["REFUSAL_MODE"]))
-                self.assertEqual(report["handoffRefusalSha256"], digest)
-                self.assertNotIn("recordedHistoryInputPin", report)
-                inputs = [self.files[RUNNER["FILES"][k]] for k in ("runProfile", "commands", "runReplies")]
-                alternate, expected = RUNNER["check_prepared_handoff_refusal"](*inputs, selected, digest)
-                self.assertEqual((len(alternate), len(expected), selected["providerActivationCommands"]), (4, 4, 0))
-                self.assertEqual(json.loads(expected[3])["result"]["reason"], "PAYMENT_HASH_MISMATCH")
+                self.check_staged_refusal(reference, receipt, report)
             else:
                 self.assertEqual(report["manifestVersion"], 11)
                 self.assertNotIn("handoffRefusalSha256", report)
+
+    def check_staged_refusal(self, reference, receipt, report):
+        selected = json.loads(reference[1])["handoffRefusal"]
+        digest = json.loads(reference[2])["handoffRefusalSha256"]
+        self.assertEqual((receipt["status"], report["manifestVersion"], report["executionMode"]),
+                         ("HANDOFF_REFUSAL_CANDIDATE_STAGED", 12, RUNNER["REFUSAL_MODE"]))
+        self.assertEqual(report["handoffRefusalSha256"], digest)
+        self.assertNotIn("recordedHistoryInputPin", report)
+        inputs = [self.files[RUNNER["FILES"][k]] for k in ("runProfile", "commands", "runReplies")]
+        alternate, expected = RUNNER["check_prepared_handoff_refusal"](*inputs, selected, digest)
+        self.assertEqual((len(alternate), len(expected), selected["providerActivationCommands"]), (4, 4, 0))
+        self.assertEqual(json.loads(expected[3])["result"]["reason"], "PAYMENT_HASH_MISMATCH")
 
     def test_fixture_generator_requires_a_distinct_handoff_review_before_any_fixture_write(self):
         with self.installed_task() as obs:
@@ -2403,7 +2406,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                         signature=urlsafe_b64encode(response).rstrip(b"=").decode())
         material = self.response_line(channel, serviceHeaders=reference, observerEnvelope=encode(envelope)[:-1].decode())
         expected = self.channel_cli(channel, material, request)
-        return channel, messages, observer, retained, {observer_message: response}, reference, expected
+        return channel, messages, observer, retained, {observer_message: response}, reference, expected, material
 
     def test_fixture_generator_matches_reordered_message_responses_to_every_staged_original(self):
         with self.installed_task() as obs, ExitStack() as reads:
@@ -2438,7 +2441,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             args["workload"] = dict(originals=[
                 dict(requestId=f"job.{i:02d}", maxCostUnits=i + 1) for i in reversed(range(100))])
             request = encode(dict(json.loads(request), workload=args["workload"]))
-            channel, messages, observer, retained, responses, reference, expected = self.retained_channel_case(request)
+            channel, messages, observer, retained, responses, reference, expected, _ = self.retained_channel_case(request)
             review_observer = Mock(return_value=pin(observer)["sha256"])
             reader = Mock(wraps=GENERATOR["retained_message_reader"](service_responses=retained,
                 observer_responses=responses, review_observer=review_observer))
@@ -2504,7 +2507,10 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
     def test_fresh_generation_checks_one_task_before_reviews_and_reads_back_the_independent_v11_set(self):
         self.check_fixture_flow(position_only=True, in_task=True)
 
-    def check_fixture_flow(self, *, position_only, in_task=False):
+    def test_fresh_handoff_reviews_the_v11_reference_and_reads_back_only_the_v12_set(self):
+        self.check_fixture_flow(position_only=True, in_task=True, refusal=True)
+
+    def check_fixture_flow(self, *, position_only, in_task=False, refusal=False):
         with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
             original, inputs, options, request = self.flow_inputs()
             observations = inputs["observations"]
@@ -2515,7 +2521,12 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 observations["inclusionPosition"] = position
                 self.assertNotIn(tx.encode(), original + encode(observations))
             initial = encode(observations)
-            channel, messages, observer, _, response, headers, expected = self.retained_channel_case(request)
+            channel, messages, observer, _, response, headers, expected, material = self.retained_channel_case(request)
+            if refusal:
+                reference = expected[2]
+                expected = self.channel_cli(channel, material, request, refusal=True)
+                plan = json.loads(expected[1])
+                self.assertEqual(plan["referenceManifestPin"], pin(reference))
             inputs["review_observer"].return_value = pin(observer)["sha256"]
             visits = Mock()
             for name, callback in inputs.items():
@@ -2552,7 +2563,25 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             visits.review_channel.side_effect = review_channel
             visits.review_staging.side_effect = review_staging
             options.update(review_channel=visits.review_channel, review_staging=visits.review_staging)
-            if in_task:
+            if refusal:
+                def review_reference(manifest):
+                    self.task.write.assert_not_called()
+                    self.assertEqual(manifest, reference)
+                    self.assertEqual(json.loads(manifest)["version"], 11)
+                    return pin(reference)["sha256"]
+
+                def review_selector(selector):
+                    self.task.write.assert_not_called()
+                    self.assertEqual(selector, encode(plan["handoffRefusal"])[:-1])
+                    return plan["handoffRefusalSha256"]
+
+                visits.review_reference.side_effect = review_reference
+                visits.review_handoff_refusal.side_effect = review_selector
+                receipt, report = GENERATOR["generate_fresh_handoff_refusal_fixtures"](
+                    self.task, original, **inputs, **options, review_reference=visits.review_reference,
+                    review_handoff_refusal=visits.review_handoff_refusal)
+                self.check_staged_refusal(expected, receipt, report)
+            elif in_task:
                 receipt, report = GENERATOR["generate_fresh_clean_fixtures"](self.task, original, **inputs, **options)
             else:
                 options["provision_layout"] = True
@@ -2565,13 +2594,15 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertEqual([call[0] for call in visits.mock_calls], [
                 "review_unsigned", "read_block", "review_block_return", "review_commit_plan",
                 "review_lookup", "read_lookup", "review_observations",
-                "review_channel", "review_observer", "read_messages", "review_staging"])
+                "review_channel", "review_observer", "read_messages",
+                *(["review_reference"] if refusal else []), "review_staging",
+                *(["review_handoff_refusal"] if refusal else [])])
             inputs["read_block"].assert_called_once_with(*inputs["read_block"].return_value)
             inputs["read_lookup"].assert_called_once_with(*inputs["read_lookup"].return_value[1])
             inputs["review_observer"].assert_called_once_with(observer)
             inputs["read_messages"].assert_called_once_with(messages, *response)
             self.assertEqual((receipt["files"], len(self.files), report["manifestVersion"],
-                              report["applicationProgramsExecuted"]), (18, 18, 11, 0))
+                              report["applicationProgramsExecuted"]), (18, 18, 12 if refusal else 11, 0))
             self.assertEqual(self.files["manifest.private.json"], expected[2])
             commands = list(map(json.loads, self.files["run-commands.jsonl"].splitlines()))
             calls = [row["input"] for row in commands if row["operation"] == "submitService"]
@@ -2581,6 +2612,55 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 with self.assertRaises(ValueError):
                     stage(self.task, **options)
             inputs["read_messages"].assert_called_once()
+
+    def test_fresh_handoff_requires_both_reviews_and_does_not_change_the_clean_mode(self):
+        with self.installed_task() as obs:
+            raw, inputs, options, _ = self.flow_inputs()
+            stopped = Mock(side_effect=AssertionError)
+            options.update(review_channel=stopped, review_staging=stopped)
+            for reference, selector in ((None, stopped), (stopped, None)):
+                with self.assertRaises(ValueError):
+                    GENERATOR["generate_fresh_handoff_refusal_fixtures"](
+                        self.task, raw, **inputs, **options, review_reference=reference, review_handoff_refusal=selector)
+            for key in ("review_reference", "review_refusal", "review_handoff_refusal"):
+                with self.assertRaises(TypeError):
+                    GENERATOR["generate_fresh_clean_fixtures"](self.task, raw, **inputs, **options, **{key: stopped})
+            self.assertFalse(obs.packages)
+            inputs["read_block"].assert_not_called()
+            stopped.assert_not_called()
+            self.task.write.assert_not_called()
+
+    def test_fresh_handoff_stops_on_incomplete_review_expiry_or_changed_reference_pin(self):
+        planner = CANDIDATE["plan_installed_from_channel"]
+        for fault in ("missing_lf", "expired", "changed_pin"):
+            with self.subTest(fault=fault), self.installed_task() as obs, ExitStack() as registration:
+                raw, inputs, options, _ = self.flow_inputs()
+                registration.enter_context(self.fresh_layout())
+
+                def channel(_request, line):
+                    registration.close()
+                    return pin(line)["sha256"]
+
+                def reference(line):
+                    self.assertTrue(line.endswith(b"\n"))
+                    if fault == "expired":
+                        obs.now = 74500
+                    return pin(line[:-1] if fault == "missing_lf" else line)["sha256"]
+
+                def change_pin(*args, **kwargs):
+                    selection, staging = planner(*args, **kwargs)
+                    return selection, encode(dict(json.loads(staging), referenceManifestPin=pin(b"other")))
+
+                inputs["review_observer"].side_effect = lambda line: pin(line)["sha256"]
+                stopped = Mock(side_effect=AssertionError)
+                with patch.dict(CANDIDATE, plan_installed_from_channel=change_pin), self.assertRaises(ValueError):
+                    GENERATOR["generate_fresh_handoff_refusal_fixtures"](
+                        self.task, raw, **inputs, **options, review_channel=channel, review_reference=reference,
+                        review_staging=stopped, review_handoff_refusal=stopped)
+                self.assertEqual(obs.stages[-1], "FUNDING_WINDOW" if fault == "expired" else "HANDOFF_REFERENCE_REVIEW")
+                self.assertEqual("HANDOFF_REFUSAL" in obs.stages, fault == "changed_pin")
+                stopped.assert_not_called()
+                self.task.write.assert_not_called()
 
     def test_fresh_generation_refuses_bad_task_and_limits_before_reviews_or_readers(self):
         generate = GENERATOR["generate_fresh_clean_fixtures"]
@@ -2827,7 +2907,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
     def test_retained_clean_owner_reproduces_the_whole_v11_manifest_in_a_fresh_task(self):
         with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
             original, inputs, options, request = self.retained_owner_inputs()
-            channel, _, observer, services, responses, _, expected = self.retained_channel_case(request)
+            channel, _, observer, services, responses, _, expected, _ = self.retained_channel_case(request)
             review_observer = Mock(return_value=pin(observer)["sha256"])
 
             def change_inputs(_):
@@ -2877,7 +2957,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
     def test_retained_clean_owner_checks_all_message_keys_before_registering_a_directory(self):
         with self.installed_task() as obs:
             original, inputs, options, request = self.retained_owner_inputs()
-            _, messages, _, services, responses, _, _ = self.retained_channel_case(request)
+            _, messages, _, services, responses, _, _, _ = self.retained_channel_case(request)
             # Keep the count and request ID intact, but change the final request's cost ceiling.
             prefix, raw = messages[-1].split(b"\0", 1)
             last = json.loads(raw)
