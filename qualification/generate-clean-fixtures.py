@@ -7,6 +7,7 @@ import base64
 import io
 import os
 from pathlib import Path
+import re
 import runpy
 import time
 
@@ -232,6 +233,61 @@ def prepare_clean_fixture_flow(selection, *, selection_sha256, request_id, obser
         mark_stage=mark_stage)
 
 
+def generate_fresh_clean_fixtures(task, selection, *, selection_sha256, request_id, observations,
+                                  node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
+                                  workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
+                                  parts, read_block, read_lookup, read_messages, review_unsigned, review_block_return,
+                                  review_commit_plan, review_lookup, review_observations, review_channel,
+                                  review_observer, review_staging, mark_stage=lambda _stage: None):
+    """Prepare, stage and read back v11 inside one fresh task. No response precedes the host check."""
+    mark_stage("FIXTURE_INPUTS")
+    require(callable(read_block) and callable(read_lookup))
+    require(type(request_id) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", request_id))
+    require(type(selection) is bytes and 0 < len(selection) <= LIMIT)
+    workload, originals, profile_limits, runtime_pin, private_pins = _fixture_inputs(
+        workload, batch_size, profile_limits, bootstrap_ms, runtime_pin, parts,
+        review_channel, review_staging, mark_stage)
+    selected = CANDIDATE["read_selection"](io.BytesIO(selection), selection_sha256, mark_stage)
+    host = dict(node_path=node_path, runtime_pin=runtime_pin, source_pins_sha256=source_pins_sha256,
+                reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes)
+    _, recheck = CANDIDATE["bind_fresh_task"](task, **host, mark_stage=mark_stage)
+    window = _profile_window(selected["scenario"], originals, profile_limits, total_ms,
+                             issued_at, valid_until, mark_stage)
+    closes = int(window["closesBefore"])
+
+    def check_pending():
+        recheck()
+        mark_stage("PRIVATE_PINS")
+        require(RUNNER["synthetic_fixture_pins"](parts) == private_pins)
+        mark_stage("FUNDING_WINDOW")
+        require(time.time_ns() // 1_000_000 < closes)
+
+    def guarded(reader, name):
+        def read(message):
+            check_pending()
+            mark_stage(name)
+            result = reader(message)
+            check_pending()
+            mark_stage(name)
+            return result
+        return read
+
+    check_pending()
+    stage = prepare_clean_fixture_flow(
+        selection, selection_sha256=selection_sha256, request_id=request_id, observations=observations,
+        read_block=guarded(read_block, "BLOCK_RESPONSE"), read_lookup=guarded(read_lookup, "LOOKUP_RESPONSE"),
+        read_messages=read_messages, review_unsigned=review_unsigned, review_block_return=review_block_return,
+        review_commit_plan=review_commit_plan, review_lookup=review_lookup, review_observations=review_observations,
+        review_observer=review_observer, mark_stage=mark_stage)
+    check_pending()
+    # The normal fresh layout path checks the installation again and owns
+    # the transition from empty scratch to registered directories.
+    return stage(task, **host, workload=workload, batch_size=batch_size, issued_at=issued_at, valid_until=valid_until,
+                 profile_limits=profile_limits, bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts,
+                 review_channel=review_channel, review_staging=review_staging, provision_layout=True,
+                 before_layout=check_pending)
+
+
 def _prepare_clean_stage(selection, selection_sha256, request_id, observations, *, read_block, read_lookup,
                          read_signatures, retained_keys, review_unsigned, review_block_return, review_commit_plan,
                          review_lookup, review_observations, review_before_read, mark_stage, allow_position=False):
@@ -273,7 +329,7 @@ def _prepare_clean_stage(selection, selection_sha256, request_id, observations, 
 
     def stage(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
               workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
-              parts, review_channel, review_staging, provision_layout=False):
+              parts, review_channel, review_staging, provision_layout=False, before_layout=None):
         # Consume before entering task code, even if a later review refuses.
         require(bool(pending))
         raw, read_signatures, retained_keys, review_before_read = pending.pop()
@@ -286,7 +342,8 @@ def _prepare_clean_stage(selection, selection_sha256, request_id, observations, 
                 reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes, workload=workload,
                 batch_size=batch_size, issued_at=issued_at, valid_until=valid_until, profile_limits=profile_limits,
                 bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts, review_channel=review_channel,
-                review_staging=review_staging, provision_layout=provision_layout, mark_stage=mark_stage)
+                review_staging=review_staging, provision_layout=provision_layout, before_layout=before_layout,
+                mark_stage=mark_stage)
 
     return stage
 
@@ -322,21 +379,9 @@ def generate_handoff_refusal_fixtures(task, stream, *, review_handoff_refusal, *
                               review_before_read=None, **options)
 
 
-def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, observations_sha256,
-                       node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
-                       workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
-                       parts, review_channel, review_staging, review_refusal, read_responses=None, read_signatures=None,
-                       retained_keys, review_before_read, provision_layout=False, mark_stage=lambda _stage: None):
-    """Use the compact purchase stream, independent reviews and synthetic responses.
-
-    Select exactly one reader. read_responses receives service batch lines,
-    read_signatures receives the original message bytes in request order.
-    Both receive the observer line. Any refusal escapes the task without retry.
-    """
-    mark_stage("FIXTURE_INPUTS")
+def _fixture_inputs(workload, batch_size, profile_limits, bootstrap_ms, runtime_pin, parts,
+                    review_channel, review_staging, mark_stage):
     require(callable(review_channel) and callable(review_staging))
-    require((read_responses is None and callable(read_signatures))
-            or (read_signatures is None and callable(read_responses)))
     require(type(batch_size) is int and 1 <= batch_size <= CANDIDATE["REQUEST_COUNT"])
     require(type(bootstrap_ms) is int and RUNNER["HISTORY_PAUSE_MS"] < bootstrap_ms <= 60000)
     require(type(profile_limits) is dict)
@@ -346,21 +391,47 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
     require(type(runtime_pin) is dict)
     runtime_pin = dict(runtime_pin)
     mark_stage("PRIVATE_PINS")
-    private_pins = RUNNER["synthetic_fixture_pins"](parts)
-    purchase = decode(CANDIDATE["assemble_purchase_input"](
-        stream, selection_sha256, material_sha256, observations_sha256, mark_stage))
-    if read_signatures is not None:
-        mark_stage("LOOKUP_CAPABILITY")
-        public_key = _lookup_key(purchase["query"]["proof"],
-                                 purchase["scenario"]["provider"]["selection"]["capabilityCommitment"])
+    return workload, originals, profile_limits, runtime_pin, RUNNER["synthetic_fixture_pins"](parts)
+
+
+def _profile_window(scenario, originals, profile_limits, total_ms, issued_at, valid_until, mark_stage):
     mark_stage("PROFILE_LIMITS")
-    templates = CANDIDATE["task_profile_templates"](purchase["scenario"])
+    templates = CANDIDATE["task_profile_templates"](scenario)
     buyer = decode(templates["runProfile"])
     CANDIDATE["clean_profile_plan"](buyer, originals, profile_limits)
     funding_ms = buyer["configuration"]["fundingOptions"]["deadlineMs"]
     minimum = funding_ms + RUNNER["BUYER_SERVICE_PAUSE_MS"] + RUNNER["HISTORY_PAUSE_MS"]
     require(type(total_ms) is int and minimum < total_ms <= 120000)
     _, _, window = CANDIDATE["observer_window"](templates, issued_at, valid_until, mark_stage)
+    return window
+
+
+def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, observations_sha256,
+                       node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
+                       workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
+                       parts, review_channel, review_staging, review_refusal, read_responses=None, read_signatures=None,
+                       retained_keys, review_before_read, provision_layout=False, before_layout=None,
+                       mark_stage=lambda _stage: None):
+    """Use the compact purchase stream, independent reviews and synthetic responses.
+
+    Select exactly one reader. read_responses receives service batch lines,
+    read_signatures receives the original message bytes in request order.
+    Both receive the observer line. Any refusal escapes the task without retry.
+    """
+    mark_stage("FIXTURE_INPUTS")
+    require((read_responses is None and callable(read_signatures))
+            or (read_signatures is None and callable(read_responses)))
+    workload, originals, profile_limits, runtime_pin, private_pins = _fixture_inputs(
+        workload, batch_size, profile_limits, bootstrap_ms, runtime_pin, parts,
+        review_channel, review_staging, mark_stage)
+    purchase = decode(CANDIDATE["assemble_purchase_input"](
+        stream, selection_sha256, material_sha256, observations_sha256, mark_stage))
+    if read_signatures is not None:
+        mark_stage("LOOKUP_CAPABILITY")
+        public_key = _lookup_key(purchase["query"]["proof"],
+                                 purchase["scenario"]["provider"]["selection"]["capabilityCommitment"])
+    window = _profile_window(purchase["scenario"], originals, profile_limits, total_ms,
+                             issued_at, valid_until, mark_stage)
     closes_before_ms = int(window["closesBefore"])
     layout_messages = None
     if provision_layout is True and retained_keys is not None:
@@ -386,7 +457,8 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         task, node_path=node_path, runtime_pin=runtime_pin, source_pins_sha256=source_pins_sha256,
         reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes, workload=workload,
         purchase_input=purchase, provision_layout=provision_layout, mark_stage=mark_stage,
-        layout_closes_before_ms=closes_before_ms if provision_layout else None, layout_messages=layout_messages)
+        layout_closes_before_ms=closes_before_ms if provision_layout else None, layout_messages=layout_messages,
+        before_layout=before_layout)
     check_owner()
     mark_stage("CHANNEL_REVIEW")
     channel_digest = review_channel(request, channel)

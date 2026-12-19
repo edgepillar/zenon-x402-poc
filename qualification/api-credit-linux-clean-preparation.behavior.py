@@ -2501,7 +2501,10 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
     def test_fixture_flow_builds_the_same_v11_set_without_a_precomputed_transaction_hash(self):
         self.check_fixture_flow(position_only=True)
 
-    def check_fixture_flow(self, *, position_only):
+    def test_fresh_generation_checks_one_task_before_reviews_and_reads_back_the_independent_v11_set(self):
+        self.check_fixture_flow(position_only=True, in_task=True)
+
+    def check_fixture_flow(self, *, position_only, in_task=False):
         with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
             original, inputs, options, request = self.flow_inputs()
             observations = inputs["observations"]
@@ -2518,19 +2521,19 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             for name, callback in inputs.items():
                 if name.startswith(("read_", "review_")):
                     visits.attach_mock(callback, name)
-            stage = GENERATOR["prepare_clean_fixture_flow"](original, **inputs)
-            self.assertEqual(encode(observations), initial)
-            reviewed = json.loads(inputs["review_observations"].call_args.args[0])
-            self.assertEqual(reviewed["inclusion"], inclusion)
-            self.assertNotIn("inclusionPosition", reviewed)
-            self.assertLess(obs.stages.index("OBSERVER_PLAN"), obs.stages.index("BLOCK_RESPONSE"))
-            self.assertEqual([call[0] for call in visits.mock_calls], [
-                "review_unsigned", "read_block", "review_block_return", "review_commit_plan",
-                "review_lookup", "read_lookup", "review_observations"])
-            inputs["read_block"].assert_called_once_with(*inputs["read_block"].return_value)
-            inputs["read_lookup"].assert_called_once_with(*inputs["read_lookup"].return_value[1])
-            self.assertFalse(obs.packages)
-            self.task.write.assert_not_called()
+            if in_task:
+                def before_responses(_line):
+                    self.assertEqual(len(obs.packages), 404)
+                    self.assertIn("RUNTIME_MATCH", obs.stages)
+                    self.assertIn("LAYOUT_CAPACITY", obs.stages)
+                    self.task.write.assert_not_called()
+                    return inputs["review_unsigned"].return_value
+
+                inputs["review_unsigned"].side_effect = before_responses
+            else:
+                stage = GENERATOR["prepare_clean_fixture_flow"](original, **inputs)
+                self.assertFalse(obs.packages)
+                self.task.write.assert_not_called()
             registration.enter_context(self.fresh_layout())
 
             def review_channel(actual, line):
@@ -2548,10 +2551,23 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
 
             visits.review_channel.side_effect = review_channel
             visits.review_staging.side_effect = review_staging
-            options.update(provision_layout=True, review_channel=visits.review_channel, review_staging=visits.review_staging)
-            receipt, report = stage(self.task, **options)
-            self.assertEqual([call[0] for call in visits.mock_calls[7:]],
-                             ["review_channel", "review_observer", "read_messages", "review_staging"])
+            options.update(review_channel=visits.review_channel, review_staging=visits.review_staging)
+            if in_task:
+                receipt, report = GENERATOR["generate_fresh_clean_fixtures"](self.task, original, **inputs, **options)
+            else:
+                options["provision_layout"] = True
+                receipt, report = stage(self.task, **options)
+            self.assertEqual(encode(observations), initial)
+            reviewed = json.loads(inputs["review_observations"].call_args.args[0])
+            self.assertEqual(reviewed["inclusion"], inclusion)
+            self.assertNotIn("inclusionPosition", reviewed)
+            self.assertLess(obs.stages.index("OBSERVER_PLAN"), obs.stages.index("BLOCK_RESPONSE"))
+            self.assertEqual([call[0] for call in visits.mock_calls], [
+                "review_unsigned", "read_block", "review_block_return", "review_commit_plan",
+                "review_lookup", "read_lookup", "review_observations",
+                "review_channel", "review_observer", "read_messages", "review_staging"])
+            inputs["read_block"].assert_called_once_with(*inputs["read_block"].return_value)
+            inputs["read_lookup"].assert_called_once_with(*inputs["read_lookup"].return_value[1])
             inputs["review_observer"].assert_called_once_with(observer)
             inputs["read_messages"].assert_called_once_with(messages, *response)
             self.assertEqual((receipt["files"], len(self.files), report["manifestVersion"],
@@ -2561,9 +2577,112 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             calls = [row["input"] for row in commands if row["operation"] == "submitService"]
             self.assertEqual([item["authorizationHeader"] for item in calls], headers)
             self.assertEqual([row["input"] for row in commands if row["operation"] == "replayService"], calls[:1])
-            with self.assertRaises(ValueError):
-                stage(self.task, **options)
+            if not in_task:
+                with self.assertRaises(ValueError):
+                    stage(self.task, **options)
             inputs["read_messages"].assert_called_once()
+
+    def test_fresh_generation_refuses_bad_task_and_limits_before_reviews_or_readers(self):
+        generate = GENERATOR["generate_fresh_clean_fixtures"]
+        with self.installed_task() as obs, self.fresh_layout():
+            raw, inputs, options, _ = self.flow_inputs()
+            options.update(review_channel=Mock(), review_staging=Mock())
+            obs.missing = 404
+            with self.assertRaises(FileNotFoundError):
+                generate(self.task, raw, **inputs, **options)
+            self.assertEqual(obs.stages[-1], "PACKAGE_404_MISSING")
+            obs.missing = None
+            for changes, last in (
+                    (dict(request_id="wrong id"), "FIXTURE_INPUTS"),
+                    (dict(read_lookup=None), "FIXTURE_INPUTS"),
+                    (dict(workload=dict(originals=[])), "FIXTURE_INPUTS"),
+                    (dict(parts={}), "PRIVATE_PINS"),
+                    (dict(runtime_pin=pin(bytes(122))), "RUNTIME_MATCH"),
+                    (dict(total_ms=1), "PROFILE_LIMITS"),
+                    (dict(valid_until=15), "OBSERVER_WINDOW")):
+                with self.subTest(changes=list(changes)), self.assertRaises(ValueError):
+                    generate(self.task, raw, **{**inputs, **options, **changes})
+                self.assertEqual(obs.stages[-1], last)
+            obs.now = 74500
+            with self.assertRaises(ValueError):
+                generate(self.task, raw, **inputs, **options)
+            self.assertEqual(obs.stages[-1], "FUNDING_WINDOW")
+            for name, port in {**inputs, **options}.items():
+                if name.startswith(("review_", "read_")):
+                    port.assert_not_called()
+            self.task.write.assert_not_called()
+            self.task.preserve.assert_not_called()
+
+    def test_fresh_generation_stops_between_responses_and_rechecks_installation_before_registration(self):
+        with self.installed_task() as obs:
+            raw, inputs, options, _ = self.flow_inputs()
+            options.update(review_channel=Mock(), review_staging=Mock())
+            available = obs.available
+            for step, failure, calls in (
+                    ("review_unsigned", "FUNDING_WINDOW", (0, 0)),
+                    ("read_block", "PRIVATE_PINS", (1, 0)),
+                    ("review_lookup", "FRESH_TASK_IDENTITY", (1, 0)),
+                    ("read_lookup", "LAYOUT_CAPACITY", (1, 1)),
+                    ("review_observations", "PACKAGE_404_MISSING", (1, 1))):
+                with self.subTest(step=step), self.fresh_layout() as layout:
+                    obs.now, obs.available, obs.missing = 0, available, None
+                    parts = options["parts"].copy()
+                    for name, port in inputs.items():
+                        if name.startswith(("review_", "read_")):
+                            port.reset_mock()
+
+                    def change(*_):
+                        if step == "review_unsigned":
+                            obs.now = 74500
+                        elif step == "read_block":
+                            parts["credential"] = b"x" * 32
+                        elif step == "review_lookup":
+                            layout.dirs[self.task.scratch].st_ino += 1
+                        elif step == "read_lookup":
+                            obs.available = 0
+                        else:
+                            obs.missing = 404
+                        return inputs[step].return_value
+
+                    readers = {**inputs, step: Mock(side_effect=change)}
+                    error = FileNotFoundError if step == "review_observations" else ValueError
+                    with self.assertRaises(error):
+                        GENERATOR["generate_fresh_clean_fixtures"](
+                            self.task, raw, **readers, **dict(options, parts=parts))
+                    self.assertEqual(obs.stages[-1], failure)
+                    readers[step].assert_called_once()
+                    self.assertEqual((readers["read_block"].call_count, readers["read_lookup"].call_count), calls)
+                    if step == "read_block":
+                        inputs["review_block_return"].assert_not_called()
+                    if step == "read_lookup":
+                        inputs["review_observations"].assert_not_called()
+                    inputs["read_messages"].assert_not_called()
+                    options["review_channel"].assert_not_called()
+                    options["review_staging"].assert_not_called()
+                    self.task.write.assert_not_called()
+                    self.task.preserve.assert_not_called()
+
+    def test_fresh_generation_cannot_adopt_another_empty_task_between_purchase_and_layout(self):
+        with self.installed_task() as obs, self.fresh_layout() as layout:
+            raw, inputs, options, _ = self.flow_inputs()
+
+            def replace_before_scan(stage):
+                # A new empty directory at the same path can pass a standalone scan.
+                if stage == "FRESH_TASK" and "OBSERVATIONS_REVIEW" in obs.stages:
+                    layout.dirs[self.task.scratch].st_ino += 1
+                obs.stages.append(stage)
+
+            inputs["mark_stage"] = replace_before_scan
+            with self.assertRaises(ValueError):
+                GENERATOR["generate_fresh_clean_fixtures"](self.task, raw, **inputs, **options,
+                                                            review_channel=Mock(), review_staging=Mock())
+            self.assertEqual(obs.stages[-1], "FRESH_TASK_IDENTITY")
+            self.assertEqual(obs.stages.count("FRESH_TASK"), 2)
+            inputs["read_block"].assert_called_once()
+            inputs["read_lookup"].assert_called_once()
+            inputs["read_messages"].assert_not_called()
+            self.task.write.assert_not_called()
+            self.task.preserve.assert_not_called()
 
     def test_fixture_flow_rejects_mixed_positions_and_never_infers_a_retained_identity(self):
         with self.installed_task() as obs:
