@@ -687,6 +687,28 @@ def _read_purchase_lookup(stream, selection_sha256, material_sha256, mark_stage)
     return selection, material, lookup
 
 
+def plan_fixture_lookup(selection, block_return, *, selection_sha256, block_return_sha256,
+                        commit_plan_sha256, request_id, mark_stage=lambda _stage: None):
+    """Use only the pins from an independently reviewed, reproduced commit plan."""
+    mark_stage("FIXTURE_LOOKUP")
+    require(type(selection) is bytes and 0 < len(selection) <= LIMIT)
+    require(type(block_return) is bytes and 0 < len(block_return) <= LIMIT
+            and block_return.endswith(b"\n") and block_return.count(b"\n") == 1)
+    require(all(type(digest) is str and re.fullmatch(r"[0-9a-f]{64}", digest)
+                for digest in (selection_sha256, block_return_sha256, commit_plan_sha256)))
+    text_bytes(request_id, 128)
+    plan = plan_commit_pins(io.BytesIO(block_return + selection), selection_sha256, block_return_sha256, mark_stage)
+    mark_stage("COMMIT_REVIEW")
+    require(pin(plan)["sha256"] == commit_plan_sha256)
+    material = encode(dict(decode(block_return), requestId=request_id, expectedPins=decode(plan)["candidatePins"]))
+    require(len(material) <= LIMIT)
+    # Both lines still need review. Only the subsequent, independently pinned
+    # prepare_lookup_message call may export the request to the response reader.
+    _, _, lookup = _read_purchase_lookup(io.BytesIO(material + selection), selection_sha256,
+                                         pin(material)["sha256"], mark_stage)
+    return material, lookup
+
+
 def _capability_messages(requests, mark_stage):
     """Compare the application codec with an independent projection before releasing any message."""
     mark_stage("CAPABILITY_MESSAGES")
@@ -809,6 +831,18 @@ def purchase_input_from_lookup(stream, *, selection_sha256, material_sha256, loo
     return decode(raw)
 
 
+def check_purchase_observations(observations):
+    """Check the independently selected fields before adding lookup data."""
+    require(type(observations) is dict and set(observations) == {"transport", "inclusion", "provider", "observerPlan"}
+            and all(type(value) is dict for value in observations.values()))
+    require(set(observations["transport"]) == {"handshakeDeadlineMs", "requestDeadlineMs", "closeGraceMs"})
+    provider = observations["provider"]
+    provider_fields = {"networkInfo", "syncInfo", "heightTwo", "accountInfo", "unconfirmed", "pollPlan"}
+    require(set(provider) in (provider_fields, provider_fields | {"token"})
+            and type(provider["pollPlan"]) is dict
+            and set(provider["pollPlan"]) == {"beforeConfirmation", "basePlasma", "confirmationDetail"})
+
+
 def assemble_purchase_input(stream, selection_sha256, material_sha256, observations_sha256, mark_stage):
     """Join a reviewed synthetic observation line to the original two lookup inputs."""
     mark_stage("PURCHASE_OBSERVATIONS")
@@ -819,11 +853,7 @@ def assemble_purchase_input(stream, selection_sha256, material_sha256, observati
         "version", "lookupSha256", "proof", "transport", "inclusion", "provider", "observerPlan"})
     require(type(supplied["version"]) is int and supplied["version"] == 1
             and type(supplied["lookupSha256"]) is str and re.fullmatch(r"[0-9a-f]{64}", supplied["lookupSha256"]))
-    provider = supplied["provider"]
-    provider_fields = {"networkInfo", "syncInfo", "heightTwo", "accountInfo", "unconfirmed", "pollPlan"}
-    require(type(provider) is dict and set(provider) in (provider_fields, provider_fields | {"token"})
-            and type(provider["pollPlan"]) is dict
-            and set(provider["pollPlan"]) == {"beforeConfirmation", "basePlasma", "confirmationDetail"})
+    check_purchase_observations({k: supplied[k] for k in ("transport", "inclusion", "provider", "observerPlan")})
     proof = supplied["proof"]
     require(type(proof) is dict and set(proof) == {
         "proofVersion", "grantId", "requestId", "maxCostUnits", "publicKey", "signature"}
@@ -833,7 +863,7 @@ def assemble_purchase_input(stream, selection_sha256, material_sha256, observati
     result = purchase_input_from_lookup(
         stream, selection_sha256=selection_sha256, material_sha256=material_sha256,
         lookup_sha256=supplied["lookupSha256"], proof=proof, transport=supplied["transport"],
-        inclusion=supplied["inclusion"], provider=provider, observer_plan=supplied["observerPlan"],
+        inclusion=supplied["inclusion"], provider=supplied["provider"], observer_plan=supplied["observerPlan"],
         mark_stage=mark_stage)
     return encode(result)
 

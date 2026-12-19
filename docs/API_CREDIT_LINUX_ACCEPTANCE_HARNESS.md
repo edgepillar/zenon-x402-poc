@@ -3686,6 +3686,10 @@ For the compact lookup, add `expectedPins` and the chosen read `requestId`
 to the three-field line and pin that new five-field line separately.
 Stop on any disagreement with the encoder.
 
+For [managed preparation](#prepare-the-managed-purchase-from-the-reviewed-block),
+retain the digest of the full reviewed planner output including LF.
+The helper can then build the five-field line without copying the pins.
+
 ### Assemble the synthetic original payment
 
 Use this step for a fresh clean non-DP fixture when the synthetic block
@@ -4492,6 +4496,62 @@ Never retry over it.
 
 This path leaves the credential and both TLS inputs separate. For an
 already registered manifest use the existing three-frame path below.
+
+### Prepare the managed purchase from the reviewed block
+
+For a fresh synthetic non-DP purchase, start before opening a task.
+Keep the original unsigned selection, the three-field block return line
+and the approved digest of the [commit plan](#review-the-synthetic-commit-pins-before-assembly).
+Supply the four independent [observation fields](#assemble-a-purchase-with-synthetic-observer-pages)
+without `version`, `lookupSha256` or `proof`. Keep all inputs and outputs private.
+
+```python
+import runpy
+
+prepare = runpy.run_path(str(repo / "qualification/generate-clean-fixtures.py"))["prepare_fixture_purchase"]
+
+def review_lookup(material, lookup):
+    if (material, lookup) != (reviewed_material_line, reviewed_lookup_line):
+        raise ValueError("lookup review refused")
+    return reviewed_material_sha256, reviewed_lookup_sha256
+
+def read_lookup(message):
+    if message != retained_lookup_message:
+        raise ValueError("lookup response unavailable")
+    return retained_public_key, retained_lookup_signatures
+
+observations_line, purchase_material_line = prepare(
+    unsigned_selection, block_return_line,
+    selection_sha256=reviewed_unsigned_sha256,
+    block_return_sha256=reviewed_block_return_sha256,
+    commit_plan_sha256=reviewed_commit_plan_sha256,
+    request_id=chosen_grant_read_id,
+    observations=dict(transport=deadlines, inclusion=inclusion,
+                      provider=provider, observerPlan=observer_plan),
+    review_lookup=review_lookup, read_lookup=read_lookup,
+)
+```
+
+The helper reproduces the commit plan before using its pins. It checks
+the synthetic inclusion and poll against the selected block before review.
+The example compares the generated lines with an earlier private review.
+For a first review, inspect the five-field material and
+[grant lookup](#reuse-the-unsigned-selection-for-the-grant-lookup) in the
+callback. Check the chosen read ID, grant, price and commitment. Return
+a tuple of independently approved lowercase SHA-256 digests in that order
+(material, lookup), each covering its final LF. Raise on refusal.
+
+Only after both digests match does the helper reproduce the lookup and
+pass the exact domain-prefixed message bytes to `read_lookup`. Return a
+tuple containing 32 raw public bytes and a one-entry dictionary mapping
+those exact message bytes to the retained 64-byte synthetic response.
+The helper checks the public key commitment and assembles the proof
+fields. It does not create or verify a signature.
+
+Review the returned observations line separately, including its LF.
+Pass both returned lines and the unchanged selection to the managed
+generator below. This preparation step writes no task files and grants
+no authority to skip the channel or staging reviews.
 
 ### Generate the complete fixture set in one managed task
 

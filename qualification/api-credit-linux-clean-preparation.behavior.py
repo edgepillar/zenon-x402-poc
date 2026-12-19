@@ -2225,9 +2225,40 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                     selection_sha256=pin(original)["sha256"])
         return observations + line + original, args, encode(dict(json.loads(request), purchaseInput=purchase))
 
+    def fixture_purchase_inputs(self, raw):
+        line, material, original = raw.split(b"\n", 2)
+        parsed = json.loads(material)
+        returned = encode({k: parsed[k] for k in ("version", "unsignedBlockPin", "accountBlock")})
+        observed = json.loads(line)
+        observations = {k: observed[k] for k in ("transport", "inclusion", "provider", "observerPlan")}
+        plan = encode(self.pin_plan_cli(original, returned))
+        lookup = self.lookup_cli(original, material + b"\n")
+        expected = b"zenon-x402-service-credit-request-v1\0" + encode(lookup["request"])[:-1]
+        args = dict(selection_sha256=pin(original)["sha256"], block_return_sha256=pin(returned)["sha256"],
+                    commit_plan_sha256=pin(plan)["sha256"], request_id=parsed["requestId"], observations=observations)
+        return original, returned, args, encode(lookup), expected
+
     def test_fixture_generator_matches_reordered_message_responses_to_every_staged_original(self):
         with self.installed_task() as obs, ExitStack() as reads:
-            raw, args, request = self.message_inputs()
+            reference_input, args, request = self.message_inputs()
+            original, returned, purchase, lookup, message = self.fixture_purchase_inputs(reference_input)
+            lookup_reader = Mock(return_value=(bytes(32), {message: bytes(64)}))
+            observed, material = reference_input.split(b"\n", 2)[:2]
+
+            def review_lookup(line, query):
+                self.assertEqual((line, query), (material + b"\n", lookup))
+                lookup_reader.assert_not_called()
+                # A later change to the caller's objects cannot relabel these observations.
+                purchase["observations"]["inclusion"].clear()
+                return args["material_sha256"], json.loads(observed)["lookupSha256"]
+
+            line, selected = GENERATOR["prepare_fixture_purchase"](
+                original, returned, **purchase, review_lookup=review_lookup, read_lookup=lookup_reader)
+            lookup_reader.assert_called_once_with(message)
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+            raw = line + selected + original
+            self.assertEqual(raw, reference_input)
             args["workload"] = dict(originals=[
                 dict(requestId=f"job.{i:02d}", maxCostUnits=i + 1) for i in reversed(range(100))])
             request = encode(dict(json.loads(request), workload=args["workload"]))
@@ -2267,6 +2298,77 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             calls = [c["input"] for c in commands if c["operation"] == "submitService"]
             self.assertEqual([c["authorizationHeader"] for c in calls], reference)
             self.assertEqual([c["input"] for c in commands if c["operation"] == "replayService"], calls[:1])
+
+    def test_fixture_purchase_stops_before_review_for_changed_plan_or_observations(self):
+        with self.installed_task() as obs:
+            raw, _, _ = self.message_inputs()
+            original, returned, options, _, _ = self.fixture_purchase_inputs(raw)
+            prepare = GENERATOR["prepare_fixture_purchase"]
+            stopped = Mock(side_effect=AssertionError)
+            options.update(review_lookup=stopped, read_lookup=stopped, mark_stage=obs.stages.append)
+            seen = options["observations"]
+            with patch.dict(CANDIDATE["plan_fixture_lookup"].__globals__, prepare_original_payment=stopped):
+                for block, changes, stage in (
+                        (returned[:-1], {}, "FIXTURE_LOOKUP"),
+                        (returned + b"\n", {}, "FIXTURE_LOOKUP"),
+                        (b" " + returned, {}, "PURCHASE_MATERIAL"),
+                        (returned, dict(selection_sha256="0" * 64), "SELECTION"),
+                        (returned, dict(commit_plan_sha256="0" * 64), "COMMIT_REVIEW"),
+                        (returned, dict(observations=dict(seen, proof={})), "PURCHASE_OBSERVATIONS"),
+                        (returned, dict(observations=dict(seen, lookupSha256="0" * 64)), "PURCHASE_OBSERVATIONS"),
+                        (returned, dict(observations=dict(seen, provider=dict(seen["provider"], pollPlan={}))),
+                         "PURCHASE_OBSERVATIONS")):
+                    with self.subTest(stage=stage), self.assertRaises(ValueError):
+                        prepare(original, block, **dict(options, **changes))
+                    self.assertEqual(obs.stages[-1], stage)
+            seen["inclusion"]["transactionHash"] = "0" * 64
+            with self.assertRaises(ValueError):
+                prepare(original, returned, **options)
+            self.assertEqual(obs.stages[-1], "OBSERVER_PLAN")
+            stopped.assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+
+    def test_fixture_purchase_checks_both_approvals_and_exact_lookup_response(self):
+        with self.installed_task() as obs:
+            raw, args, _ = self.message_inputs()
+            original, returned, options, lookup, message = self.fixture_purchase_inputs(raw)
+            material = raw.split(b"\n", 2)[1] + b"\n"
+            approval = (args["material_sha256"], pin(lookup)["sha256"])
+            exported = CANDIDATE["prepare_lookup_message"](io.BytesIO(material + original),
+                selection_sha256=options["selection_sha256"], material_sha256=approval[0], lookup_sha256=approval[1])
+            review, reader = Mock(), Mock()
+            prepare = partial(GENERATOR["prepare_fixture_purchase"], original, returned, **options,
+                              review_lookup=review, read_lookup=reader, mark_stage=obs.stages.append)
+            # Reuse the reviewed projections while varying only the two owner callbacks.
+            with patch.dict(CANDIDATE, plan_fixture_lookup=Mock(return_value=(material, lookup)),
+                            prepare_lookup_message=Mock(return_value=exported)):
+                for decision in (None, ("0" * 64, approval[1]), (approval[0], "0" * 64)):
+                    review.return_value = decision
+                    with self.assertRaises(ValueError):
+                        prepare()
+                    self.assertEqual(obs.stages[-1], "LOOKUP_REVIEW")
+                CANDIDATE["prepare_lookup_message"].assert_not_called()
+                reader.assert_not_called()
+                review.return_value = approval
+                signatures = {message: bytes(64)}
+                for label, response in (
+                        ("absent", None), ("short key", (bytes(31), signatures)), ("empty", (bytes(32), {})),
+                        ("foreign message", (bytes(32), {message + b"\n": bytes(64)})),
+                        ("surplus", (bytes(32), {**signatures, b"other": bytes(64)})),
+                        ("view", (bytes(32), {message: memoryview(bytes(64))})),
+                        ("short", (bytes(32), {message: bytes(63)})), ("long", (bytes(32), {message: bytes(65)}))):
+                    reader.return_value = response
+                    with self.subTest(response=label), self.assertRaises(ValueError):
+                        prepare()
+                    self.assertEqual(obs.stages[-1], "LOOKUP_RESPONSE")
+                    reader.assert_called_with(message)
+                reader.return_value = (b"B" * 32, signatures)
+                with self.assertRaises(ValueError):
+                    prepare()
+                self.assertEqual(obs.stages[-1], "LOOKUP_CAPABILITY")
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
 
     def test_fixture_generator_rejects_unbound_lookup_bytes_before_registration(self):
         with self.installed_task() as obs, self.fresh_layout() as layout:
