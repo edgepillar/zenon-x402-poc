@@ -1070,6 +1070,21 @@ def clean_profile_plan(buyer, originals, limits):
     return encode(plan)[:-1].decode()
 
 
+def _proof_header(proof, remaining, grant):
+    """Encode an existing proof. Only check the declared binding, never the signature."""
+    require(type(proof) is dict and set(proof) == {
+        "proofVersion", "grantId", "requestId", "maxCostUnits", "publicKey", "signature"})
+    key = proof["requestId"]
+    require(type(key) is str and key in remaining and proof["grantId"] == grant
+            and type(proof["proofVersion"]) is int and proof["proofVersion"] == 1
+            and type(proof["maxCostUnits"]) is int and proof["maxCostUnits"] == remaining[key])
+    text_bytes(proof["publicKey"], 256)
+    text_bytes(proof["signature"], 256)
+    header = "ServiceCredit " + base64.urlsafe_b64encode(encode(proof)[:-1]).rstrip(b"=").decode("ascii")
+    RUNNER["require_service_proof_text"](header)
+    return header
+
+
 def _batch_headers_by_id(batches, originals, grant):
     """Read declared bindings for routing only. Keep every header intact for the bundle checks."""
     require(type(batches) in (list, tuple) and 0 < len(batches) <= REQUEST_COUNT)
@@ -1083,26 +1098,16 @@ def _batch_headers_by_id(batches, originals, grant):
             token = header.removeprefix("ServiceCredit ")
             require(re.fullmatch(r"[A-Za-z0-9_-]+", token))
             raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
-            require(base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii") == token)
             proof = decode(raw.decode("utf-8"))
-            require(type(proof) is dict and set(proof) == {
-                "proofVersion", "grantId", "requestId", "maxCostUnits", "publicKey", "signature"})
+            require(_proof_header(proof, remaining, grant) == header)
             key = proof["requestId"]
-            require(type(key) is str and key in remaining and proof["grantId"] == grant
-                    and type(proof["proofVersion"]) is int and proof["proofVersion"] == 1
-                    and type(proof["maxCostUnits"]) is int and proof["maxCostUnits"] == remaining[key])
-            text_bytes(proof["publicKey"], 256)
-            text_bytes(proof["signature"], 256)
-            require(encode(proof)[:-1] == raw)
             by_id[key] = header
             del remaining[key]
     require(not remaining)
     return by_id
 
 
-def _channel_supplement(request_input, channel_line, *, service_plan_sha256, observer_envelope, profile_limits,
-                        mark_stage, service_headers=None, service_header_batches=None):
-    """Bind the responses to the exact reviewed channel and its original request bytes."""
+def _channel_inputs(request_input, channel_line, service_plan_sha256, mark_stage):
     mark_stage("CHANNEL_REVIEW")
     require(type(channel_line) is bytes and 0 < len(channel_line) <= LIMIT
             and type(service_plan_sha256) is str and pin(channel_line)["sha256"] == service_plan_sha256)
@@ -1117,13 +1122,80 @@ def _channel_supplement(request_input, channel_line, *, service_plan_sha256, obs
     fields = source.get("channelInput")
     require(type(fields) is dict and ("observerPages" in fields) != ("observerReplies" in fields)
             and "observerRequest" in report and report.get("attestationVerification") == "NOT_ESTABLISHED")
+    return source, report
+
+
+def _service_batches(source, grant, digest, batch_size):
+    """Keep only the exact unsigned originals and their public commitment in the private handoff."""
+    require(type(batch_size) is int and 1 <= batch_size <= REQUEST_COUNT)
+    require(type(grant) is str and re.fullmatch(r"grant_[0-9a-f]{64}", grant))
+    commitment = decode(source["bundleInput"]["originalFunding"])["capabilityCommitment"]
+    require(type(commitment) is str and re.fullmatch(r"sha256:[0-9a-f]{64}", commitment))
+    originals = service_workload(source["workload"])
+    for offset in range(0, REQUEST_COUNT, batch_size):
+        group = originals[offset:offset + batch_size]
+        requests = [RUNNER["service_request_text"](grant, row["requestId"], row["maxCostUnits"]) for row in group]
+        line = encode(dict(version=1, channelSha256=digest, batchSize=batch_size, capabilityCommitment=commitment,
+                           originalRequests=requests, authority="NONE"))
+        yield line, {row["requestId"]: row["maxCostUnits"] for row in group}
+
+
+def prepare_service_batches(request_input, channel_line, *, service_plan_sha256, batch_size,
+                            mark_stage=lambda _stage: None):
+    """Rebuild the entire reviewed plan before returning any unsigned request lines."""
+    mark_stage("SERVICE_BATCHES")
+    require(type(batch_size) is int and 1 <= batch_size <= REQUEST_COUNT)
+    source, report = _channel_inputs(request_input, channel_line, service_plan_sha256, mark_stage)
+    rebuilt, _ = _project_service_requests(source, report["selectionSha256"], mark_stage, None, channel=True)
+    mark_stage("CHANNEL_REVIEW")
+    require(encode(rebuilt) == channel_line)
+    mark_stage("SERVICE_BATCHES")
+    return tuple(line for line, _ in _service_batches(source, report["predictedGrantId"], service_plan_sha256, batch_size))
+
+
+def _returned_proofs(source, grant, digest, returned):
+    """Bind each group to one exported line, even if replies and proofs arrive out of order."""
+    require(type(returned) is dict and set(returned) == {"batchSize", "replies"})
+    expected = {pin(line)["sha256"]: group
+                for line, group in _service_batches(source, grant, digest, returned["batchSize"])}
+    replies = returned["replies"]
+    require(type(replies) is list and len(replies) == len(expected))
+    by_id, public_keys = {}, set()
+    for reply in replies:
+        require(type(reply) is dict and set(reply) == {"batchSha256", "proofs"})
+        batch = reply["batchSha256"]
+        require(type(batch) is str and batch in expected)
+        group = expected.pop(batch)
+        proofs = reply["proofs"]
+        require(type(proofs) is list and len(proofs) == len(group))
+        for proof in proofs:
+            header = _proof_header(proof, group, grant)
+            public_keys.add(proof["publicKey"])
+            require(len(public_keys) == 1)
+            key = proof["requestId"]
+            by_id[key] = header
+            del group[key]
+        require(not group)
+    require(not expected and len(by_id) == REQUEST_COUNT)
+    return by_id
+
+
+def _channel_supplement(request_input, channel_line, *, service_plan_sha256, observer_envelope, profile_limits,
+                        mark_stage, service_headers=None, service_header_batches=None, service_proof_batches=None):
+    """Bind the responses to the exact reviewed channel and its original request bytes."""
+    source, report = _channel_inputs(request_input, channel_line, service_plan_sha256, mark_stage)
+    fields = source["channelInput"]
     text_bytes(observer_envelope, OBSERVER_LIMIT)
     observer = dict(request=report["observerRequest"], envelope=observer_envelope)
     if "observerReplies" in fields:
         observer["replies"] = fields["observerReplies"]
 
     originals = service_workload(source["workload"])
-    if service_header_batches is not None:
+    if service_proof_batches is not None:
+        mark_stage("SERVICE_PROOF_BATCHES")
+        require(service_headers is None and service_header_batches is None)
+        by_id = _returned_proofs(source, report["predictedGrantId"], service_plan_sha256, service_proof_batches)
+    elif service_header_batches is not None:
         mark_stage("SERVICE_HEADER_BATCHES")
         require(service_headers is None)
         by_id = _batch_headers_by_id(service_header_batches, originals, report["predictedGrantId"])
@@ -1141,13 +1213,14 @@ def _channel_supplement(request_input, channel_line, *, service_plan_sha256, obs
 
 
 def plan_installed_from_channel(task, request_input, channel_line, *, service_plan_sha256,
-                                service_headers=None, service_header_batches=None,
+                                service_headers=None, service_header_batches=None, service_proof_batches=None,
                                 observer_envelope, profile_limits, bootstrap_ms, total_ms, parts,
                                 mark_stage=lambda _stage: None):
     """Expand reviewed channel data into the ordinary v4 selection, then rebuild it before returning."""
     supplement = _channel_supplement(
         request_input, channel_line, service_plan_sha256=service_plan_sha256, service_headers=service_headers,
-        service_header_batches=service_header_batches, observer_envelope=observer_envelope,
+        service_header_batches=service_header_batches, service_proof_batches=service_proof_batches,
+        observer_envelope=observer_envelope,
         profile_limits=profile_limits, mark_stage=mark_stage)
     return plan_installed_candidate(
         task, request_input, service_plan_sha256=service_plan_sha256, **supplement,
@@ -1192,18 +1265,21 @@ def assemble_task_channel(stream, channel_sha256, material_sha256, mark_stage=la
     line = stream.readline(LIMIT + 1)
     require(0 < len(line) <= LIMIT and line.endswith(b"\n") and pin(line)["sha256"] == material_sha256)
     material = decode(line.decode("utf-8"))
-    require(type(material) is dict and type(material.get("version")) is int and material["version"] in (1, 2))
-    header_field = "serviceHeaders" if material["version"] == 1 else "serviceHeaderBatches"
+    require(type(material) is dict and type(material.get("version")) is int and material["version"] in (1, 2, 3))
+    header_field = {1: "serviceHeaders", 2: "serviceHeaderBatches", 3: "serviceProofBatches"}[material["version"]]
     fields = {"version", header_field, "observerEnvelope", "profileLimits", "bootstrapMs", "totalMs", "privatePins"}
     require(set(material) == fields)
     if material["version"] == 2:
         require(type(material[header_field]) is list)
+    elif material["version"] == 3:
+        require(type(material[header_field]) is dict)
     mark_stage("SELECTION")
     request = stream.read(LIMIT + 1)
     require(0 < len(request) <= LIMIT)
     supplement = _channel_supplement(
         request, channel, service_plan_sha256=channel_sha256, service_headers=material.get("serviceHeaders"),
         service_header_batches=material.get("serviceHeaderBatches"),
+        service_proof_batches=material.get("serviceProofBatches"),
         observer_envelope=material["observerEnvelope"], profile_limits=material["profileLimits"], mark_stage=mark_stage)
     return _channel_candidate(
         request, service_plan_sha256=channel_sha256, **supplement, bootstrap_ms=material["bootstrapMs"],
@@ -1361,7 +1437,23 @@ def main():
         stage = name
 
     try:
-        if sys.argv[1:2] == ["--assemble-task-channel"]:
+        if sys.argv[1:2] == ["--prepare-service-batches"]:
+            require(len(sys.argv) == 6 and sys.argv[2] == "--channel-sha256"
+                    and re.fullmatch(r"[0-9a-f]{64}", sys.argv[3]) and sys.argv[4] == "--batch-size")
+            size = decimal(sys.argv[5])
+            require(1 <= size <= REQUEST_COUNT)
+            stage = "PRIVATE_OUTPUT"
+            require(not sys.stdout.buffer.isatty())
+            stage = "CHANNEL_REVIEW"
+            channel = sys.stdin.buffer.readline(LIMIT + 1)
+            require(len(channel) <= LIMIT and channel.endswith(b"\n") and pin(channel)["sha256"] == sys.argv[3])
+            stage = "SELECTION"
+            request = sys.stdin.buffer.read(LIMIT + 1)
+            require(0 < len(request) <= LIMIT)
+            output = b"".join(prepare_service_batches(request, channel, service_plan_sha256=sys.argv[3],
+                                                      batch_size=size, mark_stage=mark_stage))
+            require(len(output) <= LIMIT)
+        elif sys.argv[1:2] == ["--assemble-task-channel"]:
             require(len(sys.argv) == 6 and sys.argv[2] == "--channel-sha256" and sys.argv[4] == "--material-sha256"
                     and all(re.fullmatch(r"[0-9a-f]{64}", value) for value in (sys.argv[3], sys.argv[5])))
             stage = "PRIVATE_OUTPUT"
