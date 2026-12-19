@@ -2,7 +2,7 @@ diff --git a/.github/workflows/package-smoke.yml b/.github/workflows/package-smo
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/package-smoke.yml
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,252 @@
 +name: Installed package smoke
 +
 +on:
@@ -15,6 +15,11 @@ new file mode 100644
 +        default: false
 +      asset_resolution:
 +        description: Resolve public ZNN and QSR identifiers with the installed SDK through each application catalog
++        required: true
++        type: boolean
++        default: false
++      issued_exchange:
++        description: Pass one synthetic issued POST between separate buyer and provider processes on the full installation
 +        required: true
 +        type: boolean
 +        default: false
@@ -150,6 +155,25 @@ new file mode 100644
 +              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS %s\n' "$mode")
 +            printf 'Verified %s\n' "$mode"
 +          done
++
++      - name: Exchange an issued funding header between guarded application adapters
++        if: inputs.issued_exchange
++        env:
++          X402_ISSUED_EXCHANGE: ${{ inputs.issued_exchange }}
++        run: |
++          set -euo pipefail
++          run_issued_role() {
++            env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted \
++              X402_ISSUED_EXCHANGE="$X402_ISSUED_EXCHANGE" \
++              node --no-addons --no-experimental-sqlite --permission \
++              --allow-fs-read=src --allow-fs-read=qualification --allow-fs-read=node_modules \
++              --allow-fs-read=scripts/x402-runtime-dependency-contract.mjs \
++              --allow-fs-read=package.json --allow-fs-read=package-lock.json \
++              qualification/full-package-smoke.mjs "$1"
++          }
++          run_issued_role buyer-issued | run_issued_role provider-issued \
++            | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS provider-issued\n')
++          printf 'Verified the issued funding exchange on separate application catalogs\n'
 +
 +      - name: Require the installed buyer to reject a public profile before key input
 +        if: inputs.buyer_startup

@@ -2,13 +2,80 @@
 // These tests have no installed SDK, HTTP server, funding intake or transport.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fundingRequest, issuedCase, wrongRoutes } from '../qualification/issued-x402-interop.mjs';
+import { registerHooks } from 'node:module';
+import { fundingRequest, issuedCase, wrongRoutes, issuedBuyerLine, checkIssuedProviderLine }
+  from '../qualification/issued-x402-interop.mjs';
 import { createSelectedPaymentClientBridge } from '../src/x402-selected-payment-client-bridge.js';
 import { createSelectedSettlementServerBridgeForOfficialX402Core223 } from '../src/x402-selected-settlement-server-bridge.js';
 import { createIssuedFundingPostSdkResourceBinding } from '../src/x402-issued-funding-post-sdk-resource.js';
 import { captureOfficialFundingPostHttpsRequest, captureOfficialFundingPostHttpsRoute }
   from '../src/x402-official-funding-post-https-request-binding.js';
 import { decodeB64Json, encodeB64Json, validatePaymentRequired } from '../src/x402-wire.js';
+
+// Load just the two local adapters with a declared core callback sequence.
+// Keep the mapping confined to their two direct requests. No package lookup.
+async function offlineAdapters() {
+  const buyer = new URL('../src/x402-official-selected-payment-client.js', import.meta.url).href;
+  const provider = new URL('../src/x402-official-selected-settlement-server.js', import.meta.url).href;
+  const fixture = new URL('../qualification/issued-x402-core.fixture.mjs', import.meta.url).href;
+  const requests = new Map([[buyer, '@x402/core/client'], [provider, '@x402/core/server']]);
+  const hooks = registerHooks({
+    resolve(name, context, next) {
+      if (name.startsWith('node:') || name.startsWith('./') || name.startsWith('../')
+          || name === buyer || name === provider) return next(name, context);
+      assert.equal(requests.get(context.parentURL), name);
+      requests.delete(context.parentURL);
+      return { url: fixture, shortCircuit: true };
+    },
+  });
+  try {
+    const client = await import(buyer);
+    const server = await import(provider);
+    assert.equal(requests.size, 0);
+    return { client: client.createOfficialSelectedPaymentClient,
+      server: server.createOfficialIssuedFundingPostSelectedSettlementServer };
+  } finally {
+    hooks.deregister();
+  }
+}
+
+test('separate application adapters exchange one declared issued header and settle the original only once', async () => {
+  const { client, server } = await offlineAdapters();
+  const line = await issuedBuyerLine(client);
+  assert.match(line, /^[a-zA-Z0-9+/]+={0,2}\n$/);
+  assert.equal(decodeB64Json(line.slice(0, -1)).payload.transaction.signature, 'DECLARED_ONLY');
+  await checkIssuedProviderLine(server, line);
+});
+
+test('only the complete declared frame may reach the provider factory', async () => {
+  const { header } = await declaredHeader(true);
+  const different = decodeB64Json(header);
+  different.resource.tags[2] = '3'.repeat(32);
+  const extra = Buffer.from(JSON.stringify(decodeB64Json(header)) + ' ').toString('base64');
+  let opened = 0;
+  for (const line of ['', header, header + '\r\n', header + '\n\n', header + '\n' + header + '\n',
+    'a'.repeat(8193) + '\n', encodeB64Json(different) + '\n', extra + '\n']) {
+    await assert.rejects(checkIssuedProviderLine(() => { opened++; }, line));
+  }
+  assert.equal(opened, 0);
+});
+
+test('the buyer cannot emit a different payload or an unconsumed context', async () => {
+  for (const fault of ['transaction', 'retained', 'duplicate']) {
+    await assert.rejects(issuedBuyerLine(options => ({
+      decodePaymentRequiredHeader: decodeB64Json,
+      async createPaymentPayload(challenge) {
+        const make = () => options.localClient.createPaymentPayload(challenge, challenge.accepts[0]);
+        if (fault === 'duplicate') make();
+        const value = make();
+        if (fault === 'transaction') value.payload.transaction.hash = 'c'.repeat(64);
+        return value;
+      },
+      encodePaymentSignatureHeader: encodeB64Json,
+      getSnapshot: () => ({ created: 1, retainedInputs: Number(fault === 'retained') }),
+    })), { code: 'ERR_ASSERTION' });
+  }
+});
 
 test('a different method, path or Host is refused by the issued funding route', () => {
   const { resourceUrl } = issuedCase(true, validatePaymentRequired);
@@ -21,7 +88,7 @@ test('a different method, path or Host is refused by the issued funding route', 
   assert.equal(captureOfficialFundingPostHttpsRequest(fundingRequest(header), route).paymentSignature, header);
 });
 
-async function pending(success) {
+async function declaredHeader(success) {
   const f = issuedCase(success, validatePaymentRequired);
   const { adapter } = createSelectedPaymentClientBridge(f.client);
   const paymentRequired = decodeB64Json(f.issuedFrame.paymentRequiredHeader);
@@ -29,6 +96,11 @@ async function pending(success) {
   await adapter.schemeHooks.onBeforePaymentCreation({ paymentRequired, selectedRequirements: selected });
   const part = await adapter.createPaymentPayload(2, selected);
   const header = encodeB64Json({ ...part, resource: paymentRequired.resource, accepted: selected });
+  return { f, header };
+}
+
+async function pending(success) {
+  const { f, header } = await declaredHeader(success);
   const route = captureOfficialFundingPostHttpsRoute(f.resourceUrl);
   const captured = captureOfficialFundingPostHttpsRequest(fundingRequest(header), route);
   const paymentPayload = decodeB64Json(captured.paymentSignature);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { checkApplicationImports, checkAssetResolution, checkFundingReceipts, checkInstalledExports, checkInteropReceipt,
+  checkIssuedExchange,
   fullPackagePlan, installApplicationGuard, installSmokeGuard, requireReady } from '../qualification/full-package-smoke.mjs';
 import { staticImportSpecifiers } from './helpers/service-credit-source-boundaries.js';
 import recoverySummary from '../scripts/recovery-data-reporter.mjs';
@@ -120,6 +121,65 @@ test('both caller catalogs cover the six static package requests with one load p
     '@noble/hashes/sha2', '@x402/core/client']);
   assert.deepEqual(provider.requests, ['@x402/core/server']);
   assert.deepEqual([buyer.loaded.size, provider.loaded.size], [4 + 4, 10 + 1]);
+});
+
+function splitExample(fault) {
+  const hooks = callerExample(fault);
+  const events = [];
+  const client = () => events.push('client');
+  const server = line => events.push(['server', line]);
+  function finish() {
+    if (fault === 'late') {
+      assert.throws(() => hooks.visit('qualification/unselected.mjs', '../src/x402-wire.js'),
+        /API_CREDIT_MODULE_SOURCE_REFUSED/);
+    }
+  }
+  function load(name) {
+    if (name === './issued-x402-interop.mjs') {
+      if (fault !== 'missing-fixture') hooks.load(name);
+      return {
+        issuedBuyerLine(factory) { factory(); finish(); return 'DECLARED\n'; },
+        checkIssuedProviderLine(factory, line) { factory(line); finish(); },
+      };
+    }
+    return { ...hooks.load(name), createOfficialSelectedPaymentClient: client,
+      createOfficialIssuedFundingPostSelectedSettlementServer: server };
+  }
+  return { ...hooks, load, events };
+}
+
+test('the issued exchange carries only the buyer line across independently guarded roles', async () => {
+  const buyer = splitExample(), provider = splitExample();
+  const line = await checkIssuedExchange('buyer', buyer.load, buyer.install);
+  assert.equal(line, 'DECLARED\n');
+  assert.equal(await checkIssuedExchange('provider', provider.load, provider.install, line), undefined);
+  assert.deepEqual(buyer.events, ['client']);
+  assert.deepEqual(provider.events, [['server', line]]);
+  for (const role of [buyer, provider]) assert.ok(role.loaded.has('qualification/issued-x402-interop.mjs'));
+  assert.equal(buyer.requests.filter(name => name === '@x402/core/client').length, 2);
+  assert.deepEqual(provider.requests, ['@x402/core/server']);
+});
+
+test('a missing fixture or package cannot reach either issued factory', async () => {
+  for (const role of ['buyer', 'provider']) for (const fault of ['missing-fixture', 'missing-package']) {
+    const s = splitExample(fault);
+    let stage;
+    await assert.rejects(checkIssuedExchange(role, s.load, s.install, role === 'buyer' ? undefined : 'DECLARED\n',
+      name => { stage = name; }));
+    assert.deepEqual(s.events, []);
+    assert.equal(stage, fault === 'missing-fixture' ? 'issued-fixture' : role + '-caller-1-observations');
+  }
+});
+
+test('neither role can finish after a caught guard refusal in the exchange', async () => {
+  for (const role of ['buyer', 'provider']) {
+    const s = splitExample('late');
+    let stage;
+    await assert.rejects(checkIssuedExchange(role, s.load, s.install, role === 'buyer' ? undefined : 'DECLARED\n',
+      name => { stage = name; }));
+    assert.equal(stage, 'issued-' + role + '-observations');
+    assert.equal(s.events.length, 1);
+  }
 });
 
 test('a shared package load cannot replace a resolution from the second buyer caller', async () => {

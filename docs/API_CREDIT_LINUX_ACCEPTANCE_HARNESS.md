@@ -413,7 +413,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 152 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 60 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 66 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -921,6 +921,36 @@ seven catalog requests are dynamic and outside this static import step.
 Offline tests parse the application imports and simulate loader callbacks
 with synthetic package bytes. They do not evaluate the callers.
 
+#### Exchange an issued POST across the two package catalogs
+
+The inactive [full package proposal](../qualification/full-package-smoke.workflow.diff)
+has an independent `issued_exchange` option, off by default. It would
+exercise the application adapters on the same full installation checked
+above. Two fresh Node processes each use the corresponding catalog with
+the probe and [synthetic fixture](../qualification/issued-x402-interop.mjs)
+added to its own guard. The production catalogs stay unchanged.
+
+1. `buyer-issued` loads the four package entries and the client adapter.
+   It decodes a fixed issued challenge, calls the declared creator once
+   and checks the encoded payload against the entire expected object.
+   The client must retain no inputs. Only one base64 header followed by
+   LF goes to the provider through a pipe.
+2. `provider-issued` reads through EOF with an 8,193-byte limit including
+   LF. It checks the declared value independently before constructing
+   the server. An altered tag must leave the request budget untouched.
+   The original POST must return a pending 402. Another POST must fail.
+   One continuation succeeds and a second resume must be refused.
+   The provider must see one verification, one settlement and one
+   observation, with no buyer callback in its history.
+3. Both processes must exit successfully. Each checks guard readiness
+   after the exchange. Only the provider emits the final success marker.
+   The job checks the marker byte for byte and never logs the header.
+
+The buyer preload imports the installed SDK and Noble. The two adapters
+use installed x402 core. HTTP fields and facilitator results are declared
+locally. No keys, signature generation, network service, database, grant
+or CLI startup is part of this option. It cannot establish Linux G1.
+
 #### Check deferred imports through public asset resolution
 
 The separate manual proposal has an `asset_resolution` input, disabled by
@@ -1063,6 +1093,13 @@ route. They supply declared SDK callback arguments. They check route refusal,
 one pending observation ending in success or budget exhaustion, and a
 changed header before resuming with the original context. No installed
 package, funding intake, signature, network or database is used.
+
+The split case loads the two local application adapters with a
+[callback fixture](../qualification/issued-x402-core.fixture.mjs) standing
+in for the two x402 core imports. It checks the header in memory with
+independent buyer and provider histories. Separate project tests simulate
+the two guards and check missing loads and late refusals. These local
+checks do not run the proposed process pipeline or load the installed SDK.
 
 The [third workflow patch](../qualification/issued-x402-interop.workflow.diff)
 adds a separate job after the offline checks. All three patches are inactive.
