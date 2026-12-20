@@ -3749,10 +3749,13 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
     def test_before_task_refusal_reads_back_only_v12_with_all_reference_files(self):
         self.check_before_task_refusal(reject=False)
 
+    def test_before_task_refusal_binds_the_offer_check_to_v12_without_stores(self):
+        self.check_before_task_refusal(reject=False, staged_check="offer-refusal")
+
     def test_before_task_refusal_consumes_the_call_on_wrong_selector_without_writing_fixtures(self):
         self.check_before_task_refusal(reject=True)
 
-    def check_before_task_refusal(self, *, reject):
+    def check_before_task_refusal(self, *, reject, staged_check=None):
         with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
             pair, inputs, host, request, plan = self.before_task_pair(schedule=not reject)
             channel, messages, observer, table, response, _, clean, material = self.retained_channel_case(request)
@@ -3803,14 +3806,19 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 reads.enter_context(self.staged_files(obs))
                 return pin(expected[1])["sha256"]
 
-            run = partial(stage, self.task, **host, review_channel=check_channel, review_staging=check_staging)
+            run = partial(stage, self.task, **host, review_channel=check_channel, review_staging=check_staging,
+                          staged_check=staged_check)
             if reject:
                 with self.assertRaises(ValueError):
                     run()
                 self.task.write.assert_not_called()
             else:
-                receipt, report = run()
+                receipt, report, *handoff = run()
                 self.check_staged_refusal(expected, receipt, report)
+                if staged_check:
+                    self.check_staged_command(obs, staged_check, expected, handoff)
+                else:
+                    self.assertEqual(handoff, [])
                 self.assertEqual(self.files["manifest.private.json"], expected[2])
                 self.assertEqual((receipt["files"], len(self.files), report["applicationProgramsExecuted"]), (18, 18, 0))
                 self.assertEqual(json.loads(clean[2])["fixturePins"],
@@ -4024,8 +4032,44 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         self.check_fixture_flow(position_only=True, in_task=True, plan_timing=True, preflight=True, schedule=True,
                                 separate=True, stores=True)
 
+    def test_fresh_generation_defers_preflight_until_the_first_valid_millisecond(self):
+        self.check_fixture_flow(position_only=True, in_task=True, separate=True, staged_check="preflight")
+
+    def check_staged_command(self, obs, mode, expected, handoff):
+        # Use the real runner up to the registration boundary. No task files or processes.
+        reserve, = handoff
+        self.assertFalse(hasattr(self.task, "exchange_registered"))
+        self.task.run = Mock(side_effect=AssertionError("unexpected launch"))
+        manifest = json.loads(expected[2])
+        plan = json.loads(expected[1])
+        selected = dict(version=1, manifestVersion=manifest["version"], manifestPin=pin(expected[2]),
+                        sourcePinsSha256=plan["sourcePinsSha256"], runtimeBinaryPin=plan["runtimeBinaryPin"])
+        if manifest["version"] == 12:
+            selected.update(executionMode=RUNNER["REFUSAL_MODE"], handoffRefusalSha256=plan["handoffRefusalSha256"])
+        if mode == "offer-refusal":
+            pair = {role: self.files[RUNNER["FILES"][role]] for role in ("runProfile", "offerRefusalProfile")}
+            selected.update(check="PUBLIC_OFFER_REFUSAL_ONLY", changedProfilePin=pin(RUNNER["offer_refusal_plan"](pair)))
+        raw = encode(selected)
+        digest = pin(raw)["sha256"]
+        files = SimpleNamespace(root=self.task.scratch, owner=(obs.device, obs.scratch_inode), digest="b" * 64)
+        register = Mock(return_value=(files, ()))
+        env = GENERATOR["RUNNER"]["prepare_candidate_preflight"].__globals__
+        packages = len(obs.packages)
+        with patch.dict(env, _reserve_outputs=register):
+            command, finish = reserve(python="/reviewed/python")
+            with self.assertRaises(ValueError):
+                reserve(python="/reviewed/python")
+        register.assert_called_once_with(self.task, mode, raw, digest)
+        self.assertEqual(len(obs.packages) - packages, 404)
+        self.assertEqual(command, ["/reviewed/python", "-I", "-S", "-B", str(HERE / "api-credit-linux-acceptance.py"),
+                                   RUNNER["STAGED_CHECKS"][mode], "--selection-sha256", digest,
+                                   "--reservation-sha256", files.digest])
+        self.assertTrue(callable(finish))
+        self.task.run.assert_not_called()
+        self.assertEqual(self.task.write.call_count, 18)
+
     def check_fixture_flow(self, *, position_only, in_task=False, refusal=False, plan_timing=False, preflight=False,
-                           schedule=False, separate=False, stores=False):
+                           schedule=False, separate=False, stores=False, staged_check=None):
         with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
             original, inputs, options, request = self.flow_inputs()
             if plan_timing:
@@ -4110,7 +4154,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             def review_staging(selection, line):
                 self.task.write.assert_not_called()
                 self.assertEqual((selection, line), tuple(expected[:2]))
-                obs.now = int(json.loads(line)["fundingStartWindowMs"]["opensAt"]) - int(stores)
+                obs.now = int(json.loads(line)["fundingStartWindowMs"]["opensAt"]) - int(stores or staged_check is not None)
                 reads.enter_context(self.staged_files(obs))
                 return pin(expected[1])["sha256"]
 
@@ -4151,6 +4195,12 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                     reserve()
                 owner.assert_called_once_with(self.task, manifest_sha256=pin(expected[2])["sha256"])
                 self.task.run.assert_not_called()
+            elif staged_check:
+                receipt, report, *handoff = GENERATOR["generate_fresh_clean_fixtures"](
+                    self.task, original, **inputs, **options, staged_check=staged_check)
+                self.assertFalse(report["fundingWindowFitsAtCheck"])
+                obs.now += 1
+                self.check_staged_command(obs, staged_check, expected, handoff)
             elif in_task:
                 receipt, report = GENERATOR["generate_fresh_clean_fixtures"](self.task, original, **inputs, **options)
             else:
@@ -4188,6 +4238,24 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             calls = [row["input"] for row in commands if row["operation"] == "submitService"]
             self.assertEqual([item["authorizationHeader"] for item in calls], headers)
             self.assertEqual([row["input"] for row in commands if row["operation"] == "replayService"], calls[:1])
+
+    def test_staged_checks_exclude_execution_modes_and_store_reservations_before_review(self):
+        with self.installed_task() as obs:
+            raw, inputs, options, _ = self.flow_inputs()
+            stopped = Mock(side_effect=AssertionError("unexpected review or reservation"))
+            self.task.exchange_registered = stopped
+            options.update(review_channel=stopped, review_staging=stopped)
+            for check, stores in (("preflight", stopped), ("offer-refusal", stopped), ("owner-stores", None),
+                                  ("clean", None), ("handoff-refusal", None), (stopped, None), (False, None)):
+                with self.subTest(check=check), self.assertRaises(ValueError):
+                    GENERATOR["generate_fresh_clean_fixtures"](
+                        self.task, raw, **inputs, **options, staged_check=check, prepare_stores=stores)
+                self.assertEqual(obs.stages[-1], "CHECK_SELECTION")
+            inputs["review_unsigned"].assert_not_called()
+            inputs["read_block"].assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+            stopped.assert_not_called()
 
     def test_fresh_store_handoff_rejects_missing_owner_support_and_v12_before_review(self):
         with self.installed_task() as obs:
@@ -7866,6 +7934,42 @@ class StoreHandoff(unittest.TestCase):
         return GENERATOR["_store_handoff"](self.task, self.layout, self.plan, self.spending,
                                            self.prepare, self.stages.append)
 
+    def check_handoff(self):
+        del self.task.exchange_registered
+        return GENERATOR["_checked_handoff"](self.task, self.layout, self.plan, self.spending,
+                                             self.prepare, self.stages.append, stores=False)
+
+    def test_changed_manifest_consumes_the_check_without_reserving(self):
+        reserve = self.check_handoff()
+        self.report["manifestPin"] = pin(b"other manifest")
+        with self.assertRaises(ValueError):
+            reserve(python="/reviewed/python")
+        self.assertEqual(self.stages[-1], "STAGED_FILE_CHECK")
+        self.report["manifestPin"] = self.plan["manifestPin"]
+        with self.assertRaises(ValueError):
+            reserve(python="/reviewed/python")
+        self.read.assert_called_once()
+        self.prepare.assert_not_called()
+
+    def test_late_check_reservation_is_never_returned_or_repeated(self):
+        reserve = self.check_handoff()
+        self.prepare.side_effect = lambda *a, **kw: setattr(self, "now", 2000)
+        with self.assertRaises(ValueError):
+            reserve(python="/reviewed/python")
+        self.assertEqual(self.stages[-1], "CHECK_WINDOW")
+        with self.assertRaises(ValueError):
+            reserve(python="/reviewed/python")
+        self.prepare.assert_called_once_with(self.task, python="/reviewed/python",
+                                             manifest_sha256=self.plan["manifestPin"]["sha256"])
+
+    def test_check_rejects_space_loss_before_registration(self):
+        reserve = self.check_handoff()
+        self.available.return_value = self.required - 1
+        with self.assertRaises(GENERATOR["CapacityError"]) as caught:
+            reserve(python="/reviewed/python")
+        self.assertEqual((self.stages[-1], caught.exception.shortfall_bytes), ("CHECK_CAPACITY", 1))
+        self.prepare.assert_not_called()
+
     def refuse(self, stage, *, prepared=False, error=ValueError):
         reserve = self.handoff()
         with self.assertRaises(error) as refusal:
@@ -7978,7 +8082,7 @@ def preparation_shards(suite):
                 yield item
 
     ordered = sorted(cases(suite), key=lambda case: case.id())
-    if len(ordered) < 350 or len({case.id() for case in ordered}) != len(ordered):
+    if len(ordered) < 356 or len({case.id() for case in ordered}) != len(ordered):
         raise ValueError("Incomplete or duplicate preparation selection")
     # Interleave neighboring tests so a group of expensive cases does not
     # consume one job's entire budget. Keep each class together within a job.
