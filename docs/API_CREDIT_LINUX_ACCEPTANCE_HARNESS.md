@@ -73,7 +73,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 48 |
-| Simulated exchange | 227 |
+| Simulated exchange | 233 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -7733,6 +7733,41 @@ The owner rechecks the transcripts and file identities before retaining results.
 Hold partial state on failure. A `RUNNER_EVIDENCE_MATCHED` result still
 reports `durableFilesRegisteredByRunner=false`. The owner creates these
 five databases and the initial journal separately from the runner's captures.
+
+#### Retain stopped stores under task ownership
+
+Only the managed v11 store flow uses this step. Before the first stopped
+ledger read, on each side of recovery and after the final ledger read,
+the runner requires the same five database identities and no names
+beginning with a database basename and a hyphen. Leave any remaining
+rollback journal or other sidecar in place for review. These observations
+cannot account for temporary files created while a writer was active.
+
+The runner and owner independently derive `closedStoresSha256` from the
+five role-labelled identities, including size and both timestamps. The
+owner checks the complete command receipt against that digest before
+retaining any of the 57 process captures. Equal metadata across samples
+does not prove that contents stayed unchanged between observations.
+
+After retaining the captures, the owner reads each stopped image through
+a checked descriptor, hashes exactly its observed length and compares
+the journal bytes with the initial and acknowledged revision digests.
+The private `linux-store-plan.json` record binds the reservation, result
+pin and stopped metadata to the size and digest of every image. It precedes
+the first store promotion. The owner preserves the initialization marker,
+then the journal from oldest to newest, then the payer, spending, service,
+intake and observer databases. This gives nine entries for direct inclusion
+or ten with an intermediate acknowledgement. Identical bytes may share
+one protected object.
+
+Require `linux-store-retention.json` and the matching `retainedStores`
+result with `status=STOPPED_IMAGES_RETAINED`. The owner records completion
+only after checking all protected objects and the consumed names.
+`canonicalPlanSha256` covers the plan encoded with `canonical_line`,
+independent of the storage manager's JSON formatting. Keep these records
+and all objects private. If interrupted, hold the remaining files and
+any promoted objects for reconciliation. A plan or a runner receipt alone
+cannot establish completion. Do not retry automatically.
 
 The channel and owner exchange have been tested with simulated files,
 processes and storage. Linux registration, SQLite durability,

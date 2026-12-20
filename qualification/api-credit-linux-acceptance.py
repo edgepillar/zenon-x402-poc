@@ -335,12 +335,26 @@ def recovery_file_identities(paths):
     return database_identities(paths, (payer, intake, observer))
 
 
+DATABASE_ROLES = ("payer", "spending", "service", "intake", "observer")
+
+
 def recovery_file_bytes(identities):
     # Use only the five observations already compared across recovery. The
     # fifth field of identity() is st_size. Keep absent and empty distinct.
-    roles = ("payer", "spending", "service", "intake", "observer")
     return {role: dict(database=str(database[4]), rollbackJournal=None if journal is None else str(journal[4]))
-            for role, (database, journal) in zip(roles, identities, strict=True)}
+            for role, (database, journal) in zip(DATABASE_ROLES, identities, strict=True)}
+
+
+def _closed_store_binding(mode, rows):
+    if mode != "owner-stores":
+        require(rows is None)
+        return {}
+    require(rows is not None and len(rows) == len(DATABASE_ROLES)
+            and all(len(row) == 7 and row[4] > 0 for row in rows)
+            and len({row[:2] for row in rows}) == len(rows))
+    # Bind the runner's stopped recovery observations to the owner's independent
+    # readback without printing paths, file identities or database contents.
+    return dict(closedStoresSha256=pin(canonical_line(dict(zip(DATABASE_ROLES, rows, strict=True))))["sha256"])
 
 
 def private_file_identity(info):
@@ -3498,9 +3512,9 @@ class _ExecutionOutputs:
         require(pins == expected and pins["inputs.private.json"] == pin(canonical_line(selected)))
         return pins
 
-    def finish(self, selected):
+    def finish(self, selected, *, closed_stores=None):
         return dict(_execution_result(selected, self.files.mode), registeredFiles=self.readback(selected, complete=True),
-                    reservationSha256=self.files.digest)
+                    reservationSha256=self.files.digest, **_closed_store_binding(self.files.mode, closed_stores))
 
 
 def _reserve_package_check(task, mode, selection, selection_sha256):
@@ -3564,7 +3578,7 @@ def _foreground_check(task, interpreter, args, files, paths, expected):
     command = [str(interpreter), "-I", "-S", "-B", str(Path(__file__).resolve()), *args]
     used = False
 
-    def finish(receipt):
+    def finish(receipt, *, closed_stores=None):
         nonlocal used
         require(not used)
         used = True
@@ -3578,7 +3592,8 @@ def _foreground_check(task, interpreter, args, files, paths, expected):
         pins = files.read_pins()
         require(pins["selection.private.json"] == pin(files.raw)
                 and pins["started.private.json"] == pin(canonical_line(dict(reservationSha256=files.digest))))
-        expected.update(registeredFiles=pins, reservationSha256=files.digest)
+        expected.update(registeredFiles=pins, reservationSha256=files.digest,
+                        **_closed_store_binding(files.mode, closed_stores))
         for stream, raw in (("stdout", canonical_line(expected)), ("stderr", b"")):
             ref = receipt.get(stream)
             require_pin(ref, len(raw), len(raw))
@@ -4016,14 +4031,17 @@ def _store_allocations(task, files, profile_digest, paths, spending, *, channel=
 
     def location():
         require(task.scratch == root and _directory_id(root) == files.owner and _directory_id(folder) == files.directory)
+        observed = []
         for index, path in enumerate(paths):
             require(_directory_id(path.parent) == parents[index])
             if index < len(identities):
                 row = database_identity(path)
                 require(row[:2] == identities[index] and row[4] > 0)
+                observed.append(row)
             else:
                 require(optional_lstat(path) is None)
             check_reserved_siblings(path, allow_journal=False)
+        return observed
 
     def evidence(name, content):
         before = files.snapshot(name, len(content))
@@ -4075,9 +4093,10 @@ def _store_allocations(task, files, profile_digest, paths, spending, *, channel=
 
     def verify():
         require(len(identities) == len(roles))
-        location()
+        observed = location()
         evidence(output, messages)
         evidence(response, replies)
+        return observed
 
     location()
     return serve, verify
@@ -4200,8 +4219,8 @@ def _exchange_times(line, n, inode):
     return int(match[3]), int(match[4])
 
 
-def _revision_history(directory, parent, state, pair, digest, limit, requests, replies):
-    """Reconstruct the retained image order independently at exit and after recovery."""
+def _revision_images(state, pair, digest, limit, requests, replies):
+    """Reconstruct image order and content pins from the registered exchange."""
     sent, received = requests.splitlines(True), replies.splitlines(True)
     require(len(sent) == len(received) and len(sent) in (5, 7) and (sent[0], received[0]) == _revision_open(digest, pair))
     images = [(pair[1][1], len(state), pin(state)["sha256"])]
@@ -4215,6 +4234,11 @@ def _revision_history(directory, parent, state, pair, digest, limit, requests, r
         _exchange_times(sent[2 * n], n, inode)
         require(received[2 * n] == f"exchange {n} {sha}\n".encode("ascii"))
         images.append((inode, size, sha))
+    return images
+
+
+def _revision_history(directory, parent, state, pair, digest, limit, requests, replies):
+    images = _revision_images(state, pair, digest, limit, requests, replies)
     return _check_journal_images(directory, parent, pair, images)
 
 
@@ -4415,6 +4439,82 @@ def _bind_store_start(task, files, paths, journal_profile):
     return recheck
 
 
+def _stopped_image_pin(path, expected):
+    """Stream exactly the observed length, with no database or journal reader."""
+    require(expected[4] >= 0 and database_identity(path) == expected)
+    digest = hashlib.sha256()
+    left = expected[4]
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        require(private_file_identity(os.fstat(stream.fileno())) == expected)
+        while left:
+            chunk = stream.read(min(left, 65536))
+            require(0 < len(chunk) <= left)
+            digest.update(chunk)
+            left -= len(chunk)
+        require(not stream.read(1) and private_file_identity(os.fstat(stream.fileno())) == expected)
+    require(database_identity(path) == expected)
+    return dict(bytes=expected[4], sha256=digest.hexdigest())
+
+
+def _retain_stopped_stores(task, files, result, *, paths, parents, databases, origin, pair, rows, history):
+    """Retain the already registered images after the complete foreground receipt matches."""
+    directory, parent, _ = origin
+    require(len(rows) == len(history) and len(rows) in (3, 4) and rows[-1][4] > 0)
+    # Disable the initialized namespace first. Earlier images live under
+    # numbered pending names in revision order, the last under the live name.
+    images = {"journalMarker": (directory / ".settlement-journal.initialized", pair[2])}
+    for n, row in enumerate(rows):
+        images[f"journal{n}"] = (_journal_name(directory, n + 1 if n + 1 < len(rows) else 0), row)
+    images.update({role: (path, row) for role, path, row in zip(DATABASE_ROLES, paths, databases, strict=True)})
+    require(len({path for path, _ in images.values()}) == len(images)
+            and len({row[:2] for _, row in images.values()}) == len(images))
+    remaining = set(images)
+
+    def check():
+        files.verify()
+        require(task.scratch == files.root and _directory_id(directory.parent) == parent
+                and _directory_id(directory) == pair[0])
+        for path, expected in zip(paths, parents, strict=True):
+            require(_directory_id(path.parent) == expected)
+            check_reserved_siblings(path, allow_journal=False)
+        names = {path for role, (path, _) in images.items() if role in remaining and path.parent == directory}
+        entries = iter(directory.iterdir())
+        require({next(entries, None) for _ in names} == names and next(entries, None) is None)
+        for role, (path, row) in images.items():
+            if role in remaining:
+                require(database_identity(path) == row)
+            else:
+                require(optional_lstat(path) is None)
+
+    check()
+    pins = {role: _stopped_image_pin(path, row) for role, (path, row) in images.items()}
+    for n, (_, size, digest) in enumerate(history):
+        require(pins[f"journal{n}"] == dict(bytes=size, sha256=digest))
+    check()
+    # Record the mapping before the first consuming operation. A partial
+    # promotion must not be confused with a complete retained set.
+    plan = dict(version=1, reservationSha256=files.digest, closedStoresSha256=result["closedStoresSha256"],
+                result=result["registeredFiles"]["result.private.json"], images=pins,
+                productAcceptance="NOT_ESTABLISHED")
+    task.record("linux-store-plan.json", plan)
+    for role, (path, row) in images.items():
+        check()
+        ref = pins[role]
+        retained = task.preserve(path, expected_sha=ref["sha256"], expected_bytes=row[4])
+        require_pin(retained, row[4], row[4])
+        require(retained == ref)
+        remaining.remove(role)
+    check()
+    for ref in pins.values():
+        task.store.object(ref["sha256"], expected_bytes=ref["bytes"])
+    check()
+    complete = dict(status="STOPPED_IMAGES_RETAINED", reservationSha256=files.digest,
+                    canonicalPlanSha256=pin(canonical_line(plan))["sha256"], images=pins,
+                    productAcceptance="NOT_ESTABLISHED")
+    task.record("linux-store-retention.json", complete)
+    return dict(result, retainedStores=complete)
+
+
 def _payer_operation(task, files, manifest, command, finish):
     # Only pinned fixtures select destinations. Preparation reserves captures only.
     root, folder = files.root, files.folder
@@ -4422,6 +4522,7 @@ def _payer_operation(task, files, manifest, command, finish):
     stores = files.mode == "owner-stores"
     recheck_start = _bind_store_start(task, files, paths, data["providerJournalProfile"])
     if stores:
+        parents = tuple(_directory_id(path.parent) for path in paths)
         spending = json.loads(data["runProfile"], object_pairs_hook=unique_json_members)["spendingFile"]
         profile_digest = manifest["fixturePins"]["providerProfile"]["sha256"]
         limit = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members)["journal"]["maxFileBytes"]
@@ -4531,11 +4632,12 @@ def _payer_operation(task, files, manifest, command, finish):
             requests, replies, rows = revisions[0]
             require(_capture_bytes(files, REVISION_REQUEST) == requests
                     and _capture_bytes(files, REVISION_REPLY) == replies)
-            require(_revision_history(*origin, pair, profile_digest, limit, requests, replies) == rows)
-            verify_provider()
-            verify_spending()
-            verify_observer()
-            return finish(receipt)
+            history = _revision_images(origin[2], pair, profile_digest, limit, requests, replies)
+            require(_check_journal_images(*origin[:2], pair, history) == rows)
+            databases = (final, *verify_spending(), *verify_provider(), *verify_observer())
+            result = finish(receipt, closed_stores=databases)
+            return _retain_stopped_stores(task, files, result, paths=paths, parents=parents, databases=databases,
+                                          origin=origin, pair=pair, rows=rows, history=history)
         require(final[:2] == created and 0 < final[4] <= EMPTY_PAYER_CAP)
         payer_pin = pin(checked(payer, EMPTY_PAYER_CAP, True))
         setup = checked(folder / "payer-setup.stdout.private.json", 4096, True)
@@ -5220,9 +5322,23 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
             return outdir.finish(input_selection)
         print("API_CREDIT_LINUX_HANDOFF_REFUSAL_AND_STOPPED_PROVIDER_MATCHED")
         return
-    selected_files = recovery_file_identities(recovery_files)
+
+    def stopped_files():
+        observed = recovery_file_identities(recovery_files)
+        if execution_mode == STORE_MODE:
+            # Stop before the next reader could recover or remove an
+            # unregistered rollback journal or other reserved sibling.
+            require(all(journal is None for _, journal in observed))
+            for path in recovery_files:
+                check_reserved_siblings(path, allow_journal=False)
+        return observed
+
+    if execution_mode == STORE_MODE:
+        mark_stage("STOPPED_STORES")
+    selected_files = stopped_files()
     require(selected_files[0][0][:2] == prepared_payer[0][:2])
     require_stopped_provider_files(selected_files[2:4], provider_ids)
+    mark_stage("LEDGER_BEFORE")
     before = ledger_stage(node, repo, outdir, probes["ledger-before"], deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)
     require(before["ledger"]["receiptCodesDigest"] == receipt_digest)
@@ -5230,7 +5346,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
     mark_stage("RECOVERY")
     verify_sources(repo, manifest["sourcePins"])
     require(binary_pin(node) == expected_node)
-    require(recovery_file_identities(recovery_files) == selected_files)
+    require(stopped_files() == selected_files)
     # Only after the stopped ledger confirms the ordered buyer receipts may
     # they fill the expected result. The recovery output supplies no inputs.
     expected_history = recorded_history_reply(history_templates, receipts)
@@ -5238,12 +5354,12 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
                         [expected_history], manifest["bootstrapMs"], deadline, environment)
     require(recovery["status"] == "PROCESS_PROTOCOL_PASS" and recovery["childObservedLive"] is False
             and recovery["repliesMatched"] == 1 and recovery["commandsWritten"] == 0)
-    require(recovery_file_identities(recovery_files) == selected_files)
+    require(stopped_files() == selected_files)
     finish_phase("recovery", time.monotonic())
     mark_stage("LEDGER_AFTER")
     after = ledger_stage(node, repo, outdir, probes["ledger-after"], deadline, environment, "ledger-after",
                          expected_node, manifest["sourcePins"], ledger_expectation)
-    require(before == after and recovery_file_identities(recovery_files) == selected_files)
+    require(before == after and stopped_files() == selected_files)
     if execution_mode == STORE_MODE:
         outdir.check_journal(revised=True)
     matched = time.monotonic()
@@ -5273,7 +5389,8 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
          "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED"})
     if execution_files is not None:
         mark_stage("EXECUTION_EVIDENCE")
-        return outdir.finish(input_selection)
+        closed_stores = tuple(database for database, _ in selected_files) if execution_mode == STORE_MODE else None
+        return outdir.finish(input_selection, closed_stores=closed_stores)
     print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
 
 
