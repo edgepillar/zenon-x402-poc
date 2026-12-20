@@ -5224,8 +5224,13 @@ plus `workload` and `batchSize`.
 | `payerPublicKey` | 32 public bytes in padded standard Base64 |
 | `capabilityPublicKey` | 32 public bytes in unpadded Base64url for lookup and service requests |
 | `observerPublicKey` | 32 public bytes in unpadded Base64url for the synthetic observer |
-| `publicCaPem` | One public CA certificate in PEM with LF endings, including the final LF, at most 65,536 bytes |
+| `publicCaPem` | One public CA certificate in ASCII PEM with LF endings, including the final LF, at most 6,144 bytes |
 | `firstStartMs`, `lastStartMs` | Inclusive Unix millisecond bounds for the funding checks |
+
+The original grant query encodes the **entire PEM** as Base64. Its
+8,192-character limit includes the encoded delimiters and line breaks.
+The public input reader checks the size before building a template.
+This check does not validate a certificate or establish TLS trust.
 
 Version 1 uses HTTPS port 4443, buyer RPC port 4444 and provider RPC
 port 35997. For version 2 or 3, add one member
@@ -5986,7 +5991,13 @@ observations_line, purchase_material_line = prepare(
 ```
 
 The helper reproduces the commit plan before using its pins. It checks
-the synthetic inclusion and poll against the selected block before review.
+the synthetic inclusion against the retained block and replays the
+[provider reads](#check-provider-observations-before-the-first-response)
+with only the matching unsigned fields. The confirmation waits must fit
+the selected deadlines. At `LOOKUP_TRANSPORT`, check the CA size, the
+handshake deadline and the sum of request and close time against the
+service deadline. A failure stops before `review_lookup` or `read_lookup`.
+
 The example compares the generated lines with an earlier private review.
 For a first review, inspect the five-field material and
 [grant lookup](#reuse-the-unsigned-selection-for-the-grant-lookup) in the

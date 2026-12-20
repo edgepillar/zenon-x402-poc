@@ -49,6 +49,13 @@ def public_template_cli(raw, *, rehearse=False):
     return example["_capture"](cmd, raw, 2 * GENERATOR["LIMIT"])
 
 
+def lookup_ca_at_limit():
+    # Inert PEM-shaped DATA. One extra LF changes only the wrapped size.
+    payload = b64encode(bytes(4497)).decode()
+    lines = [payload[i:i + 64] for i in range(0, len(payload), 64)]
+    return "\n".join(["-----BEGIN CERTIFICATE-----", *lines, "-----END CERTIFICATE-----", ""])
+
+
 def allow_two_poll_waits(timing):
     timing.update(fundingDeadlineMs=3000, serviceDeadlineMs=3000)
     timing["client"]["requestDeadlineMs"] = 2500
@@ -364,6 +371,23 @@ class WorkloadExample(unittest.TestCase):
                         dict(lastStartMs=inputs["firstStartMs"] - 1)):
             with self.subTest(field=list(changes)):
                 self.assertEqual(public_template_cli(encode(dict(inputs, **changes))), (1, b""))
+
+    def test_public_template_fits_the_encoded_grant_query_ca_before_projection(self):
+        pem = lookup_ca_at_limit()
+        self.assertEqual((len(pem), len(b64encode(pem.encode()))), (6144, 8192))
+        inputs = dict(public_template_inputs(), publicCaPem=pem)
+        code, raw = public_template_cli(encode(inputs), rehearse=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(raw.splitlines()[1])["scenario"]["buyer"]["publicCaPem"], pem)
+        inputs["publicCaPem"] = pem.replace("AAAA", "AA\nAA", 1)
+        self.assertEqual(len(b64encode(inputs["publicCaPem"].encode())), 8196)
+        raw = encode(inputs)
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        with patch.object(runpy, "run_path", side_effect=AssertionError), redirect_stderr(io.StringIO()) as errors:
+            out = io.BytesIO()
+            self.assertEqual(main(["--rehearse-public-sha256", pin(raw)["sha256"]], io.BytesIO(raw), out), 1)
+            self.assertEqual(out.getvalue(), b"")
+            self.assertEqual(errors.getvalue(), "FRESH_INPUT_PREPARATION_UNKNOWN stage=PUBLIC_INPUTS\n")
 
     def test_public_template_requires_a_pinned_bounded_public_record_and_private_capture(self):
         inputs = public_template_inputs()
@@ -4485,6 +4509,61 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 prepare(original, returned, **options)
             self.assertEqual(obs.stages[-1], "OBSERVER_PLAN")
             stopped.assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+
+    def test_fixture_purchase_checks_retained_reads_and_timing_before_lookup_review(self):
+        with self.installed_task() as obs:
+            raw, _, _ = self.message_inputs()
+            original, returned, options, _, _ = self.fixture_purchase_inputs(raw)
+            observed = options["observations"]
+            host, transport = observed["provider"], observed["transport"]
+            deadline = json.loads(original)["scenario"]["timing"]["serviceDeadlineMs"]
+            review, reader = Mock(side_effect=AssertionError), Mock(side_effect=AssertionError)
+            for key, value, stage in (
+                    ("provider", dict(host, unconfirmed=dict(host["unconfirmed"], more=True)), "PROVIDER_OBSERVATIONS"),
+                    ("provider", dict(host, pollPlan=dict(host["pollPlan"], beforeConfirmation=["PENDING"])),
+                     "PROVIDER_OBSERVATIONS"),
+                    ("transport", dict(transport, requestDeadlineMs=deadline, closeGraceMs=1), "LOOKUP_TRANSPORT"),
+                    ("transport", dict(transport, handshakeDeadlineMs=transport["requestDeadlineMs"] + 1),
+                     "LOOKUP_TRANSPORT")):
+                changes = dict(options, observations=dict(observed, **{key: value}))
+                with self.subTest(key=key, stage=stage):
+                    with self.assertRaises(ValueError):
+                        GENERATOR["prepare_fixture_purchase"](original, returned, **changes, review_lookup=review,
+                                                               read_lookup=reader, mark_stage=obs.stages.append)
+                    self.assertEqual(obs.stages[-1], stage)
+            review.assert_not_called()
+            reader.assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+
+    def test_fixture_purchase_counts_retained_pem_line_breaks_before_lookup_review(self):
+        with self.installed_task() as obs:
+            raw, _, _ = self.message_inputs()
+            original, returned, options, _, message = self.fixture_purchase_inputs(raw)
+            pem = lookup_ca_at_limit()
+            selected = json.loads(original)
+            for ca in (pem, pem.replace("AAAA", "AA\nAA", 1)):
+                selected["scenario"]["buyer"]["publicCaPem"] = ca
+                selection = encode(selected)
+                plan = encode(self.pin_plan_cli(selection, returned))
+                review = Mock(side_effect=lambda line, query: (pin(line)["sha256"], pin(query)["sha256"]))
+                reader = Mock(return_value=(bytes(32), {message: bytes(64)}))
+                prepare = partial(GENERATOR["prepare_fixture_purchase"], selection, returned,
+                                  **dict(options, selection_sha256=pin(selection)["sha256"],
+                                         commit_plan_sha256=pin(plan)["sha256"]),
+                                  review_lookup=review, read_lookup=reader, mark_stage=obs.stages.append)
+                if ca == pem:
+                    line, material = prepare()
+                    self.assertEqual(line + material + original, raw)
+                    reader.assert_called_once_with(message)
+                else:
+                    with self.assertRaises(ValueError):
+                        prepare()
+                    self.assertEqual(obs.stages[-1], "LOOKUP_TRANSPORT")
+                    review.assert_not_called()
+                    reader.assert_not_called()
             self.assertFalse(obs.packages)
             self.task.write.assert_not_called()
 
