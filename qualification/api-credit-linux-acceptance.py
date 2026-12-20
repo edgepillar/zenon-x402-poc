@@ -45,6 +45,7 @@ PACKAGE_ADMISSION = "qualification/api-credit-linux-package-admission.mjs"
 PACKAGE_LINKER = "qualification/full-package-smoke.mjs"
 DEPENDENCY_CONTRACT = "scripts/x402-runtime-dependency-contract.mjs"
 ADMISSION_ROLES = {"buyer-admission": "buyer", "provider-admission": "provider"}
+STAGED_CHECKS = {"preflight": "--preflight-candidate", "offer-refusal": "--check-candidate-offer-refusal"}
 PREFLIGHT = "qualification/api-credit-linux-acceptance-preflight.mjs"
 PAYER_SETUP = "qualification/api-credit-linux-payer-setup.mjs"
 CONTRACT = "qualification/api-credit-linux-acceptance-contract.mjs"
@@ -264,11 +265,21 @@ def provider_sdk_stdout_lines(provider_profile, transaction_hash):
 def offer_refusal_plan(data):
     # Same preselected purchase, with exactly one explicit offer-version drift.
     # The JS preflight binds these bytes and requires the actual decoder refusal.
-    run = json.loads(data["runProfile"]); purchase = json.loads(run["purchaseExpectationJson"])
-    selected = json.loads(data["offerRefusalProfile"])
+    run = json.loads(data["runProfile"], object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+    purchase = json.loads(run["purchaseExpectationJson"], object_pairs_hook=unique_json_members,
+                          parse_constant=reject_json_constant)
+    selected = json.loads(data["offerRefusalProfile"], object_pairs_hook=unique_json_members,
+                          parse_constant=reject_json_constant)
+    require(type(selected) is dict and set(selected) == {"offerRefusalVersion", "offerVersion"}
+            and canonical_line(selected)[:-1] == data["offerRefusalProfile"]
+            and type(selected["offerRefusalVersion"]) is int and selected["offerRefusalVersion"] == 1
+            and type(selected["offerVersion"]) is int and 1 <= selected["offerVersion"] <= 2**53 - 1
+            and selected["offerVersion"] != purchase["offer"]["offerVersion"])
     purchase["offer"]["offerVersion"] = selected["offerVersion"]
     run["purchaseExpectationJson"] = canonical_line(purchase).decode()[:-1]
-    return canonical_line(run)[:-1]
+    profile = canonical_line(run)[:-1]
+    require(len(profile) <= CAPS["runProfile"])
+    return profile
 
 
 def require(condition):
@@ -2070,7 +2081,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     if peer is not None:
         report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
-    require(package_files is None or name == "package-startup" or provider_startup)
+    if package_files is not None:
+        require(profile_refusal and package_files.mode == ("offer-refusal" if name == "offer-refusal" else "startup"))
     open_output = fresh_file if package_files is None else package_files.open
     report_file = open_output(outdir / (name + ".process.private.json"))
     owned = ExitStack()
@@ -2332,6 +2344,9 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         elif profile_refusal:
             report.update(status="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS", credentialBytesProvided=0,
                           commandFramesProvided=0, credentialEOFNotUsedAsRefusalEvidence=True)
+            if name == "offer-refusal" and package_files is not None:
+                # Include the actual diagnostic, which may carry this child's SQLite warning.
+                report.update(profilePin=pin(profile), stderrPin=pin(errors))
         else:
             report["status"] = "PROCESS_PROTOCOL_PASS"
         return report
@@ -3049,16 +3064,16 @@ def _package_selection(selection, mode):
 
 
 def _reserved_slots(mode):
-    require(mode in ("links", "admission", "exports", "startup", "preflight"))
-    stages = {"links": ["package-links"], "preflight": ["preflight"],
+    require(mode in ("links", "admission", "exports", "startup") or mode in STAGED_CHECKS)
+    stages = {"links": ["package-links"], "preflight": ["preflight"], "offer-refusal": ["preflight"],
               "exports": ["package-links", *ADMISSION_ROLES, "package-exports"]}.get(mode, ADMISSION_ROLES)
     for stage in stages:
         for suffix in ("process.private.json", "stdout.private.json", "stderr.private.bin"):
             yield stage + "." + suffix
-    if mode == "startup":
-        for stage in ("package-startup", "provider-package-startup"):
-            for suffix in ("process.private.json", "output.private.bin", "stdout.private.bin", "stderr.private.bin"):
-                yield stage + "." + suffix
+    profiles = {"startup": ("package-startup", "provider-package-startup"), "offer-refusal": ("offer-refusal",)}
+    for stage in profiles.get(mode, ()):
+        for suffix in ("process.private.json", "output.private.bin", "stdout.private.bin", "stderr.private.bin"):
+            yield stage + "." + suffix
 
 
 def _directory_id(path):
@@ -3072,13 +3087,14 @@ def _slot_identity(info):
 
 
 def _check_folder(root, mode):
-    return root / ("linux-candidate-preflight" if mode == "preflight" else "linux-package-" + mode)
+    return root / (("linux-candidate-" if mode in STAGED_CHECKS else "linux-package-") + mode)
 
 
 class _ReservedFiles:
     """The task owner registers all files before foreground capture starts."""
 
     def __init__(self, root, mode, digest):
+        self.mode = mode
         self.root = root
         self.owner = _directory_id(root)
         self.pending = {*_reserved_slots(mode), "started.private.json"}
@@ -3161,7 +3177,7 @@ def _reserve_outputs(task, mode, selection, selection_sha256):
     owner = _directory_id(scratch)
     require(scratch != scratch.parent)
     folder = _check_folder(scratch, mode)
-    if mode == "preflight":
+    if mode in STAGED_CHECKS:
         require(optional_lstat(folder) is None and optional_lstat(scratch / "linux-cli-acceptance") is None)
     else:
         require(not any(scratch.iterdir()))
@@ -3179,7 +3195,7 @@ def _reserve_outputs(task, mode, selection, selection_sha256):
         registered[name] = _slot_identity(checked_stat(path, len(data), True))
     files = _ReservedFiles(scratch, mode, selection_sha256)
     require(files.owner == owner and task.scratch == scratch)
-    if mode != "preflight":
+    if mode not in STAGED_CHECKS:
         require(list(scratch.iterdir()) == [folder])
     require(files.directory == directory and files.slots == registered)
     return files, tuple(folder / name for name in registered)
@@ -3391,15 +3407,32 @@ def _candidate_selection(manifest, manifest_pin):
     return selected
 
 
-def _preflight_result(selected):
-    return dict(selected, status="CANDIDATE_PREFLIGHT_MATCHED", preflightProcesses=1,
-                selectionSha256=pin(canonical_line(selected))["sha256"],
-                privateFixtureContentsChecked=False, applicationProgramsExecuted=0,
-                productAcceptance="NOT_ESTABLISHED")
+def _staged_result(selected, mode):
+    common = dict(selected, preflightProcesses=1, selectionSha256=pin(canonical_line(selected))["sha256"],
+                  privateFixtureContentsChecked=False, productAcceptance="NOT_ESTABLISHED")
+    if mode == "preflight":
+        return dict(common, status="CANDIDATE_PREFLIGHT_MATCHED", applicationProgramsExecuted=0)
+    require(mode == "offer-refusal")
+    return dict(common, status="CANDIDATE_OFFER_REFUSAL_MATCHED", applicationProgramsExecuted=1,
+                buyerExit=1, credentialBytesProvided=0, commandFramesProvided=0, providerStarted=False)
+
+
+def _offer_selection(data):
+    # Derive the expected CLI bytes from the reviewed inputs, never from a child response.
+    return dict(check="PUBLIC_OFFER_REFUSAL_ONLY", changedProfilePin=pin(offer_refusal_plan(data)))
 
 
 def prepare_candidate_preflight(task, *, python, manifest_sha256):
     """Reserve only the Node preflight for a staged v11 or v12. Do not launch."""
+    return _prepare_staged_check(task, python, manifest_sha256, "preflight")
+
+
+def prepare_candidate_offer_refusal(task, *, python, manifest_sha256):
+    """Reserve the preflight and one public buyer refusal. Do not launch."""
+    return _prepare_staged_check(task, python, manifest_sha256, "offer-refusal")
+
+
+def _prepare_staged_check(task, python, manifest_sha256, mode):
     interpreter = absolute_host_path(str(python))
     require(sys.platform == "linux" and interpreter != interpreter.parent)
     scratch = absolute_host_path(str(task.scratch))
@@ -3408,12 +3441,19 @@ def prepare_candidate_preflight(task, *, python, manifest_sha256):
     require_fixture_pins(manifest["fixturePins"])
     require(SPV_FIXTURE not in manifest["fixturePins"])
     selected = _candidate_selection(manifest, manifest_pin)
-    expected = _preflight_result(selected)
+    if mode == "offer-refusal":
+        pair = {}
+        for role in ("runProfile", "offerRefusalProfile"):
+            raw = checked(scratch / FILES[role], CAPS[role], True)
+            require(pin(raw) == manifest["fixturePins"][role])
+            pair[role] = raw
+        selected.update(_offer_selection(pair))
+    expected = _staged_result(selected, mode)
     digest = expected["selectionSha256"]
     require(task.scratch == scratch and _directory_id(scratch) == owner)
-    files, paths = _reserve_outputs(task, "preflight", canonical_line(selected), digest)
+    files, paths = _reserve_outputs(task, mode, canonical_line(selected), digest)
     require(files.root == scratch and files.owner == owner)
-    args = ["--preflight-candidate", "--selection-sha256", digest, "--reservation-sha256", files.digest]
+    args = [STAGED_CHECKS[mode], "--selection-sha256", digest, "--reservation-sha256", files.digest]
     return _foreground_check(task, interpreter, args, files, paths, expected)
 
 
@@ -3433,19 +3473,20 @@ def main(mark_stage=lambda _stage: None):
         report = check_installed_packages(Path(__file__).resolve().parents[1], args[2], len(args) == 4, mark_stage)
         print(canonical_line(report).decode("utf-8"), end="")
         return
-    if args[:1] == ["--preflight-candidate"]:
-        mark_stage("PREFLIGHT_RESERVATION")
+    if args and args[0] in STAGED_CHECKS.values():
+        mode = next(name for name, command in STAGED_CHECKS.items() if command == args[0])
+        mark_stage("PREFLIGHT_RESERVATION" if mode == "preflight" else "OFFER_REFUSAL_RESERVATION")
         require(sys.platform == "linux" and len(args) == 5 and args[1] == "--selection-sha256"
                 and args[3] == "--reservation-sha256" and all(re.fullmatch("[0-9a-f]{64}", s) for s in args[2::2]))
         root = absolute_host_path(os.environ["SPV_TASK_SCRATCH"])
         require(root != root.parent)
-        files = _ReservedFiles(root, "preflight", args[2])
+        files = _ReservedFiles(root, mode, args[2])
         require(files.digest == args[4])
         files.claim()
         selected = json.loads(files.raw, object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
         require_pin(selected["manifestPin"], 1, MANIFEST_CAP)
         request = [args[0], str(root / "manifest.private.json"), "--manifest-sha256", selected["manifestPin"]["sha256"]]
-        report = _candidate(request, mark_stage, preflight_files=files)
+        report = _candidate(request, mark_stage, staged_files=files)
         write_json(sys.stdout.buffer, report)
         return
     selections = {"--prepare-candidate-manifest": "MANIFEST_PREPARATION", "--prepare-host-inputs": "HOST_SELECTION",
@@ -3501,8 +3542,8 @@ def check_staged_candidate(scratch, manifest_sha256, mark_stage=lambda _stage: N
     return _candidate(args, mark_stage, task_scratch=scratch)
 
 
-def _candidate(args, mark_stage, *, task_scratch=None, preflight_files=None):
-    modes = (("--preflight-candidate",) if preflight_files is not None
+def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None):
+    modes = ((STAGED_CHECKS[staged_files.mode],) if staged_files is not None
              else ("--check-candidate", "--execute-candidate", SPV_MODE, REFUSAL_MODE))
     require(len(args) == 4 and args[0] in modes
             and args[2] == "--manifest-sha256" and re.fullmatch(r"[a-f0-9]{64}", args[3]) is not None)
@@ -3518,9 +3559,8 @@ def _candidate(args, mark_stage, *, task_scratch=None, preflight_files=None):
     retained_funding = SPV_FIXTURE in manifest["fixturePins"]
     refusal = REFUSAL_PIN in manifest
     execution_mode = REFUSAL_MODE if refusal else SPV_MODE if retained_funding else "--execute-candidate"
-    if preflight_files is not None:
-        require(not retained_funding and preflight_files.root == scratch)
-        require(preflight_files.raw == canonical_line(_candidate_selection(manifest, manifest_pin)))
+    if staged_files is not None:
+        require(not retained_funding and staged_files.root == scratch)
     else:
         require(check_only or args[0] == execution_mode)
     node = Path(manifest["node"]["path"]); repo = Path(manifest["repository"])
@@ -3540,6 +3580,11 @@ def _candidate(args, mark_stage, *, task_scratch=None, preflight_files=None):
     mark_stage("FIXTURE_FILES")
     data, recovery_files = read_fixture_inputs(scratch, manifest["fixturePins"], mark_stage=mark_stage)
     mark_stage("FIXTURE_INPUTS")
+    input_selection = _candidate_selection(manifest, manifest_pin)
+    if staged_files is not None:
+        if staged_files.mode == "offer-refusal":
+            input_selection.update(_offer_selection(data))
+        require(staged_files.raw == canonical_line(input_selection))
     run_profile = json.loads(data["runProfile"], object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     provider_profile = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members,
                                   parse_constant=reject_json_constant)
@@ -3569,7 +3614,6 @@ def _candidate(args, mark_stage, *, task_scratch=None, preflight_files=None):
     preflight_data = {key: value for key, value in data.items() if key != SPV_FIXTURE}
     payload = encode_preflight_payload(preflight_data)
     probes, maximum_probe_bytes = prepare_probe_inputs(data, manifest["totalMs"])
-    input_selection = _candidate_selection(manifest, manifest_pin)
     mark_stage("SPENDING_POLICY")
     spending = run_profile["spendingFile"]
     required_bytes = spending_required_bytes(spending["filePolicy"])
@@ -3654,12 +3698,12 @@ def _candidate(args, mark_stage, *, task_scratch=None, preflight_files=None):
     require_funding_admission()
     mark_stage("OUTPUT_RESERVATION")
     outputs = {}
-    if preflight_files is not None:
+    if staged_files is not None:
         require(optional_lstat(outdir) is None)
-        outdir = preflight_files.folder
-        preflight_files.verify()
+        outdir = staged_files.folder
+        staged_files.verify()
         input_receipt = outdir / "started.private.json"
-        outputs["package_files"] = preflight_files
+        outputs["package_files"] = staged_files
     else:
         outdir.mkdir(mode=0o700)
         input_receipt = outdir / "inputs.private.json"
@@ -3740,25 +3784,41 @@ def _candidate(args, mark_stage, *, task_scratch=None, preflight_files=None):
     rejected_profile = offer_refusal_plan(data)
     require(pin(rejected_profile) == preflight["offerRefusalProfilePin"]
             and pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n") == preflight["offerRefusalMarkerPin"])
-    if preflight_files is not None:
-        # No offer-refusal CLI, RPC server, payer or provider belongs to this command.
-        mark_stage("PREFLIGHT_READBACK")
-        recheck_launch_pins(repo, manifest["sourcePins"], node, expected_node)
-        require(read_manifest(scratch, Path(args[1]), args[3]) == (manifest, manifest_pin))
-        require(read_fixture_inputs(scratch, manifest["fixturePins"]) == (data, recovery_files))
-        require(optional_lstat(scratch / "linux-cli-acceptance") is None)
-        pins = preflight_files.evidence_pins()
-        require(pins["preflight.stdout.private.json"] == pin(preflight_bytes)
-                and captured == {name: pins[name] for name in _reserved_slots("preflight")})
-        admit_startup("PREFLIGHT_RESULT")
-        return dict(_preflight_result(input_selection), registeredFiles=pins,
-                    reservationSha256=preflight_files.digest)
-    pin_interval = recheck_launch_pins(repo, manifest["sourcePins"], node, expected_node)
+    if staged_files is not None:
+        def readback(stage, *, complete):
+            mark_stage(stage)
+            recheck_launch_pins(repo, manifest["sourcePins"], node, expected_node)
+            require(read_manifest(scratch, Path(args[1]), args[3]) == (manifest, manifest_pin))
+            require(read_fixture_inputs(scratch, manifest["fixturePins"]) == (data, recovery_files))
+            require(optional_lstat(scratch / "linux-cli-acceptance") is None)
+            pins = staged_files.evidence_pins() if complete else staged_files.read_pins()
+            slots = _reserved_slots(staged_files.mode if complete else "preflight")
+            require(pins["preflight.stdout.private.json"] == pin(preflight_bytes)
+                    and captured == {name: pins[name] for name in slots})
+            return pins
+
+        report = _staged_result(input_selection, staged_files.mode)
+        pins = readback("PREFLIGHT_READBACK", complete=staged_files.mode == "preflight")
+        if staged_files.mode == "preflight":
+            admit_startup("PREFLIGHT_RESULT")
+            return dict(report, registeredFiles=pins, reservationSha256=staged_files.digest)
+        require(staged_files.mode == "offer-refusal" and pin(rejected_profile) == input_selection["changedProfilePin"])
+    else:
+        pin_interval = recheck_launch_pins(repo, manifest["sourcePins"], node, expected_node)
     admit_startup("OFFER_REFUSAL")
     offer_refusal = exchange(node, repo, outdir, "offer-refusal", rejected_profile, b"", [], [],
-                             manifest["bootstrapMs"], deadline, environment)
+                             manifest["bootstrapMs"], deadline, environment, **outputs)
     require(offer_refusal["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS" and offer_refusal["childObservedLive"] is False
             and offer_refusal["credentialBytesProvided"] == offer_refusal["commandFramesProvided"] == 0)
+    if staged_files is not None:
+        require(offer_refusal["childExit"] == 1 and offer_refusal["outputEOF"] is True
+                and offer_refusal["profilePin"] == input_selection["changedProfilePin"])
+        captured.update({"offer-refusal.process.private.json": pin(canonical_line(offer_refusal)),
+                         "offer-refusal.output.private.bin": pin(b""), "offer-refusal.stdout.private.bin": pin(b""),
+                         "offer-refusal.stderr.private.bin": offer_refusal["stderrPin"]})
+        pins = readback("OFFER_REFUSAL_READBACK", complete=True)
+        admit_startup("OFFER_REFUSAL_RESULT")
+        return dict(report, registeredFiles=pins, reservationSha256=staged_files.digest)
 
     finish_startup_step("offerRefusal", pin_interval)
 
