@@ -1,4 +1,5 @@
 """Prepare private, unsigned G1 inputs without acquiring a task or collecting responses."""
+import base64
 import io
 import json
 from pathlib import Path
@@ -14,14 +15,71 @@ require, pin, encode = GENERATOR["require"], GENERATOR["pin"], GENERATOR["encode
 DOCUMENT_LIMIT = 2 * GENERATOR["LIMIT"]
 
 
-def read_document(stream, digest):
+def read_pinned_json(stream, digest, limit):
     require(re.fullmatch(r"[0-9a-f]{64}", digest))
-    raw = stream.read(DOCUMENT_LIMIT + 1)
-    require(0 < len(raw) <= DOCUMENT_LIMIT and pin(raw)["sha256"] == digest)
-    document = json.loads(raw.decode("utf-8"), object_pairs_hook=RUNNER["unique_json_members"],
-                          parse_constant=RUNNER["reject_json_constant"], parse_float=RUNNER["reject_json_constant"])
+    raw = stream.read(limit + 1)
+    require(0 < len(raw) <= limit and pin(raw)["sha256"] == digest)
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=RUNNER["unique_json_members"],
+                      parse_constant=RUNNER["reject_json_constant"], parse_float=RUNNER["reject_json_constant"])
+
+
+def read_document(stream, digest):
+    document = read_pinned_json(stream, digest, DOCUMENT_LIMIT)
     require(type(document) is dict and set(document) == {"options", "selection"})
     return document["options"], document["selection"]
+
+
+def read_public_inputs(stream, digest):
+    inputs = read_pinned_json(stream, digest, 128 * 1024)
+    require(type(inputs) is dict and set(inputs) == {
+        "version", "payerAddress", "payerPublicKey", "capabilityPublicKey", "observerPublicKey",
+        "publicCaPem", "firstStartMs", "lastStartMs"})
+    require(type(inputs["version"]) is int and inputs["version"] == 1)
+    for name in ("capabilityPublicKey", "observerPublicKey"):
+        GENERATOR["_public_bytes"](inputs[name], 32)
+    require(type(inputs["payerAddress"]) is str and len(inputs["payerAddress"]) == 40)
+    require(type(inputs["payerPublicKey"]) is str and len(inputs["payerPublicKey"]) == 44)
+    require(all(type(inputs[name]) is int for name in ("firstStartMs", "lastStartMs")))
+    # Restrict the template to one public PEM block. TLS checks belong to the peers.
+    pem = inputs["publicCaPem"]
+    require(type(pem) is str and len(pem) <= 65536)
+    match = re.fullmatch(r"-----BEGIN CERTIFICATE-----\n([A-Za-z0-9+/=\n]+)\n-----END CERTIFICATE-----\n", pem)
+    require(match and all(1 <= len(line) <= 64 for line in match[1].split("\n")))
+    content = match[1].replace("\n", "")
+    require(base64.b64encode(base64.b64decode(content, validate=True)).decode() == content)
+    return inputs
+
+
+def apply_public_inputs(options, selected, inputs):
+    """Populate a new example only. Never replace values in an owner's existing purchase."""
+    scenario = selected["scenario"]
+    buyer, provider = scenario["buyer"], scenario["provider"]
+    expectation = buyer["purchaseExpectation"]
+    address = inputs["payerAddress"]
+    record = GENERATOR["decode"](provider["authorityRecord"])
+    record["publicKey"] = inputs["observerPublicKey"]
+    authority = encode(record)[:-1].decode()
+    requirement = provider["terms"]["requirement"]
+    payload = encode(dict(address=address, publicKey=inputs["payerPublicKey"], authorityRecord=authority,
+                          capabilityPublicKey=inputs["capabilityPublicKey"], toAddress=requirement["payTo"],
+                          tokenStandard=requirement["asset"]))
+    result = GENERATOR["decode"](GENERATOR["CANDIDATE"]["node_line"](
+        ("qualification/prepare-clean-purchase.mjs", "--public-identities"), payload, 512))
+    require(set(result) == {"capabilityCommitment", "recordDigest"})
+    buyer.update(expectedAddress=address, expectedPublicKey=inputs["payerPublicKey"], publicCaPem=inputs["publicCaPem"])
+    buyer["policy"]["accountId"] = address
+    provider["authorityRecord"] = authority
+    expectation["authorityProfile"]["recordDigest"] = result["recordDigest"]
+    for selection in (provider["selection"], expectation["selection"]):
+        selection.update(holderId=address, capabilityCommitment=result["capabilityCommitment"])
+    # Momentum producers are independent of the selected payer.
+    observed = selected["observations"]
+    observed["frontierAccountBlock"]["address"] = address
+    observed["buyer"]["accountInfo"]["address"] = address
+    options["observations"]["provider"]["accountInfo"]["address"] = address
+    del options["issuedAt"]
+    options.update(firstStartMs=inputs["firstStartMs"], lastStartMs=inputs["lastStartMs"])
+    options["issuedAt"] = scheduled_issue_time(options, scenario)
 
 
 def scheduled_issue_time(options, scenario):
@@ -54,14 +112,23 @@ def main(args, stream, output):
         stage = name
 
     try:
-        template = args == ["--template"]
+        public_template = len(args) == 2 and args[0] == "--public-template-sha256"
+        template = args == ["--template"] or public_template
         require(template or (len(args) == 2 and args[0] in ("--document-sha256", "--schedule-sha256")))
         mark_stage("PRIVATE_OUTPUT")
         require(not output.isatty())
         if template:
+            if public_template:
+                mark_stage("PUBLIC_INPUTS")
+                inputs = read_public_inputs(stream, args[1])
             mark_stage("TEMPLATE")
             example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
             line, selection = example["example_fresh_inputs"](GENERATOR)
+            if public_template:
+                mark_stage("PUBLIC_TEMPLATE")
+                options, selected = json.loads(line), json.loads(selection)
+                apply_public_inputs(options, selected, inputs)
+                line, selection = encode(options), encode(selected)
         else:
             mark_stage("DOCUMENT")
             options, selected = read_document(stream, args[1])

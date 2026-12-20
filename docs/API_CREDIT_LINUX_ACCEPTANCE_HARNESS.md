@@ -606,7 +606,7 @@ for shard in 1 2 3 4; do
 done
 ```
 
-Each job discovers the complete suite, checks for at least 273 unique
+Each job discovers the complete suite, checks for at least 277 unique
 test IDs, sorts them and runs every fourth case starting at its own
 one-based position. New cases enter the same partition automatically.
 Skips, expected failures, unexpected successes and incomplete runs fail
@@ -4979,6 +4979,49 @@ policy with independently selected inputs. Keep nested JSON strings
 as strings. Never include secrets, responses or host paths. Keep the
 existing two-input route below for previously pinned selection bytes.
 Reformatting such a selection can change its digest.
+
+#### Start with public fixture identities and a funding window
+
+For a new v11 purchase, use the following command **in place of**
+`--template` to avoid editing the repeated payer fields, capability
+commitments and observer record digest by hand. Supply a reviewed UTF-8
+JSON object of at most 128 KiB with exactly these fields.
+
+| Field | Value |
+| --- | --- |
+| `version` | Integer 1 |
+| `payerAddress` | Zenon user address of the synthetic payer |
+| `payerPublicKey` | 32 public bytes in padded standard Base64 |
+| `capabilityPublicKey` | 32 public bytes in unpadded Base64url for lookup and service requests |
+| `observerPublicKey` | 32 public bytes in unpadded Base64url for the synthetic observer |
+| `publicCaPem` | One public CA certificate in PEM with LF endings, including the final LF, at most 65,536 bytes |
+| `firstStartMs`, `lastStartMs` | Inclusive Unix millisecond bounds for the funding checks |
+
+Use three distinct, disposable public values. Keep private keys, the
+credential, TLS frames and all responses out of this input. The tool
+cannot detect a private value mislabeled as a public field.
+
+```bash
+python3 -I -S -B qualification/prepare-fresh-inputs.py \
+  --public-template-sha256 "$REVIEWED_PUBLIC_INPUTS_SHA256" < "$PUBLIC_INPUTS" >&3
+```
+
+The digest covers the exact input bytes. The command checks the payer's
+address against the declared public bytes and fills the spending account,
+both holder IDs and the simulated account reads. It preserves the Momentum
+producers, offer and price. It derives the capability commitment for both
+selections and binds the buyer's authority digest to the updated observer
+record. The schedule calculation below sets `issuedAt` and checks both
+bounds. The PEM check covers framing and encoding only.
+
+The result is **one editable document**. Review the generated identities,
+the unchanged example terms, observations, timing and limits. Use
+`--document-sha256` on the reviewed result before
+[collecting responses](#prepare-a-complete-purchase-before-opening-a-task).
+The template supplies no proof of key ownership, certificate trust,
+signature verification or Linux acceptance.
+
+#### Convert a reviewed template to the private input pair
 
 Review the exact UTF-8 document (at most 32 MiB) and its SHA-256.
 The converter checks that digest before parsing, rejects duplicate

@@ -30,6 +30,24 @@ def prepare_fresh_cli(raw=None, *, schedule=False):
     return example["_capture"]((*cmd, *args), b"ignored" if raw is None else raw, 2 * GENERATOR["LIMIT"])
 
 
+def public_template_inputs():
+    # Inert repeated bytes. The address encodes the zero prefix and the
+    # first 19 bytes of SHA3-256 over 32 copies of 42. No key or TLS operation.
+    return dict(version=1, payerAddress="z1qrg50pxpgvxg63p6npns4ehp63ejpa47e2zuph",
+                payerPublicKey=b64encode(bytes([42]) * 32).decode(),
+                capabilityPublicKey=urlsafe_b64encode(bytes([249]) * 32).rstrip(b"=").decode(),
+                observerPublicKey=urlsafe_b64encode(bytes([245]) * 32).rstrip(b"=").decode(),
+                publicCaPem="-----BEGIN CERTIFICATE-----\nREFUQQ==\n-----END CERTIFICATE-----\n",
+                firstStartMs=1800000000000, lastStartMs=1800000064499)
+
+
+def public_template_cli(raw):
+    example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+    cmd = (sys.executable, "-I", "-S", "-B", "qualification/prepare-fresh-inputs.py",
+           "--public-template-sha256", pin(raw)["sha256"])
+    return example["_capture"](cmd, raw, 2 * GENERATOR["LIMIT"])
+
+
 def declared_example():
     example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
     node, limit = example["node_line"], RUNNER["PREFLIGHT_INPUT_CAP"]
@@ -134,6 +152,73 @@ class WorkloadExample(unittest.TestCase):
             self.assertEqual(report[key], 0)
         for value in (b"private.", b"ServiceCredit", b"manifest.private", b"credential", b"/"):
             self.assertNotIn(value, output)
+
+    def test_public_template_binds_the_payer_both_selections_and_authority_without_changing_terms(self):
+        inputs = public_template_inputs()
+        status, raw = public_template_cli(encode(inputs))
+        self.assertEqual(status, 0)
+        document = json.loads(raw)
+        original = json.loads(prepare_fresh_cli()[1])
+        scenario = document["selection"]["scenario"]
+        buyer, provider = scenario["buyer"], scenario["provider"]
+        expectation = buyer["purchaseExpectation"]
+        self.assertEqual(buyer["expectedPublicKey"], inputs["payerPublicKey"])
+        self.assertEqual(buyer["publicCaPem"], inputs["publicCaPem"])
+        observations = document["selection"]["observations"]
+        for address in (buyer["expectedAddress"], buyer["policy"]["accountId"], expectation["selection"]["holderId"],
+                        provider["selection"]["holderId"], observations["frontierAccountBlock"]["address"],
+                        observations["buyer"]["accountInfo"]["address"],
+                        document["options"]["observations"]["provider"]["accountInfo"]["address"]):
+            self.assertEqual(address, inputs["payerAddress"])
+        commitment = pin(b"zenon-x402-service-credit-capability-key-v1\0" + bytes([249]) * 32)["sha256"]
+        for party in (expectation, provider):
+            self.assertEqual(party["selection"]["capabilityCommitment"], "sha256:" + commitment)
+        record = provider["authorityRecord"]
+        digest = pin(b"zenon-x402:funding-provider-attestation-authority-v1\0" + record.encode())["sha256"]
+        self.assertEqual(json.loads(record)["publicKey"], inputs["observerPublicKey"])
+        self.assertEqual(expectation["authorityProfile"]["recordDigest"], "sha256:" + digest)
+        self.assertEqual(document["options"]["issuedAt"], 1800000004)
+        self.assertEqual(observations["frontierMomentum"], original["selection"]["observations"]["frontierMomentum"])
+        self.assertEqual(provider["terms"], original["selection"]["scenario"]["provider"]["terms"])
+        self.assertNotIn(inputs["capabilityPublicKey"].encode(), raw)
+
+    def test_public_template_refuses_mismatched_or_shared_public_bytes_and_impossible_timing(self):
+        inputs = public_template_inputs()
+        for changes in (dict(payerPublicKey=b64encode(bytes([43]) * 32).decode()),
+                        dict(payerPublicKey=inputs["payerPublicKey"].rstrip("=")),
+                        dict(observerPublicKey=inputs["capabilityPublicKey"]),
+                        dict(capabilityPublicKey=inputs["payerPublicKey"].rstrip("=")),
+                        dict(observerPublicKey=inputs["observerPublicKey"] + "="),
+                        dict(lastStartMs=inputs["firstStartMs"] - 1)):
+            with self.subTest(field=list(changes)):
+                self.assertEqual(public_template_cli(encode(dict(inputs, **changes))), (1, b""))
+
+    def test_public_template_requires_a_pinned_bounded_public_record_and_private_capture(self):
+        inputs = public_template_inputs()
+        raw = encode(inputs)
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        with patch.object(runpy, "run_path", side_effect=AssertionError) as projection:
+            for data, tty, digest, stage in (
+                (raw, True, pin(raw)["sha256"], "PRIVATE_OUTPUT"),
+                (raw, False, "f" * 64, "PUBLIC_INPUTS"),
+                (raw + b" " * 131072, False, None, "PUBLIC_INPUTS"),
+                (raw.replace(b'"version":1', b'"version":1,"version":1'), False, None, "PUBLIC_INPUTS"),
+                (encode(dict(inputs, credential="private.example")), False, None, "PUBLIC_INPUTS"),
+                (encode(dict(inputs, payerAddress=inputs["payerAddress"][:-1])), False, None, "PUBLIC_INPUTS"),
+                (encode(dict(inputs, payerPublicKey="A" * 45)), False, None, "PUBLIC_INPUTS"),
+                (encode(dict(inputs, firstStartMs=True)), False, None, "PUBLIC_INPUTS"),
+                (encode(dict(inputs, publicCaPem=inputs["publicCaPem"] * 2)), False, None, "PUBLIC_INPUTS"),
+                (raw.replace(b"REFUQQ==", b"not-a-certificate"), False, None, "PUBLIC_INPUTS"),
+            ):
+                stream, out, errors = io.BytesIO(data), Mock(), io.StringIO()
+                out.isatty.return_value = tty
+                with redirect_stderr(errors):
+                    self.assertEqual(main(["--public-template-sha256", digest or pin(data)["sha256"]], stream, out), 1)
+                self.assertEqual(errors.getvalue(), "FRESH_INPUT_PREPARATION_UNKNOWN stage=" + stage + "\n")
+                out.write.assert_not_called()
+                if tty:
+                    self.assertEqual(stream.tell(), 0)
+            projection.assert_not_called()
 
     def test_editable_template_round_trips_and_applies_the_chosen_workload(self):
         status, raw = prepare_fresh_cli()
@@ -2941,6 +3026,61 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                       read_observer=Mock())
         host = {key: options[key] for key in ("node_path", "runtime_pin", "parts")}
         return pair, inputs, host, request, plan
+
+    def test_public_template_reaches_all_v11_files_and_first_request_replay_on_memory_ports(self):
+        inputs = public_template_inputs()
+        status, document = public_template_cli(encode(inputs))
+        self.assertEqual(status, 0)
+        status, pair = prepare_fresh_cli(document)
+        self.assertEqual(status, 0)
+        line, selection = pair.split(b"\n", 1)
+        source = self.template["sourcePinsSha256"]
+        capability = urlsafe_b64decode(inputs["capabilityPublicKey"] + "=")
+        received = []
+
+        def table(messages):
+            received.extend(messages)
+            return dict.fromkeys(messages, bytes(64))
+
+        def digest(value):
+            return pin(value)["sha256"]
+
+        # Simulate review callbacks only for the inert fixture.
+        stage = GENERATOR["prepare_clean_from_fresh_inputs"](
+            io.BytesIO(pair), inputs_sha256=digest(line + b"\n"), selection_sha256=digest(selection),
+            source_pins_sha256=source, read_block=lambda message: table([message]),
+            read_lookup=lambda message: (capability, table([message])), read_service_batch=table,
+            read_observer=lambda message: table([message]), review_unsigned=digest, review_block_return=digest,
+            review_commit_plan=digest, review_lookup=lambda material, lookup: (digest(material), digest(lookup)),
+            review_observations=digest, review_messages=digest, review_observer=digest)
+        self.assertEqual((len(received), len(set(received))), (103, 103))
+        with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
+            registration.enter_context(self.fresh_layout())
+
+            def channel(_, line):
+                registration.close()
+                return digest(line)
+
+            def staging(_, line):
+                window = json.loads(line)["fundingStartWindowMs"]
+                self.assertLessEqual(int(window["opensAt"]), inputs["firstStartMs"])
+                self.assertGreater(int(window["closesBefore"]), inputs["lastStartMs"])
+                obs.now = inputs["firstStartMs"]
+                reads.enter_context(self.staged_files(obs))
+                return digest(line)
+
+            receipt, report = stage(self.task, node_path=self.channel_args["node_path"],
+                                    runtime_pin=obs.runtime, parts=self.parts,
+                                    review_channel=channel, review_staging=staging)
+        self.assertEqual((receipt["files"], len(self.files), report["manifestVersion"],
+                          report["applicationProgramsExecuted"], len(received)), (18, 18, 11, 0, 103))
+        buyer = json.loads(self.files["run-profile.json"])
+        self.assertEqual(buyer["publicCaPem"], inputs["publicCaPem"])
+        self.assertEqual(buyer["configuration"]["fundingOptions"]["expectedAddress"], inputs["payerAddress"])
+        commands = list(map(json.loads, self.files["run-commands.jsonl"].splitlines()))
+        original = [row["input"] for row in commands if row["operation"] == "submitService"]
+        self.assertEqual(len(original), 100)
+        self.assertEqual([row["input"] for row in commands if row["operation"] == "replayService"], original[:1])
 
     def test_before_task_pair_collects_scheduled_batches_and_reproduces_v11_without_an_earlier_task(self):
         with self.installed_task() as obs:
@@ -6495,7 +6635,7 @@ def preparation_shards(suite):
                 yield item
 
     ordered = sorted(cases(suite), key=lambda case: case.id())
-    if len(ordered) < 273 or len({case.id() for case in ordered}) != len(ordered):
+    if len(ordered) < 277 or len({case.id() for case in ordered}) != len(ordered):
         raise ValueError("Incomplete or duplicate preparation selection")
     # Interleave neighboring tests so a group of expensive cases does not
     # consume one job's entire budget. Keep each class together within a job.

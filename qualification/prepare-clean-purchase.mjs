@@ -1,8 +1,9 @@
 // Offline DATA only. Prepare the challenge, unsigned fixture, independently
 // pinned synthetic payment or read-only grant lookup.
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
-import { createServiceCreditCapabilitySigningBytes } from '../src/service-credit-capability.js';
+import { createServiceCreditCapabilitySigningBytes, deriveServiceCreditCapabilityCommitment } from '../src/service-credit-capability.js';
 import { encodeB64Json } from '../src/x402-wire.js';
 import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
 import { captureApiCreditOriginalGrantPayment } from '../src/api-credit-original-grant-query-profile.js';
@@ -12,7 +13,7 @@ import { captureZenonDynamicPlasmaFundingPostPreparationInput } from '../src/zen
 import { assembleZenonDynamicPlasmaOriginalFundingDataV2 } from '../src/zenon/dynamic-plasma-original-funding-data.js';
 import { captureNonDpFusedResourcePolicy } from '../src/zenon/non-dp-fused-resource-policy.js';
 import { createNonDpObservedUserSendReadAdapter } from '../src/zenon/non-dp-observed-user-send-read-adapter.js';
-import { createDynamicPlasmaJsonRpcReadTransport } from '../src/zenon/dynamic-plasma-json-rpc-read-transport.js';
+import { createDynamicPlasmaJsonRpcReadTransport, decodeZenonUserSendHashCores } from '../src/zenon/dynamic-plasma-json-rpc-read-transport.js';
 import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
 import { createFixedZenonFundingPolicy } from '../src/service-credit-zenon-fixed-funding-policy.js';
@@ -165,11 +166,34 @@ async function checkTaskProfiles(text) {
   }
 }
 
+// Only public DATA from a new template. Match the declared payer bytes using
+// the same user-address layout as dynamic-plasma-user-send-key-binding.js.
+function publicIdentities(text) {
+  const { address, publicKey, capabilityPublicKey, authorityRecord, toAddress, tokenStandard } = JSON.parse(text);
+  const fields = { address, publicKey, capabilityPublicKey, authorityRecord, toAddress, tokenStandard };
+  if (canonicalJson(fields) + '\n' !== text || typeof publicKey !== 'string' || address === toAddress
+      || typeof authorityRecord !== 'string') throw new TypeError();
+  const payer = Buffer.from(publicKey, 'base64');
+  if (payer.length !== 32 || payer.toString('base64') !== publicKey) throw new TypeError();
+  const core = decodeZenonUserSendHashCores({ address, toAddress, tokenStandard });
+  const digest = createHash('sha3-256').update(payer).digest();
+  if (!Buffer.from(core.address).equals(Buffer.concat([Buffer.from([0]), digest.subarray(0, 19)]))) {
+    throw new TypeError();
+  }
+  const capabilityCommitment = deriveServiceCreditCapabilityCommitment({ publicKey: capabilityPublicKey });
+  const recordDigest = 'sha256:' + sha256Hex('zenon-x402:funding-provider-attestation-authority-v1\0' + authorityRecord);
+  projectStoredZenonFundingAuthorityProfile(authorityRecord, recordDigest);
+  const observer = JSON.parse(authorityRecord).publicKey;
+  if (new Set([payer.toString('base64url'), capabilityPublicKey, observer]).size !== 3) throw new TypeError();
+  return { capabilityCommitment, recordDigest };
+}
+
 async function prepare() {
   const mode = process.argv[2];
   if (process.stdout.isTTY || (process.argv.length !== 2
       && (process.argv.length !== 3 || !['--grant-query', '--original-payment', '--unsigned-block',
-        '--capability-messages', '--observer-message', '--task-profiles', '--provider-observations'].includes(mode)))) {
+        '--capability-messages', '--observer-message', '--task-profiles', '--provider-observations',
+        '--public-identities'].includes(mode)))) {
     throw new TypeError();
   }
   const limit = mode === '--provider-observations' ? 2 * 1024 * 1024
@@ -182,6 +206,10 @@ async function prepare() {
     chunks.push(chunk);
   }
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks, bytes));
+  if (mode === '--public-identities') {
+    process.stdout.write(canonicalJson(publicIdentities(text)) + '\n');
+    return;
+  }
   if (mode === '--provider-observations') {
     if (!text.endsWith('\n')) throw new TypeError();
     const { checkUnsignedProviderObservations } = await import('./api-credit-linux-rpc-fixture.mjs');
