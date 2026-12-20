@@ -657,7 +657,7 @@ for shard in 1 2 3 4; do
 done
 ```
 
-Each job discovers the complete suite, checks for at least 350 unique
+Each job discovers the complete suite, checks for at least 356 unique
 test IDs, sorts them and runs every fourth case starting at its own
 one-based position. New cases enter the same partition automatically.
 Skips, expected failures, unexpected successes and incomplete runs fail
@@ -5974,6 +5974,44 @@ The first call reads no installed packages, private frames or task
 directories. Neither call generates keys, signs requests or runs the
 applications.
 
+#### Reserve a staged check in the original task
+
+To prepare one command directly from the reviewed manifest, choose
+one of these modes when calling `stage`. Use a separate task for each
+mode. Both v11 and v12 support this step without a database exchange.
+
+| `staged_check` | Registered files | What the command would run with separate approval |
+| --- | ---: | --- |
+| [`preflight`](#check-staged-proofs-before-starting-the-applications) | 5 | The Node proof check |
+| [`offer-refusal`](#check-a-staged-offer-refusal-before-opening-stores) | 9 | The proof check and one buyer invocation with the changed public offer |
+
+Use this call in place of the two-result example above. Include the
+manifest pin in the independent staging review. Keep the task open and
+allow time for a second file check inside the start window.
+
+```python
+receipt, file_check, reserve_once = stage(
+    task, node_path=str(target_node), runtime_pin=reviewed_node_pin, parts=parts,
+    review_channel=review_channel, review_staging=review_staging,
+    staged_check="preflight",
+)
+
+# Once opensAt is reached, before closesBefore, in the same owner process.
+command, finish = reserve_once(python=reviewed_python)
+```
+
+The reservation reads the original manifest digest from the reviewed
+plan. It rechecks the task directories, staged inputs, runtime, source
+and package pins, device, capacity and window. It registers outputs
+without launching the command. Follow the selected mode's capture and
+completion instructions with this exact pair. Do not reserve again.
+
+`CHECK_SELECTION` rejects other modes and combinations with
+`prepare_stores`. The `CHECK_` stages use the same directory, space,
+device and time checks as the `STORE_` stages below, without requiring
+`exchange_registered`. A failed attempt consumes the reservation
+callback. Preserve any files already registered and propagate the error.
+
 #### Defer the clean store reservation until the start window
 
 Choose this form **instead of** the two-result staging call above when
@@ -6084,6 +6122,12 @@ receipt, file_check = generator["generate_fresh_clean_fixtures"](
     mark_stage=record_stage,
 )
 ```
+
+For a [staged check](#reserve-a-staged-check-in-the-original-task), add
+`staged_check="preflight"` or `staged_check="offer-refusal"` to the
+fresh task call and unpack the third result as `reserve_once`. The same
+option applies to `generate_fresh_handoff_refusal_fixtures` after its
+additional reviews.
 
 For a [deferred store reservation](#defer-the-clean-store-reservation-until-the-start-window)
 in this same v11 task, use the following call in place of the example
