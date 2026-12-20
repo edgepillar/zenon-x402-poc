@@ -265,7 +265,8 @@ export async function runNativeIssuedProviderOperator(args, readPackageState) {
     guard();
     frame.pipesEntered = true;
     frame.pipes = createNativeIssuedProviderOperatorPipes(args);
-    if (Object.hasOwn(args, 'storeRequestFd') || Object.hasOwn(args, 'storeReplyFd')) {
+    if (Object.hasOwn(args, 'storeRequestFd') || Object.hasOwn(args, 'storeReplyFd')
+        || Object.hasOwn(args, 'revisionRequestFd') || Object.hasOwn(args, 'revisionReplyFd')) {
       frame.stores = captureProviderStoreChannel(args);
     }
     guard();
@@ -306,11 +307,14 @@ export async function runNativeIssuedProviderOperator(args, readPackageState) {
       secret.fill(0);
     }
     guard();
-    frame.journal = new SettlementJournal({
-      ...c.journal,
-      clock: F(() => new DATE(now())),
-      existingOnly: true
-    });
+    const journalOptions = { ...c.journal, clock: F(() => new DATE(now())), existingOnly: true };
+    if (Object.hasOwn(args, 'revisionRequestFd')) {
+      const owner = frame.stores.bindRevisions(c, profileDigest, guard);
+      frame.journal = SettlementJournal.forManagedRevisions(
+        journalOptions, owner.identity, owner.reserve, owner.exchange);
+    } else {
+      frame.journal = new SettlementJournal(journalOptions);
+    }
     frame.pendingJournal = A(LOAD, frame.journal, []);
     const loaded = await startupValue(frame.pendingJournal, c.control.operationBudgetMs);
     frame.pendingJournal = null;
@@ -513,6 +517,19 @@ export async function runNativeIssuedProviderOperator(args, readPackageState) {
       else if (frame.roles !== null) frame.roles.close();
     } catch {
       hold();
+    }
+    // The owner's acknowledgement alone cannot establish the application's
+    // final readback. Re-enter the same journal after the controller closes.
+    if (frame.stores?.verifyRevisions && !frame.auxHeld && (exitCode === 0 || exitCode === 1)) {
+      try {
+        frame.pendingJournal = A(LOAD, frame.journal, []);
+        const final = await startupValue(frame.pendingJournal, remaining());
+        frame.pendingJournal = null;
+        if (clock() > frame.deadline) fail();
+        frame.stores.verifyRevisions(final);
+      } catch {
+        hold();
+      }
     }
     try {
       if (frame.stores !== null) frame.stores.close();

@@ -365,9 +365,9 @@ class ReceiptTests(unittest.TestCase):
         main, suites = CHECKS["main"], CHECKS["RECOVERY"]
         link_suite = "qualification/full-package-link.behavior.mjs"
         cli_suite = "test/issued-provider-cli-admission.test.mjs"
-        for suite, before, current in ((cli_suite, 20, 22), (CHECKS["SPENDING_OWNER"], 4, 5),
+        for suite, before, current in ((cli_suite, 22, 25), (CHECKS["SPENDING_OWNER"], 4, 5),
                                        (CHECKS["OBSERVER_OWNER"], 4, 5), (CHECKS["JOURNAL_OWNER"], 3, 4),
-                                       (CHECKS["JOURNAL_REVISION"], 4, 5), (link_suite, 49, 50),
+                                       (CHECKS["JOURNAL_REVISION"], 5, 6), (link_suite, 49, 50),
                                        ("test/issued-x402-project.test.mjs", 41, 44),
                                        ("test/issued-x402-bridge.test.mjs", 4, 7)):
             self.assertEqual(suites[suite], current)
@@ -554,7 +554,7 @@ class ReceiptTests(unittest.TestCase):
                 run.assert_not_called()
 
     def test_exchange_is_separate_from_javascript_data(self):
-        self.assertGreaterEqual(EXCHANGE_CASES, 205)
+        self.assertGreaterEqual(EXCHANGE_CASES, 208)
         self.assertEqual(CHECKS["validate_exchange"](transcript()), EXCHANGE_CASES)
         for change in (dict(cases=EXCHANGE_CASES - 1), dict(passed=1), dict(nativeExecutions=False),
                        dict(nativeExecutions=1), dict(scope="other"), dict(extra="other")):

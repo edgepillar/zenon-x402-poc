@@ -7138,7 +7138,7 @@ state for review and do not retry, adopt or remove the files.
 
 For a clean v11 fixture without retained SPV, the task owner can prepare
 a single-use command with managed payer, journal, service, intake, spending
-and observer creation. Preparation reserves 55 capture files and starts no processes.
+and observer creation. Preparation reserves 57 capture files and starts no processes.
 
 ```python
 command, run_once = runner["prepare_candidate_store_evidence"](
@@ -7171,11 +7171,10 @@ close checks still apply. Without this descriptor pair the CLI keeps its
 exclusive initialization behavior. The runner checks both captures and
 the original files after setup, immediately before provider launch, before
 reading buyer credentials and before the first funding submission fragment.
-It checks again after provider exit and before recording the result.
-The owner checks before each provider store allocation. At retention
-it still requires the original pair. A later atomic replacement changes the
-registered identity and must put the task on hold until a supervisor can
-register that transition. Preserve partial state.
+The owner checks before each provider store allocation. The runner
+checks the full revision history after provider exit and again after
+recovery before recording the result. The owner independently checks it
+against the exchanges it observed before retaining the captures.
 
 The opt-in application writer, `SettlementJournal.forManagedRevisions`,
 starts from the selected device and the three initialization inodes. Its
@@ -7193,10 +7192,37 @@ After directory sync the writer checks both images. The previous state
 stays at the pending name. Failure, including a missing acknowledgement,
 holds this journal instance without a retry or cleanup. These checks assume
 a single supervised writer. They do not establish cross-process fencing
-or prove atomicity from the final contents. Only memory descriptors and a
-simulated owner exercise this path. The provider does not select it yet.
-The owner channel, durable exchange accounting and restart reconciliation
-are still required before using it in a managed run.
+or prove atomicity from the final contents.
+
+For the managed run the provider gets two more private descriptors,
+`--revision-request-fd` and `--revision-reply-fd`. Only this explicit pair selects
+the supervised writer. The owner and provider exchange ASCII lines with
+one space between fields and a final LF. The total limits are 803 request
+bytes and 456 reply bytes. Decimal values have no leading zeroes.
+
+| Step | Request | Reply |
+| --- | --- | --- |
+| Open before loading the journal | revision PROFILE_SHA256 | revision DIR_INO:LIVE_INO:MARKER_INO |
+| Reserve after observer allocation | reserve N OLD_INO OLD_SHA256 BYTES NEW_SHA256 | reserve N NEW_INO:EMPTY_CTIME_NS |
+| Commit after staging | exchange N NEW_INO NEW_CTIME_NS OLD_CTIME_NS | exchange N NEW_SHA256 |
+
+The opening request binds the public provider profile. Each reserve and
+exchange pair shares one deadline capped by both the bootstrap and control
+operation budgets. The clean flow has two or three revisions, covering
+validation, optional acknowledgement and inclusion. On close the provider
+reloads the same journal and requires the acknowledged revision with one
+included original. Any unexplained name, missing image, changed transcript
+or ambiguous result holds the run.
+
+The task must supply a trusted `exchange_registered` operation. It takes two
+task-relative names and the expected live and candidate file identities
+(device, inode, owner, mode, size, modification and change times). It must
+check both registrations and identities, exchange the names atomically
+and durably account for both images before returning true. The runner
+does not implement that storage primitive. Without it the prepared
+command fails before launch with `MANAGED_JOURNAL_EXCHANGE_UNAVAILABLE`.
+Keep execution on hold pending supervisor support, crash reconciliation
+and SQLite sidecar accounting. Tests use simulated descriptors and storage.
 
 Only the fresh provider gets the first pair of store descriptors via
 `--store-request-fd` and

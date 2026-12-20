@@ -99,6 +99,8 @@ PAYER_REPLY = "payer-create.reply.private.bin"
 STORE_MODE = "--execute-owner-stores"
 JOURNAL_REQUEST = "journal-create.request.private.bin"
 JOURNAL_REPLY = "journal-create.reply.private.bin"
+REVISION_REQUEST = "journal-revision.request.private.bin"
+REVISION_REPLY = "journal-revision.reply.private.bin"
 STORE_REQUEST = "provider-create.request.private.bin"
 STORE_REPLY = "provider-create.reply.private.bin"
 STORE_ROLES = ("service", "intake")
@@ -1585,9 +1587,10 @@ class ProviderProcess:
             options = []
             if isinstance(self.outdir, _ExecutionOutputs) and self.outdir.files.mode == "owner-stores":
                 channel = self.outdir.provider_descriptors(owned)
-                require(len(set(channel)) == 4 and not self.fds.intersection(channel))
+                require(len(channel) == len(set(channel)) == 6 and not self.fds.intersection(channel))
                 options = ["--store-request-fd", str(channel[0]), "--store-reply-fd", str(channel[1]),
-                           "--observer-request-fd", str(channel[2]), "--observer-reply-fd", str(channel[3])]
+                           "--observer-request-fd", str(channel[2]), "--observer-reply-fd", str(channel[3]),
+                           "--revision-request-fd", str(channel[4]), "--revision-reply-fd", str(channel[5])]
             launch_start, remaining = begin_launch(self.report, self.deadline, minimum_ms=1)
             bootstrap_ms = min(self.bootstrap_ms, remaining)
             self.child = subprocess.Popen([str(self.node), PROVIDER_ENTRY, "--profile-fd", str(profile_fd), "--tls-fd", str(tls_fd),
@@ -3154,6 +3157,8 @@ def _reserved_slots(mode):
             yield STORE_REPLY
             yield OBSERVER_REQUEST
             yield OBSERVER_REPLY
+            yield REVISION_REQUEST
+            yield REVISION_REPLY
             yield SPENDING_REQUEST
             yield SPENDING_REPLY
         if mode != "payer-only":
@@ -3198,6 +3203,10 @@ def _check_folder(root, mode):
 
 
 def _slot_cap(name):
+    if name == REVISION_REQUEST:
+        return 803
+    if name == REVISION_REPLY:
+        return 456
     if name in (SPENDING_REQUEST, OBSERVER_REQUEST):
         return 74
     if name in (SPENDING_REPLY, OBSERVER_REPLY):
@@ -3345,7 +3354,8 @@ class _ExecutionOutputs:
     def provider_descriptors(self, stack):
         require(self.files.mode == "owner-stores" and JOURNAL_REPLY in self.captured)
         return (*self._channel(stack, STORE_REQUEST, STORE_REPLY),
-                *self._channel(stack, OBSERVER_REQUEST, OBSERVER_REPLY))
+                *self._channel(stack, OBSERVER_REQUEST, OBSERVER_REPLY),
+                *self._channel(stack, REVISION_REQUEST, REVISION_REPLY))
 
     def spending_descriptors(self, stack):
         require(self.files.mode == "owner-stores" and STORE_REPLY in self.captured)
@@ -3362,7 +3372,7 @@ class _ExecutionOutputs:
         stack.callback(os.close, fd)
         require(_slot_identity(os.fstat(fd)) == files.slots[reply] == files.snapshot(reply, 0))
         require(min(fd, request.fileno()) >= 3 and fd != request.fileno())
-        if output in (JOURNAL_REQUEST, STORE_REQUEST, SPENDING_REQUEST, OBSERVER_REQUEST):
+        if output in (JOURNAL_REQUEST, STORE_REQUEST, SPENDING_REQUEST, OBSERVER_REQUEST, REVISION_REQUEST):
             require(max(fd, request.fileno()) <= 1023)
         files.pending.remove(reply)
         files.writing.add(reply)
@@ -3379,14 +3389,28 @@ class _ExecutionOutputs:
                 and reply.startswith(f"{device}:{inode}:".encode("ascii")))
         self.captured.update({PAYER_REQUEST: pin(request), PAYER_REPLY: pin(reply)})
 
-    def check_journal(self):
+    def check_journal(self, *, revised=False):
         digest, directory, parent, state = self.journal_selection
         require(self.files.mode == "owner-stores" and not self.files.pending.intersection((JOURNAL_REQUEST, JOURNAL_REPLY)))
-        current = _journal_pair(directory, parent, state)
-        if JOURNAL_REPLY in self.captured:
+        if not revised:
+            current = _journal_pair(directory, parent, state)
+            if JOURNAL_REPLY not in self.captured:
+                self.journal_identity = current
             require(current == self.journal_identity)
         else:
-            self.journal_identity = current
+            current = self.journal_identity
+        if revised or REVISION_REQUEST not in self.files.pending:
+            profile, limit = self.revision_selection
+            requests, replies = (_capture_bytes(self.files, name) for name in (REVISION_REQUEST, REVISION_REPLY))
+            if not revised:
+                require((requests, replies) == _revision_open(profile, current))
+            else:
+                rows = _revision_history(directory, parent, state, current, profile, limit, requests, replies)
+                if REVISION_REQUEST not in self.captured:
+                    self.revision_rows = rows
+                require(self.revision_rows == rows)
+                for name, raw in ((REVISION_REQUEST, requests), (REVISION_REPLY, replies)):
+                    require(self.captured.setdefault(name, pin(raw)) == pin(raw))
         for name, expected in ((JOURNAL_REQUEST, _store_requests(digest, ("journal",))),
                                (JOURNAL_REPLY, _journal_reply(current))):
             require(_capture_bytes(self.files, name) == expected)
@@ -3734,7 +3758,7 @@ def prepare_candidate_evidence(task, *, python, manifest_sha256, mode):
 
 
 def prepare_candidate_store_evidence(task, *, python, manifest_sha256):
-    """Clean v11 with owner-created databases and initial journal. Later writes still need supervision."""
+    """Clean v11 requires owner-managed journal exchange before any foreground launch."""
     return _prepare_staged_check(task, python, manifest_sha256, "owner-stores")
 
 
@@ -4065,22 +4089,176 @@ def _journal_allocation(task, files, profile_bytes, spending):
             guard()
             require(stream.write(reply) == len(reply))
 
-    def verify():
-        require(created is not None and _journal_pair(directory, parent, inputs()) == created)
+    def verify(*, revised=False):
+        state = inputs()
+        require(created is not None and (revised or _journal_pair(directory, parent, state) == created))
         require(_capture_bytes(files, JOURNAL_REPLY) == _journal_reply(created))
+        return (directory, parent, state), created
 
     location()
     require(optional_lstat(directory) is None)
     return serve, verify
 
 
+def _revision_open(digest, pair):
+    return _store_requests(digest, ("revision",)), _journal_reply(pair).replace(b"journal ", b"revision ", 1)
+
+
+def _journal_name(directory, revision):
+    return directory / (f".settlement-journal.{revision}.pending" if revision else "settlement-journal.json")
+
+
+def _check_journal_images(directory, parent, pair, images, *, staged=False):
+    """Verify the complete small directory. The live image is last, except during staging."""
+    leaf, _, marker = pair
+    require(_directory_id(directory.parent) == parent and _directory_id(directory) == leaf)
+    # Pending names hold earlier images in revision order. Before the
+    # exchange only the newest pending name still holds the candidate.
+    names = [_journal_name(directory, n) for n in range(1, len(images))]
+    names.append(_journal_name(directory, 0))
+    if staged:
+        names[-2], names[-1] = names[-1], names[-2]
+    marker_path = directory / ".settlement-journal.initialized"
+    expected = {marker_path, *names}
+    entries = iter(directory.iterdir())
+    require({next(entries, None) for _ in expected} == expected and next(entries, None) is None)
+    require(database_identity(marker_path) == marker)
+    rows = []
+    for path, (inode, size, digest) in zip(names, images, strict=True):
+        row = database_identity(path)
+        require(row[:2] == (leaf[0], inode) and row[4] == size)
+        require(hashlib.sha256(checked(path, size, True)).hexdigest() == digest)
+        rows.append(row)
+    require([database_identity(path) for path in names] == rows and database_identity(marker_path) == marker
+            and _directory_id(directory) == leaf and _directory_id(directory.parent) == parent)
+    return rows
+
+
+def _proposal(line, n, previous, limit):
+    match = re.fullmatch(rb"reserve ([123]) ([1-9]\d{0,19}) ([0-9a-f]{64}) ([1-9]\d{0,6}) ([0-9a-f]{64})\n", line)
+    require(match and int(match[1]) == n and int(match[2]) == previous[0] and match[3].decode() == previous[2])
+    require(int(match[4]) <= limit and match[3] != match[5])
+    return int(match[4]), match[5].decode()
+
+
+def _exchange_times(line, n, inode):
+    match = re.fullmatch(rb"exchange ([123]) ([1-9]\d{0,19}) ([1-9]\d{0,19}) ([1-9]\d{0,19})\n", line)
+    require(match and int(match[1]) == n and int(match[2]) == inode)
+    return int(match[3]), int(match[4])
+
+
+def _revision_history(directory, parent, state, pair, digest, limit, requests, replies):
+    """Reconstruct the retained image order independently at exit and after recovery."""
+    sent, received = requests.splitlines(True), replies.splitlines(True)
+    require(len(sent) == len(received) and len(sent) in (5, 7) and (sent[0], received[0]) == _revision_open(digest, pair))
+    images = [(pair[1][1], len(state), pin(state)["sha256"])]
+    used = {row[1] for row in pair}
+    for n in range(1, len(sent) // 2 + 1):
+        size, sha = _proposal(sent[2 * n - 1], n, images[-1], limit)
+        match = re.fullmatch(rb"reserve ([123]) ([1-9]\d{0,19}):([1-9]\d{0,19})\n", received[2 * n - 1])
+        require(match and int(match[1]) == n and int(match[2]) not in used)
+        inode = int(match[2])
+        used.add(inode)
+        _exchange_times(sent[2 * n], n, inode)
+        require(received[2 * n] == f"exchange {n} {sha}\n".encode("ascii"))
+        images.append((inode, size, sha))
+    return _check_journal_images(directory, parent, pair, images)
+
+
+def _serve_revisions(task, files, done, selection, pair, spending, stores):
+    """The task owns both registered names. There is no raw rename fallback."""
+    directory, parent, state, digest, limit = selection
+    require(type(limit) is int and 1024 <= limit <= 4194304)
+    required = spending_required_bytes(spending["filePolicy"])
+    marker = canonical_line(dict(reservationSha256=files.digest))
+    used = {row[1] for row in pair}
+    images = [(pair[1][1], len(state), pin(state)["sha256"])]
+    sent = received = b""
+
+    def guard():
+        require(not done.is_set() and task.scratch == files.root and _directory_id(files.root) == files.owner
+                and _directory_id(files.folder) == files.directory and _directory_id(directory.parent) == parent
+                and _directory_id(directory) == pair[0])
+        require(_capture_bytes(files, "started.private.json", 256) == marker
+                and _capture_bytes(files, REVISION_REQUEST) == sent and _capture_bytes(files, REVISION_REPLY) == received)
+
+    def read_line():
+        nonlocal sent
+        while not done.wait(0.01):
+            row = files.snapshot(REVISION_REQUEST, _slot_cap(REVISION_REQUEST))
+            require(row[:4] == files.slots[REVISION_REQUEST][:4] and row[4] >= len(sent))
+            if row[4] == len(sent):
+                continue
+            raw = _capture_bytes(files, REVISION_REQUEST)
+            require(raw.startswith(sent))
+            suffix = raw[len(sent):]
+            if b"\n" in suffix:
+                require(suffix.count(b"\n") == 1 and suffix.endswith(b"\n"))
+                sent = raw
+                guard()
+                return suffix
+        return None
+
+    def respond(line):
+        nonlocal received
+        guard()
+        require(len(received) + len(line) <= _slot_cap(REVISION_REPLY) and writer.write(line) == len(line))
+        writer.flush()
+        received += line
+
+    initial, answer = _revision_open(digest, pair)
+    require(read_line() == initial and _journal_pair(directory, parent, state) == pair)
+    with files.open(files.folder / REVISION_REPLY) as writer:
+        respond(answer)
+        stores()
+        if done.is_set():
+            return None
+        rows = [pair[1]]
+        for n in range(1, 4):
+            line = read_line()
+            if line is None:
+                break
+            size, sha = _proposal(line, n, images[-1], limit)
+            require(_check_journal_images(directory, parent, pair, images) == rows)
+            live, path = _journal_name(directory, 0), _journal_name(directory, n)
+            require_capacity(required + size, spending_available_bytes(spending))
+            guard()
+            candidate = path.relative_to(files.root).as_posix()
+            require(task.write(candidate, b"", disposable=False) == path)
+            empty = database_identity(path)
+            require(empty[0] == pair[0][0] and empty[1] not in used and empty[4] == 0)
+            require(0 < empty[1] < 10**20 and 0 < empty[6] < 10**20)
+            _sync_owner_entry(directory, pair[0], directory=True)
+            require(database_identity(path) == empty)
+            used.add(empty[1])
+            respond(f"reserve {n} {empty[1]}:{empty[6]}\n".encode("ascii"))
+            line = read_line()
+            require(line is not None)
+            times = _exchange_times(line, n, empty[1])
+            images.append((empty[1], size, sha))
+            staged = _check_journal_images(directory, parent, pair, images, staged=True)
+            require(staged[:-1] == rows and times == (staged[-1][6], rows[-1][6]))
+            require_capacity(required, spending_available_bytes(spending))
+            guard()
+            require(task.exchange_registered(live.relative_to(files.root).as_posix(), candidate,
+                                             expected_live=rows[-1], expected_candidate=staged[-1]) is True)
+            _sync_owner_entry(directory, pair[0], directory=True)
+            rows = _check_journal_images(directory, parent, pair, images)
+            require(rows[:-2] == staged[:-2])
+            respond(f"exchange {n} {sha}\n".encode("ascii"))
+    require(len(images) in (3, 4))
+    return sent, received, rows
+
+
 def _payer_operation(task, files, manifest, command, finish):
-    # Only pinned fixtures select destinations. Nothing is allocated at preparation.
+    # Only pinned fixtures select destinations. Preparation reserves captures only.
     root, folder = files.root, files.folder
     data, paths = read_fixture_inputs(root, manifest["fixturePins"])
     stores = files.mode == "owner-stores"
     if stores:
         spending = json.loads(data["runProfile"], object_pairs_hook=unique_json_members)["spendingFile"]
+        profile_digest = manifest["fixturePins"]["providerProfile"]["sha256"]
+        limit = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members)["journal"]["maxFileBytes"]
         serve_journal, verify_journal = _journal_allocation(task, files, data["providerJournalProfile"], spending)
         serve_provider, verify_provider = _store_allocations(
             task, files, manifest["fixturePins"]["providerProfile"]["sha256"], paths[2:4], spending,
@@ -4110,7 +4288,17 @@ def _payer_operation(task, files, manifest, command, finish):
         files.verify()
         done = threading.Event()
         allocation = []
+        revisions = []
         errors = []
+        if stores and not callable(getattr(task, "exchange_registered", None)):
+            raise ValueError("MANAGED_JOURNAL_EXCHANGE_UNAVAILABLE")
+
+        def serve_stores():
+            provider_ids = serve_provider(done, allocation[0][0])
+            if not done.is_set():
+                spending_ids = serve_spending(done, allocation[0][0], *provider_ids)
+                if not done.is_set():
+                    serve_observer(done, allocation[0][0], *provider_ids, *spending_ids)
 
         def serve():
             try:
@@ -4139,11 +4327,9 @@ def _payer_operation(task, files, manifest, command, finish):
                         serve_journal(done, row[:2])
                         if done.is_set():
                             return
-                        provider_ids = serve_provider(done, row[:2])
-                        if not done.is_set():
-                            spending_ids = serve_spending(done, row[:2], *provider_ids)
-                            if not done.is_set():
-                                serve_observer(done, row[:2], *provider_ids, *spending_ids)
+                        origin, pair = verify_journal()
+                        revisions.append(_serve_revisions(task, files, done, (*origin, profile_digest, limit),
+                                                          pair, spending, serve_stores))
                     return
             except Exception as error:
                 errors.append(error)
@@ -4165,9 +4351,12 @@ def _payer_operation(task, files, manifest, command, finish):
         final = database_identity(payer)
         if stores:
             require(final[:2] == created and final[4] > 0)
-            # Do not adopt later journal replacements. An unregistered change
-            # holds the captures until managed replacement support exists.
-            verify_journal()
+            origin, pair = verify_journal(revised=True)
+            require(len(revisions) == 1 and revisions[0] is not None)
+            requests, replies, rows = revisions[0]
+            require(_capture_bytes(files, REVISION_REQUEST) == requests
+                    and _capture_bytes(files, REVISION_REPLY) == replies)
+            require(_revision_history(*origin, pair, profile_digest, limit, requests, replies) == rows)
             verify_provider()
             verify_spending()
             verify_observer()
@@ -4519,6 +4708,8 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
                                                  object_pairs_hook=unique_json_members)["journal"]["directory"])
         outdir.journal_selection = (pin(data["providerJournalProfile"])["sha256"], directory,
                                     _directory_id(directory.parent), _initial_journal_bytes(preflight))
+        outdir.revision_selection = (manifest["fixturePins"]["providerProfile"]["sha256"],
+                                     provider_profile["journal"]["maxFileBytes"])
     expected_calls = require_rpc_selection(data["rpcFixture"], preflight.get("rpcSelection"))
     required_journal_bytes = preflight["rpcSelection"].get("minimumProviderJournalBytes")
     journal_limit = provider_profile["journal"]["maxFileBytes"]
@@ -4818,7 +5009,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
             check_observer_store()
         rpc_observation = rpc.finish()
         if execution_mode == STORE_MODE:
-            outdir.check_journal()
+            outdir.check_journal(revised=True)
     finally:
         credential[:] = b"\0" * len(credential)
         tls[:] = b"\0" * len(tls)
@@ -4884,7 +5075,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
                          expected_node, manifest["sourcePins"], ledger_expectation)
     require(before == after and recovery_file_identities(recovery_files) == selected_files)
     if execution_mode == STORE_MODE:
-        outdir.check_journal()
+        outdir.check_journal(revised=True)
     matched = time.monotonic()
     require(matched < deadline)
     finish_phase("ledgerAfter", matched)

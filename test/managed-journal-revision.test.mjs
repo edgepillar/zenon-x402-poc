@@ -39,7 +39,7 @@ function record() {
   };
 }
 
-async function fixture(fault = '') {
+async function fixture(fault = '', wired = false) {
   const files = new Map(), calls = [], forbidden = [], handles = new Set();
   const constants = { O_DIRECTORY: 1, O_NOFOLLOW: 2, O_NONBLOCK: 4, O_RDONLY: 0, O_WRONLY: 8 };
   const parent = { ino: 20n, folder: true }, folder = { ino: 21n, folder: true };
@@ -160,16 +160,18 @@ async function fixture(fault = '') {
     if (fault === 'marker-time') files.get(marker).ctimeNs++;
     return request.digest;
   }
+  const link = wired ? await connect(context, reserve, exchange) : null;
+  const owner = link?.owner ?? { identity: { device: 9n, directory: 21n, state: 22n, marker: 23n }, reserve, exchange };
   const journal = SettlementJournal.forManagedRevisions({
     directory, allowedRoot: root, maxRecords: 1, maxFileBytes: 4096, clock: () => stamp,
-  }, { device: 9n, directory: 21n, state: 22n, marker: 23n }, reserve, exchange);
+  }, owner.identity, owner.reserve, owner.exchange);
   const local = value => vm.runInContext('(' + JSON.stringify(value) + ')', context);
   const input = local(record());
   function closed() {
     assert.deepEqual(forbidden, []);
     assert.equal(handles.size, 0);
   }
-  return { files, calls, journal, local, input, closed };
+  return { link, files, calls, journal, local, input, closed };
 }
 
 test('fresh managed revisions preserve every previous image and serialize duplicate validation', async () => {
@@ -238,6 +240,106 @@ test('a lost reply, false receipt or failed readback holds the queue without a s
     assert.equal(files.get(live).ino, fault === 'unchanged' ? 22n : 31n);
     assert.equal(files.get(pending(1)).ino, fault === 'unchanged' ? 31n : 22n);
     await assert.rejects(journal.load(), held);
+    closed();
+  }
+});
+
+// Run the descriptor protocol and journal together. The simulated task
+// owner sees each ASCII line, never the application record or its paths.
+async function connect(context, reserve, exchange) {
+  const traffic = Array(13).fill(''), closed = [];
+  const profile = 'f'.repeat(64);
+  let proposal;
+  function answer(line) {
+    if (line === 'revision ' + profile + '\n') return 'revision 21:22:23\n';
+    assert.match(line, /^[a-z]+ [a-f0-9 ]+\n$/);
+    const [role, n, a, b, c, d] = line.trim().split(' ');
+    const revision = Number(n);
+    if (role === 'reserve') {
+      proposal = { revision, previous: BigInt(a), previousDigest: b, bytes: Number(c), digest: d };
+      const receipt = reserve(Object.freeze(proposal));
+      return 'reserve ' + n + ' ' + receipt + '\n';
+    }
+    assert.equal(role, 'exchange');
+    assert.equal(proposal.revision, revision);
+    assert.equal(d, undefined);
+    const receipt = exchange(Object.freeze({ ...proposal, candidate: BigInt(a),
+      candidateTime: BigInt(b), previousTime: BigInt(c) }));
+    return 'exchange ' + n + ' ' + receipt + '\n';
+  }
+  let now = 0n;
+  const ports = {
+    'node:crypto': { createHash }, 'node:buffer': { Buffer },
+    'node:process': { default: { platform: 'linux', getuid: () => 501, hrtime: { bigint: () => ++now } } },
+    'node:fs': {
+      fstatSync(fd) {
+        return { dev: 9n, ino: BigInt(fd), uid: 501n, mode: 0o600n, nlink: 1n,
+          size: BigInt(traffic[fd].length), isFile: () => true };
+      },
+      closeSync(fd) { closed.push(fd); },
+      readSync(fd, bytes) { return bytes.write(traffic[fd], 'ascii'); },
+      writeSync(fd, bytes) {
+        const line = bytes.toString('ascii');
+        traffic[fd] += line;
+        if (fd === 11) traffic[12] += answer(line);
+        else traffic[fd + 1] += line.split(' ')[0] + ' 9:' + traffic[fd].length + ':123\n';
+        return bytes.length;
+      },
+    },
+  };
+  const file = new URL('../src/sqlite-store-owner-channel.js', import.meta.url);
+  const entry = new vm.SourceTextModule(readFileSync(file, 'utf8'), { context });
+  await entry.link(name => new vm.SyntheticModule(Object.keys(ports[name]), function () {
+    for (const [key, value] of Object.entries(ports[name])) this.setExport(key, value);
+  }, { context }));
+  await entry.evaluate();
+  const channel = entry.namespace.captureProviderStoreChannel({
+    mode: 'RUN', bootstrapMs: 10, profileFd: 3, tlsFd: 4, inputFd: 5, outputFd: 6,
+    storeRequestFd: 7, storeReplyFd: 8, observerRequestFd: 9, observerReplyFd: 10,
+    revisionRequestFd: 11, revisionReplyFd: 12,
+  });
+  const config = { applicationMode: 'FRESH', journal: { maxFileBytes: 4096 },
+    control: { operationBudgetMs: 25 }, serviceStore: { databasePath: '/a' },
+    intakeStore: { databasePath: '/b' }, funding: { intake: { observerRoot: root } } };
+  const owner = channel.bindRevisions(config, profile, () => {});
+  const allocate = channel.bind(config, profile, () => {});
+  allocate('service', '/a');
+  allocate('intake', '/b');
+  channel.bindObserver(config, profile, () => {})(root + '/funding-observer-' + profile + '.sqlite');
+  return { owner, channel, closed, traffic };
+}
+
+test('the provider channel completes only after the writer reads back the included original', async () => {
+  for (const fault of ['', 'reply', 'incomplete', 'lost']) {
+    const { link, journal, input, local, closed } = await fixture(fault, true);
+    const { channel, traffic } = link;
+    await journal.load();
+    if (fault === 'lost') await assert.rejects(journal.putValidated(input), held);
+    else {
+      await journal.putValidated(input);
+      const key = [input.authorizationKey, input.transactionHash];
+      await journal.updateEvidence(...key, 'SUBMISSION_ACKNOWLEDGED');
+      if (fault !== 'incomplete') {
+        await journal.updateEvidence(...key, 'MOMENTUM_INCLUDED', local({
+          observedAt: stamp, confirmationDetail: {
+            numConfirmations: 2, momentumHeight: 10, momentumHash: '3'.repeat(64), momentumTimestamp: 1,
+          },
+        }));
+      }
+      const final = await journal.load();
+      if (fault === 'incomplete') assert.throws(() => channel.verifyRevisions(final));
+      else channel.verifyRevisions(final);
+    }
+    assert.equal(channel.completed(), false);
+    if (fault === 'reply') {
+      traffic[12] += 'x';
+      assert.throws(channel.close);
+    }
+    channel.close();
+    assert.equal(channel.completed(), !fault);
+    assert.deepEqual(link.closed, [7, 8, 9, 10, 11, 12]);
+    assert.ok(traffic[11].length <= 803 && traffic[12].length <= 456);
+    assert.ok(!traffic[11].includes('synthetic-payer') && !traffic[11].includes(directory));
     closed();
   }
 });

@@ -148,6 +148,97 @@ test('observer pair requires the managed provider and four distinct private desc
   }
 });
 
+test('only Linux managed startup accepts a dedicated revision pair after both store channels', async () => {
+  const argv = [...owned, '--observer-request-fd', '9', '--observer-reply-fd', '10',
+    '--revision-request-fd', '11', '--revision-reply-fd', '12'];
+  let args;
+  assert.equal((await invoke(argv, { enter(selected) { args = selected; } })).status, 0);
+  assert.deepEqual([args.revisionRequestFd, args.revisionReplyFd], [11, 12]);
+  assert.deepEqual((await invoke(argv, { platform: 'darwin' })).events, []);
+  for (const bad of [[...owned, ...argv.slice(18)], argv.slice(0, 20), argv.with(18, '--journal-request-fd'),
+    ...['6', '8', '10', '11', '012', '1024'].map(fd => argv.with(21, fd))]) {
+    await assert.rejects(invoke(bad), /ISSUED_PROVIDER_CLI_ARGUMENTS/);
+  }
+});
+
+async function revisions() {
+  const setup = await observerChannel();
+  Object.assign(setup.args, { revisionRequestFd: 11, revisionReplyFd: 12 });
+  const { profile, digest, state } = setup;
+  profile.control = { operationBudgetMs: 15 };
+  profile.journal = { maxFileBytes: 4096 };
+  const start = channel => channel.bindRevisions(profile, digest, () => {
+    if (state.stopped) throw Error('stopped');
+  });
+  function openStores(channel) {
+    const allocate = setup.bind(channel);
+    state.respond = () => { state.reply += state.reply ? 'intake 9:21:31\n' : 'service 9:20:30\n'; };
+    allocate('service', '/memory/service');
+    allocate('intake', '/memory/intake');
+    state.answerObserver = () => { state.observerReply = 'observer 9:22:32\n'; };
+    channel.bindObserver(profile, digest, () => {})('/private/funding-observer-' + digest + '.sqlite');
+  }
+  state.answerRevision = () => { state.replies += 'revision 31:32:33\n'; };
+  return { ...setup, start, openStores };
+}
+
+const first = { revision: 1, previous: 32n, previousDigest: 'a'.repeat(64), bytes: 1800, digest: 'c'.repeat(64) };
+const staged = { ...first, candidate: 34n, candidateTime: 200n, previousTime: 123n };
+
+test('a revision requires the registered initial trio and a complete store startup', async () => {
+  for (const fault of ['alias', 'extra', 'zero', 'duplicate', 'wrong', 'early', 'silent']) {
+    const { state, capture, start } = await revisions();
+    if (fault === 'alias') {
+      state.override = fd => fd === 12 ? { ino: 8n } : {};
+      assert.throws(capture);
+      continue;
+    }
+    const channel = capture();
+    if (fault === 'early') {
+      const owner = start(channel);
+      assert.throws(() => owner.reserve(first));
+    } else {
+      state.answerRevision = () => {
+        state.replies = { extra: 'revision 1:2:3\nx', zero: 'revision 01:2:3\n', duplicate: 'revision 1:1:2\n',
+          wrong: 'journal 1:2:3\n', silent: '' }[fault];
+      };
+      assert.throws(() => start(channel));
+    }
+    assert.throws(() => start(channel));
+    channel.close();
+    assert.equal(state.requests.split('\n').length, 2);
+    assert.equal(channel.completed(), false);
+  }
+});
+
+test('a stale, inconsistent or late revision reply cannot authorize another exchange', async () => {
+  for (const fault of ['reused', 'changed', 'oversize', 'wrong', 'forged', 'late', 'stopped', 'lost']) {
+    const { state, capture, start, openStores } = await revisions();
+    const channel = capture(), owner = start(channel);
+    openStores(channel);
+    state.answerRevision = () => { state.replies += fault === 'reused' ? 'reserve 1 32:123\n' : 'reserve 1 34:123\n'; };
+    if (fault === 'reused') assert.throws(() => owner.reserve(first));
+    else if (fault === 'oversize') assert.throws(() => owner.reserve({ ...first, bytes: 4097 }));
+    else {
+      assert.equal(owner.reserve(first), '34:123');
+      if (fault === 'changed') state.replies = state.replies.replace('31:', '30:');
+      if (fault === 'late') state.now += 15000000n;
+      if (fault === 'stopped') state.stopped = true;
+      state.answerRevision = () => {
+        if (fault !== 'lost') state.replies += 'exchange 1 ' + first.previousDigest + '\n';
+      };
+      assert.throws(() => owner.exchange(fault === 'forged' ? { ...staged, bytes: 1799 } : staged));
+    }
+    const sent = state.requests;
+    assert.throws(() => owner.exchange(staged));
+    assert.throws(() => owner.reserve(first));
+    assert.equal(state.requests, sent);
+    assert.equal(sent.includes('exchange '), ['wrong', 'lost'].includes(fault));
+    channel.close();
+    assert.equal(channel.completed(), false);
+  }
+});
+
 // Execute the actual channel with synthetic imports. No descriptor, timer,
 // native pipe, package or database is acquired by this fixture.
 async function storeChannel() {
@@ -156,7 +247,7 @@ async function storeChannel() {
     intakeStore: { databasePath: '/memory/intake' } };
   const args = { mode: 'RUN', profileFd: 3, tlsFd: 4, inputFd: 5, outputFd: 6, bootstrapMs: 25,
     storeRequestFd: 7, storeReplyFd: 8 };
-  const state = { sent: '', reply: '', observerSent: '', observerReply: '', closed: [], now: 0n, waits: 0 };
+  const state = { requests: '', replies: '', sent: '', reply: '', observerSent: '', observerReply: '', closed: [], now: 0n, waits: 0 };
   const context = vm.createContext({ Atomics: { wait() {
     state.now += 5000000n;
     state.waits++;
@@ -165,11 +256,13 @@ async function storeChannel() {
   const process = { platform: 'linux', getuid: () => 7, hrtime: { bigint: () => state.now } };
   const ports = {
     fstatSync(fd) {
-      const size = BigInt(({ 7: state.sent, 8: state.reply, 9: state.observerSent, 10: state.observerReply })[fd]?.length ?? 0);
+      const size = BigInt(({ 7: state.sent, 8: state.reply, 9: state.observerSent, 10: state.observerReply,
+        11: state.requests, 12: state.replies })[fd]?.length ?? 0);
       return { dev: 9n, ino: BigInt(fd), uid: 7n, gid: 7n, mode: 0o600n, nlink: 1n, isFile: () => fd >= 7,
         size, ...state.override?.(fd) };
     },
     readSync(fd, bytes, offset, length, position) {
+      if (fd === 12) return bytes.write(state.replies, 'latin1');
       if (fd === 10) {
         assert.deepEqual([offset, length, position], [0, state.observerReply.length, 0]);
         return bytes.write(state.observerReply, 'latin1');
@@ -178,6 +271,11 @@ async function storeChannel() {
       return bytes.write(state.reply, 'latin1') - Number(!!state.shortRead);
     },
     writeSync(fd, bytes) {
+      if (fd === 11) {
+        state.requests += bytes.toString('ascii');
+        state.answerRevision?.();
+        return bytes.length;
+      }
       if (fd === 9) {
         state.observerSent += bytes.toString('ascii');
         state.answerObserver?.();

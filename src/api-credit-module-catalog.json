@@ -2991,8 +2991,8 @@
     },
     {
       "path": "src/sqlite-store-owner-channel.js",
-      "bytes": 7854,
-      "sha256": "024158ff19136c4a521d9ff52d74d9608ff3ca0b80bee91303761437d3a06c24",
+      "bytes": 13103,
+      "sha256": "22cc8a8606e7fa97dc25f68bbcf220b0481d6265f0771d9f0dd6c40d4b34c24a",
       "format": "module"
     },
     {
