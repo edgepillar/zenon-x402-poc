@@ -59,8 +59,13 @@ addons or global-folder targets, are sticky refusal. An ordinary lookup that
 throws without producing any target propagates unchanged; this permits a
 package's normal missing-optional-dependency fallback without admitting code.
 
-Caught refusal does not reset the guard. The CLI checks its state after launcher
-import and before invoking any function that can adopt pipes or read the key.
+Caught refusal does not reset the guard. The CLI checks its state around
+package entry loading and again after importing the launcher. The launcher
+passes a combined stage and package check through the existing opening
+callbacks, including those on both sides of deferred imports. It checks
+readiness before command hosting and after cleanup. A lost or throwing
+readback during startup prevents a successful exit even if the next read
+would succeed. Closing an existing owner does not require package readiness.
 Unknown ownership, reentry and loader uncertainty stay UNKNOWN. Hook ownership
 is retained for the process lifetime, with no deregistration or retry API.
 

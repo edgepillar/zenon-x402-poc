@@ -402,7 +402,7 @@ class ReceiptTests(unittest.TestCase):
         main, suites = CHECKS["main"], CHECKS["RECOVERY"]
         link_suite = "qualification/full-package-link.behavior.mjs"
         cli_suite = "test/issued-provider-cli-admission.test.mjs"
-        for suite, before, current in ((cli_suite, 22, 25), (CHECKS["SPENDING_OWNER"], 4, 5),
+        for suite, before, current in ((cli_suite, 22, 25), (CHECKS["SPENDING_OWNER"], 10, 11),
                                        (CHECKS["OBSERVER_OWNER"], 4, 5), (CHECKS["JOURNAL_OWNER"], 3, 4),
                                        (CHECKS["JOURNAL_REVISION"], 5, 6), (link_suite, 49, 50),
                                        ("test/issued-x402-project.test.mjs", 41, 44),

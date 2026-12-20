@@ -69,7 +69,7 @@ RECOVERY = {
     JOURNAL_OWNER: 4,
     JOURNAL_REVISION: 6,
     OBSERVER_OWNER: 5,
-    SPENDING_OWNER: 5,
+    SPENDING_OWNER: 11,
     "test/issued-x402-bridge.test.mjs": 7,
     "test/issued-provider-ledger-admission.test.mjs": 27,
     "qualification/service-credit-execution-contract.cases.mjs": 38,

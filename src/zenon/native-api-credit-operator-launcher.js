@@ -19,12 +19,28 @@ function fail() { throw new TypeError('API_CREDIT_NATIVE_OPERATOR_UNKNOWN'); }
 /** One explicit transfer of four operator-owned FIFO ends. Public profile and
  * a separate 32-byte credential are bootstrap inputs; command JSON is not a
  * loader. These fixed ports cannot be supplied through argv, JSON or env. */
-export async function runNativeApiCreditOperator(argumentsData) {
-  if (arguments.length !== 1 || entered || FAILED.size !== 0) fail();
+export async function runNativeApiCreditOperator(argumentsData, readPackageState) {
+  if (arguments.length !== 2 || typeof readPackageState !== 'function' || entered || FAILED.size !== 0) fail();
   entered = true;
   let pipes = null, spending = null, digest = null;
   const frame = { pipes: null, pipesEntered: false, commands: null, sessionEntered: false, orphanStop: null, orphanFacts: null,
-    coordinator: null, stopRequested: false, cleanupUnknown: false, signals: [] };
+    coordinator: null, stopRequested: false, cleanupUnknown: false, packagesUnknown: false, signals: [] };
+  // A deferred import can catch a loader refusal. Keep that loss terminal
+  // even if a later read succeeds. Cleanup must remain available throughout.
+  function requirePackages() {
+    if (frame.packagesUnknown) fail();
+    try { if (readPackageState() === 'READY') return; } catch {}
+    frame.packagesUnknown = true;
+    fail();
+  }
+  function openingGuard(current) {
+    return F(function requireCurrentOpening() {
+      if (arguments.length !== 0) fail();
+      current();
+      requirePackages();
+      current();
+    });
+  }
   function stopOrphanCommands() {
     if (frame.orphanStop !== null) return frame.orphanStop;
     const streams = [frame.commands.input, frame.commands.output];
@@ -49,7 +65,8 @@ export async function runNativeApiCreditOperator(argumentsData) {
     frame.orphanStop.then(() => {}, () => {}); return frame.orphanStop;
   }
   const ports = F({
-    readProfile: F(guard => {
+    readProfile: F(current => {
+      const guard = openingGuard(current);
       const pending = pipes.readProfile(guard, argumentsData.bootstrapMs);
       if (!spending) return pending;
       return pending.then(bytes => {
@@ -63,9 +80,10 @@ export async function runNativeApiCreditOperator(argumentsData) {
         }
       });
     }),
-    readCredential: F(guard => pipes.readCredential(guard, argumentsData.bootstrapMs)),
-    createKeyLease: F((bytes, identity, guard) => createNativeApiCreditOperatorKeyLease(bytes, identity, guard)),
-    openSession: F(async (selection, guard, limits) => {
+    readCredential: F(current => pipes.readCredential(openingGuard(current), argumentsData.bootstrapMs)),
+    createKeyLease: F((bytes, identity, current) => createNativeApiCreditOperatorKeyLease(bytes, identity, openingGuard(current))),
+    openSession: F(async (selection, current, limits) => {
+      const guard = openingGuard(current);
       try {
         guard(); frame.commands = pipes.adoptCommands(guard); guard();
         frame.sessionEntered = true;
@@ -83,7 +101,12 @@ export async function runNativeApiCreditOperator(argumentsData) {
         FAILED.add(frame); fail();
       }
     }),
-    runHost: F(session => runBuyerOriginalCommandHost(session)),
+    runHost: F(session => {
+      // Preserve the host's original promise on admission and the coordinator's
+      // asynchronous observation path on refusal.
+      try { requirePackages(); } catch (error) { return Promise.reject(error); }
+      return runBuyerOriginalCommandHost(session);
+    }),
     closeInputs: F(async () => {
       const closed = pipes.close();
       await closed;
@@ -101,6 +124,7 @@ export async function runNativeApiCreditOperator(argumentsData) {
   });
   let result;
   try {
+    requirePackages();
     // Subscribe before descriptor acquisition. Each entered subscription owns
     // exactly its matching removal, including a partial subscription failure.
     for (const name of ['SIGINT', 'SIGTERM']) {
@@ -128,5 +152,6 @@ export async function runNativeApiCreditOperator(argumentsData) {
     }
   }
   if (frame.cleanupUnknown) { FAILED.add(frame); fail(); }
+  requirePackages();
   return result;
 }
