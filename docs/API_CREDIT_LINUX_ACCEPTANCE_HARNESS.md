@@ -5541,6 +5541,41 @@ real disk capacity, installed package admission, restart behavior or G1.
 For real preparation, use the original pair **without** the extra public
 line and obtain every review and response independently.
 
+#### Rehearse a fresh payment mismatch
+
+To inspect the expected refusal for a new synthetic purchase, select
+the refusal before collecting any responses. Start with the example
+or use an independently reviewed input pair for this case.
+
+```sh
+python3 -I -S -B qualification/check-clean-preparation.py --rehearse-fresh-refusal --fresh-example
+```
+
+For a private pair, replace `--rehearse-fresh` with
+`--rehearse-fresh-refusal` in the pipeline above. Keep the public
+capability line, both digests and all other arguments unchanged.
+For a new [public selection](#rehearse-a-new-public-selection-and-capture-the-pair-in-one-command),
+use the following command with a fresh private capture on descriptor 3.
+
+```bash
+python3 -I -S -B qualification/prepare-fresh-inputs.py \
+  --rehearse-public-refusal-sha256 "$REVIEWED_PUBLIC_INPUTS_SHA256" < "$PUBLIC_INPUTS" >&3
+```
+
+Both commands require exit zero and report `FRESH_HANDOFF_REFUSAL_DATA_MATCHED`.
+The public selection command sends the summary to stderr and only the
+two unsigned input lines to the private capture. They have the same
+format and bytes as the clean projection of those inputs. The choice
+of owner entry point determines which manifest can be staged.
+
+Inspect `reference` for the v11 workload and exact replay. The checker
+rebuilds the v12 selection with the separate channel CLI and compares
+the complete manifest, plan and all 17 unchanged fixture files in memory.
+`expectedHandoff` describes four command and reply pairs ending in
+`PAYMENT_HASH_MISMATCH` with zero planned provider activations.
+No application ran and no response was collected. Never use the
+placeholder material as a response to a real review.
+
 ### Prepare a complete purchase before opening a task
 
 Use this path for a new synthetic non-DP v11 purchase. Give the trusted
@@ -5604,6 +5639,42 @@ automatic retry. The Linux task owner checks the window again at staging.
 The first call reads no installed packages, private frames or task
 directories. Neither call generates keys, signs requests or runs the
 applications.
+
+#### Prepare a payment mismatch before opening a task
+
+Use a separate purchase selection and fresh task for this case. The
+owner can collect the responses before the Linux host is available.
+In `collection`, supply the keyword arguments from the first call above,
+including the three reviewed digests, readers and review callbacks for
+this purchase. Provide two additional callbacks for the reference
+manifest and refusal selector.
+
+```python
+stage_refusal = generator["prepare_handoff_refusal_from_fresh_inputs"](
+    stream, **collection, review_reference=review_reference,
+    review_handoff_refusal=review_handoff_refusal,
+)
+
+# Acquire a separate empty managed task after successful collection.
+receipt, file_check = stage_refusal(
+    refusal_task, node_path=str(target_node), runtime_pin=reviewed_node_pin, parts=parts,
+    review_channel=review_channel, review_staging=review_staging,
+)
+```
+
+The first call requires both additional callbacks before reading input.
+They run during staging when the actual paths, device and runtime are
+known. After the channel and observer reviews, inspect the v11 reference,
+the version-3 staging plan and the selector in
+[that order](#prepare-a-different-payment-refusal-from-an-unsigned-selection).
+The reference and staging digests include the closing LF. The selector
+digest omits it. Only v12 and its 17 inputs are staged.
+
+The returned call is single use even on failure. It rechecks the
+retained messages against the actual channel without collecting more
+responses. Preserve inventories and partial evidence. A successful
+[file check](#generate-a-handoff-refusal-in-its-own-managed-task) does
+not establish that the buyer refused the handoff.
 
 ### Prepare all 17 inputs in one fresh task
 

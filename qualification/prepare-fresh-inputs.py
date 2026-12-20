@@ -135,7 +135,8 @@ def main(args, stream, output):
         stage = name
 
     try:
-        rehearse = len(args) == 2 and args[0] == "--rehearse-public-sha256"
+        refusal = len(args) == 2 and args[0] == "--rehearse-public-refusal-sha256"
+        rehearse = refusal or (len(args) == 2 and args[0] == "--rehearse-public-sha256")
         public_template = rehearse or (len(args) == 2 and args[0] == "--public-template-sha256")
         template = args == ["--template"] or public_template
         require(template or (len(args) == 2 and args[0] in ("--document-sha256", "--schedule-sha256")))
@@ -173,7 +174,7 @@ def main(args, stream, output):
             # Rehearse the exact pair that will be returned. No placeholder
             # responses, staging frames or private pins belong in this output.
             public_key = GENERATOR["_public_bytes"](inputs["capabilityPublicKey"], 32)
-            summary = example["rehearse_fresh"](GENERATOR, checked, public_key, mark_stage)
+            summary = example["rehearse_fresh"](GENERATOR, checked, public_key, mark_stage, handoff_refusal=refusal)
             report = json.dumps(dict(summary, example=False))
         elif template:
             mark_stage("DOCUMENT")

@@ -11,6 +11,7 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
+CANDIDATE_CLI = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py")
 WORKLOAD_LIMIT = 65536
 NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
         "--allow-fs-read=src", "--allow-fs-read=qualification")
@@ -340,6 +341,20 @@ def _example_files(runner, manifest, pins, data, review):
     return files
 
 
+def _check_channel_cli(candidate, raw, channel, material, request, mode, expected_manifest, expected_review,
+                       *, refusal_digest=None):
+    """Rebuild the selected channel with the CLI and compare the complete output in memory."""
+    encode, pin, require = candidate["encode"], candidate["pin"], candidate["require"]
+    command = (*CANDIDATE_CLI, mode, "--channel-sha256", pin(channel)["sha256"],
+               "--material-sha256", pin(material)["sha256"])
+    status, output = _capture(command, channel + material + request,
+                              candidate["LIMIT"] + 2 * candidate["RUNNER"]["MANIFEST_CAP"])
+    selected, checked, supplied = candidate["_read_channel_capture"](
+        output, status, pin(encode(expected_review))["sha256"], example_binary_parts(), lambda _stage: None,
+        refusal_digest=refusal_digest)
+    require(selected == raw and encode(checked) == encode(expected_review) and supplied == expected_manifest)
+
+
 def _refusal_example(candidate, raw, frames, assemble, summary, files):
     """Keep all 17 reference fixtures intact. Only the planned buyer exchange is shorter."""
     runner = candidate["RUNNER"]
@@ -444,7 +459,7 @@ def build_example_fixtures(workload=None, *, handoff_refusal=False):
     # Use the original unsigned selection again. The shorter route must
     # reproduce both the independent lookup line and the compact request.
     material = encode(dict(returned, expectedPins=commit["expectedPins"], requestId=query["requestId"]))
-    cli = (sys.executable, "-I", "-S", "-B", "qualification/prepare-clean-candidate.py")
+    cli = CANDIDATE_CLI
     pins = ("--selection-sha256", pin(original)["sha256"], "--material-sha256", pin(material)["sha256"])
     command = (*cli, "--prepare-purchase-lookup", *pins)
     status, line = _capture(command, material + original, 16384)
@@ -533,16 +548,7 @@ def build_example_fixtures(workload=None, *, handoff_refusal=False):
         profileLimits=limits,
         bootstrapMs=selection["bootstrapMs"], totalMs=selection["totalMs"], privatePins=selection["privatePins"]))
 
-    def assemble(mode, expected_manifest, expected_review, *, refusal_digest=None):
-        command = (*cli, mode, "--channel-sha256", pin(channel_line)["sha256"],
-                   "--material-sha256", pin(material)["sha256"])
-        status, output = _capture(command, channel_line + material + request_input,
-                                  candidate["LIMIT"] + 2 * runner["MANIFEST_CAP"])
-        selected, checked, supplied = candidate["_read_channel_capture"](
-            output, status, pin(encode(expected_review))["sha256"], example_binary_parts(), lambda _stage: None,
-            refusal_digest=refusal_digest)
-        require(selected == raw and encode(checked) == encode(expected_review) and supplied == expected_manifest)
-
+    assemble = partial(_check_channel_cli, candidate, raw, channel_line, material, request_input)
     assemble("--assemble-task-channel", manifest, review)
     summary, files = _inspect_candidate(candidate, manifest, frames, review, projected, len(batches),
                                         selection["privatePins"], reference=reference, measure=rows is not None)
@@ -615,7 +621,7 @@ def check_candidate(workload=None, *, handoff_refusal=False):
     return build_example_fixtures(workload, handoff_refusal=handoff_refusal)[0]
 
 
-def rehearse_fresh(generator, options, public_key, mark_stage):
+def rehearse_fresh(generator, options, public_key, mark_stage, *, handoff_refusal=False):
     """Use inert responses only. Never pass these inputs to an installed owner or export any frames."""
     candidate, runner = generator["CANDIDATE"], generator["RUNNER"]
     encode, pin, require = generator["encode"], generator["pin"], generator["require"]
@@ -685,9 +691,15 @@ def rehearse_fresh(generator, options, public_key, mark_stage):
     for expected, text in zip(originals, plan["originalRequests"], strict=True):
         actual = candidate["decode"](text)
         require(all(actual[k] == v for k, v in expected.items()))
-    summary, _ = _inspect_candidate(candidate, manifest, frames, review, plan, len(services), private)
+    summary, files = _inspect_candidate(candidate, manifest, frames, review, plan, len(services), private)
     del summary["observerRevisions"]
-    return dict(summary, status="FRESH_REHEARSAL_DATA_MATCHED", authority="NONE", responsesCollected=0)
+    summary.update(status="FRESH_REHEARSAL_DATA_MATCHED", authority="NONE", responsesCollected=0)
+    if handoff_refusal:
+        mark_stage("REHEARSAL_HANDOFF_REFUSAL")
+        assemble = partial(_check_channel_cli, candidate, raw, channel, material, request)
+        result, _ = _refusal_example(candidate, raw, frames, assemble, summary, files)
+        return dict(result, status="FRESH_HANDOFF_REFUSAL_DATA_MATCHED", authority="NONE", responsesCollected=0)
+    return summary
 
 
 def _rehearsal_example(generator):
@@ -703,7 +715,7 @@ def _rehearsal_example(generator):
     return line, generator["encode"](selected), public_key
 
 
-def check_fresh(args, stream, mark_stage, *, rehearse=False):
+def check_fresh(args, stream, mark_stage, *, rehearse=False, handoff_refusal=False):
     generator = runpy.run_path(str(ROOT / "qualification/generate-clean-fixtures.py"))
     if args == ["--fresh-example"]:
         if rehearse:
@@ -724,7 +736,7 @@ def check_fresh(args, stream, mark_stage, *, rehearse=False):
     result = generator["read_fresh_inputs"](stream, inputs_sha256=inputs_sha256, selection_sha256=selection_sha256,
                                            mark_stage=mark_stage)
     if rehearse:
-        summary = rehearse_fresh(generator, result, public_key, mark_stage)
+        summary = rehearse_fresh(generator, result, public_key, mark_stage, handoff_refusal=handoff_refusal)
         return dict(summary, example=args[0] == "--fresh-example")
     count = generator["CANDIDATE"]["REQUEST_COUNT"]
     return dict(status="FRESH_INPUTS_DATA_MATCHED", example=args[0] == "--fresh-example",
@@ -736,8 +748,9 @@ def check_fresh(args, stream, mark_stage, *, rehearse=False):
 def run_example(args, stream, mark_stage=lambda _stage: None):
     if not args:
         return check()
-    if args[0] == "--rehearse-fresh":
-        return check_fresh(args[1:], stream, mark_stage, rehearse=True)
+    if args[0] in ("--rehearse-fresh", "--rehearse-fresh-refusal"):
+        return check_fresh(args[1:], stream, mark_stage, rehearse=True,
+                           handoff_refusal=args[0] == "--rehearse-fresh-refusal")
     if args[0] in ("--fresh-inputs-sha256", "--fresh-example"):
         return check_fresh(args, stream, mark_stage)
     if args[0] not in ("--candidate", "--handoff-refusal"):
