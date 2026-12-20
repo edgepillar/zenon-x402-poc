@@ -364,7 +364,8 @@ class ReceiptTests(unittest.TestCase):
     def test_recovery_runs_each_selected_file_once_and_withholds_partial_results(self):
         main, suites = CHECKS["main"], CHECKS["RECOVERY"]
         link_suite = "qualification/full-package-link.behavior.mjs"
-        for suite, before, current in ((link_suite, 41, 46), ("test/issued-x402-project.test.mjs", 39, 41),
+        cli_suite = "test/issued-provider-cli-admission.test.mjs"
+        for suite, before, current in ((cli_suite, 6, 7), (link_suite, 41, 46), ("test/issued-x402-project.test.mjs", 39, 41),
                                        ("test/issued-x402-bridge.test.mjs", 4, 7)):
             self.assertEqual(suites[suite], current)
             previous = next(item for item in recovery_receipts() if item["file"] == suite)
@@ -391,7 +392,8 @@ class ReceiptTests(unittest.TestCase):
                 linker = cmd[-1] == link_suite
                 for flag in CHECKS["SOURCE_OPTIONS"]:
                     self.assertEqual(flag in cmd, source or cmd[-1] == "test/issued-x402-project.test.mjs"
-                                     or (linker and flag in CHECKS["LINK_OPTIONS"]))
+                                     or (linker and flag in CHECKS["LINK_OPTIONS"])
+                                     or (cmd[-1] == cli_suite and flag == "--experimental-vm-modules"))
                 if linker:
                     self.assertIn("--experimental-vm-modules", cmd)
                     self.assertNotIn("--allow-fs-read=test/helpers/service-credit-source-boundaries.js", cmd)

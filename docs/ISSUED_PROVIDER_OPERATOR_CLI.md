@@ -25,6 +25,16 @@ mock mode or implicit operator environment is accepted. The native guard and
 ordinary installed namespace remain unqualified; trusted early boot source and
 unchanged runtime intrinsics are premises, not a hostile-process sandbox.
 
+RUN and journal initialization both require the package state to be
+`READY` at opening, before importing the selected launcher and again
+before calling it. Only an explicit opening refusal prints
+`ISSUED_PROVIDER_PACKAGES_REFUSED`. An unavailable admission module,
+an uncertain opening or a failed readiness check prints
+`ISSUED_PROVIDER_PACKAGES_UNKNOWN` followed by `ISSUED_PROVIDER_HELD`.
+Both outcomes exit 4 without calling the launcher. A launcher import or
+execution exception keeps the generic held diagnostic. No diagnostic
+authorizes retry, cleanup or reuse of a journal.
+
 For a nonempty UTF-8 public profile that fails decoding, RUN can emit
 `ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED` immediately before
 `ISSUED_PROVIDER_HELD`. The exit code remains 4. A stop, a failed

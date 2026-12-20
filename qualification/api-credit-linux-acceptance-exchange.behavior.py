@@ -4863,6 +4863,7 @@ class ExchangeTests(unittest.TestCase):
         marker = failure + held
         for code, stderr, unexpected in (
                 (4, held, []), (4, failure, []), (4, held + failure, []), (4, marker * 2, []),
+                (4, b"ISSUED_PROVIDER_PACKAGES_UNKNOWN\n" + held, []),
                 (4, b"ISSUED_PROVIDER_PACKAGES_REFUSED\n", []), (1, b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n", []),
                 (1, marker, []), (0, marker, []), (4, marker, [("output", b"x")]), (4, marker, [("stdout", b"x")])):
             ports = Transcript([("profile", b"{}"), *unexpected, *closed_streams(stderr)], exit_code=code)
