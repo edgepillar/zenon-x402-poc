@@ -54,7 +54,7 @@ def read_public_inputs(stream, digest):
     require(all(type(inputs[name]) is int for name in ("firstStartMs", "lastStartMs")))
     # Restrict the template to one public PEM block. TLS checks belong to the peers.
     pem = inputs["publicCaPem"]
-    require(type(pem) is str and len(pem) <= 65536)
+    GENERATOR["check_lookup_ca"](pem)
     match = re.fullmatch(r"-----BEGIN CERTIFICATE-----\n([A-Za-z0-9+/=\n]+)\n-----END CERTIFICATE-----\n", pem)
     require(match and all(1 <= len(line) <= 64 for line in match[1].split("\n")))
     content = match[1].replace("\n", "")

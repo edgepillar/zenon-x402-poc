@@ -161,17 +161,25 @@ def _observation_plan(observations, allow_position, mark_stage):
     return _snapshot_observations(observations), bind_position
 
 
+def check_lookup_ca(pem):
+    # The grant query carries the entire ASCII PEM in an 8192-character
+    # Base64 field. Count wrappers and line endings, not just the payload.
+    require(type(pem) is str and 0 < len(pem) <= 8192 // 4 * 3 and pem.isascii())
+
+
 def _check_observations(selected, unsigned, observed, bind_position, mark_stage):
     # Only the private snapshot may acquire the projected transaction hash.
     mark_stage("OBSERVER_PLAN")
     if bind_position:
         observed["inclusion"]["transactionHash"] = unsigned["hash"]
+        require(len(encode(observed)) <= LIMIT)
     CANDIDATE["synthetic_observer_pages"](observed["observerPlan"], selected["scenario"], unsigned,
                                            observed["inclusion"], observed["provider"])
     CANDIDATE["check_provider_observations"](selected, unsigned, observed, mark_stage)
     # The original grant lookup must fit the buyer's service deadline.
     # The complete handoff still decodes and checks the returned query.
     mark_stage("LOOKUP_TRANSPORT")
+    check_lookup_ca(selected["scenario"]["buyer"]["publicCaPem"])
     transport = observed["transport"]
     require(all(type(value) is int and value > 0 for value in transport.values()))
     deadline, grace = transport["requestDeadlineMs"], transport["closeGraceMs"]
@@ -189,10 +197,14 @@ def prepare_fixture_purchase(selection, block_return, *, selection_sha256, block
     material, lookup = CANDIDATE["plan_fixture_lookup"](
         selection, block_return, selection_sha256=selection_sha256, block_return_sha256=block_return_sha256,
         commit_plan_sha256=commit_plan_sha256, request_id=request_id, mark_stage=mark_stage)
-    mark_stage("OBSERVER_PLAN")
-    CANDIDATE["synthetic_observer_pages"](observed["observerPlan"], decode(selection)["scenario"],
-        decode(material)["accountBlock"], observed["inclusion"], observed["provider"])
+    # The reproduced commit plan matched every unsigned field to the
+    # returned block. Keep the response itself out of the read projection.
+    unsigned = dict(decode(material)["accountBlock"], signature="")
+    _check_observations(decode(selection), unsigned, observed, False, mark_stage)
+    return _collect_lookup(selection, selection_sha256, material, lookup, observed, review_lookup, read_lookup, mark_stage)
 
+
+def _collect_lookup(selection, selection_sha256, material, lookup, observed, review_lookup, read_lookup, mark_stage):
     mark_stage("LOOKUP_REVIEW")
     approval = review_lookup(material, lookup)
     require(type(approval) is tuple and len(approval) == 2)
@@ -567,12 +579,13 @@ def _reviewed_purchase(selection, selection_sha256, request_id, observations, *,
     commit_digest = review_commit_plan(plan)
     require(type(commit_digest) is str and commit_digest == pin(plan)["sha256"])
 
-    # Funding and lookup have independently checked the returned block and
-    # material digests. Keep those exact bytes through the next two reviews.
-    line, material = prepare_fixture_purchase(
+    # This private snapshot already passed the provider and transport
+    # checks before the block response. Reproduce the reviewed commit pins.
+    material, lookup = CANDIDATE["plan_fixture_lookup"](
         selection, returned, selection_sha256=selection_sha256, block_return_sha256=pin(returned)["sha256"],
-        commit_plan_sha256=commit_digest, request_id=request_id, observations=observed,
-        review_lookup=review_lookup, read_lookup=read_lookup, mark_stage=mark_stage)
+        commit_plan_sha256=commit_digest, request_id=request_id, mark_stage=mark_stage)
+    line, material = _collect_lookup(selection, selection_sha256, material, lookup, observed,
+                                     review_lookup, read_lookup, mark_stage)
     mark_stage("OBSERVATIONS_REVIEW")
     observations_digest = review_observations(line)
     require(type(observations_digest) is str and observations_digest == pin(line)["sha256"])
