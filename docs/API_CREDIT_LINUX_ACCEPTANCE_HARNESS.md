@@ -59,7 +59,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 136 |
+| Simulated exchange | 138 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -1375,6 +1375,15 @@ the SQLite-backed producer replay the retained replies against the initial
 state in memory. The resulting revision, inclusion and first-threshold
 commitments must match the attestation. The provider preparation stage still
 requires a matching prepared request and known close from the real store.
+
+Before the runner builds the recorded-history input, it checks each of
+the 100 original authorization headers against the selected grant, request
+ID and exact request descriptor, including the cost ceiling. Both candidate
+file checking and execution reject a misplaced or noncanonical header
+before starting Node. The replay must preserve the entire first input.
+For a failure at `RECORDED_HISTORY_INPUT`, check the original calls,
+first replay and recovery profile and reply together. This stage reports
+no header bytes and does not verify signatures.
 
 The pure preflight uses the real non-DP bootstrap, command, service-wire,
 ready-query, original-checkpoint and recorded-result codecs before any TLS
