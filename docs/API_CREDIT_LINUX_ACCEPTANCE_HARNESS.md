@@ -5747,6 +5747,9 @@ on the first line and the expected `serviceBatches` count in the summary.
 For changes beyond the public selection, use the editable
 template and rehearse the reviewed pair separately.
 
+With an empty managed task already available, keep the three reviewed
+digests and [stage directly from the public input](#stage-a-rehearsed-public-selection-in-the-owner).
+
 ##### Try the version 3 rehearsal in memory
 
 Run this example from the checkout with Bash, Python 3.10 or later
@@ -6261,6 +6264,58 @@ retained messages against the actual channel without collecting more
 responses. Preserve inventories and partial evidence. A successful
 [file check](#generate-a-handoff-refusal-in-its-own-managed-task) does
 not establish that the buyer refused the handoff.
+
+### Stage a rehearsed public selection in the owner
+
+For the clean v11 path, the owner can use the same public input as the
+[rehearsal](#rehearse-a-new-public-selection-and-capture-the-pair-in-one-command).
+Review the captured pair independently and retain the SHA-256 of each line,
+including its LF. Supply those two digests and the digest of the original
+public document. Keep the private binary parts and response readers in the
+owner process.
+
+```python
+import runpy
+
+owner = runpy.run_path(str(repo / "qualification/prepare-fresh-inputs.py"))
+receipt, file_check = owner["generate_public_clean_fixtures"](
+    task, public_stream, public_sha256=reviewed_public_sha256,
+    inputs_sha256=reviewed_options_line_sha256, selection_sha256=reviewed_selection_line_sha256,
+    node_path=str(target_node), runtime_pin=reviewed_node_pin,
+    source_pins_sha256=reviewed_source_pins_sha256, parts=parts,
+    read_block=read_block, read_capability_batch=read_capability_batch, read_observer=read_observer,
+    review_unsigned=review_unsigned, review_block_return=review_block_return,
+    review_commit_plan=review_commit_plan, review_lookup=review_lookup,
+    review_observations=review_observations, review_channel=review_channel,
+    review_observer=review_observer, review_staging=review_staging,
+    mark_stage=record_stage,
+)
+```
+
+The owner rebuilds both lines from the binary stream, checks both pins
+and checks the host before requesting any response. It takes the capability
+public key from the pinned document. After the block and lookup reviews,
+`read_capability_batch` receives a one-element tuple for the lookup.
+After channel review it receives the service tuples in order, including
+any partial final batch. Return a dictionary mapping each exact message
+in the current tuple to its 64-byte response. The block and observer
+readers each take a single message and return a one-entry dictionary.
+Replay uses the first original without another reader call.
+
+The default stops after reading back 17 fixtures and the manifest.
+The same optional staged check or deferred store reservation described
+below returns a third value. Incompatible choices and missing store
+operations are refused before the stream is consumed. In particular,
+`owner-stores` requires `exchange_registered`. No mode is substituted.
+File readback establishes neither valid signatures nor Linux acceptance.
+
+To compare the staged bytes with the two-line preparation path, run the
+in-memory examples from the checkout. These use inert response bytes,
+simulated installation and storage, and a clock controlled by the test.
+
+```bash
+python3 -I -S -B qualification/api-credit-linux-clean-preparation.behavior.py -k test_public_owner_
+```
 
 ### Prepare all 17 inputs in one fresh task
 

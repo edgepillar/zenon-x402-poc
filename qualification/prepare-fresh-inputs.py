@@ -1,4 +1,4 @@
-"""Prepare private, unsigned G1 inputs without acquiring a task or collecting responses."""
+"""Prepare unsigned G1 inputs. Only the in-process owner API accepts a task or response readers."""
 import base64
 import io
 import json
@@ -172,6 +172,54 @@ def scheduled_issue_time(options, scenario):
     return issued
 
 
+def _template_pair(inputs, mark_stage):
+    mark_stage("TEMPLATE")
+    example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+    line, selection = example["example_fresh_inputs"](GENERATOR)
+    if inputs is not None:
+        mark_stage("PUBLIC_TEMPLATE")
+        options, selected = json.loads(line), json.loads(selection)
+        apply_public_inputs(options, selected, inputs)
+        line, selection = encode(options), encode(selected)
+    return line, selection, example
+
+
+def generate_public_clean_fixtures(task, stream, *, public_sha256, inputs_sha256, selection_sha256,
+                                   node_path, runtime_pin, source_pins_sha256, parts,
+                                   read_block, read_capability_batch, read_observer,
+                                   review_unsigned, review_block_return, review_commit_plan, review_lookup,
+                                   review_observations, review_channel, review_observer, review_staging,
+                                   mark_stage=lambda _stage: None, prepare_stores=None, staged_check=None):
+    """Rebuild both reviewed lines from one public input and stage v11 on the checked host."""
+    # Refuse incompatible reservations even before consuming the public stream.
+    # The generator repeats these checks across the owner and response boundaries.
+    GENERATOR["_check_reservation_mode"](staged_check, prepare_stores, mark_stage)
+    GENERATOR["_check_store_owner"](task, prepare_stores, mark_stage, clean=True)
+    mark_stage("FIXTURE_READERS")
+    require(callable(read_capability_batch))
+    mark_stage("PUBLIC_INPUTS")
+    inputs = read_public_inputs(stream, public_sha256)
+    capability = GENERATOR["_public_bytes"](inputs["capabilityPublicKey"], 32)
+    line, selection, _ = _template_pair(inputs, mark_stage)
+    options = GENERATOR["read_fresh_inputs"](
+        io.BytesIO(line + selection), inputs_sha256=inputs_sha256,
+        selection_sha256=selection_sha256, mark_stage=mark_stage)
+
+    # The same reviewed identity owns the lookup and all service requests.
+    # Readers supply message-indexed responses only, never a replacement key.
+    def read_lookup(message):
+        return capability, read_capability_batch((message,))
+
+    return GENERATOR["generate_fresh_clean_fixtures"](
+        task, **options, node_path=node_path, runtime_pin=runtime_pin,
+        source_pins_sha256=source_pins_sha256, parts=parts,
+        read_block=read_block, read_lookup=read_lookup, read_service_batch=read_capability_batch,
+        read_observer=read_observer, review_unsigned=review_unsigned, review_block_return=review_block_return,
+        review_commit_plan=review_commit_plan, review_lookup=review_lookup, review_observations=review_observations,
+        review_channel=review_channel, review_observer=review_observer, review_staging=review_staging,
+        prepare_stores=prepare_stores, staged_check=staged_check, mark_stage=mark_stage)
+
+
 def main(args, stream, output):
     stage = "ARGUMENTS"
 
@@ -188,17 +236,11 @@ def main(args, stream, output):
         mark_stage("PRIVATE_OUTPUT")
         require(not output.isatty())
         if template:
+            inputs = None
             if public_template:
                 mark_stage("PUBLIC_INPUTS")
                 inputs = read_public_inputs(stream, args[1])
-            mark_stage("TEMPLATE")
-            example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
-            line, selection = example["example_fresh_inputs"](GENERATOR)
-            if public_template:
-                mark_stage("PUBLIC_TEMPLATE")
-                options, selected = json.loads(line), json.loads(selection)
-                apply_public_inputs(options, selected, inputs)
-                line, selection = encode(options), encode(selected)
+            line, selection, example = _template_pair(inputs, mark_stage)
         else:
             mark_stage("DOCUMENT")
             options, selected = read_document(stream, args[1])
