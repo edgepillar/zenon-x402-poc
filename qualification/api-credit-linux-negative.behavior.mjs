@@ -26,6 +26,7 @@ async function fixture(){
 }
 function edit(v,name,fn){const x=JSON.parse(v[name]);fn(x);v[name]=canonicalJson(x);}
 function proof(s){return JSON.parse(Buffer.from(s.slice('ServiceCredit '.length),'base64url').toString());}
+const liveClock = F(() => 1);
 function good(){return F({statusCode:401,body:EXPECTED,requestClosed:true,responseClosed:true,responseComplete:true,clientCloseReturned:true});}
 function rawHeaders(){return ['Cache-Control','private, no-store, max-age=0','Content-Type','application/json','Vary','Authorization',
  'X-Content-Type-Options','nosniff','WWW-Authenticate','ServiceCredit','Content-Length',String(Buffer.byteLength(EXPECTED)),'Connection','close'];}
@@ -63,6 +64,7 @@ check('linux-negative-mutations-preserve-the-original-signature-key-and-unselect
 });
 check('linux-negative-plan-retains-the-same-explicit-ca-origin-and-selected-transport-bounds',async()=>{
  const input=await fixture(),r=JSON.parse(input.runProfile),p=plan(capture(input));assert.equal(p.origin,JSON.parse(input.providerProfile).transport.origin);
+ assert.equal(p.purchaseExpiresAtMs, JSON.parse(r.purchaseExpectationJson).terms.expiresAt);
  assert.equal(p.publicCaPem,r.publicCaPem);for(const k of ['requestDeadlineMs','handshakeDeadlineMs','closeGraceMs'])assert.equal(p[k],r.configuration.serviceOptions.transportOptions[k]);
  assert.ok(Object.isFrozen(p)&&Object.isFrozen(p.cases)&&p.cases.every(Object.isFrozen));
 });
@@ -108,38 +110,92 @@ check('linux-negative-input-mutation-does-not-rebind-a-captured-plan',async()=>{
  const input=await fixture(),t=capture(input),old=plan(t);edit(input,'negativeProfile',p=>p.foreignGrantId='changed.foreign');assert.equal(plan(t),old);
  assert.notEqual(capture(input).summary.selectionDigest,t.summary.selectionDigest);
 });
+check('linux-negative-sequence-requires-live-purchase-before-and-after-each-exchange', async () => {
+  for (let boundary = 0; boundary < 6; boundary++) {
+    const token = capture(await fixture());
+    const expiry = plan(token).purchaseExpiresAtMs;
+    let reads = 0, calls = 0;
+    const ports = F({
+      nowMs: F(() => reads++ === boundary ? expiry : expiry - 1),
+      exchange: F(async () => { calls++; return good(); }),
+    });
+    await assert.rejects(run(token, ports), { stage: 'PURCHASE_WINDOW' });
+    await assert.rejects(run(token, ports));
+    assert.equal(reads, boundary + 1);
+    assert.equal(calls, Math.ceil(boundary / 2));
+  }
+});
+check('linux-negative-sequence-accepts-the-last-live-millisecond', async () => {
+  const token = capture(await fixture());
+  const expiry = plan(token).purchaseExpiresAtMs;
+  const events = [];
+  const result = await run(token, F({
+    nowMs: F(() => { events.push('clock'); return expiry - 1; }),
+    exchange: F(async c => { events.push(c.kind); return good(); }),
+  }));
+  assert.deepEqual(events, token.summary.negativeRequestKinds.flatMap(kind => ['clock', kind, 'clock']));
+  assert.equal(result.negativeRequests, 3);
+});
+check('linux-negative-sequence-stops-on-clock-rollback-or-unavailable-time', async () => {
+  for (const value of [1, -1, 2.5, '2', NaN, Infinity, undefined, null]) {
+    const token = capture(await fixture());
+    let calls = 0, reads = 0;
+    const nowMs = F(() => {
+      if (reads++ < 2) return 2;
+      if (value === null) throw new Error('clock unavailable');
+      return value;
+    });
+    await assert.rejects(run(token, F({ nowMs, exchange: F(async () => { calls++; return good(); }) })),
+      { stage: 'PURCHASE_WINDOW' });
+    assert.equal(calls, 1);
+  }
+});
+check('linux-negative-sequence-keeps-uncertain-close-distinct-from-expiry', async () => {
+  const token = capture(await fixture());
+  let reads = 0;
+  await assert.rejects(run(token, F({
+    nowMs: F(() => reads++ === 0 ? 1 : plan(token).purchaseExpiresAtMs),
+    exchange: F(async () => F({ ...good(), clientCloseReturned: false })),
+  })), { stage: 'EXCHANGE_UNKNOWN' });
+  assert.equal(reads, 1);
+});
 check('linux-negative-sequence-observes-three-exact-refusals-and-known-client-closes',async()=>{
- const t=capture(await fixture()),calls=[];const result=await run(t,F({exchange:F(async c=>{calls.push(c.kind);return good();})}));
+ const t=capture(await fixture()),calls=[];const result=await run(t,F({nowMs: liveClock, exchange:F(async c=>{calls.push(c.kind);return good();})}));
  assert.deepEqual(calls,t.summary.negativeRequestKinds);assert.equal(result.status,'SERVICE_NEGATIVE_REPLIES_MATCHED');assert.equal(result.negativeRequests,3);
  assert.equal(result.selectionDigest,t.summary.selectionDigest);assert.ok(Buffer.byteLength(JSON.stringify(result))<=4096);
 });
 check('linux-negative-sequence-has-no-repeat-or-resume-after-success',async()=>{
- const t=capture(await fixture());let calls=0;const ports=F({exchange:F(async()=>{calls++;return good();})});await run(t,ports);await assert.rejects(run(t,ports));assert.equal(calls,3);
+ const t=capture(await fixture());let calls=0;const ports=F({nowMs: liveClock, exchange:F(async()=>{calls++;return good();})});await run(t,ports);await assert.rejects(run(t,ports));assert.equal(calls,3);
 });
 check('linux-negative-sequence-stops-on-an-opaque-reply-and-cannot-resume',async()=>{
- const t=capture(await fixture());let calls=0;const ports=F({exchange:F(async()=>{calls++;return undefined;})});await assert.rejects(run(t,ports));await assert.rejects(run(t,ports));assert.equal(calls,1);
+ const t=capture(await fixture());let calls=0;const ports=F({nowMs: liveClock, exchange:F(async()=>{calls++;return undefined;})});await assert.rejects(run(t,ports));await assert.rejects(run(t,ports));assert.equal(calls,1);
 });
 check('linux-negative-sequence-stops-on-a-thrown-or-rejected-exchange',async()=>{
- for(const fn of [()=>{throw Error('declared');},async()=>{throw Error('declared');}]){const t=capture(await fixture());let calls=0;await assert.rejects(run(t,F({exchange:F((...v)=>{calls++;return fn(...v);})})));assert.equal(calls,1);}
+ for(const fn of [()=>{throw Error('declared');},async()=>{throw Error('declared');}]){const t=capture(await fixture());let calls=0;await assert.rejects(run(t,F({nowMs: liveClock, exchange:F((...v)=>{calls++;return fn(...v);})})));assert.equal(calls,1);}
 });
 check('linux-negative-sequence-requires-the-exact-401-and-body-not-any-error-response',async()=>{
  for(const change of [r=>r.statusCode=200,r=>r.statusCode=403,r=>r.statusCode=503,r=>r.body='{"ok":true}',r=>r.body=EXPECTED+' ']){
-  const t=capture(await fixture());let calls=0;await assert.rejects(run(t,F({exchange:F(async()=>{calls++;const r={...good()};change(r);return F(r);})})));assert.equal(calls,1);
+  const t=capture(await fixture());let calls=0;await assert.rejects(run(t,F({nowMs: liveClock, exchange:F(async()=>{calls++;const r={...good()};change(r);return F(r);})})));assert.equal(calls,1);
  }
 });
 check('linux-negative-sequence-requires-all-interface-close-and-completeness-observations',async()=>{
  for(const k of ['requestClosed','responseClosed','responseComplete','clientCloseReturned']){const t=capture(await fixture());let calls=0;
-  await assert.rejects(run(t,F({exchange:F(async()=>{calls++;return F({...good(),[k]:false});})})));assert.equal(calls,1);}
+  await assert.rejects(run(t,F({nowMs: liveClock, exchange:F(async()=>{calls++;return F({...good(),[k]:false});})})));assert.equal(calls,1);}
 });
 check('linux-negative-sequence-refuses-bad-port-shapes-before-spending-the-token',async()=>{
- const t=capture(await fixture());await assert.rejects(run(t,F({exchange:async()=>good()})));let calls=0;
- await run(t,F({exchange:F(async()=>{calls++;return good();})}));assert.equal(calls,3);
+ const exchange = F(async () => good());
+ const token = capture(await fixture());
+ await assert.rejects(run(token, F({ exchange })));
+ await assert.rejects(run(token, F({ nowMs: () => 1, exchange })));
+ await run(token, F({ nowMs: liveClock, exchange }));
+ const t=capture(await fixture());await assert.rejects(run(t,F({nowMs: liveClock, exchange:async()=>good()})));let calls=0;
+ await run(t,F({nowMs: liveClock, exchange:F(async()=>{calls++;return good();})}));assert.equal(calls,3);
 });
 check('linux-negative-sequence-reentry-cannot-create-a-fourth-request',async()=>{
- const t=capture(await fixture());let calls=0,ports;ports=F({exchange:F(async()=>{calls++;await assert.rejects(run(t,ports));return good();})});await run(t,ports);assert.equal(calls,3);
+ const t=capture(await fixture());let calls=0,ports;ports=F({nowMs: liveClock, exchange:F(async()=>{calls++;await assert.rejects(run(t,ports));return good();})});await run(t,ports);assert.equal(calls,3);
 });
 check('linux-negative-result-keeps-authentication-offer-payment-release-and-product-gates-open',async()=>{
- const result=await run(capture(await fixture()),F({exchange:F(async()=>good())}));
+ const result=await run(capture(await fixture()),F({nowMs: liveClock, exchange:F(async()=>good())}));
  assert.equal(result.authority,'NONE');assert.equal(result.mayDispatchFunding,false);assert.equal(result.additionalGrant,false);assert.equal(result.mayRetry,false);
  for(const k of ['physicalRelease','negativeServiceAcceptance','changedOfferAcceptance','differentPaymentIdentityAcceptance','G1Acceptance','G2Acceptance'])assert.equal(result[k],'NOT_ESTABLISHED');
 });

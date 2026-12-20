@@ -789,6 +789,23 @@ class ProbeHistoryBudgetRefused(ValueError):
     """No probe child has started. Leave the live peers available for close."""
 
 
+class ProbePurchaseWindowRefused(ValueError):
+    """No service probe is outstanding. Withhold the result even after normal peer close."""
+
+
+def service_probe_time(window, previous_ms=0):
+    try:
+        now_ns = time.time_ns()
+    except (OSError, OverflowError) as error:
+        raise ProbePurchaseWindowRefused() from error
+    if type(now_ns) is not int:
+        raise ProbePurchaseWindowRefused()
+    now_ms = now_ns // 1_000_000
+    if not previous_ms <= now_ms < window["purchaseExpiresAtMs"]:
+        raise ProbePurchaseWindowRefused()
+    return now_ms
+
+
 def probe_ms_before_history(report, remaining_ms):
     # The envelope itself requires at least one whole millisecond.
     if remaining_ms <= MIN_HISTORY_BOOTSTRAP_MS:
@@ -950,7 +967,12 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             require(remaining > 0)
             child_exit = child.wait(timeout=remaining)
             report.update(childExit=child_exit, childObservedLive=False, launchToExitUs=elapsed_since_us(launch_start))
-            require(offset == len(payload) and not report["inputPipeClosedEarly"] and child_exit == 0)
+            require(offset == len(payload) and not report["inputPipeClosedEarly"])
+            if (stage == "service-negatives" and child_exit == 1 and sizes["stdout"] == 0
+                    and diagnostics == b"API_CREDIT_LINUX_NEGATIVE_PROBE_WINDOW_REFUSED\n"):
+                report["purchaseWindowRefused"] = True
+                raise ProbePurchaseWindowRefused()
+            require(child_exit == 0)
             if stage in ("ledger-before", "ledger-after", "observer-preparation", "payer-setup"):
                 require(matches_sqlite_diagnostics(child.pid, diagnostics, b""))
             else:
@@ -3407,15 +3429,18 @@ def _candidate(args, mark_stage, *, task_scratch=None):
             provider.require_running()
             rpc.require_running()
             try:
+                probe_start_ms = service_probe_time(funding_window)
                 bounded_stage(node, repo, outdir, probes["service-negatives"], deadline, environment,
                               "service-negatives", peer=provider)
-            except ProbeHistoryBudgetRefused:
-                # The buyer has exited and no probe was launched. Use the
-                # original deadline for normal close, then withhold the result.
+                service_probe_time(funding_window, probe_start_ms)
+            except (ProbeHistoryBudgetRefused, ProbePurchaseWindowRefused) as refusal_reason:
+                # The probe never started or its exit is known. Close the
+                # original peers once under the same deadline, then stop.
                 mark_stage("PROVIDER_RPC_CLOSE")
                 provider.close(receipts)
                 rpc.finish()
-                mark_stage("SERVICE_REFUSALS")
+                mark_stage("SERVICE_REFUSALS_WINDOW" if isinstance(refusal_reason, ProbePurchaseWindowRefused)
+                           else "SERVICE_REFUSALS")
                 raise
             negative = read_service_refusals(
                 checked(outdir / "service-negatives.stdout.private.json", 4096, True), preflight)

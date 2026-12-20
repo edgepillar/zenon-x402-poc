@@ -55,11 +55,11 @@ the target flow. The summary reports the actual platform and runtimes.
 | Budget and [application ownership](API_CREDIT_NATIVE_APPLICATION.md#qualification-boundary) | 139 |
 | Signer history | 39 |
 | Provider | 75 |
-| Service negatives | 36 |
+| Service negatives | 40 |
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 150 |
+| Simulated exchange | 152 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -6927,6 +6927,25 @@ one grant, exactly 100 original successful requests/executions, 100 consumed
 units, no held units and the original remaining balance. Thus these negatives
 cannot be accepted merely because some HTTP error was returned. They add no
 store connection, buyer command or spending/signing operation.
+
+An expired purchase would make a refusal ambiguous. The parent samples
+the wall clock before starting the probe and after its successful exit.
+The probe separately samples before each exchange and after each confirmed
+client close. Each sequence must be nondecreasing and strictly earlier
+than the purchase expiry in the matched buyer and provider terms. The
+monotonic deadline and recovery reservation still apply. These checks
+do not extend the observer window or require a live purchase for the
+later stopped history inspection.
+
+On a window refusal before launch or after a known exit, the parent
+attempts normal provider and RPC close once under the original deadline.
+The child can report a window refusal only between exchanges with no
+client outstanding. This requires complete input, EOF, exit 1, empty
+stdout and exactly `API_CREDIT_LINUX_NEGATIVE_PROBE_WINDOW_REFUSED`
+with one LF on stderr. After successful peer close the final stage is
+`SERVICE_REFUSALS_WINDOW`. A close failure stays at `PROVIDER_RPC_CLOSE`.
+Neither path enters ledger inspection or recovery, retries a request or
+produces a successful run result.
 
 This covers intentionally altered authorization DATA and an unselected grant
 reference. It does not establish interoperability with another valid holder or

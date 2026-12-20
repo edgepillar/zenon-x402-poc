@@ -2135,10 +2135,10 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual((report["status"], report["inputBytesWritten"]), ("UNKNOWN", 0))
 
     def test_successful_probes_require_stage_specific_terminal_diagnostics(self):
-        scope = runpy.run_path(str(HARNESS))
-        stage = scope["bounded_stage"]
+        scope = self.harness.__globals__
         warning = scope["sqlite_warning"](41)
-        for name, diagnostics, accepted in (
+        self.check_probe_exits((name, diagnostics, accepted, 0, b'{"status":"declared"}\n', False)
+                               for name, diagnostics, accepted in (
             ("buyer-admission", b"", True),
             ("provider-admission", b"", True),
             ("buyer-admission", warning, False),
@@ -2155,10 +2155,25 @@ class ExchangeTests(unittest.TestCase):
             ("observer-preparation", warning * 2, False),
             ("service-negatives", warning, False),
             ("preflight", b"unexpected diagnostic\n", False),
-        ):
-            with self.subTest(name=name, accepted=accepted):
+        ))
+
+    def test_service_probe_window_requires_an_exact_terminal_refusal(self):
+        marker = b"API_CREDIT_LINUX_NEGATIVE_PROBE_WINDOW_REFUSED\n"
+        self.check_probe_exits((
+            ("service-negatives", marker, False, 1, b"", True),
+            ("service-negatives", marker, False, 1, b"{}\n", False),
+            ("service-negatives", marker, False, 0, b"", False),
+            ("service-negatives", marker, False, 2, b"", False),
+            ("service-negatives", marker * 2, False, 1, b"", False),
+            ("observer-preparation", marker, False, 1, b"", False),
+        ))
+
+    def check_probe_exits(self, cases):
+        scope = runpy.run_path(str(HARNESS))
+        stage = scope["bounded_stage"]
+        for name, diagnostics, accepted, exit_code, result, window_refused in cases:
+            with self.subTest(name=name, exit_code=exit_code, diagnostics=diagnostics, result=result):
                 files, registered = {}, {}
-                result = b'{"status":"declared"}\n'
                 reads = {5: iter((result, b"")), 6: iter((diagnostics, b""))}
                 pipes = tuple(SimpleNamespace(fileno=lambda fd=fd: fd, close=Mock()) for fd in (4, 5, 6))
 
@@ -2173,7 +2188,7 @@ class ExchangeTests(unittest.TestCase):
                                            get_map=lambda: registered, select=lambda _: [next(iter(registered.values()))],
                                            close=registered.clear)
                 child = SimpleNamespace(pid=41, stdin=pipes[0], stdout=pipes[1], stderr=pipes[2],
-                                        wait=Mock(return_value=0), poll=Mock(return_value=0))
+                                        wait=Mock(return_value=exit_code), poll=Mock(return_value=exit_code))
                 launch = Mock(return_value=child)
                 peer = None
                 if name in ("observer-preparation", "service-negatives"):
@@ -2198,13 +2213,16 @@ class ExchangeTests(unittest.TestCase):
                     "os": SimpleNamespace(set_blocking=lambda *_: None, read=lambda fd, _: next(reads[fd]), write=write),
                     "time": SimpleNamespace(monotonic=lambda: 2.125 if child.wait.called else clock.now),
                     "fresh_file": lambda path: capture_file(files, path.name),
-                }), contextlib.nullcontext() if accepted else self.assertRaises(ValueError):
+                }), contextlib.nullcontext() if accepted else self.assertRaises(ValueError) as error:
                     role = scope["ADMISSION_ROLES"].get(name)
                     payload = (role + "\n").encode() if role else b"{}"
                     if name in scope["PROBE_INPUT_CAPS"]:
                         payload = b'{"id":"selected","marker":"\\u0061","value":"\xc3\xa9"}'
                     stage("node", Path("/repo"), Path("/out"), payload, 3.5, {}, name, peer)
                 report = json.loads(files[name + ".process.private.json"])
+                if not accepted:
+                    self.assertEqual(isinstance(error.exception, scope["ProbePurchaseWindowRefused"]), window_refused)
+                self.assertIs(report.get("purchaseWindowRefused", False), window_refused)
                 if name in scope["PROBE_INPUT_CAPS"]:
                     budget = 498 if name in ("service-negatives", "ledger-before") else 1500
                     payload = b"".join(scope["probe_payload_parts"](name, payload, budget))
@@ -2212,7 +2230,7 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(report["inputBytesWritten"], len(payload))
                 self.assertEqual(report["status"], "BOUNDED_STAGE_PROCESS_PASS" if accepted else "UNKNOWN")
                 self.assertEqual(report["launchToExitUs"], 125000)
-                self.assertEqual(report["childExit"], 0)
+                self.assertEqual(report["childExit"], exit_code)
                 self.assertTrue(report["outputEOF"])
                 self.assertEqual(files[name + ".stderr.private.bin"], diagnostics)
                 self.assertEqual(files[name + ".stdout.private.json"], result)
@@ -2805,6 +2823,14 @@ class ExchangeTests(unittest.TestCase):
         self.exercise_candidate([(1010000, 0, "SERVICE_REFUSALS", "late-probe"),
                                  (1010000, 0, "PROVIDER_RPC_CLOSE", "late-probe-close-failed")])
 
+    def test_service_refusals_require_a_live_purchase_after_buyer_exit(self):
+        self.exercise_candidate([(1010000, 0, "SERVICE_REFUSALS_WINDOW", "expired-at-probe"),
+                                 (1010000, 0, "SERVICE_REFUSALS_WINDOW", "expired-during-probe"),
+                                 (1010000, 0, "SERVICE_REFUSALS_WINDOW", "probe-window-refused"),
+                                 (1010000, 0, "SERVICE_REFUSALS_WINDOW", "reversed-probe-clock"),
+                                 (1010000, 0, "SERVICE_REFUSALS_WINDOW", "unavailable-probe-clock"),
+                                 (1010000, 0, "RESULT", "last-live-ms")])
+
     def exercise_candidate(self, cases):
         events = self.STARTUP_EVENTS
         scope = runpy.run_path(str(HARNESS))
@@ -2836,7 +2862,9 @@ class ExchangeTests(unittest.TestCase):
                                      "usage-unavailable", "usage-no-baseline", "usage-regressed",
                                      "journal-size-change", "changed-service-after-close",
                                      "changed-intake-after-close", "wrong-authorization",
-                                     "late-probe", "late-probe-close-failed")
+                                     "late-probe", "late-probe-close-failed", "expired-at-probe",
+                                     "expired-during-probe", "reversed-probe-clock", "unavailable-probe-clock",
+                                     "probe-window-refused", "last-live-ms")
                 argv[1] = scope["SPV_MODE"] if retained else "--execute-candidate"
                 if retained:
                     fixture_window["maximumInitialAgeSeconds"] = 5
@@ -2936,6 +2964,14 @@ class ExchangeTests(unittest.TestCase):
                         trace.append("stopped")
                     elif _args[-1] == "service-negatives":
                         self.assertIs(peer, provider)
+                        if drift == "probe-window-refused":
+                            raise scope["ProbePurchaseWindowRefused"]()
+                        if drift == "expired-during-probe":
+                            current_wall_ms = expires_at
+                        if drift == "reversed-probe-clock":
+                            current_wall_ms -= 1
+                        if drift == "unavailable-probe-clock":
+                            current_wall_ms = None
                         if drift in ("late-probe", "late-probe-close-failed"):
                             clock.now = _args[4] - 1.0025
                             with patch.dict(main.__globals__, {
@@ -3191,7 +3227,15 @@ class ExchangeTests(unittest.TestCase):
                     rpc.report = dict(fundingCheckpointMatched=True)
                     rpc.finish.side_effect = finish_rpc
 
+                def wall_clock_ns():
+                    if current_wall_ms is None:
+                        raise OSError("clock unavailable")
+                    return current_wall_ms * 1000000
+
                 def verify_sources(*_args, mark_stage=None):
+                    nonlocal current_wall_ms
+                    if trace and trace[-1] == "run" and drift in ("expired-at-probe", "last-live-ms"):
+                        current_wall_ms = expires_at - int(drift == "last-live-ms")
                     if complete and preflight.called and not buyer_credentials:
                         clock.now += 0.015625
                     # Pin verification itself can use up the remaining allowance.
@@ -3205,7 +3249,7 @@ class ExchangeTests(unittest.TestCase):
                         "sys": SimpleNamespace(argv=argv, platform="linux"),
                         "os": SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}, getuid=lambda: 12,
                                               statvfs=lambda _: volume),
-                        "time": SimpleNamespace(monotonic=lambda: clock.now, time_ns=lambda: current_wall_ms * 1000000),
+                        "time": SimpleNamespace(monotonic=lambda: clock.now, time_ns=wall_clock_ns),
                         "read_manifest": Mock(return_value=(manifest, {})), "binary_pin": Mock(return_value=runtime),
                         "optional_lstat": Mock(return_value=None),
                         "verify_sources": verify_sources, "check_reserved_siblings": Mock(),
@@ -3245,7 +3289,8 @@ class ExchangeTests(unittest.TestCase):
                         else:
                             self.assertIsInstance(diagnostic, scope["LateFundingReply"])
                             self.assertEqual(diagnostic.expires_at, expires_at)
-                    self.assertEqual(samples, [False, True] if complete and drift not in (
+                    measured = complete and expected_stage != "SERVICE_REFUSALS_WINDOW"
+                    self.assertEqual(samples, [False, True] if measured and drift not in (
                         "wrong-authorization", "late-probe", "late-probe-close-failed") else [])
                     self.assertEqual(live_reads.count(databases[0]), 3 if complete else {
                         "live-payer": 2, "live-service": 2, "live-intake": 2, "aliased-service": 1,
@@ -3285,6 +3330,13 @@ class ExchangeTests(unittest.TestCase):
                                 self.assertNotIn("recoveryFileBytes", result)
                                 self.assertEqual(result["buyerClose"], "UNKNOWN")
                                 self.assertEqual(result["G1Acceptance"], "NOT_ESTABLISHED")
+                    elif expected_stage == "SERVICE_REFUSALS_WINDOW":
+                        self.assertEqual(trace[-1], "run")
+                        self.assertEqual(preflight.call_args.args[-1],
+                                         "payer-setup" if drift == "expired-at-probe" else "service-negatives")
+                        provider.close.assert_called_once_with(codes)
+                        rpc.finish.assert_called_once()
+                        self.assertNotIn("LEDGER_BEFORE", stages)
                     elif drift in ("late-probe", "late-probe-close-failed"):
                         self.assertEqual(trace[-1], "run")
                         self.assertEqual(buyer_credentials, [bytearray(32)])
@@ -3377,7 +3429,8 @@ class ExchangeTests(unittest.TestCase):
                         for peer in (provider, rpc):
                             peer.dispose.assert_called_once()
                     observe_retained = retained and expected_stage != "PREFLIGHT"
-                    self.assertEqual(preflight.call_count, 1 + int(observe_retained) + int(complete)
+                    probe_called = complete and drift != "expired-at-probe"
+                    self.assertEqual(preflight.call_count, 1 + int(observe_retained) + int(probe_called)
                                      + int("payer-setup" in trace) + int("stopped" in trace))
 
     def test_funding_window_checks_purchase_expiry_and_attestation_boundaries(self):

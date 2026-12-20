@@ -79,7 +79,7 @@ SUITES = {
     "budget": (139, "G1_LINUX_SPENDING_ACCEPTANCE_DATA"),
     "signer": (39, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (75, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
-    "negative": (36, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
+    "negative": (40, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (87, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (38, "G1_BUYER_PURCHASE_WINDOW_DATA"),
     "offer-refusal": (44, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
@@ -97,6 +97,12 @@ SUITE_FILES = {
 ZERO = ("failed", "nativeExecutions", "SDK", "SQLite", "keys", "signatures",
         "sockets", "nonceSearches", "nodeChildren", "actualPrepare")
 REQUIRED = {
+    "negative": {
+        "linux-negative-sequence-requires-live-purchase-before-and-after-each-exchange",
+        "linux-negative-sequence-accepts-the-last-live-millisecond",
+        "linux-negative-sequence-stops-on-clock-rollback-or-unavailable-time",
+        "linux-negative-sequence-keeps-uncertain-close-distinct-from-expiry",
+    },
     "original-grant-inspection": {
         "original-grant-inspection-is-inert-and-takes-no-grant-or-payment-input",
         "original-grant-inspection-pending-exhausted-and-inflight-enter-no-history-reader",
@@ -755,7 +761,7 @@ def validate_recovery(path, result):
 def validate_exchange(result):
     require(set(result) == {"scope", "cases", "passed", "nativeExecutions"}
             and result["scope"] == "SIMULATED_TRANSCRIPT" and result["passed"] is True
-            and type(result["cases"]) is int and result["cases"] >= 150
+            and type(result["cases"]) is int and result["cases"] >= 152
             and type(result["nativeExecutions"]) is int and result["nativeExecutions"] == 0,
             "incomplete simulated exchange")
     return result["cases"]
