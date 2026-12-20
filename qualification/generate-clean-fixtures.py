@@ -251,6 +251,51 @@ def prepare_fixture_messages(stream, *, selection_sha256, material_sha256, obser
     return line
 
 
+def prepare_planned_clean_fixtures(purchase_bytes, *, messages_sha256, service_responses, observer_responses,
+                                   review_observer, workload, batch_size, profile_limits, bootstrap_ms,
+                                   mark_stage=lambda _stage: None, **options):
+    """Bind both response tables to a reviewed message plan before acquiring a fresh task."""
+    require(type(purchase_bytes) is bytes and 0 < len(purchase_bytes) <= 3 * LIMIT)
+    require(type(messages_sha256) is str and re.fullmatch(r"[0-9a-f]{64}", messages_sha256))
+    reader, keys = _snapshot_messages(service_responses, observer_responses, review_observer)
+    workload, _, limits = _workload_inputs(workload, batch_size, profile_limits, bootstrap_ms)
+    options.update(workload=workload, batch_size=batch_size, profile_limits=limits, bootstrap_ms=bootstrap_ms,
+                   mark_stage=mark_stage)
+    with io.BytesIO(purchase_bytes) as stream:
+        line = prepare_fixture_messages(stream, **options)
+    mark_stage("MESSAGES_REVIEW")
+    require(pin(line)["sha256"] == messages_sha256)
+    plan = decode(line)
+    mark_stage("PLANNED_SERVICES")
+    batches = [tuple(base64.b64decode(item["messageBase64"], validate=True) for item in batch)
+               for batch in plan["serviceBatches"]]
+    require(keys[0] == frozenset(_originals(batches)))
+    mark_stage("PLANNED_OBSERVER")
+    require(keys[1] == base64.b64decode(plan["observer"]["messageBase64"], validate=True))
+    options.pop("start_range_ms", None)
+    options["valid_until"] = plan["observer"]["envelopeFields"]["validUntil"]
+
+    def read_groups(groups, observer, check_owner):
+        # Set equality alone would allow a different first request for replay and recovery.
+        mark_stage("PLANNED_SERVICES")
+        require(groups == batches)
+        return reader(_originals(groups), observer)
+
+    pending = [(purchase_bytes, read_groups, keys)]
+
+    def stage(task, *, node_path, runtime_pin, parts, review_channel, review_staging):
+        require(bool(pending))
+        raw, read, retained = pending.pop()
+        with io.BytesIO(raw) as stream:
+            return _generate_fixtures(
+                task, stream, **options, node_path=node_path, runtime_pin=runtime_pin, parts=parts,
+                review_channel=review_channel, review_staging=review_staging, provision_layout=True,
+                read_groups=read, retained_keys=retained, review_before_read=None,
+                review_reference=None, review_refusal=None)
+
+    return stage
+
+
 def prepare_retained_clean_fixtures(selection, *, selection_sha256, request_id, observations,
                                     block_responses, lookup_public_key, lookup_responses,
                                     service_responses, observer_responses, review_unsigned, review_block_return,
