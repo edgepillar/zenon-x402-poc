@@ -2765,8 +2765,15 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
     def test_scheduled_pair_reproduces_the_independently_timed_v11_manifest_and_files(self):
         self.check_fixture_flow(position_only=True, in_task=True, plan_timing=True, preflight=True, schedule=True)
 
+    def test_separate_batch_readers_reproduce_all_scheduled_v11_files(self):
+        self.check_fixture_flow(position_only=True, in_task=True, plan_timing=True, preflight=True, schedule=True,
+                                separate=True)
+
+    def test_separate_batch_readers_reproduce_the_v12_reference_and_refusal(self):
+        self.check_fixture_flow(position_only=True, in_task=True, refusal=True, separate=True)
+
     def check_fixture_flow(self, *, position_only, in_task=False, refusal=False, plan_timing=False, preflight=False,
-                           schedule=False):
+                           schedule=False, separate=False):
         with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
             original, inputs, options, request = self.flow_inputs()
             if plan_timing:
@@ -2804,7 +2811,19 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 self.task.write.assert_not_called()
                 original = checked.pop("selection")
                 options.update(checked)
-            channel, messages, observer, _, response, headers, expected, material = self.retained_channel_case(request)
+            channel, messages, observer, table, response, headers, expected, material = self.retained_channel_case(request)
+            if separate:
+                del inputs["read_messages"]
+                # Reuse a single mutable response buffer. Each previous batch
+                # must have been copied and matched before accepting the next.
+                scratch = {}
+
+                def read_group(group):
+                    scratch.clear()
+                    scratch.update((message, table[message]) for message in reversed(group))
+                    return scratch
+
+                inputs.update(read_service_batch=Mock(side_effect=read_group), read_observer=Mock(return_value=response))
             if refusal:
                 reference = expected[2]
                 expected = self.channel_cli(channel, material, request, refusal=True)
@@ -2869,6 +2888,8 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             else:
                 options["provision_layout"] = True
                 receipt, report = stage(self.task, **options)
+                with self.assertRaises(ValueError):
+                    stage(self.task, **options)
             self.assertEqual(encode(observations), initial)
             reviewed = json.loads(inputs["review_observations"].call_args.args[0])
             self.assertEqual(reviewed["inclusion"], inclusion)
@@ -2879,13 +2900,19 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertEqual([call[0] for call in visits.mock_calls], [
                 "review_unsigned", "read_block", "review_block_return", "review_commit_plan",
                 "review_lookup", "read_lookup", "review_observations",
-                "review_channel", "review_observer", "read_messages",
+                "review_channel", "review_observer",
+                *(["read_service_batch"] * 4 + ["read_observer"] if separate else ["read_messages"]),
                 *(["review_reference"] if refusal else []), "review_staging",
                 *(["review_handoff_refusal"] if refusal else [])])
             inputs["read_block"].assert_called_once_with(*inputs["read_block"].return_value)
             inputs["read_lookup"].assert_called_once_with(*inputs["read_lookup"].return_value[1])
             inputs["review_observer"].assert_called_once_with(observer)
-            inputs["read_messages"].assert_called_once_with(messages, *response)
+            if separate:
+                groups = inputs["read_service_batch"].call_args_list
+                self.assertEqual([call.args for call in groups], [(messages[i:i+33],) for i in range(0, 100, 33)])
+                inputs["read_observer"].assert_called_once_with(*response)
+            else:
+                inputs["read_messages"].assert_called_once_with(messages, *response)
             self.assertEqual((receipt["files"], len(self.files), report["manifestVersion"],
                               report["applicationProgramsExecuted"]), (18, 18, 12 if refusal else 11, 0))
             self.assertEqual(self.files["manifest.private.json"], expected[2])
@@ -2893,10 +2920,6 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             calls = [row["input"] for row in commands if row["operation"] == "submitService"]
             self.assertEqual([item["authorizationHeader"] for item in calls], headers)
             self.assertEqual([row["input"] for row in commands if row["operation"] == "replayService"], calls[:1])
-            if not in_task:
-                with self.assertRaises(ValueError):
-                    stage(self.task, **options)
-            inputs["read_messages"].assert_called_once()
 
     def test_fresh_handoff_requires_both_reviews_and_does_not_change_the_clean_mode(self):
         with self.installed_task() as obs:
@@ -3306,6 +3329,10 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             original, inputs, _, _ = self.flow_inputs()
             for changes, failure, reads in (
                 (dict(read_messages=None), "FIXTURE_READERS", 0),
+                (dict(read_messages=None, read_service_batch=Mock()), "FIXTURE_READERS", 0),
+                (dict(read_messages=None, read_observer=Mock()), "FIXTURE_READERS", 0),
+                (dict(read_service_batch=Mock(), read_observer=Mock()), "FIXTURE_READERS", 0),
+                (dict(read_observer=Mock()), "FIXTURE_READERS", 0),
                 (dict(review_unsigned=lambda _: None), "UNSIGNED_REVIEW", 0),
                 (dict(read_block=Mock(return_value={b"other": bytes(64)})), "BLOCK_RESPONSE", 1),
                 (dict(review_commit_plan=lambda _: None), "COMMIT_REVIEW", 1),
@@ -3346,6 +3373,77 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 with self.assertRaises(ValueError):
                     stage(self.task, **options)
                 inputs["read_messages"].assert_not_called()
+                options["review_staging"].assert_not_called()
+                self.task.write.assert_not_called()
+
+    def test_service_groups_cover_every_width_and_refuse_bad_partitions_before_reading(self):
+        messages = tuple(bytes([i]) for i in range(100))
+        table = {message: message * 64 for message in reversed(messages)}
+
+        def export(size, group):
+            items = [dict(messageBase64=b64encode(m).decode(), proofFields=dict(requestId=m.hex())) for m in group]
+            return encode(dict(batchSize=size, batchSha256=pin(encode(items))["sha256"], messages=items))
+
+        collect = GENERATOR["_service_responses"]
+        for size in range(1, 101):
+            groups = [messages[i:i+size] for i in range(0, 100, size)]
+            reader = Mock(return_value=(table, None))
+            owner = Mock()
+            lines = [export(size, group) for group in groups]
+            result, _ = collect(lines, b"observer", "key", size, reader, owner)
+            reader.assert_called_once_with(groups, b"observer", owner)
+            proofs = [proof for batch in result["replies"] for proof in batch["proofs"]]
+            self.assertEqual([(p["requestId"], p["signature"]) for p in proofs],
+                             [(m.hex(), urlsafe_b64encode(table[m]).rstrip(b"=").decode()) for m in messages])
+
+        first, last = export(50, messages[:50]), export(50, messages[50:])
+        reader = Mock(side_effect=AssertionError)
+        for malformed in ([first], [first, last, last], [first, first], [first, export(51, messages[50:])],
+                          [export(50, messages[:49]), export(50, messages[49:])]):
+            with self.assertRaises(ValueError):
+                collect(malformed, b"observer", "key", 50, reader, Mock())
+        reader.assert_not_called()
+
+    def test_separate_batch_readers_stop_on_the_first_bad_table_or_task_change(self):
+        with self.installed_task() as obs:
+            original, inputs, options, request = self.flow_inputs()
+            del inputs["read_messages"]
+            channel = encode(self.plan_cli(request, "--plan-task-channel"))
+            observer = encode(self.observer_message_cli(channel, request))
+            inputs["review_observer"].return_value = pin(observer)["sha256"]
+            options.update(review_channel=Mock(return_value=pin(channel)["sha256"]), review_staging=Mock())
+            available = obs.available
+            for fault, count, failure in (
+                    ("foreign", 2, "SERVICE_RESPONSES_002"), ("partial", 4, "SERVICE_RESPONSES_004"),
+                    ("capacity", 1, "FIXTURE_CAPACITY"), ("expired", 4, "FUNDING_WINDOW"),
+                    ("replaced", 2, "FIXTURE_TASK"), ("observer", 4, "OBSERVER_RESPONSE")):
+                obs.now, obs.available, obs.scratch_inode = 0, available, 1
+                groups = []
+
+                def read_group(group):
+                    groups.append(group)
+                    if len(groups) == count:
+                        if fault == "foreign":
+                            return dict.fromkeys(groups[0], bytes(64))
+                        if fault == "partial":
+                            return {}
+                        if fault == "capacity":
+                            obs.available = 0
+                        if fault == "expired":
+                            obs.now = int(json.loads(observer)["fundingStartWindowMs"]["closesBefore"])
+                        if fault == "replaced":
+                            obs.scratch_inode += 1
+                    return dict.fromkeys(group, bytes(64))
+
+                read_observer = Mock(return_value={b"unrelated": bytes(64)})
+                stage = GENERATOR["prepare_clean_fixture_flow"](
+                    original, **inputs, read_service_batch=read_group, read_observer=read_observer)
+                with self.subTest(fault=fault), self.assertRaises(ValueError):
+                    stage(self.task, **options)
+                self.assertEqual(obs.stages[-1], failure)
+                with self.assertRaises(ValueError):
+                    stage(self.task, **options)
+                self.assertEqual((len(groups), read_observer.call_count), (count, int(fault == "observer")))
                 options["review_staging"].assert_not_called()
                 self.task.write.assert_not_called()
 
@@ -6126,7 +6224,7 @@ def preparation_shards(suite):
                 yield item
 
     ordered = sorted(cases(suite), key=lambda case: case.id())
-    if len(ordered) < 261 or len({case.id() for case in ordered}) != len(ordered):
+    if len(ordered) < 265 or len({case.id() for case in ordered}) != len(ordered):
         raise ValueError("Incomplete or duplicate preparation selection")
     # Interleave neighboring tests so a group of expensive cases does not
     # consume one job's entire budget. Keep each class together within a job.
