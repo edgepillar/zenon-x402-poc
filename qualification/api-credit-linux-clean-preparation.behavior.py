@@ -22,10 +22,11 @@ CANDIDATE = GENERATOR["CANDIDATE"]
 encode, pin = RUNNER["canonical_line"], RUNNER["pin"]
 
 
-def prepare_fresh_cli(raw=None):
+def prepare_fresh_cli(raw=None, *, schedule=False):
     example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
     cmd = (example["sys"].executable, "-I", "-S", "-B", "qualification/prepare-fresh-inputs.py")
-    args = ("--template",) if raw is None else ("--document-sha256", pin(raw)["sha256"])
+    mode = "--schedule-sha256" if schedule else "--document-sha256"
+    args = ("--template",) if raw is None else (mode, pin(raw)["sha256"])
     return example["_capture"]((*cmd, *args), b"ignored" if raw is None else raw, 2 * GENERATOR["LIMIT"])
 
 
@@ -146,6 +147,65 @@ class WorkloadExample(unittest.TestCase):
         edited = json.dumps(document, indent=1).encode()
         self.assertEqual(prepare_fresh_cli(edited), (0, encode(document["options"]) + selection))
 
+    def test_schedule_retains_both_epoch_bounds_and_the_unchanged_unsigned_selection(self):
+        line, selection = self.example["example_fresh_inputs"](GENERATOR)
+        options = json.loads(line)
+        del options["issuedAt"]
+        first = 1_800_000_000_000
+        options.update(firstStartMs=first, lastStartMs=first + 64499)
+        raw = encode(dict(options=options, selection=json.loads(selection)))
+        self.assertEqual(prepare_fresh_cli(raw), (1, b""))
+        expected = encode(dict(options, issuedAt=1_800_000_004))
+        status, pair = prepare_fresh_cli(raw, schedule=True)
+        self.assertEqual((status, pair), (0, expected + selection))
+        checked = GENERATOR["read_fresh_inputs"](io.BytesIO(pair), inputs_sha256=pin(expected)["sha256"],
+                                                 selection_sha256=pin(selection)["sha256"])
+        self.assertEqual(checked["start_range_ms"], (first, first + 64499))
+        templates = CANDIDATE["task_profile_templates"](json.loads(checked["selection"])["scenario"])
+        _, timing, window = CANDIDATE["plan_observer_window"](
+            templates, checked["issued_at"], checked["start_range_ms"], lambda _: None)
+        self.assertEqual(timing, dict(issuedAt=1_800_000_004, validUntil=1_800_000_065))
+        self.assertEqual(window, dict(opensAt=str(first - 1000), closesBefore=str(first + 64500)))
+
+    def test_schedule_agrees_with_the_runner_at_age_validity_and_skew_boundaries(self):
+        schedule = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["scheduled_issue_time"]
+        _, selection = self.example["example_fresh_inputs"](GENERATOR)
+        scenario = json.loads(selection)["scenario"]
+        # Enumerate every usable second for these small policies, independent
+        # of the planner's arithmetic. The purchase outlives the entire test.
+        for age, validity, skew in ((3, 1, 2), (1, 5, 2), (3, 3, 0)):
+            scenario["provider"]["authorityRecord"] = encode(dict(
+                maximumInitialAgeSeconds=age, maximumValiditySeconds=validity,
+                maximumFutureSkewSeconds=skew)).decode()
+            intervals = []
+            for issue in range(16):
+                window = dict(purchaseExpiresAtMs=100000, issuedAtSeconds=issue,
+                              validUntilSeconds=issue + validity, maximumInitialAgeSeconds=age,
+                              maximumFutureSkewSeconds=skew)
+                intervals.append(RUNNER["funding_start_window"](window, 500, RUNNER["BUYER_SERVICE_PAUSE_MS"]))
+            for first in (0, 10000, 10999):
+                for delta in (0, 499, 500, 1499, 1500, 2499, 2500, 3499, 3500, 5000):
+                    options = dict(firstStartMs=first, lastStartMs=first + delta)
+                    feasible = [i for i, (start, stop) in enumerate(intervals)
+                                if start <= first and first + delta < stop]
+                    if feasible:
+                        self.assertEqual(schedule(options, scenario),
+                                         min(feasible, key=lambda i: abs(i - first // 1000)))
+                    else:
+                        with self.assertRaises(ValueError):
+                            schedule(options, scenario)
+
+    def test_schedule_never_replaces_explicit_times_or_clips_an_impossible_range(self):
+        line, selection = self.example["example_fresh_inputs"](GENERATOR)
+        options = json.loads(line)
+        del options["issuedAt"]
+        selected = json.loads(selection)
+        expiry = selected["scenario"]["provider"]["terms"]["expiresAt"]
+        for change in (dict(issuedAt=15), dict(validUntil=75), dict(firstStartMs=False), dict(lastStartMs=9999),
+                       dict(lastStartMs=75500), dict(firstStartMs=expiry - 1000, lastStartMs=expiry - 500)):
+            raw = encode(dict(options=dict(options, **change), selection=selected))
+            self.assertEqual(prepare_fresh_cli(raw, schedule=True), (1, b""))
+
     def test_document_requires_exact_review_and_private_output_before_projection(self):
         main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
         raw = b'{"options":{"requestId":"private.example"},"selection":{}}'
@@ -155,6 +215,8 @@ class WorkloadExample(unittest.TestCase):
             for flags, data, tty, stage in (
                     (["--template", *args], raw, False, "ARGUMENTS"),
                     (["--template"], raw, True, "PRIVATE_OUTPUT"),
+                    (["--schedule-sha256", args[1]], raw, True, "PRIVATE_OUTPUT"),
+                    (["--schedule-sha256", args[1]], raw + b" ", False, "DOCUMENT"),
                     (args, raw, True, "PRIVATE_OUTPUT"),
                     (args, raw[:-1] + b" ", False, "DOCUMENT"),
                     (["--document-sha256", pin(raw + b" ")["sha256"]], raw + b" ", False, "DOCUMENT"),
@@ -2700,12 +2762,16 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
     def test_fresh_inputs_preserve_the_position_and_start_range_through_v12_readback(self):
         self.check_fixture_flow(position_only=True, in_task=True, refusal=True, plan_timing=True, preflight=True)
 
-    def check_fixture_flow(self, *, position_only, in_task=False, refusal=False, plan_timing=False, preflight=False):
+    def test_scheduled_pair_reproduces_the_independently_timed_v11_manifest_and_files(self):
+        self.check_fixture_flow(position_only=True, in_task=True, plan_timing=True, preflight=True, schedule=True)
+
+    def check_fixture_flow(self, *, position_only, in_task=False, refusal=False, plan_timing=False, preflight=False,
+                           schedule=False):
         with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
             original, inputs, options, request = self.flow_inputs()
             if plan_timing:
                 self.assertEqual(options.pop("valid_until"), 75)
-                options["start_range_ms"] = (10000, 74499)
+                options["start_range_ms"] = (15000 if schedule else 10000, 74499)
             observations = inputs["observations"]
             inclusion = observations["inclusion"]
             if position_only:
@@ -2724,7 +2790,9 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                     reservedBytes=options.pop("reserved_bytes"), maxDatabaseBytes=options.pop("max_database_bytes"),
                     **timing))
                 document = dict(options=json.loads(line), selection=json.loads(original))
-                status, pair = prepare_fresh_cli(json.dumps(document, indent=2).encode())
+                if schedule:
+                    del document["options"]["issuedAt"]
+                status, pair = prepare_fresh_cli(json.dumps(document, indent=2).encode(), schedule=schedule)
                 self.assertEqual((status, pair), (0, line + original))
                 with patch.dict(CANDIDATE, bind_fresh_task=Mock(side_effect=AssertionError)):
                     checked = GENERATOR["read_fresh_inputs"](io.BytesIO(pair),
@@ -6058,7 +6126,7 @@ def preparation_shards(suite):
                 yield item
 
     ordered = sorted(cases(suite), key=lambda case: case.id())
-    if len(ordered) < 257 or len({case.id() for case in ordered}) != len(ordered):
+    if len(ordered) < 261 or len({case.id() for case in ordered}) != len(ordered):
         raise ValueError("Incomplete or duplicate preparation selection")
     # Interleave neighboring tests so a group of expensive cases does not
     # consume one job's entire budget. Keep each class together within a job.
