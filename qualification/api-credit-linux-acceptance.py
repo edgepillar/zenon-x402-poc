@@ -121,6 +121,9 @@ BUYER_SERVICE_PAUSE_MS = 1050
 # 64 starts. It uses the same outer deadline, outside the funding window.
 HISTORY_PAUSE_MS = 1001
 MIN_HISTORY_BOOTSTRAP_MS = HISTORY_PAUSE_MS + 1
+# Both mandatory probes before recovery need a positive opening allowance
+# beyond the history bootstrap. They check this same floor at each launch.
+MIN_BEFORE_HISTORY_MS = MIN_HISTORY_BOOTSTRAP_MS + 1
 HISTORY_LINE_BYTES = 262144
 BUYER_SERVICE_PAUSE_SECONDS = BUYER_SERVICE_PAUSE_MS / 1000
 FUNDING_SUBMIT_INDEX = 2
@@ -806,21 +809,22 @@ def service_probe_time(window, previous_ms=0):
     return now_ms
 
 
-def probe_ms_before_history(report, remaining_ms):
+def probe_ms_before_history(report, remaining_ms, reserved_ms):
     # The envelope itself requires at least one whole millisecond.
-    if remaining_ms <= MIN_HISTORY_BOOTSTRAP_MS:
+    if remaining_ms <= reserved_ms:
         report.update(historyBudgetRefused=True, remainingWholeMs=max(0, remaining_ms),
-                      minimumRecoveryBootstrapMs=MIN_HISTORY_BOOTSTRAP_MS)
+                      minimumRecoveryBootstrapMs=MIN_HISTORY_BOOTSTRAP_MS,
+                      reservedServicePauseMs=reserved_ms - MIN_HISTORY_BOOTSTRAP_MS)
         raise ProbeHistoryBudgetRefused()
-    return remaining_ms - MIN_HISTORY_BOOTSTRAP_MS
+    return remaining_ms - reserved_ms
 
 
-def begin_launch(report, deadline, *, minimum_ms=0, reserve_history=False):
+def begin_launch(report, deadline, *, minimum_ms=0, reserved_ms=0):
     # Use this same observation for admission and the child's allowance.
     started = time.monotonic()
     remaining = int((deadline - started) * 1000)
-    if reserve_history:
-        remaining = probe_ms_before_history(report, remaining)
+    if reserved_ms:
+        remaining = probe_ms_before_history(report, remaining, reserved_ms)
     if remaining < minimum_ms:
         report.update(remainingWholeMs=max(0, remaining), minimumLaunchMs=minimum_ms)
         raise ValueError("API_CREDIT_LINUX_ACCEPTANCE_REFUSED")
@@ -860,7 +864,8 @@ def elapsed_since_us(started):
     return round((time.monotonic() - started) * 1_000_000)
 
 
-def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None, *, refusal=False):
+def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None, *, refusal=False,
+                  observer_window=None):
     # Popen.communicate/run timeout helpers are deliberately avoided: run's
     # timeout can kill the child, and communicate accumulates complete output.
     commands = {"preflight": (PREFLIGHT,), "ledger-before": (LEDGER_PROBE,), "ledger-after": (LEDGER_PROBE,),
@@ -874,6 +879,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
         require(stage in ("preflight", "ledger-before"))
         commands[stage] += ("--handoff-refusal",)
     require((peer is not None) == (stage in ("service-negatives", "observer-preparation")))
+    require((observer_window is not None) == (stage == "observer-preparation"))
     if stage == SPV_STAGE:
         require(type(payload) is bytes and 0 < len(payload) <= SPV_INPUT_CAP)
     require(time.monotonic() < deadline)
@@ -893,16 +899,22 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             owned.callback(selector.close)
             if peer is not None:
                 peer.require_running()
-            reserve_history = not refusal and stage in ("service-negatives", "ledger-before")
             if stage in PROBE_INPUT_CAPS:
+                reserved_ms = 0
+                if observer_window is not None:
+                    reserved_ms = MIN_HISTORY_BOOTSTRAP_MS + BUYER_SERVICE_PAUSE_MS
+                elif not refusal and stage in ("service-negatives", "ledger-before"):
+                    reserved_ms = MIN_HISTORY_BOOTSTRAP_MS
                 opening_ms = remaining_whole_ms(deadline)
-                if reserve_history:
-                    opening_ms = probe_ms_before_history(report, opening_ms)
+                if reserved_ms:
+                    opening_ms = probe_ms_before_history(report, opening_ms, reserved_ms)
                 parts = probe_payload_parts(stage, payload, opening_ms)
                 payload = memoryview(bytearray().join(parts))
                 # Framing can copy up to 9 MiB. Only the decimal allowance
                 # can shrink. Right-align its prefix without moving the selection.
-                launch_start, available = begin_launch(report, deadline, minimum_ms=1, reserve_history=reserve_history)
+                if observer_window is not None:
+                    require_observer_window(observer_window, report, BUYER_SERVICE_PAUSE_MS)
+                launch_start, available = begin_launch(report, deadline, minimum_ms=1, reserved_ms=reserved_ms)
                 if available < opening_ms:
                     prefix = probe_prefix(available)
                     payload = payload[len(parts[0]) - len(prefix):]
@@ -1851,12 +1863,18 @@ def funding_window_covers_budget(window, now_ms, budget_ms, service_pause_ms=0):
 
 def admission_budget_fits(deadline, required_ms, *, recovery):
     if recovery:
-        # Recovery gets a whole-millisecond bootstrap allowance. A fractional
-        # millisecond above the reader's maximum pause cannot admit it.
-        return remaining_whole_ms(deadline) >= required_ms + MIN_HISTORY_BOOTSTRAP_MS
+        return remaining_whole_ms(deadline) >= required_ms + MIN_BEFORE_HISTORY_MS
     # Compare the projected end with the deadline. Subtracting two
     # timestamps can round a boundary up to more than the allowed time.
     return time.monotonic() + required_ms / 1000 < deadline
+
+
+def require_observer_window(window, report, pause_ms):
+    # Funding has replied. The observer still needs a current attestation
+    # and the purchase must remain live through the service pause.
+    now_ms = time.time_ns() // 1_000_000
+    report["observerWindowRefused"] = not funding_window_covers_budget(window, now_ms, 0, pause_ms)
+    require(not report["observerWindowRefused"])
 
 
 def require_service_window(window, deadline, pause_ms, report, stage, offset, *, recovery):
@@ -1868,6 +1886,7 @@ def require_service_window(window, deadline, pause_ms, report, stage, offset, *,
     if not purchase_ok or not budget_ok:
         report["serviceWindowRefusal"] = dict(stage=stage, frameBytesWritten=offset, requiredPauseMs=pause_ms,
                                                minimumRecoveryBootstrapMs=MIN_HISTORY_BOOTSTRAP_MS if recovery else 0,
+                                               minimumBeforeHistoryMs=MIN_BEFORE_HISTORY_MS if recovery else 0,
                                                purchaseTimeRefused=not purchase_ok, deadlineRefused=not budget_ok)
     require(purchase_ok and budget_ok)
 
@@ -2151,10 +2170,14 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                         require(child.poll() is None and time.monotonic() < deadline)
                                         report["fundingObservedBeforeRefusal"] = True
                                     else:
+                                        reserved_pause = BUYER_SERVICE_PAUSE_MS if pause_before is not None else 0
+                                        report["observerBudgetRefused"] = not admission_budget_fits(
+                                            deadline, reserved_pause, recovery=receipts is not None)
+                                        require_observer_window(funding_window, report, reserved_pause)
+                                        require(not report["observerBudgetRefused"])
                                         prepare_observer()
                                         require(child.poll() is None and time.monotonic() < deadline)
                                         report["providerObserverPreparedBeforeActivation"] = True
-                                        reserved_pause = BUYER_SERVICE_PAUSE_MS if pause_before is not None else 0
                                         require_service_window(funding_window, deadline, reserved_pause, report,
                                                                "ACTIVATE", 0, recovery=receipts is not None)
                                         peer.activate(funding_window, reserved_pause)
@@ -2237,8 +2260,9 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                 write_json(report_file, report)
 
 
-def prepare_provider_observer(node, repo, outdir, selection, deadline, environment, provider):
-    bounded_stage(node, repo, outdir, selection, deadline, environment, "observer-preparation", peer=provider)
+def prepare_provider_observer(node, repo, outdir, selection, deadline, environment, provider, window):
+    bounded_stage(node, repo, outdir, selection, deadline, environment, "observer-preparation", peer=provider,
+                  observer_window=window)
     expected = b'{"authority":"NONE","status":"RETAINED_OBSERVER_READY","version":1}\n'
     require(checked(outdir / "observer-preparation.stdout.private.json", 4096, True) == expected)
 
@@ -2315,7 +2339,7 @@ def validate_manifest(manifest):
             and manifest["version"] == (REFUSAL_MANIFEST_VERSION if refusal else MANIFEST_VERSION))
     require(type(manifest["bootstrapMs"]) is int and 1 <= manifest["bootstrapMs"] <= 60000)
     require(refusal or manifest["bootstrapMs"] > HISTORY_PAUSE_MS)
-    minimum = BUYER_SERVICE_PAUSE_MS + (0 if refusal else HISTORY_PAUSE_MS)
+    minimum = BUYER_SERVICE_PAUSE_MS + (0 if refusal else MIN_HISTORY_BOOTSTRAP_MS)
     require(type(manifest["totalMs"]) is int and minimum < manifest["totalMs"] <= 120000)
     node = manifest["node"]
     require(type(node) is dict and set(node) == {"path", "bytes", "sha256"}
@@ -2680,7 +2704,7 @@ def prepared_fixture_bytes(profiles, receipt, pins, total_ms, observer_preparati
     window = read_fixture_funding_window(terms, provider, observer_preparation)
     funding_ms = buyer["configuration"]["fundingOptions"]["deadlineMs"]
     require(type(funding_ms) is int and 1 <= funding_ms <= 60000)
-    require(type(total_ms) is int and funding_ms + BUYER_SERVICE_PAUSE_MS + HISTORY_PAUSE_MS < total_ms <= 120000)
+    require(type(total_ms) is int and funding_ms + BUYER_SERVICE_PAUSE_MS + MIN_BEFORE_HISTORY_MS <= total_ms <= 120000)
     opens, closes = funding_start_window(window, funding_ms, BUYER_SERVICE_PAUSE_MS)
     require(opens < closes)
     encode_preflight_payload(data)
@@ -3089,8 +3113,8 @@ def _candidate(args, mark_stage, *, task_scratch=None):
     observer_budget_ms = 0
     if retained_funding:
         _, observer_budget_ms = read_retained_funding_spv_fixture(data[SPV_FIXTURE])
-    recovery_pause_ms = 0 if refusal else HISTORY_PAUSE_MS
-    reserved_ms = funding_and_pause_ms + observer_budget_ms + recovery_pause_ms
+    history_bootstrap_ms = 0 if refusal else MIN_HISTORY_BOOTSTRAP_MS
+    reserved_ms = funding_and_pause_ms + observer_budget_ms + history_bootstrap_ms
     require(manifest["totalMs"] > reserved_ms)
     terms = read_fixture_purchase_terms(run_profile)
     funding_window = read_fixture_funding_window(terms, provider_profile, data["observerPreparation"])
@@ -3289,7 +3313,7 @@ def _candidate(args, mark_stage, *, task_scratch=None):
         mark_stage("RETAINED_FUNDING")
         pin_interval = recheck_launch_pins(repo, manifest["sourcePins"], node, expected_node)
         admit_startup("RETAINED_FUNDING")
-        spv_deadline = deadline - (funding_and_pause_ms + recovery_pause_ms) / 1000
+        spv_deadline = deadline - (funding_and_pause_ms + history_bootstrap_ms) / 1000
         spv_observation["fundingSpvObservation"] = observe_retained_funding(
             node, repo, outdir, original, data, spv_deadline, environment)
         # Only a matching receipt releases the observer reservation.
@@ -3352,7 +3376,8 @@ def _candidate(args, mark_stage, *, task_scratch=None):
         observe_funding()
         verify_sources(repo, manifest["sourcePins"])
         require(binary_pin(node) == expected_node)
-        prepare_provider_observer(node, repo, outdir, probes["observer-preparation"], deadline, environment, provider)
+        prepare_provider_observer(node, repo, outdir, probes["observer-preparation"], deadline, environment, provider,
+                                  funding_window)
         rpc.require_running()
         mark_stage("BUYER_EXCHANGE")
 
