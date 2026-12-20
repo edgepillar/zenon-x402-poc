@@ -3373,10 +3373,16 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.task.write.assert_not_called()
             forbidden.assert_not_called()
 
-    def check_planned_stage(self, obs, stage, host, request, channel, observer, review_observer, expected):
+    def check_planned_stage(self, obs, stage, host, request, channel, observer, review_observer, expected, setup=None):
         with ExitStack() as registration, ExitStack() as reads:
             self.assertFalse(obs.packages)
             self.task.write.assert_not_called()
+            if setup:
+                unused = Mock(side_effect=AssertionError("unexpected execution or promotion"))
+                self.task.run = self.task.record = self.task.preserve = unused
+                self.task.store = SimpleNamespace(object=unused)
+                if setup == "owner-stores":
+                    self.task.exchange_registered = unused
             layout = registration.enter_context(self.fresh_layout())
 
             def review_channel(actual, line):
@@ -3394,12 +3400,74 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 reads.enter_context(self.staged_files(obs))
                 return pin(expected[1])["sha256"]
 
-            receipt, report = stage(self.task, **host, review_channel=review_channel, review_staging=review_staging)
+            receipt, report, *handoff = stage(self.task, **host, review_channel=review_channel,
+                                              review_staging=review_staging, prepare_stores=setup)
             self.assertEqual(self.files["manifest.private.json"], expected[2])
             self.assertEqual((len(self.files), receipt["files"], report["manifestVersion"],
                               report["applicationProgramsExecuted"]), (18, 18, 11, 0))
+            if setup:
+                reserve, = handoff
+                self.check_managed_reservation(obs, setup, reserve, expected)
+                unused.assert_not_called()
+            else:
+                self.assertEqual(handoff, [])
             with self.assertRaises(ValueError):
                 stage(None, **host, review_channel=review_channel, review_staging=review_staging)
+
+    def check_managed_reservation(self, obs, setup, reserve, expected):
+        # Exercise the actual reservation and its first launch check on memory ports.
+        env = GENERATOR["RUNNER"]["prepare_candidate_payer_setup"].__globals__
+        root = self.task.scratch
+        folder = root / "linux-cli-acceptance"
+        read, metadata, directory = (env[k] for k in ("checked", "checked_stat", "private_store_directory"))
+        children = Path.iterdir
+
+        def name(path):
+            return str(path.relative_to(root))
+
+        def checked(path, cap, private=False):
+            if path.parent != folder:
+                return read(path, cap, private)
+            raw = self.files[name(path)]
+            self.assertLessEqual(len(raw), cap)
+            return raw
+
+        def info(path, cap, private):
+            if path.parent != folder:
+                return metadata(path, cap, private)
+            return SimpleNamespace(st_dev=obs.device, st_ino=100 + list(self.files).index(name(path)),
+                                   st_mode=stat.S_IFREG | 0o600, st_nlink=1, st_uid=os.getuid(),
+                                   st_size=len(checked(path, cap, private)), st_mtime_ns=10, st_ctime_ns=11)
+
+        def listing(path):
+            if path == folder:
+                return (root / key for key in self.files if (root / key).parent == folder)
+            return children(path)
+
+        def owner(path):
+            return SimpleNamespace(st_dev=obs.device, st_ino=99) if path == folder else directory(path)
+
+        plan = json.loads(expected[1])
+        stopped = Mock(side_effect=AssertionError("late supervisor start"))
+        with patch.dict(env, checked=checked, checked_stat=info, private_store_directory=owner,
+                        threading=SimpleNamespace(Event=Mock(), Thread=stopped)), \
+                patch.object(env["time"], "monotonic", return_value=0, create=True), \
+                patch.object(Path, "iterdir", listing):
+            command, run_once = reserve(python="/reviewed/python")
+            mode = "owner-stores" if setup == "owner-stores" else "payer-only"
+            self.assertEqual(command[5], RUNNER["EXECUTION_MODES"][mode])
+            self.assertEqual(len(list(listing(folder))), 57 if mode == "owner-stores" else 16)
+            selection = self.files[name(folder / "selection.private.json")]
+            self.assertEqual(json.loads(selection)["manifestPin"], pin(expected[2]))
+            self.assertEqual(command[7], pin(selection)["sha256"])
+            with self.assertRaises(ValueError):
+                reserve(python="/reviewed/python")
+            obs.now = int(plan["fundingStartWindowMs"]["closesBefore"])
+            with self.assertRaisesRegex(ValueError, "MANAGED_STORE_START_WINDOW"):
+                run_once(timeout=10)
+            with self.assertRaises(ValueError):
+                run_once(timeout=10)
+            stopped.assert_not_called()
 
     def test_planned_clean_purchase_refuses_drift_before_task_acquisition(self):
         no_host = Mock(side_effect=AssertionError("host access during message review"))
@@ -3698,6 +3766,18 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         return report
 
     def test_before_task_pair_collects_scheduled_batches_and_reproduces_v11_without_an_earlier_task(self):
+        self.check_scheduled_pair()
+
+    def test_generated_payer_setup_reserves_without_journal_exchange(self):
+        self.check_scheduled_pair("payer-only")
+
+    def test_generated_journal_setup_reserves_without_journal_exchange(self):
+        self.check_scheduled_pair("journal-setup")
+
+    def test_generated_full_store_reservation_preserves_the_selected_manifest(self):
+        self.check_scheduled_pair("owner-stores")
+
+    def check_scheduled_pair(self, setup=None):
         with self.installed_task() as obs:
             pair, inputs, host, request, plan = self.before_task_pair(schedule=True)
             channel, messages, observer, table, response, _, expected, _ = self.retained_channel_case(request)
@@ -3724,7 +3804,8 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             inputs["review_observer"].assert_not_called()
             buffer.clear()
             response.clear()
-            self.check_planned_stage(obs, stage, host, request, channel, observer, inputs["review_observer"], expected)
+            self.check_planned_stage(obs, stage, host, request, channel, observer, inputs["review_observer"], expected,
+                                     setup=setup)
             for name, callback in inputs.items():
                 if name.startswith(("read_", "review_")):
                     self.assertEqual(callback.call_count, 4 if name == "read_service_batch" else 1, name)
@@ -4246,6 +4327,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.task.exchange_registered = stopped
             options.update(review_channel=stopped, review_staging=stopped)
             for check, stores in (("preflight", stopped), ("offer-refusal", stopped), ("owner-stores", None),
+                                  ("preflight", "payer-only"), ("offer-refusal", "journal-setup"),
                                   ("clean", None), ("handoff-refusal", None), (stopped, None), (False, None)):
                 with self.subTest(check=check), self.assertRaises(ValueError):
                     GENERATOR["generate_fresh_clean_fixtures"](
@@ -4262,16 +4344,19 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             raw, inputs, options, _ = self.flow_inputs()
             stopped = Mock(side_effect=AssertionError("unexpected review or reservation"))
             options.update(review_channel=stopped, review_staging=stopped)
-            for exchange, owner in ((None, stopped), (stopped, object())):
+            self.task.run = self.task.record = self.task.preserve = stopped
+            self.task.store = SimpleNamespace(object=stopped)
+            for exchange, owner in ((None, stopped), (stopped, object()), (None, "owner-stores"), (stopped, "other")):
                 self.task.exchange_registered = exchange
                 with self.assertRaises(ValueError):
                     GENERATOR["generate_fresh_clean_fixtures"](self.task, raw, **inputs, **options, prepare_stores=owner)
                 self.assertEqual(obs.stages[-1], "STORE_OWNER")
-            with self.assertRaises(ValueError):
-                GENERATOR["generate_fresh_handoff_refusal_fixtures"](
-                    self.task, raw, **inputs, **options, review_reference=stopped,
-                    review_handoff_refusal=stopped, prepare_stores=stopped)
-            self.assertEqual(obs.stages[-1], "STORE_OWNER")
+            for owner in (stopped, "payer-only", "journal-setup", "owner-stores"):
+                with self.assertRaises(ValueError):
+                    GENERATOR["generate_fresh_handoff_refusal_fixtures"](
+                        self.task, raw, **inputs, **options, review_reference=stopped,
+                        review_handoff_refusal=stopped, prepare_stores=owner)
+                self.assertEqual(obs.stages[-1], "STORE_OWNER")
             self.assertFalse(obs.packages)
             inputs["review_unsigned"].assert_not_called()
             inputs["read_block"].assert_not_called()
@@ -8005,6 +8090,26 @@ class StoreHandoff(unittest.TestCase):
         self.task.exchange_registered = None
         self.refuse("STORE_OWNER")
 
+    def test_selected_setup_cannot_fall_back_when_an_owner_operation_disappears(self):
+        unused = Mock(side_effect=AssertionError("unexpected owner call"))
+        self.task.run = self.task.write = self.task.record = self.task.preserve = unused
+        self.task.store = SimpleNamespace(object=unused)
+        for mode, entry in (("payer-only", "prepare_candidate_payer_setup"),
+                            ("journal-setup", "prepare_candidate_journal_setup"),
+                            ("owner-stores", "prepare_candidate_store_evidence")):
+            self.assertIs(GENERATOR["_STORE_RESERVATIONS"][mode], GENERATOR["RUNNER"][entry])
+            for owner, operation in ((self.task, "run"), (self.task.store, "object")):
+                reserve = GENERATOR["_store_handoff"](self.task, self.layout, self.plan, self.spending,
+                                                       mode, self.stages.append)
+                with self.subTest(mode=mode, operation=operation), patch.object(owner, operation, None), \
+                        self.assertRaises(ValueError):
+                    reserve(python="/reviewed/python")
+                self.assertEqual(self.stages[-1], "STORE_OWNER")
+                with self.assertRaises(ValueError):
+                    reserve(python="/reviewed/python")
+        unused.assert_not_called()
+        self.exchange.assert_not_called()
+
     def test_short_readback_cannot_be_replaced_with_a_later_larger_measurement(self):
         self.report.update(spendingAvailableFreeBytes=str(self.required - 1), spendingCapacityFitsAtCheck=False)
         caught = self.refuse("STORE_CAPACITY", error=GENERATOR["CapacityError"])
@@ -8082,7 +8187,7 @@ def preparation_shards(suite):
                 yield item
 
     ordered = sorted(cases(suite), key=lambda case: case.id())
-    if len(ordered) < 356 or len({case.id() for case in ordered}) != len(ordered):
+    if len(ordered) < 360 or len({case.id() for case in ordered}) != len(ordered):
         raise ValueError("Incomplete or duplicate preparation selection")
     # Interleave neighboring tests so a group of expensive cases does not
     # consume one job's entire budget. Keep each class together within a job.

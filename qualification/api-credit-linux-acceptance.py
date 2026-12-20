@@ -4365,6 +4365,11 @@ def _funding_profiles(data):
     return buyer, provider, budget
 
 
+def _require_journal_exchange(task):
+    if not callable(getattr(task, "exchange_registered", None)):
+        raise ValueError("MANAGED_JOURNAL_EXCHANGE_UNAVAILABLE")
+
+
 def _bind_store_start(task, files, paths, journal_profile):
     """Bind the destinations now. Recheck the reviewed inputs on the single launch attempt."""
     journal = json.loads(journal_profile, object_pairs_hook=unique_json_members)["journal"]
@@ -4373,8 +4378,8 @@ def _bind_store_start(task, files, paths, journal_profile):
     selected = json.loads(files.raw, object_pairs_hook=unique_json_members)
 
     def check_binding():
-        if not callable(getattr(task, "exchange_registered", None)):
-            raise ValueError("MANAGED_JOURNAL_EXCHANGE_UNAVAILABLE")
+        if files.mode == "owner-stores":
+            _require_journal_exchange(task)
         require(os.environ.get("SPV_TASK_SCRATCH", str(files.root)) == str(files.root)
                 and task.scratch == files.root and _directory_id(files.root) == files.owner
                 and _directory_id(files.folder) == files.directory)
@@ -4415,8 +4420,8 @@ def _payer_operation(task, files, manifest, command, finish):
     root, folder = files.root, files.folder
     data, paths = read_fixture_inputs(root, manifest["fixturePins"])
     stores = files.mode == "owner-stores"
+    recheck_start = _bind_store_start(task, files, paths, data["providerJournalProfile"])
     if stores:
-        recheck_start = _bind_store_start(task, files, paths, data["providerJournalProfile"])
         spending = json.loads(data["runProfile"], object_pairs_hook=unique_json_members)["spendingFile"]
         profile_digest = manifest["fixturePins"]["providerProfile"]["sha256"]
         limit = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members)["journal"]["maxFileBytes"]
@@ -4451,9 +4456,8 @@ def _payer_operation(task, files, manifest, command, finish):
         allocation = []
         revisions = []
         errors = []
-        if stores:
-            admit = recheck_start()
-            ready = threading.Event()
+        admit = recheck_start()
+        ready = threading.Event()
 
         def serve_stores():
             provider_ids = serve_provider(done, allocation[0][0])
@@ -4464,9 +4468,8 @@ def _payer_operation(task, files, manifest, command, finish):
 
         def serve():
             try:
-                if stores:
-                    # No allocation may start while the owner is still checking the reservation.
-                    ready.wait()
+                # Payer allocation must wait for the final admission in every mode.
+                ready.wait()
                 while not done.wait(0.01):
                     observed = files.snapshot(PAYER_REQUEST, len(message))
                     require(observed[:4] == files.slots[PAYER_REQUEST][:4])
@@ -4502,15 +4505,13 @@ def _payer_operation(task, files, manifest, command, finish):
         supervisor = threading.Thread(target=serve)
         supervisor.start()
         try:
-            if stores:
-                # Starting the supervisor can consume the rest of the window.
-                admit()
-                ready.set()
+            # Starting the supervisor can consume the rest of the window.
+            admit()
+            ready.set()
             receipt = task.run(command.copy(), timeout=timeout, stdout_limit=65536, retain_argv=True)
         finally:
             done.set()
-            if stores:
-                ready.set()
+            ready.set()
             supervisor.join()
         if errors:
             if isinstance(errors[0], _UnconfirmedExchange):
@@ -4556,6 +4557,9 @@ def _payer_operation(task, files, manifest, command, finish):
 def _prepare_staged_check(task, python, manifest_sha256, mode):
     interpreter = absolute_host_path(str(python))
     require(sys.platform == "linux" and interpreter != interpreter.parent)
+    if mode == "owner-stores":
+        # An unsupported owner must not create the full capture set.
+        _require_journal_exchange(task)
     scratch = absolute_host_path(str(task.scratch))
     owner = _directory_id(scratch)
     manifest, manifest_pin = read_manifest(scratch, scratch / "manifest.private.json", manifest_sha256)

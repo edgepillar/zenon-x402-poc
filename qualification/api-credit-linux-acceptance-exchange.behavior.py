@@ -3184,8 +3184,16 @@ class ExchangeTests(unittest.TestCase):
     def test_managed_stores_link_payer_and_ordered_provider_requests_through_recovery(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-ok")
 
-    def test_managed_revisions_require_manager_support_before_launch(self):
+    def test_managed_revisions_require_manager_support_before_registration(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-no-exchange")
+
+    def test_payer_and_journal_setup_recheck_before_and_after_supervisor_start(self):
+        for mode in ("payer", "journal"):
+            for fault in ("manifest", "sources", "runtime", "fixtures", "early", "closed", "space",
+                          "late-parent", "late-closed", "late-space", "late-device", "late-slot"):
+                with self.subTest(mode=mode, fault=fault):
+                    self.exercise_candidate([(1010000, 0, "RESULT", "complete")],
+                                            capture_fault="allocation-start-" + mode + "-" + fault)
 
     def test_managed_store_start_rechecks_the_reserved_selection_before_supervision(self):
         for fault in ("manifest", "runtime", "sources", "fixtures", "journal-parent"):
@@ -3589,7 +3597,7 @@ class ExchangeTests(unittest.TestCase):
             stream.write(b"a" * scope["CAPS"]["runReplies"])
             stream.write(b"b")
 
-    def check_store_start_refusal(self, case, scope, data, task, run, slots, ids, journal_parent):
+    def check_store_start_refusal(self, case, scope, data, task, run, slots, ids, journal_parent, count=57):
         ports = scope["main"].__globals__
         late = case.startswith("late-")
         supervisor = Mock()
@@ -3652,7 +3660,7 @@ class ExchangeTests(unittest.TestCase):
         task.run.assert_not_called()
         task.record.assert_not_called()
         self.assertEqual(slots, before)
-        self.assertEqual(len(slots), 57)
+        self.assertEqual(len(slots), count)
 
     def execution_capture(self, scope, manifest, data, fault):
         # Use the real owner reservation, candidate flow, writers, final readback
@@ -4152,6 +4160,20 @@ class ExchangeTests(unittest.TestCase):
 
                 provider.start.side_effect = self.record_start(provider.start.side_effect, start)
                 del options["mode"]
+                if fault == "stores-no-exchange":
+                    with self.assertRaisesRegex(ValueError, "MANAGED_JOURNAL_EXCHANGE_UNAVAILABLE"):
+                        scope["prepare_candidate_store_evidence"](task, **options)
+                    task.run.assert_not_called()
+                    task.record.assert_not_called()
+                    self.assertFalse(slots or allocated or retained or calls or credential_reads)
+                    return
+                if fault.startswith("allocation-start-"):
+                    role, case = fault.removeprefix("allocation-start-").split("-", 1)
+                    command, run = scope["prepare_candidate_" + role + "_setup"](task, **options)
+                    self.assertEqual(command[5], "--check-owner-payer")
+                    self.check_store_start_refusal(case, scope, data, task, run, slots, ids, journal.parent, count=16)
+                    self.assertFalse(allocated or retained or calls or credential_reads)
+                    return
                 if stores:
                     command, run = scope["prepare_candidate_store_evidence"](task, **options)
                     self.assertEqual(command[5], "--execute-owner-stores")
@@ -4160,15 +4182,6 @@ class ExchangeTests(unittest.TestCase):
                         self.check_store_start_refusal(fault.removeprefix("stores-start-"), scope, data, task,
                                                        run, slots, ids, journal.parent)
                         self.assertFalse(allocated or retained or calls or credential_reads)
-                        return
-                    if fault == "stores-no-exchange":
-                        with self.assertRaisesRegex(ValueError, "MANAGED_JOURNAL_EXCHANGE_UNAVAILABLE"):
-                            run(timeout=100)
-                        with self.assertRaises(ValueError):
-                            run(timeout=100)
-                        task.run.assert_not_called()
-                        task.record.assert_not_called()
-                        self.assertFalse(allocated or retained)
                         return
                     if fault in ("stores-ok", "stores-direct"):
                         result = run(timeout=100)
@@ -4380,7 +4393,7 @@ class ExchangeTests(unittest.TestCase):
                 data = {key: b"{}" for key in scope["CAPS"]}
                 data.update(history)
                 data.update(timing_fixture_data(encode, 100, fixture_window))
-                managed_journal = capture_fault == "allocation-journal" or (capture_fault or "").startswith("stores-")
+                managed_journal = (capture_fault or "").startswith(("allocation-", "stores-"))
                 if managed_journal:
                     data["providerJournalProfile"] = encode(dict(journal=dict(directory="/owned/ledger/journal"),
                                                                 expectedDevice="7", operationBudgetMs=1000))
