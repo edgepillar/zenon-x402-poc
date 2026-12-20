@@ -31,14 +31,22 @@ def read_document(stream, digest):
 
 def read_public_inputs(stream, digest):
     inputs = read_pinned_json(stream, digest, 128 * 1024)
-    require(type(inputs) is dict and type(inputs.get("version")) is int and inputs["version"] in (1, 2))
+    require(type(inputs) is dict and type(inputs.get("version")) is int and inputs["version"] in (1, 2, 3))
     fields = {
         "version", "payerAddress", "payerPublicKey", "capabilityPublicKey", "observerPublicKey",
         "publicCaPem", "firstStartMs", "lastStartMs"}
-    if inputs["version"] == 2:
+    if inputs["version"] in (2, 3):
         fields.add("ports")
-        GENERATOR["CANDIDATE"]["scenario_ports"](inputs.get("ports"))
+    if inputs["version"] == 3:
+        fields.update(("workload", "batchSize"))
     require(set(inputs) == fields)
+    candidate = GENERATOR["CANDIDATE"]
+    if "ports" in inputs:
+        candidate["scenario_ports"](inputs["ports"])
+    if "workload" in inputs:
+        # Reject invalid selections before starting even the example producer.
+        require(type(inputs["batchSize"]) is int and 1 <= inputs["batchSize"] <= candidate["REQUEST_COUNT"])
+        candidate["service_workload"](inputs["workload"])
     for name in ("capabilityPublicKey", "observerPublicKey"):
         GENERATOR["_public_bytes"](inputs[name], 32)
     require(type(inputs["payerAddress"]) is str and len(inputs["payerAddress"]) == 40)
@@ -67,17 +75,19 @@ def apply_public_inputs(options, selected, inputs):
     public = dict(address=address, publicKey=inputs["payerPublicKey"], authorityRecord=authority,
                   capabilityPublicKey=inputs["capabilityPublicKey"], toAddress=requirement["payTo"],
                   tokenStandard=requirement["asset"])
-    if inputs["version"] == 2:
+    if "ports" in inputs:
         require(provider["offer"] == expectation["offer"])
         public.update(resourceId=provider["offer"]["resourceId"], httpsPort=inputs["ports"]["https"])
     result = GENERATOR["decode"](GENERATOR["CANDIDATE"]["node_line"](
         ("qualification/prepare-clean-purchase.mjs", "--public-identities"), encode(public), 512))
-    if inputs["version"] == 2:
+    if "ports" in inputs:
         # Both sides must commit to the new funding URL before deriving any purchase bytes.
         scenario["ports"] = dict(inputs["ports"])
         binding = result.pop("resourceBinding")
         for party in (provider, expectation):
             party["offer"]["resourceBinding"] = binding
+    if "workload" in inputs:
+        options.update(workload=inputs["workload"], batchSize=inputs["batchSize"])
     require(set(result) == {"capabilityCommitment", "recordDigest"})
     buyer.update(expectedAddress=address, expectedPublicKey=inputs["payerPublicKey"], publicCaPem=inputs["publicCaPem"])
     buyer["policy"]["accountId"] = address

@@ -64,6 +64,11 @@ to compare that reference with the expected v12 response to a changed
 payment hash. Both examples use invalid credentials and proofs.
 Linux acceptance remains open.
 
+For a new synthetic purchase, [prepare and rehearse a selected workload](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#try-the-version-3-rehearsal-in-memory)
+in one command. Version 3 of the public input binds the 100 requests and
+batch size to the same reviewed document as the public identities, ports
+and funding window. Keep the two output lines private.
+
 ### Capacity checks and runtime dependencies
 
 Use `npm ci --ignore-scripts` when working on code that needs the locked runtime

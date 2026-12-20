@@ -217,6 +217,60 @@ class WorkloadExample(unittest.TestCase):
                       inputs["capabilityPublicKey"], "CERTIFICATE", "sha256", "ServiceCredit", "/"):
             self.assertNotIn(value, errors.getvalue())
 
+    def test_public_workload_rehearses_the_selected_order_and_returns_the_owner_pair(self):
+        ports = dict(https=30443, buyerRpc=30444, providerRpc=30445)
+        base = dict(public_template_inputs(), version=2, ports=ports)
+        status, template = public_template_cli(encode(base))
+        self.assertEqual(status, 0)
+        expected = json.loads(template)
+        rows = [dict(requestId=f"selected.{100 - i}", maxCostUnits=i + 1) for i in range(100)]
+        chosen = dict(workload=dict(originals=rows), batchSize=11)
+        expected["options"].update(chosen)
+        raw = encode(dict(base, version=3, **chosen))
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        output, errors = io.BytesIO(), io.StringIO()
+        with redirect_stderr(errors):
+            self.assertEqual(main(["--rehearse-public-sha256", pin(raw)["sha256"]], io.BytesIO(raw), output), 0)
+        line, selection = output.getvalue().splitlines(keepends=True)
+        self.assertEqual((line, selection), (encode(expected["options"]), encode(expected["selection"])))
+        owner = GENERATOR["read_fresh_inputs"](io.BytesIO(line + selection), inputs_sha256=pin(line)["sha256"],
+                                                selection_sha256=pin(selection)["sha256"])
+        self.assertEqual((owner["batch_size"], owner["workload"]["originals"]), (11, rows))
+        report = json.loads(errors.getvalue())
+        self.assertEqual((report["originals"], report["exactReplays"], report["serviceBatches"]), (100, 1, 10))
+        self.assertEqual((report["commands"], report["replies"], report["plannedWrites"]), (106, 105, 18))
+        self.assertNotIn("selected.", errors.getvalue())
+
+    def test_public_template_preserves_the_compact_workload(self):
+        workload = dict(firstRequestId="batch.0", remainingIdPrefix="batch.", maxCostUnits=3)
+        raw = encode(dict(public_template_inputs(), version=3, ports=dict(https=4443, buyerRpc=4444, providerRpc=35997),
+                          workload=workload, batchSize=100))
+        status, template = public_template_cli(raw)
+        self.assertEqual(status, 0)
+        options = json.loads(template)["options"]
+        self.assertEqual((options["workload"], options["batchSize"]), (workload, 100))
+
+    def test_public_workload_refuses_mixed_versions_or_invalid_batches_before_projection(self):
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        workload = dict(firstRequestId="batch.0", remainingIdPrefix="batch.", maxCostUnits=3)
+        inputs = dict(public_template_inputs(), version=3, ports=dict(https=4443, buyerRpc=4444, providerRpc=35997),
+                      workload=workload, batchSize=1)
+        invalid = [{k: v for k, v in inputs.items() if k != field} for field in ("ports", "workload", "batchSize")]
+        invalid.extend(dict(inputs, batchSize=size) for size in (True, 0, 101, "25"))
+        invalid.extend([dict(inputs, version=2), dict(inputs, version=4), dict(inputs, workload=dict(originals=[])),
+                        dict(inputs, workload=dict(workload, firstRequestId="batch.99")),
+                        dict(inputs, workload=dict(workload, maxCostUnits=False)),
+                        dict(inputs, workload=dict(workload, response="private.example"))])
+        with patch.object(runpy, "run_path", side_effect=AssertionError) as build:
+            for record in invalid:
+                raw, output, errors = encode(record), io.BytesIO(), io.StringIO()
+                with self.subTest(record=record), redirect_stderr(errors):
+                    args = ["--rehearse-public-sha256", pin(raw)["sha256"]]
+                    self.assertEqual(main(args, io.BytesIO(raw), output), 1)
+                    self.assertEqual((output.getvalue(), errors.getvalue()),
+                                     (b"", "FRESH_INPUT_PREPARATION_UNKNOWN stage=PUBLIC_INPUTS\n"))
+            build.assert_not_called()
+
     def test_public_rehearsal_rejects_terminal_drift_and_extra_fields_before_building(self):
         main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
         raw = encode(public_template_inputs())

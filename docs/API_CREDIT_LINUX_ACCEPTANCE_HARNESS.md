@@ -5177,11 +5177,12 @@ For a new v11 purchase, use the following command **in place of**
 `--template` to avoid editing the repeated payer fields, capability
 commitments and observer record digest by hand. Supply a reviewed UTF-8
 JSON object of at most 128 KiB. Version 1 takes exactly the common fields
-below. Version 2 also requires the `ports` object.
+below. Version 2 adds `ports`. Version 3 requires the version 2 fields
+plus `workload` and `batchSize`.
 
 | Field | Value |
 | --- | --- |
-| `version` | Integer 1 for the example ports or 2 for an explicit selection |
+| `version` | Integer 1, 2 or 3 |
 | `payerAddress` | Zenon user address of the synthetic payer |
 | `payerPublicKey` | 32 public bytes in padded standard Base64 |
 | `capabilityPublicKey` | 32 public bytes in unpadded Base64url for lookup and service requests |
@@ -5190,7 +5191,7 @@ below. Version 2 also requires the `ports` object.
 | `firstStartMs`, `lastStartMs` | Inclusive Unix millisecond bounds for the funding checks |
 
 Version 1 uses HTTPS port 4443, buyer RPC port 4444 and provider RPC
-port 35997. To use another set, select version 2 and add one member
+port 35997. For version 2 or 3, add one member
 such as `"ports": {"https": 30443, "buyerRpc": 30444, "providerRpc": 30445}`.
 Supply exactly three distinct integers from 1024 through 65535. All
 three addresses stay on IPv4 loopback. Preparation opens no sockets
@@ -5202,6 +5203,15 @@ before preparing the purchase. For a different port, start a fresh
 template and review it before collecting any responses. Editing only
 the HTTPS port in an existing document leaves the previous binding in
 place and fails conversion. Do not reuse earlier proofs or checkpoints.
+
+To choose all 100 requests up front, set `version` to 3 and add
+`workload` and `batchSize` alongside `ports`. The first request
+also selects exact replay and recovery. To set individual ceilings,
+use the [explicit originals form](#plan-service-requests-from-the-task-templates)
+inside `workload`. Supply exactly 100 distinct synthetic IDs. The integer
+`batchSize` (1 through 100) groups the service proof requests.
+Versions 1 and 2 keep the example workload and groups of 25.
+Pin the entire public document again after any edit.
 
 Use three distinct, disposable public values. Keep private keys, the
 credential, TLS frames and all responses out of this input. The tool
@@ -5229,10 +5239,10 @@ signature verification or Linux acceptance.
 
 #### Rehearse a new public selection and capture the pair in one command
 
-For a new synthetic purchase using the example terms, observations,
-workload and limits unchanged, pass the same reviewed version 1 or 2
-public input directly to the rehearsal. Use a fresh private capture on
-descriptor 3 and keep standard error separate.
+For a new synthetic purchase using the example terms, observations
+and profile limits, pass the same reviewed public input directly to
+the rehearsal. Use version 3 for a custom workload. Use a fresh private
+capture on descriptor 3 and keep standard error separate.
 
 ```bash
 python3 -I -S -B qualification/prepare-fresh-inputs.py \
@@ -5255,8 +5265,42 @@ not use it as input.
 Review the terms, identities, ports and timing in the pair. Independently
 pin each line including its LF before using the owner's `read_fresh_inputs`.
 The rehearsal collects no responses and exports no placeholder proofs
-or runnable manifest. To change the workload or other example values,
-use the editable template and rehearse the reviewed pair separately.
+or runnable manifest. For version 3, confirm the workload and batch size
+on the first line and the expected `serviceBatches` count in the summary.
+To change terms, observations or profile limits, use the editable
+template and rehearse the reviewed pair separately.
+
+##### Try the version 3 rehearsal in memory
+
+Run this example from the checkout with Bash, Python 3.10 or later
+and Node 24. The public key fields use repeated bytes and the PEM contains
+only the word `DATA`. They cannot establish a TLS session or authorize
+a purchase. The pipe counts the output lines without saving them.
+Use the private capture above for your own reviewed inputs.
+
+```bash
+set -o pipefail
+python3 -I -S -B qualification/prepare-fresh-inputs.py \
+  --rehearse-public-sha256 eca30157ac0688df3fea9dbf6102deca965cf4b18738cad92c1f17d45298ddad <<'JSON' | wc -l
+{
+  "version": 3,
+  "payerAddress": "z1qrg50pxpgvxg63p6npns4ehp63ejpa47e2zuph",
+  "payerPublicKey": "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=",
+  "capabilityPublicKey": "-fn5-fn5-fn5-fn5-fn5-fn5-fn5-fn5-fn5-fn5-fk",
+  "observerPublicKey": "9fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fU",
+  "publicCaPem": "-----BEGIN CERTIFICATE-----\nREFUQQ==\n-----END CERTIFICATE-----\n",
+  "firstStartMs": 1800000000000,
+  "lastStartMs": 1800000064499,
+  "ports": {"https": 30443, "buyerRpc": 30444, "providerRpc": 30445},
+  "workload": {"firstRequestId": "batch.0", "remainingIdPrefix": "batch.", "maxCostUnits": 3},
+  "batchSize": 11
+}
+JSON
+```
+
+Expect exit zero, a line count of 2 and a summary with 100 originals,
+one replay, ten service batches and 18 planned writes. The last batch
+contains only `batch.99`. The rehearsal leaves G1 open.
 
 #### Convert a reviewed template to the private input pair
 
