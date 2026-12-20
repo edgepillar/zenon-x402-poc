@@ -23,6 +23,7 @@ encode, LIMIT = CANDIDATE["encode"], CANDIDATE["LIMIT"]
 check_fresh_task = CANDIDATE["check_fresh_task"]
 CapacityError = CANDIDATE["CapacityError"]
 LayoutCapacityError = CANDIDATE["LayoutCapacityError"]
+_UNSET = object()
 
 
 def _base64url(raw):
@@ -252,7 +253,8 @@ def generate_fresh_handoff_refusal_fixtures(task, selection, *, review_reference
 
 def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, observations,
                              node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
-                             workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
+                             workload, batch_size, issued_at, valid_until=_UNSET, start_range_ms=_UNSET,
+                             profile_limits, bootstrap_ms, total_ms,
                              parts, read_block, read_lookup, read_messages, review_unsigned, review_block_return,
                              review_commit_plan, review_lookup, review_observations, review_channel,
                              review_observer, review_staging, review_reference, review_refusal,
@@ -268,8 +270,9 @@ def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, o
     host = dict(node_path=node_path, runtime_pin=runtime_pin, source_pins_sha256=source_pins_sha256,
                 reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes)
     report, recheck = CANDIDATE["bind_fresh_task"](task, **host, mark_stage=mark_stage)
-    window, templates = _profile_window(selected["scenario"], originals, profile_limits, total_ms,
-                                        issued_at, valid_until, mark_stage)
+    window, templates, valid_until = _profile_window(
+        selected["scenario"], originals, profile_limits, total_ms, issued_at, valid_until, mark_stage,
+        start_range_ms=start_range_ms)
     CANDIDATE["check_fresh_profiles"](templates, task.scratch, report["filePolicy"], mark_stage)
     closes = int(window["closesBefore"])
 
@@ -416,7 +419,8 @@ def _fixture_inputs(workload, batch_size, profile_limits, bootstrap_ms, runtime_
     return workload, originals, profile_limits, runtime_pin, RUNNER["synthetic_fixture_pins"](parts)
 
 
-def _profile_window(scenario, originals, profile_limits, total_ms, issued_at, valid_until, mark_stage):
+def _profile_window(scenario, originals, profile_limits, total_ms, issued_at, valid_until, mark_stage,
+                    *, start_range_ms=_UNSET):
     mark_stage("PROFILE_LIMITS")
     templates = CANDIDATE["task_profile_templates"](scenario)
     # The stopped recovery reader admits a smaller timeout than the provider.
@@ -426,8 +430,13 @@ def _profile_window(scenario, originals, profile_limits, total_ms, issued_at, va
     funding_ms = buyer["configuration"]["fundingOptions"]["deadlineMs"]
     minimum = funding_ms + RUNNER["BUYER_SERVICE_PAUSE_MS"] + RUNNER["HISTORY_PAUSE_MS"]
     require(type(total_ms) is int and minimum < total_ms <= 120000)
-    _, _, window = CANDIDATE["observer_window"](templates, issued_at, valid_until, mark_stage)
-    return window, templates
+    if start_range_ms is _UNSET:
+        _, timing, window = CANDIDATE["observer_window"](templates, issued_at, valid_until, mark_stage)
+    else:
+        mark_stage("OBSERVER_RANGE")
+        require(valid_until is _UNSET)
+        _, timing, window = CANDIDATE["plan_observer_window"](templates, issued_at, start_range_ms, mark_stage)
+    return window, templates, timing["validUntil"]
 
 
 def _channel_space(root, request, channel, private_pins):
@@ -470,8 +479,8 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         mark_stage("LOOKUP_CAPABILITY")
         public_key = _lookup_key(purchase["query"]["proof"],
                                  purchase["scenario"]["provider"]["selection"]["capabilityCommitment"])
-    window, _ = _profile_window(purchase["scenario"], originals, profile_limits, total_ms,
-                                issued_at, valid_until, mark_stage)
+    window, _, _ = _profile_window(purchase["scenario"], originals, profile_limits, total_ms,
+                                   issued_at, valid_until, mark_stage)
     closes_before_ms = int(window["closesBefore"])
     layout_messages = None
     if provision_layout is True and retained_keys is not None:
