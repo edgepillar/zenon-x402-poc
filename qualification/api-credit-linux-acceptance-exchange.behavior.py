@@ -2268,6 +2268,8 @@ class ExchangeTests(unittest.TestCase):
                         payload = staged_input
                     if name == "package-links":
                         payload = b"link\n"
+                    if name == "package-exports":
+                        payload = b"exports\n"
                     if name in scope["PROBE_INPUT_CAPS"]:
                         payload = b'{"id":"selected","marker":"\\u0061","value":"\xc3\xa9"}'
                     observer = name == "observer-preparation"
@@ -2301,20 +2303,22 @@ class ExchangeTests(unittest.TestCase):
                     self.assertEqual(launch.call_args.args[0], ["node", "--no-addons", "--no-experimental-sqlite",
                                                                scope["PACKAGE_ADMISSION"]])
                     self.assertIs(launch.call_args.kwargs["shell"], False)
-                if name == "package-links":
+                if name in ("package-links", "package-exports"):
+                    linking = name == "package-links"
+                    vm = ["--experimental-vm-modules", "--disable-warning=ExperimentalWarning"] if linking else []
                     self.assertEqual(launch.call_args.args[0], [
                         "node", "--no-addons", "--no-experimental-sqlite", "--experimental-import-meta-resolve",
-                        "--experimental-vm-modules", "--disable-warning=ExperimentalWarning", "--permission",
+                        *vm, "--permission",
                         "--allow-fs-read=src", "--allow-fs-read=qualification",
                         "--allow-fs-read=scripts/x402-runtime-dependency-contract.mjs", "--allow-fs-read=node_modules",
                         "--allow-fs-read=package.json", "--allow-fs-read=package-lock.json",
-                        "qualification/full-package-smoke.mjs", "--managed-links",
+                        "qualification/full-package-smoke.mjs", "--managed-links" if linking else "--managed-exports",
                     ])
                     self.assertIs(launch.call_args.kwargs["shell"], False)
                 if name == scope["SPV_STAGE"]:
                     self.assertEqual(launch.call_args.args[0], ["node", scope["SPV_ENTRY"], "--observe"])
                     self.assertIs(launch.call_args.kwargs["shell"], False)
-                if staged_input is not None:
+                if reserved is not None:
                     return captured
 
     def test_provider_close_accepts_only_its_marker_and_one_matching_sqlite_warning(self):
@@ -5523,10 +5527,10 @@ class ExchangeTests(unittest.TestCase):
                             tlsBytesProvided=0, commandFramesProvided=0)
         self.assertEqual(json.loads(stdout.getvalue()), expected)
 
-    def reserved_package(self, mode, fault=None, failure=None, *, completion=None, retained=False):
+    def reserved_package(self, mode, fault=None, failure=None, *, completion=None, retained=False, launches=None):
         # A fresh task first registers the inputs and evidence slots. Its
         # supervisor adds capture streams alongside them before the CLI starts.
-        scope, ports, pins, _, reads, _ = self.installation_inputs()
+        scope, ports, pins, sources, reads, _ = self.installation_inputs()
         root = Path("/owned")
         folder = root / ("linux-package-" + mode)
         node = Path("/runtime/node")
@@ -5536,6 +5540,10 @@ class ExchangeTests(unittest.TestCase):
         if mode == "links":
             selection["links"] = "G1_SOURCES_WITHOUT_EVALUATION"
         if mode == "startup":
+            selection["startup"] = "BOTH_CLI_PUBLIC_PROFILES"
+        if mode == "exports" and fault != "missing-scope":
+            selection["exports"] = "SDK_NOBLE_X402_WS"
+        if fault == "mixed-scope":
             selection["startup"] = "BOTH_CLI_PUBLIC_PROFILES"
         raw = scope["canonical_line"](selection)
         digest = scope["pin"](raw)["sha256"]
@@ -5589,17 +5597,36 @@ class ExchangeTests(unittest.TestCase):
 
         def probe(binary, repo, outdir, payload, deadline, env, name, *, package_files):
             role = name.split("-")[0]
-            result = (dict(applicationsExecuted=0, moduleAdmission="NOT_ESTABLISHED", nodeVersion="24.19.0",
-                           packageFiles=404, packagesEvaluated=0, status="SELECTED_PACKAGE_SOURCES_LINKED")
-                      if mode == "links" else dict(nodeVersion="24.19.0", role=role, status="READY"))
-            self.assertEqual(payload, b"link\n" if mode == "links" else (role + "\n").encode())
+            if name == "package-links":
+                result = dict(applicationsExecuted=0, moduleAdmission="NOT_ESTABLISHED", nodeVersion="24.19.0",
+                              packageFiles=404, packagesEvaluated=0, status="SELECTED_PACKAGE_SOURCES_LINKED")
+                self.assertEqual(payload, b"link\n")
+            elif name == "package-exports":
+                self.assertEqual(calls, ["package-links", "buyer-admission", "provider-admission"])
+                self.assertEqual(payload, b"exports\n")
+                self.assertEqual(env, scope["acceptance_child_environment"](node, root))
+                result = dict(applicationsExecuted=0, checkedEntries=8, nodeVersion="24.19.0",
+                              status="INSTALLED_EXPORTS_MATCHED")
+                if fault == "few-exports":
+                    result["checkedEntries"] = 7
+            else:
+                self.assertEqual(payload, (role + "\n").encode())
+                result = dict(nodeVersion="24.19.0", role=role, status="READY")
+            if fault == name:
+                result["status"] = "UNKNOWN"
             self.assertEqual(package_files.folder, outdir)
             self.assertEqual(len(reads), (len(calls) + 1) * 404)
             case = (name, b"", True, 0, scope["canonical_line"](result), False)
-            self.check_probe_exits([case], reserved=(package_files, content))
+            captured = self.check_probe_exits([case], reserved=(package_files, content))
             calls.append(name)
             if fault == "after":
                 ids[name + ".process.private.json"] += 100
+            if fault == "late-installation" and name == "package-exports":
+                sources[reads[-1]] = FileNotFoundError()
+            if (fault, name) in (("before-load", "provider-admission"), ("after-load", "package-exports")):
+                key = "buyer-admission.process.private.json"
+                content[key] = content[key].replace(b'"pid":41', b'"pid":42')
+            return captured
 
         def profile(binary, repo, outdir, phase, public, private, commands, expected, budget, deadline, env,
                     *, package_files):
@@ -5630,7 +5657,7 @@ class ExchangeTests(unittest.TestCase):
             def reserve():
                 return scope["reserve_package_check"](task, mode=mode, selection=raw, selection_sha256=digest)
 
-            if fault in ("occupied", "during", "wrong-mode"):
+            if fault in ("occupied", "during", "wrong-mode", "missing-scope", "mixed-scope"):
                 if fault == "occupied":
                     siblings.append(root / "previous")
                 if fault == "wrong-mode":
@@ -5648,7 +5675,7 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(command[:5], ["/runtime/python", "-I", "-S", "-B", str(HARNESS.resolve())])
                 args = command[5:]
                 paths = tuple(folder / name for name in content)
-            self.assertEqual(len(paths), {"links": 5, "admission": 8, "startup": 16}[mode])
+            self.assertEqual(len(paths), {"links": 5, "admission": 8, "exports": 14, "startup": 16}[mode])
             self.assertEqual(set(paths), {folder / name for name in content})
             with self.assertRaises(ValueError):
                 reserve()
@@ -5667,11 +5694,13 @@ class ExchangeTests(unittest.TestCase):
             if fault == "busy":
                 files.lockf.side_effect = BlockingIOError
             system.argv = ["runner", *args]
+            if fault == "no-reservation":
+                system.argv = system.argv[:-2]
             code = scope["cli"]()
             if failure:
                 self.assertEqual((code, system.stdout.buffer.getvalue()), (1, b""))
                 self.assertEqual(system.stderr.getvalue(), "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage=" + failure + "\n")
-                self.assertEqual(len(calls), int(fault == "after"))
+                self.assertEqual(len(calls), int(fault == "after") if launches is None else launches)
                 if failure == "PACKAGE_RESERVATION":
                     self.assertFalse(opened)
                     self.assertFalse(reads)
@@ -5688,7 +5717,13 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(json.loads(content["started.private.json"]), dict(reservationSha256=args[-1]))
             self.assertEqual(set(opened), set(content) - {"selection.private.json"})
             self.assertEqual(len(opened), len(set(opened)))
-            self.assertEqual(len(calls), {"links": 1, "admission": 2, "startup": 4}[mode])
+            self.assertEqual(len(calls), {"links": 1, "admission": 2, "exports": 4, "startup": 4}[mode])
+            if mode == "exports":
+                self.assertEqual(report["status"], "PACKAGE_EXPORT_CHECKS_MATCHED")
+                self.assertEqual(report["admissions"], {"buyer": "READY", "provider": "READY"})
+                self.assertEqual(report["exports"]["checkedEntries"], 8)
+                self.assertEqual(report["exports"]["applicationsExecuted"], 0)
+                self.assertEqual(report["nativeAcceptance"], "NOT_ESTABLISHED")
             self.assertEqual(len(reads), 404 * (len(calls) + 1))
             if completion is not None:
                 return self.complete_package(scope, task, mode, command, finish, system.stdout.buffer.getvalue(),
@@ -5772,6 +5807,27 @@ class ExchangeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             finish(receipt)
         self.assertEqual((task.preserve.call_count, task.record.call_count), before)
+
+    def test_managed_exports_check_both_roles_before_loading_and_retain_the_four_processes(self):
+        for retained in (False, True):
+            self.reserved_package("exports", completion="success", retained=retained)
+
+    def test_managed_exports_never_inherit_admission_or_startup_scope(self):
+        for fault in ("missing-scope", "mixed-scope", "wrong-mode"):
+            self.reserved_package("exports", fault=fault)
+        self.reserved_package("exports", fault="no-reservation", failure="EXPORTS_SELECTION")
+        self.admission_example(change=dict(exports="SDK_NOBLE_X402_WS"), failure="ADMISSION_SELECTION")
+
+    def test_managed_exports_stop_on_incomplete_inputs_or_changed_records(self):
+        for fault, launches, stage in (("package-links", 1, "PACKAGE_LINKS_RESULT"),
+                                       ("buyer-admission", 2, "BUYER_ADMISSION_RESULT"),
+                                       ("provider-admission", 3, "PROVIDER_ADMISSION_RESULT"),
+                                       ("before-load", 3, "PACKAGE_EVIDENCE"),
+                                       ("few-exports", 4, "PACKAGE_EXPORTS_RESULT"),
+                                       ("after-load", 4, "PACKAGE_EVIDENCE"),
+                                       ("late-installation", 4, "PACKAGE_404_MISSING")):
+            with self.subTest(fault=fault):
+                self.reserved_package("exports", fault=fault, failure=stage, launches=launches)
 
     def test_reserved_package_owner_retains_all_three_results_before_close(self):
         for mode in ("links", "admission", "startup"):

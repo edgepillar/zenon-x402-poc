@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_RECEIPT = 64 * 1024
-MIN_EXCHANGE_CASES = 174
+MIN_EXCHANGE_CASES = 177
 NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
         "--allow-fs-read=src", "--allow-fs-read=qualification")
 # The source suites never evaluate the selected application modules.
@@ -55,7 +55,7 @@ RECOVERY = {
     "test/service-credit-sqlite-read-only-ownership.test.mjs": 34,
     "test/service-credit-ledger-writes.test.mjs": 65,
     DEMO_SOURCE: 9,
-    ISSUED_PROJECT: 41,
+    ISSUED_PROJECT: 44,
     PACKAGE_LINK: 49,
     PROVIDER_CLI: 7,
     "test/issued-x402-bridge.test.mjs": 7,

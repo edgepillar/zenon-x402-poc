@@ -884,7 +884,7 @@ require a compatible owner and their original directory checks.
 
 The Linux path is unexecuted. Use a separately approved, fresh, empty
 task per check. In the owner process, choose exactly one of `links`,
-`admission` or `startup`. Prepare the corresponding reviewed selection
+`admission`, `exports` or `startup`. Prepare the corresponding reviewed selection
 described below. The selection includes the digest of the current source
 plan. Regenerate that plan after changing the runner. Keep the task open
 through retention. Use a trusted supervisor that retains both streams
@@ -916,6 +916,7 @@ and storage reserves. Keep command paths and all receipts private.
 | --- | --- | ---: |
 | `links` | `linux-package-links` | 5 |
 | `admission` | `linux-package-admission` | 8 |
+| `exports` | `linux-package-exports` | 14 |
 | `startup` | `linux-package-startup` | 16 |
 
 Give the returned command unchanged to the bounded foreground supervisor
@@ -1027,6 +1028,37 @@ automatic. Only exit zero and a complete `SELECTED_PACKAGE_SOURCES_LINKED`
 receipt establish this check. `moduleAdmission` and `nativeAcceptance`
 remain `NOT_ESTABLISHED`. Use separate selections for either subsequent
 check. Hosted workflows and their dispatch inputs are unchanged.
+
+#### Check installed exports on the selected Linux host
+
+This optional path evaluates installed package initializers. It has
+only been tested with simulated processes and inert modules. It requires
+its own execution approval and an existing reviewed installation.
+Use the [owner procedure](#reserve-package-evidence-before-foreground-capture)
+with `mode="exports"`. Add exactly `"exports": "SDK_NOBLE_X402_WS"` to
+the five admission fields and review the new digest. The returned
+`--check-package-exports` command requires a reservation. It cannot
+consume a standalone stdin selection.
+
+The four Node processes share one 60-second budget. The runner checks
+the selected sources, all 404 installed files and the runtime before
+the first process and after each process.
+
+1. Link the selected sources without evaluating installed packages.
+2. Require `READY` from the buyer and then the provider in separate
+   processes. Neither hook survives its process.
+3. Compare the recorded streams and process reports with the direct
+   captures. Only then start a fresh process with its own source guard.
+   It resolves the application and RPC imports and checks eight entries
+   covering the Zenon SDK, Noble Ed25519 and SHA-2, x402 client, server,
+   HTTP and schemas, and ws. The check inspects exported interfaces
+   without calling the application factories.
+
+Require `PACKAGE_EXPORT_CHECKS_MATCHED`, the nested
+`INSTALLED_EXPORTS_MATCHED` with `checkedEntries=8`, retained evidence
+and successful task closure. Preserve partial records on any failure.
+The check starts neither CLI and runs no interop or funding suite.
+It does not establish transaction behavior or G1 acceptance.
 
 #### Check both CLI decoders on the selected Linux host
 
