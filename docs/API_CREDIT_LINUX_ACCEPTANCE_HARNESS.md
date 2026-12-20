@@ -404,7 +404,10 @@ project checks](../test/issued-x402-project.test.mjs) also read the import
 helper, dependency contract and manifests. Only the demo suite reads the
 three demo references. Both use VM modules to parse imports without
 linking the selected application modules. The [catalog link suite](../qualification/full-package-link.behavior.mjs)
-links each role and the RPC server separately without evaluating the modules.
+links each role, the RPC server, G1 helpers and the two optional test groups
+separately without evaluating the modules. Only this suite receives read
+access to the eight optional test files. They remain outside the runner's
+list of executable tests.
 It checks the package gates, launcher names and recovery imports against
 the selected source bytes, including cases with updated catalog pins. It reads the
 dependency contract and manifests but does not use the import helper.
@@ -423,7 +426,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 152 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 71 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 76 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -824,7 +827,8 @@ scopes. The check stops at the first error and emits no partial receipt.
 
 The [separate manual proposal](../qualification/full-package-smoke.workflow.diff)
 is inactive. It does not change the three integration patches. It would
-check both source graphs in a fresh hosted main checkout before a full
+check both applications, the RPC server, G1 helpers and the static imports
+of the eight [optional test files](#optional-package-test-suites) before a full
 `npm ci --ignore-scripts`.
 It carries the pre-install digest across steps and compares the installed
 files before loading packages and again after the selected checks succeed.
@@ -1093,6 +1097,46 @@ observed failure stage. It cannot demonstrate valid profile startup,
 TLS, physical release or G1 acceptance. The proposal is inactive.
 
 ### Optional package test suites
+
+To verify the test imports before an installation, run this command in
+Bash with the same Node 24 VM APIs used for the application graphs.
+The two brace expansions grant read access to eight individual files.
+
+```bash
+node --no-addons --no-experimental-sqlite --experimental-vm-modules --permission \
+  --allow-fs-read=src --allow-fs-read=qualification \
+  --allow-fs-read=scripts/x402-runtime-dependency-contract.mjs \
+  --allow-fs-read=package.json --allow-fs-read=package-lock.json \
+  --allow-fs-read=test/official-x402-{client,client-resource-server,http,resource-server}-interop.test.js \
+  --allow-fs-read=test/service-credit-zenon-{funding-intake-http-post-v1,funding-post-v1-payer-recovery,intake-to-credit-offline,https-funding-to-service-offline}.test.js \
+  qualification/full-package-smoke.mjs --link-sources --suites
+```
+
+Without `--suites` the source linker leaves these files unread. With it,
+expect two additional static graphs under `suites`. Each row includes
+the four test entries and counts shared modules once within that group.
+
+| Group | Modules | Relative requests | Builtin requests | Package requests |
+| --- | ---: | ---: | ---: | ---: |
+| `official` | 13 | 25 | 23 | 10 |
+| `funding` | 73 | 197 | 154 | 4 |
+
+The inactive proposal would link both groups before and after installation,
+regardless of which tests are selected to run. The first pass uses declared
+package exports. The installed pass resolves every package request from its
+test file and requires the same target as the package probe. For example,
+`funding-import-2-sdk` identifies the second funding suite's SDK lookup.
+A different installation under `test/` fails even if it exports the same
+names. The `-link-N` stage covers missing named imports, including aliases.
+Count the four entries first in receipt order, then their dependencies in
+discovery order. A missing expected request stops at `-coverage`.
+
+Neither link pass evaluates a suite. The test runner, child process and
+SQLite interfaces use stand-ins. Dynamic test imports, generated modules,
+child scripts and runtime values remain outside this check. The separate
+runtime export probe checks for callable `Zenon.getChainIdentifier` and
+`Zenon.getNetworkID` without invoking either method. The source pass
+alone cannot confirm the installed SDK or x402 exports.
 
 The optional `official_interop` input defaults to false. It adds four
 official suites with 4, 3, 6 and 4 tests respectively. These use mock

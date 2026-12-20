@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { linkApplicationSources, linkPackageModules, linkProbeSources, linkRpcSources } from './full-package-smoke.mjs';
+import { linkApplicationSources, linkPackageModules, linkProbeSources, linkRpcSources, linkSuiteSources }
+  from './full-package-smoke.mjs';
 
 const read = path => {
   assert.ok(!path.startsWith('node_modules/'));
@@ -68,6 +69,7 @@ test('link both full role catalogs once from the selected bytes without installe
     'src/api-credit-module-source-guard.js']) assert.equal(counts.get(path), 1);
   assert.equal(counts.get('qualification/api-credit-linux-rpc-server.mjs'), 1);
   assert.equal(counts.get('qualification/api-credit-linux-rpc-fixture.mjs'), 1);
+  assert.ok([...counts.keys()].every(path => !path.startsWith('test/')));
   for (const entry of ['acceptance-preflight', 'payer-setup', 'observer-preparation', 'negative-probe', 'ledger-probe']) {
     assert.equal(counts.get('qualification/api-credit-linux-' + entry + '.mjs'), 1);
   }
@@ -346,6 +348,106 @@ function packageGraph(changes = {}, extra = []) {
   };
   return { data, reads, requests, stages, ports, run: () => linkPackageModules(rows, ports, stage => stages.push(stage)) };
 }
+
+const suiteCounts = {
+  official: { modules: 13, relativeImports: 25, builtinImports: 23, packageImports: 10 },
+  funding: { modules: 73, relativeImports: 197, builtinImports: 154, packageImports: 4 },
+};
+
+test('the optional source pass links eight real test entries without evaluating them', async () => {
+  const inputs = [];
+  const result = await linkApplicationSources(path => {
+    if (!path.startsWith('test/')) return read(path);
+    inputs.push(path);
+    return Buffer.concat([Buffer.from('throw Error("test executed");\n'), read(path)]);
+  }, () => {}, true);
+  assert.equal(inputs.length, 8);
+  assert.equal(new Set(inputs).size, 8);
+  assert.deepEqual(result.suites, suiteCounts);
+  assert.equal(result.installedFilesChecked, 0);
+  assert.equal(result.applicationsExecuted, 0);
+});
+
+test('suite imports check aliases, local exports and the builtin selection for each group', async () => {
+  const selected = selectedSources();
+  const http = 'test/official-x402-http-interop.test.js';
+  const intake = 'test/service-credit-zenon-intake-to-credit-offline.test.js';
+  for (const [file, before, after, expected] of [
+    [http, 'encodePaymentRequiredHeader as', 'missing as', 'official-link-3'],
+    [http, "import test from 'node:test';", "import 'node:sqlite';", 'official-resolve-3'],
+    [intake, 'createServiceCreditAuthorization }', 'absent }', 'funding-link-3'],
+    [intake, "import * as sdk from 'znn-typescript-sdk';", '', 'funding-coverage'],
+  ]) {
+    const changed = read(file).toString().replace(before, after);
+    assert.notEqual(changed, read(file).toString());
+    let stage;
+    await assert.rejects(linkSuiteSources(selected, path => path === file ? Buffer.from(changed) : read(path),
+      value => { stage = value; }));
+    assert.equal(stage, expected);
+  }
+});
+
+// The real installed path supplies the checked modules and resolves again
+// from each suite's file URL. Here every package body is deliberately inert.
+async function suitePackages(missing) {
+  const names = new Map([
+    ['@x402/core/client', ['x402Client', 'x402HTTPClient', 'DEFAULT_MAX_AMOUNT_PER_PAYMENT']],
+    ['@x402/core/server', ['x402HTTPResourceServer', 'x402ResourceServer']],
+    ['@x402/core/http', ['encodePaymentRequiredHeader', 'encodePaymentSignatureHeader',
+      'decodePaymentRequiredHeader', 'decodePaymentSignatureHeader', 'decodePaymentResponseHeader']],
+    ['@x402/core/schemas', ['PaymentRequiredV2Schema', 'PaymentPayloadV2Schema']],
+    ['znn-typescript-sdk', ['Zenon']],
+  ]);
+  const targets = new Map([...names.keys()].map(name => [name, 'node_modules/' + name + '/index.js']));
+  const graph = packageGraph({}, [...names].map(([name, exports]) => [
+    targets.get(name), ['module', 'throw Error();\n' + exports.filter(key => key !== missing)
+      .map(key => 'export const ' + key + ' = 1;').join('\n')],
+  ]));
+  const requests = [];
+  const resolve = (name, parent) => {
+    requests.push([name, parent]);
+    return graph.ports.root + targets.get(name);
+  };
+  return { ...await graph.run(), targets, resolve, root: graph.ports.root, requests };
+}
+
+test('suite package lookups retain all 14 caller pairs and leave every module linked', async () => {
+  const packages = await suitePackages();
+  assert.deepEqual(await linkSuiteSources(selectedSources(), read, () => {}, packages), suiteCounts);
+  const { requests } = packages;
+  assert.equal(requests.length, 14);
+  assert.equal(new Set(requests.map(pair => JSON.stringify(pair))).size, 14);
+  assert.equal(new Set(requests.map(([, parent]) => parent)).size, 8);
+  for (const [name, parent] of requests) {
+    assert.ok(parent.startsWith(packages.root + 'test/'));
+    assert.equal(name === 'znn-typescript-sdk', parent.includes('service-credit-zenon-'));
+  }
+  for (const mod of packages.modules.values()) assert.equal(mod.status, 'linked');
+});
+
+test('a missing suite-only binding fails even when the adapter exports are present', async () => {
+  for (const name of ['PaymentPayloadV2Schema', 'DEFAULT_MAX_AMOUNT_PER_PAYMENT']) {
+    const packages = await suitePackages(name);
+    let stage;
+    await assert.rejects(linkSuiteSources(selectedSources(), read, value => { stage = value; }, packages),
+      { name: 'SyntaxError' });
+    assert.equal(stage, 'official-link-1');
+  }
+});
+
+test('one suite resolving a different installation stops both groups before any evaluation', async () => {
+  const packages = await suitePackages();
+  const { resolve, root } = packages;
+  packages.resolve = (name, parent) => {
+    const path = resolve(name, parent);
+    return parent.endsWith('-payer-recovery.test.js') ? path.replace(root, root + 'test/') : path;
+  };
+  let stage;
+  await assert.rejects(linkSuiteSources(selectedSources(), read, value => { stage = value; }, packages));
+  assert.equal(stage, 'funding-import-2-sdk');
+  assert.equal(packages.requests.length, 12);
+  for (const mod of packages.modules.values()) assert.equal(mod.status, 'linked');
+});
 
 test('selected ESM cycles link from the declaring parents while CommonJS and deferred code stay inert', async () => {
   const graph = packageGraph();

@@ -314,7 +314,7 @@ class ReceiptTests(unittest.TestCase):
     def test_recovery_runs_each_selected_file_once_and_withholds_partial_results(self):
         main, suites = CHECKS["main"], CHECKS["RECOVERY"]
         link_suite = "qualification/full-package-link.behavior.mjs"
-        for suite, before, current in ((link_suite, 28, 33), ("test/issued-x402-project.test.mjs", 28, 31),
+        for suite, before, current in ((link_suite, 33, 38), ("test/issued-x402-project.test.mjs", 28, 31),
                                        ("test/issued-x402-bridge.test.mjs", 4, 7)):
             self.assertEqual(suites[suite], current)
             previous = next(item for item in recovery_receipts() if item["file"] == suite)
@@ -345,6 +345,11 @@ class ReceiptTests(unittest.TestCase):
                 if linker:
                     self.assertIn("--experimental-vm-modules", cmd)
                     self.assertNotIn("--allow-fs-read=test/helpers/service-credit-source-boundaries.js", cmd)
+                self.assertNotIn("--allow-fs-read=test", cmd)
+                self.assertEqual(len(set(CHECKS["SUITE_SOURCES"])), 8)
+                for flag in CHECKS["SUITE_SOURCES"]:
+                    self.assertEqual(flag in cmd, linker)
+                    self.assertNotIn(flag.split("=", 1)[1], suites)
                 for flag in CHECKS["DEMO_REFERENCES"]:
                     self.assertEqual(flag in cmd, source)
                 self.assertFalse(any(flag.startswith(("--allow-child-process", "--allow-fs-write"))
