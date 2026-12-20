@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 
 
 HARNESS = Path(__file__).with_name("api-credit-linux-acceptance.py")
+package_bytes = runpy.run_path(str(HARNESS.with_name("package-scope.fixture.py")))["package_bytes"]
 PROFILE = b"synthetic profile"
 CREDENTIAL = b"synthetic input"
 CLOSED = b"API_CREDIT_OPERATOR_CLOSED\n"
@@ -5017,7 +5018,7 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(ports.files_created, 0)
                 self.assertFalse(ports.pipe_writers)
 
-    def installation_inputs(self, *, omit_provider_entry=False):
+    def installation_inputs(self, *, omit_provider_entry=False, metadata=None, provider_format=None):
         # Keep the real package names, lengths and directory layout. Replace
         # every installed byte string and its pins in memory, in both catalogs.
         scope = runpy.run_path(str(HARNESS))
@@ -5025,13 +5026,17 @@ class ExchangeTests(unittest.TestCase):
         files = {name: name.encode() for name in scope["REQUIRED_SOURCES"] | scope["SPV_SOURCES"]}
         for path, (entry, admission) in scope["CATALOG_PROFILES"].items():
             raw = scope["checked"](root / path, scope["source_cap"](path))
-            selection = scope["catalog_selection"](raw, entry)
+            selection, _ = scope["catalog_selection"](raw, entry)
             self.assertLessEqual(sum(row["bytes"] for row in selection.values()), 8 * 1024 * 1024)
             catalog = json.loads(raw)
             for row in catalog["rows"]:
                 name = row["path"]
                 if name.startswith("node_modules/"):
-                    data = files.setdefault(name, bytes(row["bytes"]))
+                    data = files.setdefault(name, package_bytes(name, row["bytes"]))
+                    if metadata and name in metadata:
+                        files[name] = data = metadata[name].ljust(row["bytes"])
+                    if provider_format and entry == scope["PROVIDER_ENTRY"] and name == provider_format[0]:
+                        row["format"] = provider_format[1]
                 else:
                     data = files.setdefault(name, name.encode())
                 row.update(scope["pin"](data))
@@ -5074,8 +5079,8 @@ class ExchangeTests(unittest.TestCase):
         self.assertNotEqual(pins[True], pins[False])
         return scope, ports, pins, files, reads, scopes
 
-    def installation(self, *, omit_provider_entry=False):
-        scope, ports, pins, files, reads, scopes = self.installation_inputs(omit_provider_entry=omit_provider_entry)
+    def installation(self, **changes):
+        scope, ports, pins, files, reads, scopes = self.installation_inputs(**changes)
 
         def run(*options, failure=None):
             reads.clear()
@@ -5107,8 +5112,52 @@ class ExchangeTests(unittest.TestCase):
                 packageFilesChecked=404, packageManifestsChecked=77, packageBytesChecked=2032787,
                 catalogsChecked=2, applicationProgramsExecuted=0, moduleAdmission="NOT_ESTABLISHED"))
 
+    def test_installation_uses_the_nearest_pinned_manifest_even_when_read_after_its_modules(self):
+        # The synthetic catalogs and admission declarations pin these changed
+        # bytes. The failure must come from the format, not a stale digest.
+        for directory, declaration, first_row in (
+            ("@noble/hashes/esm", b'{"type":"commonjs"}', 3),
+            ("znn-typescript-sdk", b'{}', 290),
+            ("zod", b'{"type":"commonjs"}', 394),
+        ):
+            with self.subTest(directory=directory):
+                name = "node_modules/" + directory + "/package.json"
+                run, pins, _, reads, _ = self.installation(metadata={name: declaration})
+                run(pins[False], failure=f"PACKAGE_{first_row:03d}_FORMAT")
+                self.assertEqual((len(reads), len(set(reads))), (404, 404))
+        for startup in (False, True):
+            self.admission_example(startup=startup, fault="format", failure="PACKAGE_003_FORMAT")
+
+    def test_installation_reports_invalid_pinned_manifests_without_echoing_contents(self):
+        name = "node_modules/ws/package.json"
+        for data in (b"private", b"\xff", b"[]", b"null", b'{"type":null}', b'{"type":"other"}'):
+            with self.subTest(data=data):
+                run, pins, files, *_ = self.installation(metadata={name: data})
+                index = sorted(n for n in files if n.startswith("node_modules/")).index(name) + 1
+                run(pins[True], "--retained-funding", failure=f"PACKAGE_{index:03d}_MANIFEST")
+
+    def test_source_plan_checks_both_catalog_formats_without_installation(self):
+        for name, wrong in (("ws/wrapper.mjs", "commonjs"), ("ws/package.json", "module"),
+                            ("@noble/hashes/esm/_md.js", "commonjs"), ("zod/index.js", None)):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.installation_inputs(provider_format=("node_modules/" + name, wrong))
+
+    def test_nested_dependency_cannot_borrow_a_parent_or_top_level_manifest(self):
+        check = runpy.run_path(str(HARNESS))["check_js_formats"]
+        module = "node_modules/top/node_modules/lib/index.js"
+        scopes = {"node_modules/top/package.json": "module", "node_modules/lib/package.json": "module"}
+        stages = []
+        with self.assertRaises(ValueError):
+            check({module: "module"}, scopes, {module: 5}, stages.append)
+        self.assertEqual(stages, ["PACKAGE_005_FORMAT"])
+        scopes["node_modules/top/node_modules/lib/package.json"] = "commonjs"
+        check({module: "commonjs"}, scopes, {module: 5}, self.fail)
+        with self.assertRaises(ValueError):
+            check({module: "module"}, scopes, {module: 5}, None)
+
     def admission_example(self, *, startup=False, retained=False, change=None, fault=None, failure=None, launches=0):
-        scope, ports, pins, files, reads, _ = self.installation_inputs()
+        metadata = {"node_modules/@noble/hashes/esm/package.json": b"{}"} if fault == "format" else None
+        scope, ports, pins, files, reads, _ = self.installation_inputs(metadata=metadata)
         scratch = Path("/managed")
         mode = "package-startup" if startup else "package-admission"
         output = scratch / ("linux-" + mode)
@@ -5337,7 +5386,9 @@ class ExchangeTests(unittest.TestCase):
         read_counts = {}
 
         def select_catalog(catalog, selected, version=1):
-            rows = [{"path": name, **scope["pin"](sources[name])} for name in selected]
+            formats = {".json": "json", ".mjs": "module", ".cjs": "commonjs", ".js": "module"}
+            rows = [{"path": name, "format": formats[Path(name).suffix], **scope["pin"](sources[name])}
+                    for name in selected]
             sources[catalog] = json.dumps({"version": version, "rows": rows}).encode()
             catalog_pin = scope["pin"](sources[catalog])
             _, admission = scope["CATALOG_PROFILES"][catalog]

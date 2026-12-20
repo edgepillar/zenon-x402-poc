@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 
 
 HERE = Path(__file__).resolve().parent
+package_bytes = runpy.run_path(str(HERE / "package-scope.fixture.py"))["package_bytes"]
 RUNNER = runpy.run_path(str(HERE / "api-credit-linux-acceptance.py"))
 BUILDER = runpy.run_path(str(HERE / "prepare-clean-manifest.py"))
 GENERATOR = runpy.run_path(str(HERE / "generate-clean-fixtures.py"))
@@ -2662,7 +2663,7 @@ try {
         self.candidate_cli(encode(dict(self.template, hostReceipt=selected["hostReceipt"])), stage="HOST_INPUTS")
 
     @contextmanager
-    def installed_task(self):
+    def installed_task(self, *, package_source=package_bytes):
         # Simulate the machine-specific reads only. Both application catalogs
         # and all non-package sources still come from this checkout.
         runner = CANDIDATE["RUNNER"]
@@ -2687,7 +2688,7 @@ try {
             if index == obs.missing:
                 mark(f"PACKAGE_{index:03d}_MISSING")
                 raise FileNotFoundError()
-            return bytes(details["bytes"])
+            return package_source(name, details["bytes"])
 
         def stage(task, *, writer="stage_clean_fixtures", **inputs):
             self.assertIs(task, self.task)
@@ -4772,6 +4773,23 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertEqual(obs.stages[-1], "LAYOUT_SPACE_READ")
             self.task.write.assert_not_called()
             self.task.preserve.assert_not_called()
+
+    def test_fresh_task_stops_before_any_layout_or_command_on_a_package_format_mismatch(self):
+        def changed(name, size):
+            if name == "node_modules/@noble/hashes/esm/package.json":
+                return b'{}'.ljust(size)
+            return package_bytes(name, size)
+
+        for start in (self.check_fresh, self.fresh_channel):
+            with self.subTest(start=start.__name__), self.installed_task(package_source=changed) as obs, \
+                    self.fresh_layout() as layout, \
+                    patch.dict(CANDIDATE["main"].__globals__, node_line=Mock(side_effect=AssertionError)):
+                with self.assertRaises(ValueError):
+                    start()
+                self.assertEqual(obs.stages[-1], "PACKAGE_003_FORMAT")
+                self.assertEqual(list(layout.dirs), [self.task.scratch])
+                self.task.write.assert_not_called()
+                self.task.preserve.assert_not_called()
 
     def test_fresh_task_rechecks_the_initial_root_across_installation_and_measurement(self):
         for step, fault in (("SOURCE_PINS", "inode"), ("RUNTIME_MATCH", "entry"),

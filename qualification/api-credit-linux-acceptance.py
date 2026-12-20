@@ -448,6 +448,8 @@ def catalog_selection(raw, entry):
     require(type(catalog) is dict and type(catalog.get("version")) is int and catalog["version"] == 1
             and type(catalog.get("rows")) is list and 1 <= len(catalog["rows"]) <= 1024)
     selected = {}
+    formats = {}
+    fixed = {".mjs": "module", ".cjs": "commonjs", ".json": "json"}
     folded_paths = set()
     for row in catalog["rows"]:
         require(type(row) is dict)
@@ -455,9 +457,47 @@ def catalog_selection(raw, entry):
         folded = name.lower()
         require(folded not in folded_paths and details["bytes"] <= 1048576)
         selected[name] = details
+        if name.startswith("node_modules/"):
+            kind = row.get("format")
+            suffix = PurePosixPath(name).suffix
+            if suffix == ".js":
+                require(kind in ("module", "commonjs"))
+            else:
+                require(suffix in fixed and kind == fixed[suffix])
+            formats[name] = kind
         folded_paths.add(folded)
     require({entry, "package.json", RPC_WS_ENTRY, "node_modules/ws/package.json"}.issubset(selected))
-    return selected
+    return selected, formats
+
+
+def package_manifest_type(data):
+    # Match the installed JS linker for this selection. A missing type
+    # defaults to CommonJS, but a malformed manifest cannot supply a default.
+    manifest = json.loads(data.decode("utf-8-sig"), parse_constant=reject_json_constant)
+    require(type(manifest) is dict)
+    kind = manifest.get("type", "commonjs")
+    require(kind in ("module", "commonjs"))
+    return kind
+
+
+def check_js_formats(formats, manifest_types, positions, mark_stage):
+    # Use only manifests from the same checked read as the file pins. A
+    # manifest can follow its modules in the plan. Never inherit a type
+    # across node_modules, even from an enclosing ESM package.
+    for name, kind in formats.items():
+        if not name.endswith(".js"):
+            continue
+        expected = None
+        for parent in PurePosixPath(name).parents:
+            if parent.name == "node_modules":
+                break
+            scope = str(parent / "package.json")
+            if scope in manifest_types:
+                expected = manifest_types[scope]
+                break
+        if mark_stage and kind != expected:
+            mark_stage(f"PACKAGE_{positions[name]:03d}_FORMAT")
+        require(expected is not None and kind == expected)
 
 
 def read_pinned_source(repo, name, details, package_index, mark_stage):
@@ -488,7 +528,9 @@ def verify_sources(repo, rows, *, check_packages=True, mark_stage=None):
     admissions = {}
     pins = {}
     packages = {}
-    package_index = 0
+    positions = {}
+    manifest_types = {}
+    formats = {}
     for row in rows:
         name, details = source_pin_details(row)
         require(name not in pins)
@@ -497,8 +539,15 @@ def verify_sources(repo, rows, *, check_packages=True, mark_stage=None):
         if installed:
             if not check_packages:
                 continue
-            package_index += 1
-        data = read_pinned_source(repo, name, details, package_index if installed else None, mark_stage)
+            positions[name] = len(positions) + 1
+        data = read_pinned_source(repo, name, details, positions.get(name), mark_stage)
+        if installed and name.endswith("/package.json"):
+            try:
+                manifest_types[name] = package_manifest_type(data)
+            except (ValueError, RecursionError):
+                if mark_stage:
+                    mark_stage(f"PACKAGE_{positions[name]:03d}_MANIFEST")
+                raise
         if name in CATALOG_PROFILES:
             catalogs[name] = data
         elif name in ADMISSION_PATHS:
@@ -518,9 +567,11 @@ def verify_sources(repo, rows, *, check_packages=True, mark_stage=None):
                 == [str(expected["bytes"]).encode("ascii")])
         require(re.findall(rb"^const CATALOG_SHA256 = '([0-9a-f]{64})';\r?$", admission, re.MULTILINE)
                 == [expected["sha256"].encode("ascii")])
-        selected = catalog_selection(raw, entry)
+        selected, declared = catalog_selection(raw, entry)
         require(all(pins.get(name) == details for name, details in selected.items()))
-        packages[path] = [name for name in selected if name.startswith("node_modules/")]
+        packages[path] = list(declared)
+        for name, kind in declared.items():
+            require(formats.setdefault(name, kind) == kind)
         # Each runtime resolves package scopes against its own catalog. The
         # source plan defers installed package and package-scope observations.
         scopes = {str(parent / "package.json") for name in selected
@@ -532,6 +583,8 @@ def verify_sources(repo, rows, *, check_packages=True, mark_stage=None):
             require(optional_lstat(repo / scope) is None)
         if mark_stage:
             mark_stage("CATALOGS")
+    if check_packages:
+        check_js_formats(formats, manifest_types, positions, mark_stage)
     return packages
 
 
@@ -541,7 +594,8 @@ def source_pin_plan(repo, *, retained_funding=False):
     for path, (entry, _) in CATALOG_PROFILES.items():
         raw = checked(repo / path, source_cap(path))
         pins[path] = pin(raw)
-        for name, details in catalog_selection(raw, entry).items():
+        selected, _ = catalog_selection(raw, entry)
+        for name, details in selected.items():
             require(name == "package.json" or name.startswith(("src/", "node_modules/")))
             require(pins.setdefault(name, details) == details)
     required = REQUIRED_SOURCES | SPV_SOURCES if retained_funding else REQUIRED_SOURCES

@@ -59,7 +59,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 154 |
+| Simulated exchange | 158 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -844,6 +844,24 @@ The current selection covers 2,032,787 package bytes. Each role also
 checks 66 places under `node_modules` where no additional `package.json`
 may be present. The command needs no runtime binary, working stores,
 TLS material or credentials. It never imports the installed modules.
+
+The source plan checks that both catalogs agree on the format of each
+shared package file. It checks fixed extensions directly (`.mjs`,
+`.cjs`, `.json`). For the 312 `.js` files, the installation check
+uses the nearest selected `package.json` inside the dependency. An
+absent `type` means CommonJS in this selection. For example, the
+`esm` directory in `@noble/hashes` has its own module declaration.
+An enclosing dependency cannot supply a missing declaration across a
+`node_modules` boundary. The check uses the same verified manifest
+bytes even when the module comes first in the list.
+
+On `PACKAGE_NNN_MANIFEST`, inspect the manifest at that position for
+invalid UTF-8, JSON, object shape or an unsupported `type`. On
+`PACKAGE_NNN_FORMAT`, inspect the JavaScript file at that position,
+its nearest selected manifest and the catalog format. Either failure
+stops fresh fixture preparation before layout writes and prevents the
+admission and startup checks from launching a child. These file checks
+cannot prove that exports resolve or that the runtime loads the modules.
 
 On success expect exit zero and one `INSTALLED_PACKAGE_FILES_MATCHED`
 record with the reviewed digest. Module admission remains
