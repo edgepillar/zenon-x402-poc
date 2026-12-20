@@ -73,7 +73,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 48 |
-| Simulated exchange | 225 |
+| Simulated exchange | 226 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -2190,9 +2190,10 @@ up without interpolation. For 50 requests the ranks are 25 and 48.
 The slowest ordinal is the first request attaining the maximum, numbered
 from 1 through 100 across both batches. The raw list stays in request order.
 
-The private buyer report records `serviceDatabaseBytes` after handoff
-and after the 50th and 100th original replies match. The entries
-`handoff`, `firstBatch` and `secondBatch` give the logical lengths of
+The private buyer report records `serviceDatabaseBytes` after handoff,
+after the 50th and 100th original replies and after the exact replay
+of the first request. Each reply must match before sampling. The entries
+`handoff`, `firstBatch`, `secondBatch` and `exactReplay` give the logical lengths of
 `payer` and `service` in decimal bytes. Subtract adjacent observations
 for each file to compare the two batches. The parent checks file metadata
 before writing the next command. This time counts against the existing
@@ -2203,14 +2204,22 @@ After LISTENING and before reading the buyer credential, the parent
 records the device and inode of the service ledger and funding intake.
 These two files and the payer database must be distinct private regular
 files. The parent checks both provider paths again before buyer launch,
-at the funding checkpoint, at all three size samples and before the
+at the funding checkpoint, at all four size samples and before the
 first stopped probe. Each path must still identify the same file.
 The payer must also match its setup identity at each size sample.
 Only the payer and service lengths appear in the size report.
 
-A failed sample leaves the exchange unknown and the next command unwritten.
-Earlier samples remain in the private process report. Only stopped checks
-compare full metadata across recovery. Live samples use path metadata
+The exact replay should only read local history. Before sending close,
+the parent compares the payer, service and intake file metadata against
+the sample taken just before replay. A change in length, modification time
+or status change time counts even when the buyer returned the first receipt.
+`replayFileMetadataChanges` lists changed roles and must be empty for success.
+An absent field means the comparison did not complete.
+
+A failed sample or mismatch leaves the exchange unknown and the next command
+unwritten. Earlier samples remain in the private process report. The
+separate stopped checks still compare all five stores across recovery.
+Live samples use path metadata
 without opening databases or inspecting journals. They cannot establish
 which handles a process holds, detect changes between samples or measure
 allocated blocks, write volume or peak usage.
