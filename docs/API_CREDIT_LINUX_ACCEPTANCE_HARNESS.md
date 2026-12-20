@@ -451,7 +451,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 159 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 101 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 105 |
 | Provider CLI package outcomes with synthetic launchers | 1 | 25 |
 | Managed journal ownership and revision, observer and spending owners including buyer startup | 4 | 26 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
@@ -989,6 +989,45 @@ separately approved linking or admission.
 
 Run the diagnostic's memory tests with
 `python3 -I -S -B qualification/compare-package-tree.behavior.py`.
+
+#### Check the eight suite imports against an existing installation
+
+After the [tree comparison](#compare-a-pre-existing-npm-tree-from-another-checkout),
+keep the same physical checkout path in `EXISTING_CHECKOUT`. Run this
+command in Bash from the source revision under review. Use Node 24 with
+the VM linking APIs. No copy or installation is needed.
+
+```bash
+node --no-addons --no-experimental-sqlite --experimental-import-meta-resolve \
+  --experimental-vm-modules --disable-warning=ExperimentalWarning --permission \
+  --allow-fs-read=src --allow-fs-read=qualification \
+  --allow-fs-read=scripts/x402-runtime-dependency-contract.mjs \
+  --allow-fs-read=package.json --allow-fs-read=package-lock.json \
+  --allow-fs-read=test/official-x402-{client,client-resource-server,http,resource-server}-interop.test.js \
+  --allow-fs-read=test/service-credit-zenon-{funding-intake-http-post-v1,funding-post-v1-payer-recovery,intake-to-credit-offline,https-funding-to-service-offline}.test.js \
+  --allow-fs-read="${EXISTING_CHECKOUT:?}/node_modules" \
+  qualification/full-package-smoke.mjs --link-existing "$EXISTING_CHECKOUT"
+```
+
+The application sources, lock, catalogs and test files come from the
+reviewed revision. The linker resolves their imports as if those callers
+occupied the same relative paths in the other checkout. It checks all
+404 selected files against the catalog before linking package bodies.
+It checks the buyer, provider, RPC server and G1 helpers, then the ten
+official x402 imports and four SDK imports from the eight suite entries.
+See the [suite table](#optional-package-test-suites) for the individual
+cases that still require execution.
+
+`EXISTING_PACKAGE_SOURCES_LINKED` records the local Node version and
+source counts. It leaves fresh installation and module admission at
+`NOT_ESTABLISHED`. The VM does not evaluate the packages, applications
+or suites. CommonJS named exports use stand-ins. A match cannot resolve
+a development flag difference in the previous lock comparison.
+
+Use an absolute path with no trailing slash or aliases. A changed package
+directory stops at `existing-recheck`. Each file is checked when read.
+These observations do not establish an atomic snapshot. The diagnostic
+cannot select an installation for hosted checks or managed G1 runs.
 
 #### Check the lock produced by a fresh npm installation
 
