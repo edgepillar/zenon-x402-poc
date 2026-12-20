@@ -1,6 +1,7 @@
 // Run the CLI and its argument parsers with a memory process and synthetic
 // imports. No native admission, descriptor, journal or operator is available.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { captureApiCreditCliInvocation } from '../src/api-credit-cli-invocation.js';
@@ -108,6 +109,19 @@ test('provider refuses partial, aliased, noncanonical or journal owner options',
   }
 });
 
+test('observer pair requires the managed provider and four distinct private descriptors', async () => {
+  const argv = [...owned, '--observer-request-fd', '9', '--observer-reply-fd', '10'];
+  let args;
+  assert.equal((await invoke(argv, { enter(value) { args = value; } })).status, 0);
+  assert.equal(args.observerRequestFd, 9);
+  assert.equal(args.observerReplyFd, 10);
+  assert.deepEqual((await invoke(argv, { platform: 'darwin' })).events, []);
+  for (const bad of [[...run, ...argv.slice(14)], argv.slice(0, 16), argv.with(14, '--store-request-fd'),
+    ...['3', '7', '8', '9', '010', '1024'].map(fd => argv.with(17, fd))]) {
+    await assert.rejects(invoke(bad), /ISSUED_PROVIDER_CLI_ARGUMENTS/);
+  }
+});
+
 // Execute the actual channel with synthetic imports. No descriptor, timer,
 // native pipe, package or database is acquired by this fixture.
 async function storeChannel() {
@@ -116,7 +130,7 @@ async function storeChannel() {
     intakeStore: { databasePath: '/memory/intake' } };
   const args = { mode: 'RUN', profileFd: 3, tlsFd: 4, inputFd: 5, outputFd: 6, bootstrapMs: 25,
     storeRequestFd: 7, storeReplyFd: 8 };
-  const state = { sent: '', reply: '', closed: [], now: 0n, waits: 0 };
+  const state = { sent: '', reply: '', observerSent: '', observerReply: '', closed: [], now: 0n, waits: 0 };
   const context = vm.createContext({ Atomics: { wait() {
     state.now += 5000000n;
     state.waits++;
@@ -125,15 +139,24 @@ async function storeChannel() {
   const process = { platform: 'linux', getuid: () => 7, hrtime: { bigint: () => state.now } };
   const ports = {
     fstatSync(fd) {
-      const size = BigInt(fd === 7 ? state.sent.length : state.reply.length);
+      const size = BigInt(({ 7: state.sent, 8: state.reply, 9: state.observerSent, 10: state.observerReply })[fd]?.length ?? 0);
       return { dev: 9n, ino: BigInt(fd), uid: 7n, gid: 7n, mode: 0o600n, nlink: 1n, isFile: () => fd >= 7,
         size, ...state.override?.(fd) };
     },
     readSync(fd, bytes, offset, length, position) {
+      if (fd === 10) {
+        assert.deepEqual([offset, length, position], [0, state.observerReply.length, 0]);
+        return bytes.write(state.observerReply, 'latin1');
+      }
       assert.deepEqual([fd, offset, length, position], [8, 0, state.reply.length, 0]);
       return bytes.write(state.reply, 'latin1') - Number(!!state.shortRead);
     },
     writeSync(fd, bytes) {
+      if (fd === 9) {
+        state.observerSent += bytes.toString('ascii');
+        state.answerObserver?.();
+        return bytes.length;
+      }
       assert.equal(fd, 7);
       state.sent += bytes.toString('ascii');
       state.respond?.();
@@ -145,7 +168,7 @@ async function storeChannel() {
     },
   };
   const imports = new Map([
-    ['node:buffer', { Buffer }], ['node:fs', ports], ['node:process', { default: process }],
+    ['node:crypto', { createHash }], ['node:buffer', { Buffer }], ['node:fs', ports], ['node:process', { default: process }],
   ]);
   const source = readFileSync(new URL('../src/sqlite-store-owner-channel.js', import.meta.url), 'utf8');
   const entry = new vm.SourceTextModule(source, { context });
@@ -161,6 +184,61 @@ async function storeChannel() {
   const spending = () => entry.namespace.captureSpendingStoreChannel({ ...args, keyFd: 4 });
   return { capture, spending, bind, args, state, profile, digest };
 }
+
+async function observerChannel() {
+  const setup = await storeChannel();
+  setup.profile.funding = { intake: { observerRoot: '/private' } };
+  Object.assign(setup.args, { observerRequestFd: 9, observerReplyFd: 10 });
+  return setup;
+}
+
+test('observer request starts its own deadline after intake and sends only the profile and name digest', async () => {
+  const { capture, bind, state, profile, digest } = await observerChannel();
+  const channel = capture(), allocate = bind(channel);
+  const observer = channel.bindObserver(profile, digest, () => {});
+  const name = 'funding-observer-' + 'a'.repeat(64) + '.sqlite';
+  const path = '/private/' + name;
+  assert.throws(() => observer(path));
+  state.respond = () => { state.reply += state.reply ? 'intake 9:21:31\n' : 'service 9:20:30\n'; };
+  allocate('service', '/memory/service');
+  allocate('intake', '/memory/intake');
+  assert.deepEqual(state.closed, [7, 8]);
+  assert.equal(channel.completed(), false);
+  state.now += 1000000000n;
+  for (const wrong of ['/other/' + name, '/private/../' + name, path + '-wal']) assert.throws(() => observer(wrong));
+  assert.equal(state.observerSent, '');
+  state.answerObserver = () => { state.observerReply = 'observer 9:22:32\n'; };
+  assert.equal(observer(path), '9:22:32');
+  assert.throws(() => observer(path));
+  assert.equal(state.observerSent, 'observer ' + createHash('sha256').update(digest + '\n' + name).digest('hex') + '\n');
+  assert.equal(channel.completed(), true);
+  channel.close();
+  assert.deepEqual(state.closed, [7, 8, 9, 10]);
+});
+
+test('observer cannot share an inode, accept another role or retry after silence', async () => {
+  for (const fault of ['alias', 'role', 'timeout']) {
+    const { capture, bind, state, profile, digest } = await observerChannel();
+    if (fault === 'alias') {
+      state.override = fd => fd === 10 ? { ino: 7n } : {};
+      assert.throws(capture);
+      continue;
+    }
+    const channel = capture(), allocate = bind(channel);
+    const observer = channel.bindObserver(profile, digest, () => {});
+    const path = '/private/funding-observer-' + 'a'.repeat(64) + '.sqlite';
+    state.respond = () => { state.reply += state.reply ? 'intake 9:21:31\n' : 'service 9:20:30\n'; };
+    allocate('service', '/memory/service');
+    allocate('intake', '/memory/intake');
+    if (fault === 'role') state.answerObserver = () => { state.observerReply = 'spending 9:22:32\n'; };
+    assert.throws(() => observer(path));
+    assert.throws(() => observer(path));
+    assert.equal(state.observerSent.length, 74);
+    channel.close();
+    assert.equal(channel.completed(), false);
+    assert.deepEqual(state.closed, [7, 8, 9, 10]);
+  }
+});
 
 test('owner channel preserves ordered role and profile requests and closes after the second receipt', async () => {
   const { capture, bind, state, digest } = await storeChannel();

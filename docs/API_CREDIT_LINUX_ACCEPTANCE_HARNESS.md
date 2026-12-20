@@ -7138,8 +7138,8 @@ state for review and do not retry, adopt or remove the files.
 ### Reserve the managed store channels
 
 For a clean v11 fixture without retained SPV, the task owner can prepare
-a single-use command with managed payer, service, intake and spending
-creation. Preparation reserves 51 capture files and starts no processes.
+a single-use command with managed payer, service, intake, spending and
+observer creation. Preparation reserves 53 capture files and starts no processes.
 
 ```python
 command, run_once = runner["prepare_candidate_store_evidence"](
@@ -7148,14 +7148,13 @@ command, run_once = runner["prepare_candidate_store_evidence"](
 ```
 
 **Keep execution on hold** until the supervisor can also account for
-observer files, SQLite sidecars, journal initialization
-and atomic journal replacements. The journal-only check above retains
+SQLite sidecars, journal initialization and atomic journal replacements. The journal-only check above retains
 its own evidence and cannot supply the live journal for this command.
 
 After separate approval and with that support, the owner would call
 `run_once(timeout=reviewed_seconds)` once. The owner handles the payer
 request after preflight and offer refusal. Only the fresh provider gets
-the extra pair of descriptors via `--store-request-fd` and
+the first pair of store descriptors via `--store-request-fd` and
 `--store-reply-fd`. Both files start empty, private and distinct. The
 provider appends the service request followed by the intake request.
 Each line contains the role, one space, the public provider profile's
@@ -7185,11 +7184,26 @@ check spending capacity. The existing buyer opening deadline still applies.
 
 The runner checks the spending receipt and current database identity
 before the first funding submission fragment and again after buyer exit.
+The provider also receives its own pair via `--observer-request-fd` and
+`--observer-reply-fd`. These use the same private file checks and must be
+distinct from the startup channels. Only a committed binding selects an
+observer name. The provider sends `observer`, one space, the lowercase
+SHA-256 of the ASCII provider profile digest, one LF and the observer
+basename (no final LF in the hash input), then one LF. This request
+takes 74 bytes. The role and identity reply takes at most 72 bytes.
+The owner independently selects the basename from the pinned activation
+and checks the spending receipt and file before registering the observer.
+The observer exchange has a fresh `bootstrapMs` limit within the run deadline.
+
+The first open requires a new empty file. A later call through the same
+intake store can reopen only the original record and file after the
+previous connection closes. The runner compares the observer receipt and
+file identity before and after preparation and after provider exit.
 No additional descriptors go to the refusal or recovery processes.
 The owner rechecks the transcripts and file identities before retaining results.
 Hold partial state on failure. A `RUNNER_EVIDENCE_MATCHED` result still
 reports `durableFilesRegisteredByRunner=false`. The owner creates these
-four databases separately from the runner's captures.
+five databases separately from the runner's captures.
 
 The channel and owner exchange have been tested with simulated files,
 processes and storage. Linux registration, SQLite durability,

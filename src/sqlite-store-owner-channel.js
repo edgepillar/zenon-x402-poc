@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { closeSync, fstatSync, readSync, writeSync } from 'node:fs';
 import process from 'node:process';
@@ -14,7 +15,38 @@ export function captureProviderStoreChannel(args) {
     if (configuration.applicationMode !== 'FRESH') fail();
     return channel.bind([configuration.serviceStore.databasePath, configuration.intakeStore.databasePath], digest, guard);
   });
-  return F({ ...channel, bind });
+  if (!Object.hasOwn(args, 'observerRequestFd') && !Object.hasOwn(args, 'observerReplyFd')) {
+    return F({ ...channel, bind });
+  }
+  // The provider may be listening for some time before a binding is
+  // committed. Start a separate bounded exchange only at observer creation.
+  const { observerRequestFd: request, observerReplyFd: reply } = args;
+  let observer;
+  try {
+    if (new Set([request, reply, args.storeRequestFd, args.storeReplyFd]).size !== 4) fail();
+    observer = capture({ ...args, storeRequestFd: request, storeReplyFd: reply },
+      args.tlsFd, ['observer'], 72, [args.storeRequestFd, args.storeReplyFd]);
+  } catch (error) {
+    channel.close();
+    throw error;
+  }
+  const bindObserver = F((configuration, digest, guard) => {
+    if (configuration.applicationMode !== 'FRESH' || typeof digest !== 'string'
+        || !/^[0-9a-f]{64}$/u.test(digest)) fail();
+    const root = configuration.funding.intake.observerRoot;
+    if (typeof root !== 'string' || !root.startsWith('/') || root.endsWith('/')) fail();
+    return F(path => {
+      if (!channel.completed() || typeof path !== 'string' || !path.startsWith(root + '/')) fail();
+      const name = path.slice(root.length + 1);
+      if (!/^funding-observer-[a-f0-9]{64}\.sqlite$/u.test(name)) fail();
+      const pin = createHash('sha256').update(digest + '\n' + name, 'ascii').digest('hex');
+      return observer.bind([path], pin, guard)('observer', path);
+    });
+  });
+  const close = F(() => {
+    try { channel.close(); } finally { observer.close(); }
+  });
+  return F({ bind, bindObserver, close, completed: F(() => channel.completed() && observer.completed()) });
 }
 
 export function captureSpendingStoreChannel(args) {
@@ -30,7 +62,7 @@ export function captureSpendingStoreChannel(args) {
 // The task owner supplies a private append-only request file and a private
 // read-only reply file. Only role names, the public profile hash and file
 // identities cross this channel. Neither side accepts a path from its peer.
-function capture(args, credentialFd, roles, maxBytes) {
+function capture(args, credentialFd, roles, maxBytes, reserved = []) {
   const { storeRequestFd: request, storeReplyFd: reply, bootstrapMs } = args;
   const descriptors = [args.profileFd, credentialFd, args.inputFd, args.outputFd, request, reply];
   if (process.platform !== 'linux' || args.mode !== 'RUN' || !Number.isInteger(bootstrapMs)
@@ -45,7 +77,7 @@ function capture(args, credentialFd, roles, maxBytes) {
   };
   const out = inspect(request), input = inspect(reply);
   if (out.size !== 0n || input.size !== 0n || out.dev !== input.dev || out.ino === input.ino) fail();
-  for (const fd of [0, 1, 2]) {
+  for (const fd of [0, 1, 2, ...reserved]) {
     const s = fstatSync(fd, { bigint: true });
     if (s.dev === out.dev && (s.ino === out.ino || s.ino === input.ino)) fail();
   }
@@ -96,7 +128,7 @@ function capture(args, credentialFd, roles, maxBytes) {
         if (inspect(request, out).size !== BigInt(written)) fail();
         const text = read(), answer = text.slice(received.length);
         if (answer.includes('\n')) {
-          const match = /^(service|intake|spending) ([0-9]{1,20}:[0-9]{1,20}:[0-9]{1,20})\n$/u.exec(answer);
+          const match = /^(service|intake|spending|observer) ([0-9]{1,20}:[0-9]{1,20}:[0-9]{1,20})\n$/u.exec(answer);
           if (!match || match[1] !== role || match[0] !== answer) fail();
           received = text;
           check();
