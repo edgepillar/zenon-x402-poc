@@ -923,17 +923,18 @@ def spending_required_bytes(policy):
 class CapacityError(ValueError):
     """A valid space observation fell short of the selected byte requirement."""
 
-    def __init__(self, required, available):
+    def __init__(self, required, available, *, stage=None):
         require(type(required) is int and type(available) is int and 0 <= available < required)
         super().__init__("API_CREDIT_LINUX_ACCEPTANCE_REFUSED")
+        self.stage = stage
         self.required_bytes = required
         self.available_bytes = available
         self.shortfall_bytes = required - available
 
 
-def require_capacity(required, available):
+def require_capacity(required, available, *, stage=None):
     if available < required:
-        raise CapacityError(required, available)
+        raise CapacityError(required, available, stage=stage)
 
 
 def spending_available_bytes(spending):
@@ -949,6 +950,36 @@ def spending_available_bytes(spending):
     require(space.f_frsize > 0 and space.f_bsize > 0 and space.f_bavail >= 0)
     require(space.f_bavail * space.f_bsize <= 2**63 - 1)
     return space.f_bavail * min(space.f_frsize, space.f_bsize)
+
+
+class _StoreCapacity:
+    """One owner samples the spending device before launch, during supervision and after join."""
+
+    def __init__(self, spending):
+        self.spending = spending
+        self.required = spending_required_bytes(spending["filePolicy"])
+        self.samples = 0
+        self.minimum = None
+
+    def check(self, stage, extra=0):
+        require(type(extra) is int and extra >= 0)
+        available = spending_available_bytes(self.spending)
+        require_capacity(self.required + extra, available, stage=stage)
+        self.samples += 1
+        if self.minimum is None or available < self.minimum:
+            self.minimum = available
+            self.minimum_stage = stage
+
+    def waiting(self, done, stage):
+        if done.wait(0.01):
+            return False
+        self.check(stage)
+        return True
+
+    def summary(self):
+        require(self.samples > 0)
+        return dict(samples=self.samples, baseRequiredBytes=str(self.required),
+                    minimumAvailableBytes=str(self.minimum), minimumStage=self.minimum_stage)
 
 
 def absolute_host_path(text):
@@ -3708,9 +3739,9 @@ def _foreground_check(task, interpreter, args, files, paths, expected):
     command = [str(interpreter), "-I", "-S", "-B", str(Path(__file__).resolve()), *args]
     used = False
 
-    def finish(receipt, *, closed_stores=None):
+    def finish(receipt, *, closed_stores=None, capacity=None):
         nonlocal used
-        require(not used)
+        require(not used and (capacity is not None) == (files.mode == "owner-stores"))
         used = True
         require(task.scratch == files.root and type(receipt) is dict and receipt.get("argv") == command
                 and receipt.get("state") == "COMPLETE" and receipt.get("output_complete") is True
@@ -3733,11 +3764,15 @@ def _foreground_check(task, interpreter, args, files, paths, expected):
             require(task.scratch == files.root)
             files.verify()
             ref = pins[path.name]
+            if capacity is not None:
+                capacity.check("CAPTURE")
             retained = task.preserve(path, expected_sha=ref["sha256"], expected_bytes=ref["bytes"])
             require_pin(retained, ref["bytes"], ref["bytes"])
             require(retained == ref)
             del files.slots[path.name]
         files.verify()
+        if capacity is not None:
+            capacity.check("CAPTURE_RECEIPT")
         task.record(files.folder.name + ".json", dict(result=expected, stdout=receipt["stdout"],
                                                       stderr=receipt["stderr"]))
         return expected
@@ -4144,7 +4179,7 @@ def _observer_digest(profile_digest, path):
     return hashlib.sha256((profile_digest + "\n" + path.name).encode("ascii")).hexdigest()
 
 
-def _store_allocations(task, files, profile_digest, paths, spending, *, channel="provider", before_write=None):
+def _store_allocations(task, files, profile_digest, paths, capacity, *, channel="provider", before_write=None):
     """Keep the destination selection in the task owner, outside the runner."""
     root, folder = files.root, files.folder
     parents = tuple(_directory_id(path.parent) for path in paths)
@@ -4154,7 +4189,6 @@ def _store_allocations(task, files, profile_digest, paths, spending, *, channel=
         "observer": (("observer",), OBSERVER_REQUEST, OBSERVER_REPLY),
     }[channel]
     require(len(paths) == len(set(paths)) == len(roles) and all(row[0] == files.owner[0] for row in parents))
-    required = spending_required_bytes(spending["filePolicy"])
     messages = _store_requests(profile_digest, roles)
     identities = []
     replies = b""
@@ -4185,7 +4219,7 @@ def _store_allocations(task, files, profile_digest, paths, spending, *, channel=
         with ExitStack() as stack:
             for role, path, line in zip(roles, paths, messages.splitlines(keepends=True), strict=True):
                 prefix += line
-                while not done.wait(0.01):
+                while capacity.waiting(done, "STORE_WAIT"):
                     row = files.snapshot(output, len(prefix))
                     require(row[:4] == files.slots[output][:4])
                     require(row[4] >= len(prefix) - len(line))
@@ -4204,7 +4238,7 @@ def _store_allocations(task, files, profile_digest, paths, spending, *, channel=
                     before_write()
                 if not identities:
                     writer = stack.enter_context(files.open(folder / response))
-                require_capacity(required, spending_available_bytes(spending))
+                capacity.check("STORE_CREATE")
                 require(not done.is_set())
                 require(task.write(path.relative_to(root).as_posix(), b"", disposable=False) == path)
                 row = database_identity(path)
@@ -4215,6 +4249,7 @@ def _store_allocations(task, files, profile_digest, paths, spending, *, channel=
                 answer = f"{role} {row[0]}:{row[1]}:{row[6]}\n".encode("ascii")
                 evidence(output, prefix)
                 evidence(response, replies)
+                capacity.check("STORE_REPLY")
                 require(len(answer) <= 72 and database_identity(path) == row and not done.is_set())
                 require(writer.write(answer) == len(answer))
                 writer.flush()
@@ -4233,7 +4268,7 @@ def _store_allocations(task, files, profile_digest, paths, spending, *, channel=
     return serve, verify
 
 
-def _journal_allocation(task, files, profile_bytes, spending):
+def _journal_allocation(task, files, profile_bytes, capacity):
     # The request carries only the profile digest. Never use child-selected
     # paths, state or file identities to create or register a live journal.
     profile = json.loads(profile_bytes, object_pairs_hook=unique_json_members)
@@ -4243,7 +4278,6 @@ def _journal_allocation(task, files, profile_bytes, spending):
             and parent[0] == files.owner[0] and str(parent[0]) == profile["expectedDevice"])
     budget = profile["operationBudgetMs"]
     require(type(budget) is int and 1 <= budget <= 60000)
-    required = spending_required_bytes(spending["filePolicy"])
     request = _store_requests(pin(profile_bytes)["sha256"], ("journal",))
     marker = canonical_line(dict(reservationSha256=files.digest))
     created = None
@@ -4264,7 +4298,7 @@ def _journal_allocation(task, files, profile_bytes, spending):
 
     def serve(done, payer_id):
         nonlocal created
-        while not done.wait(0.01):
+        while capacity.waiting(done, "JOURNAL_WAIT"):
             row = files.snapshot(JOURNAL_REQUEST, len(request))
             require(row[:4] == files.slots[JOURNAL_REQUEST][:4])
             if row[4] == len(request):
@@ -4275,7 +4309,7 @@ def _journal_allocation(task, files, profile_bytes, spending):
 
         def guard():
             location()
-            require_capacity(required, spending_available_bytes(spending))
+            capacity.check("JOURNAL_CREATE")
             require(not done.is_set() and time.monotonic() < deadline)
 
         state = inputs()
@@ -4426,11 +4460,10 @@ class _UnconfirmedExchange(Exception):
             return "UNKNOWN"
 
 
-def _serve_revisions(task, files, done, selection, pair, spending, stores):
+def _serve_revisions(task, files, done, selection, pair, capacity, stores):
     """The task owns both registered names. There is no raw rename fallback."""
     directory, parent, state, digest, limit = selection
     require(type(limit) is int and 1024 <= limit <= 4194304)
-    required = spending_required_bytes(spending["filePolicy"])
     used = {row[1] for row in pair}
     images = [(pair[1][1], len(state), pin(state)["sha256"])]
     sent = received = b""
@@ -4442,7 +4475,7 @@ def _serve_revisions(task, files, done, selection, pair, spending, stores):
 
     def read_line():
         nonlocal sent
-        while not done.wait(0.01):
+        while capacity.waiting(done, "REVISION_WAIT"):
             row = files.snapshot(REVISION_REQUEST, _slot_cap(REVISION_REQUEST))
             require(row[:4] == files.slots[REVISION_REQUEST][:4] and row[4] >= len(sent))
             if row[4] == len(sent):
@@ -4479,7 +4512,7 @@ def _serve_revisions(task, files, done, selection, pair, spending, stores):
             size, sha = _proposal(line, n, images[-1], limit)
             require(_check_journal_images(directory, parent, pair, images) == rows)
             live, path = _journal_name(directory, 0), _journal_name(directory, n)
-            require_capacity(required + size, spending_available_bytes(spending))
+            capacity.check("REVISION_RESERVE", size)
             guard()
             candidate = path.relative_to(files.root).as_posix()
             require(task.write(candidate, b"", disposable=False) == path)
@@ -4489,6 +4522,7 @@ def _serve_revisions(task, files, done, selection, pair, spending, stores):
             _sync_owner_entry(directory, pair[0], directory=True)
             require(database_identity(path) == empty)
             used.add(empty[1])
+            capacity.check("REVISION_WRITE", size)
             respond(f"reserve {n} {empty[1]}:{empty[6]}\n".encode("ascii"))
             line = read_line()
             require(line is not None)
@@ -4496,7 +4530,7 @@ def _serve_revisions(task, files, done, selection, pair, spending, stores):
             images.append((empty[1], size, sha))
             staged = _check_journal_images(directory, parent, pair, images, staged=True)
             require(staged[:-1] == rows and times == (staged[-1][6], rows[-1][6]))
-            require_capacity(required, spending_available_bytes(spending))
+            capacity.check("REVISION_EXCHANGE")
             guard()
             try:
                 require(task.exchange_registered(live.relative_to(files.root).as_posix(), candidate,
@@ -4525,7 +4559,7 @@ def _require_journal_exchange(task):
         raise ValueError("MANAGED_JOURNAL_EXCHANGE_UNAVAILABLE")
 
 
-def _bind_store_start(task, files, paths, journal_profile):
+def _bind_store_start(task, files, paths, journal_profile, capacity):
     """Bind the destinations now. Recheck the reviewed inputs on the single launch attempt."""
     journal = json.loads(journal_profile, object_pairs_hook=unique_json_members)["journal"]
     directories = {path.parent for path in paths} | {absolute_host_path(journal["directory"]).parent}
@@ -4553,13 +4587,17 @@ def _bind_store_start(task, files, paths, journal_profile):
         buyer, provider, budget = _funding_profiles(data)
         window = read_fixture_funding_window(read_fixture_purchase_terms(buyer), provider, data["observerPreparation"])
         spending = buyer["spendingFile"]
-        required = spending_required_bytes(spending["filePolicy"])
+        if capacity is not None:
+            require(spending == capacity.spending)
 
         def admit():
             files.verify()
             require(spending_device_observation(files.root / FILES["runProfile"], CAPS["runProfile"],
                                                 spending["filePolicy"]["expectedDevice"]) == "MATCH")
-            require_capacity(required, spending_available_bytes(spending))
+            if capacity is None:
+                require_capacity(spending_required_bytes(spending["filePolicy"]), spending_available_bytes(spending))
+            else:
+                capacity.check("STORE_START")
             check_binding()
             if not funding_window_covers_budget(window, time.time_ns() // 1_000_000, budget, BUYER_SERVICE_PAUSE_MS):
                 raise ValueError("MANAGED_STORE_START_WINDOW")
@@ -4587,7 +4625,7 @@ def _stopped_image_pin(path, expected):
     return dict(bytes=expected[4], sha256=digest.hexdigest())
 
 
-def _retain_stopped_stores(task, files, result, *, paths, parents, databases, origin, pair, rows, history, events):
+def _retain_stopped_stores(task, files, result, *, paths, parents, databases, origin, pair, rows, history, events, capacity):
     """Retain the already registered images after the complete foreground receipt matches."""
     directory, parent, _ = origin
     require(len(rows) == len(history) and len(rows) in (3, 4) and rows[-1][4] > 0)
@@ -4627,10 +4665,12 @@ def _retain_stopped_stores(task, files, result, *, paths, parents, databases, or
     plan = dict(version=1, reservationSha256=files.digest, closedStoresSha256=result["closedStoresSha256"],
                 result=result["registeredFiles"]["result.private.json"], images=pins, sqliteJournalEvents=events,
                 productAcceptance="NOT_ESTABLISHED")
+    capacity.check("STORE_PLAN")
     task.record("linux-store-plan.json", plan)
     for role, (path, row) in images.items():
         check()
         ref = pins[role]
+        capacity.check("STORE_IMAGE")
         retained = task.preserve(path, expected_sha=ref["sha256"], expected_bytes=row[4])
         require_pin(retained, row[4], row[4])
         require(retained == ref)
@@ -4639,9 +4679,10 @@ def _retain_stopped_stores(task, files, result, *, paths, parents, databases, or
     for ref in pins.values():
         task.store.object(ref["sha256"], expected_bytes=ref["bytes"])
     check()
+    capacity.check("STORE_RECEIPT")
     complete = dict(status="STOPPED_IMAGES_RETAINED", reservationSha256=files.digest,
                     canonicalPlanSha256=pin(canonical_line(plan))["sha256"], images=pins, sqliteJournalEvents=events,
-                    productAcceptance="NOT_ESTABLISHED")
+                    spendingCapacity=capacity.summary(), productAcceptance="NOT_ESTABLISHED")
     task.record("linux-store-retention.json", complete)
     return dict(result, retainedStores=complete)
 
@@ -4651,21 +4692,23 @@ def _payer_operation(task, files, manifest, command, finish):
     root, folder = files.root, files.folder
     data, paths = read_fixture_inputs(root, manifest["fixturePins"])
     stores = files.mode == "owner-stores"
-    recheck_start = _bind_store_start(task, files, paths, data["providerJournalProfile"])
+    capacity = None
     if stores:
         parents = tuple(_directory_id(path.parent) for path in paths)
         spending = json.loads(data["runProfile"], object_pairs_hook=unique_json_members)["spendingFile"]
+        capacity = _StoreCapacity(spending)
         profile_digest = manifest["fixturePins"]["providerProfile"]["sha256"]
         limit = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members)["journal"]["maxFileBytes"]
-        serve_journal, verify_journal = _journal_allocation(task, files, data["providerJournalProfile"], spending)
+        serve_journal, verify_journal = _journal_allocation(task, files, data["providerJournalProfile"], capacity)
         serve_provider, verify_provider = _store_allocations(
-            task, files, manifest["fixturePins"]["providerProfile"]["sha256"], paths[2:4], spending,
+            task, files, profile_digest, paths[2:4], capacity,
             before_write=verify_journal)
         serve_spending, verify_spending = _store_allocations(
-            task, files, manifest["fixturePins"]["runProfile"]["sha256"], paths[1:2], spending, channel="spending")
-        observer_digest = _observer_digest(manifest["fixturePins"]["providerProfile"]["sha256"], paths[4])
+            task, files, manifest["fixturePins"]["runProfile"]["sha256"], paths[1:2], capacity, channel="spending")
+        observer_digest = _observer_digest(profile_digest, paths[4])
         serve_observer, verify_observer = _store_allocations(
-            task, files, observer_digest, paths[4:5], spending, channel="observer", before_write=verify_spending)
+            task, files, observer_digest, paths[4:5], capacity, channel="observer", before_write=verify_spending)
+    recheck_start = _bind_store_start(task, files, paths, data["providerJournalProfile"], capacity)
     payer = paths[0]
     parent = _directory_id(payer.parent)
     require(parent[0] == files.owner[0])
@@ -4703,6 +4746,8 @@ def _payer_operation(task, files, manifest, command, finish):
                 # Payer allocation must wait for the final admission in every mode.
                 ready.wait()
                 while not done.wait(0.01):
+                    if stores:
+                        capacity.check("PAYER_WAIT")
                     observed = files.snapshot(PAYER_REQUEST, len(message))
                     require(observed[:4] == files.slots[PAYER_REQUEST][:4])
                     if observed[4] < len(message):
@@ -4720,6 +4765,7 @@ def _payer_operation(task, files, manifest, command, finish):
                     require(row[0] == parent[0] and row[4] == 0 and not done.is_set())
                     if stores:
                         monitor.created("payer")
+                        capacity.check("PAYER_REPLY")
                         require(database_identity(payer) == row and not done.is_set())
                     reply = f"{row[0]}:{row[1]}:{row[6]}\n".encode("ascii")
                     require(len(reply) <= 64)
@@ -4732,7 +4778,10 @@ def _payer_operation(task, files, manifest, command, finish):
                             return
                         origin, pair = verify_journal()
                         revisions.append(_serve_revisions(task, files, done, (*origin, profile_digest, limit),
-                                                          pair, spending, serve_stores))
+                                                          pair, capacity, serve_stores))
+                        # A third exchange can finish well before service and recovery.
+                        while not done.wait(0.01):
+                            capacity.check("FOREGROUND")
                     return
             except Exception as error:
                 errors.append(error)
@@ -4752,6 +4801,7 @@ def _payer_operation(task, files, manifest, command, finish):
                 ready.set()
                 supervisor.join()
             if stores and not errors:
+                capacity.check("FOREGROUND_EXIT")
                 require(type(receipt) is dict and type(receipt.get("actual_exit")) is int and receipt["actual_exit"] == 0)
                 events = monitor.finish()
         if errors:
@@ -4775,9 +4825,10 @@ def _payer_operation(task, files, manifest, command, finish):
             history = _revision_images(origin[2], pair, profile_digest, limit, requests, replies)
             require(_check_journal_images(*origin[:2], pair, history) == rows)
             databases = (final, *verify_spending(), *verify_provider(), *verify_observer())
-            result = finish(receipt, closed_stores=databases)
+            result = finish(receipt, closed_stores=databases, capacity=capacity)
             return _retain_stopped_stores(task, files, result, paths=paths, parents=parents, databases=databases,
-                                          origin=origin, pair=pair, rows=rows, history=history, events=events)
+                                          origin=origin, pair=pair, rows=rows, history=history, events=events,
+                                          capacity=capacity)
         require(final[:2] == created and 0 < final[4] <= EMPTY_PAYER_CAP)
         payer_pin = pin(checked(payer, EMPTY_PAYER_CAP, True))
         setup = checked(folder / "payer-setup.stdout.private.json", 4096, True)
