@@ -35,6 +35,7 @@ const portUrl = 'data:text/javascript,' + encodeURIComponent(`
   export const constants = {};
   export const readdirSync = root => Array.from(files.keys()).filter(name => dirname(name) === root).map(name => basename(name));
   export const statfsSync = () => ({ bavail: 3_000_000n, bsize: 4096n });
+  export function realpathSync() { throw new Error('unexpected allocation during inspection'); }
   export function openSync() { throw new Error('unexpected raw file open'); }
   export { openSync as fstatSync, openSync as fsyncSync, openSync as closeSync };
 `);
