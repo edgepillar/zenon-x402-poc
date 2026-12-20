@@ -5088,7 +5088,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 CANDIDATE["stage_and_check_installation"](
                     self.task, raw, line, staging_sha256=pin(line)["sha256"], parts=self.parts,
                     mark_stage=change_after_writes)
-            self.assertEqual(obs.stages[-1], "FIXTURE_FILES")
+            self.assertEqual(obs.stages[-1], "FIXTURE_COMMANDS_SIZE")
             self.assertEqual(self.files, {**original, command_name: original[command_name] + b" "})
             self.assertEqual((len(original), self.task.write.call_count), (18, 18))
 
@@ -5100,8 +5100,10 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             check = CANDIDATE["RUNNER"]["check_staged_candidate"]
             pinned = partial(check, self.task.scratch, plan["manifestPin"]["sha256"], obs.stages.append)
             with self.staged_files(obs):
-                for name, stage in (("manifest.private.json", "MANIFEST"), ("credential.bin", "FIXTURE_FILES"),
-                                    ("provider-tls.bin", "FIXTURE_FILES"), ("rpc-tls.bin", "FIXTURE_FILES"),
+                for name, stage in (("manifest.private.json", "MANIFEST"), ("credential.bin", "FIXTURE_CREDENTIAL_METADATA"),
+                                    ("provider-tls.bin", "FIXTURE_PROVIDER_TLS_METADATA"),
+                                    ("rpc-tls.bin", "FIXTURE_RPC_TLS_METADATA"),
+                                    ("rpc-fixture.json", "FIXTURE_RPC_FIXTURE_METADATA"),
                                     ("linux-cli-acceptance", "OUTPUT_RESERVATION")):
                     with self.subTest(name=name), patch.dict(self.files, {name: b""}):
                         with self.assertRaises(ValueError):
