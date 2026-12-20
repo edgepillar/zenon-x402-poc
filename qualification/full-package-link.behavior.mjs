@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { linkApplicationSources, linkPackageModules, linkRpcSources } from './full-package-smoke.mjs';
+import { linkApplicationSources, linkPackageModules, linkProbeSources, linkRpcSources } from './full-package-smoke.mjs';
 
 const read = path => {
   assert.ok(!path.startsWith('node_modules/'));
@@ -58,6 +58,8 @@ test('link both full role catalogs once from the selected bytes without installe
     provider: { modules: 107, relativeImports: 321, builtinImports: 215, packageImports: 1,
       deferredPackageImports: 3, deferredLocalImports: 3 },
     rpc: { modules: 72, relativeImports: 178, builtinImports: 127, packageImports: 1 },
+    probes: { modules: 135, relativeImports: 423, builtinImports: 278, packageImports: 0,
+      deferredPackageImports: 3, deferredBuiltinImports: 1, deferredLocalImports: 8 },
     installedFilesChecked: 0, applicationsExecuted: 0,
   });
   for (const path of [buyer, provider, 'src/zenon/native-api-credit-operator-key.js']) assert.equal(counts.get(path), 1);
@@ -66,6 +68,9 @@ test('link both full role catalogs once from the selected bytes without installe
     'src/api-credit-module-source-guard.js']) assert.equal(counts.get(path), 1);
   assert.equal(counts.get('qualification/api-credit-linux-rpc-server.mjs'), 1);
   assert.equal(counts.get('qualification/api-credit-linux-rpc-fixture.mjs'), 1);
+  for (const entry of ['acceptance-preflight', 'payer-setup', 'observer-preparation', 'negative-probe', 'ledger-probe']) {
+    assert.equal(counts.get('qualification/api-credit-linux-' + entry + '.mjs'), 1);
+  }
 });
 
 test('RPC linking requires the server, fixture and selected wrapper without starting a listener', async () => {
@@ -88,14 +93,19 @@ test('RPC linking requires the server, fixture and selected wrapper without star
   }
 });
 
-test('the RPC entry binds the selected ESM wrapper without evaluating it or a same-name substitute', async () => {
-  const path = 'node_modules/ws/wrapper.mjs';
+function selectedSources() {
   const selected = {};
   for (const [role, catalog] of [['buyer', 'api-credit'], ['provider', 'issued-provider']]) {
-    const { rows } = JSON.parse(read('src/' + catalog + '-module-catalog.json'));
-    selected[role] = { modules: new Map(rows.filter(row => row.path.startsWith('src/'))
+    const { rows, edges } = JSON.parse(read('src/' + catalog + '-module-catalog.json'));
+    selected[role] = { edges, modules: new Map(rows.filter(row => row.path.startsWith('src/'))
       .map(row => [row.path, read(row.path).toString()])) };
   }
+  return selected;
+}
+
+test('the RPC entry binds the selected ESM wrapper without evaluating it or a same-name substitute', async () => {
+  const path = 'node_modules/ws/wrapper.mjs';
+  const selected = selectedSources();
   for (const name of ['WebSocketServer', 'OtherServer']) {
     const graph = packageGraph({}, [
       [path, ['module', 'export class ' + name + ' {} throw Error();']],
@@ -110,6 +120,76 @@ test('the RPC entry binds the selected ESM wrapper without evaluating it or a sa
       assert.equal(stage, 'rpc-link-1');
     }
     assert.equal(packages.modules.get(path).status, 'linked');
+  }
+});
+
+const linux = name => 'qualification/api-credit-linux-' + name + '.mjs';
+
+async function refuseProbe(path, before, after, expected) {
+  const original = read(path).toString();
+  const replacement = original.replace(before, after);
+  assert.notEqual(original, replacement);
+  let stage;
+  await assert.rejects(linkProbeSources(selectedSources(),
+    name => name === path ? Buffer.from(replacement) : read(name), value => { stage = value; }));
+  assert.match(stage, expected);
+}
+
+test('G1 helper entries and their deferred store bodies link without evaluation', async () => {
+  const selected = selectedSources();
+  const store = 'src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js';
+  for (const { modules } of Object.values(selected)) {
+    if (modules.has(store)) modules.set(store, modules.get(store) + '\nthrow Error("store evaluated");');
+  }
+  const result = await linkProbeSources(selected, path =>
+    Buffer.concat([read(path), Buffer.from('\nthrow Error("helper evaluated");')]), () => {});
+  assert.equal(result.modules, 135);
+  assert.equal(result.deferredLocalImports, 8);
+});
+
+test('the G1 loader rejects absent preflight and negative probe exports and unselected helper files', async () => {
+  await refuseProbe(linux('acceptance-preflight'), 'captureLinuxBundleInputs', 'missingBundle', /^probes-link-1$/);
+  await refuseProbe(linux('negative-probe'), 'collectApiCreditNegativeHttpReply', 'missingReply', /^probes-link-4$/);
+  await refuseProbe(linux('ledger-probe'), './api-credit-linux-signer-contract.mjs',
+    './api-credit-linux-unselected.mjs', /^probes-resolve-5$/);
+  await refuseProbe(linux('negative-reply'), 'export ', 'export { ', /^probes-parse-/);
+});
+
+test('G1 checks the requested export behind aliases, the observer producer and the deferred filesystem call', async () => {
+  await refuseProbe(linux('payer-setup'), 'createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6: create',
+    'missingFactory: create', /^probes-local-2$/);
+  await refuseProbe(linux('payer-setup'), 'lstatSync', 'missingStat', /^probes-local-1$/);
+  await refuseProbe('src/service-credit-zenon-funding-observation-producer.js',
+    'export function createZenonFundingObservationProducer(', 'function createZenonFundingObservationProducer(',
+    /^probes-local-4$/);
+  await refuseProbe(linux('ledger-probe'), 'readZenonFundingPayerFundingAndServiceHistoryV6',
+    'missingHistory', /^probes-local-9$/);
+});
+
+test('G1 retains both intake reads and refuses a different valid payer store export', async () => {
+  await refuseProbe(linux('ledger-probe'), /^ +const \{ readExistingZenonFundingIntakeOfficialSnapshot \} = .*$/m,
+    '', /^probes-local-coverage$/);
+  await refuseProbe(linux('payer-setup'), 'createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6: create',
+    'readZenonFundingPayerFundingAndServiceHistoryV6: create', /^probes-local-coverage$/);
+  await refuseProbe(linux('ledger-probe'), "import('../src/service-credit-sqlite-store.js')",
+    "import('../src/' + 'service-credit-sqlite-store.js')", /^probes-deferred-5$/);
+});
+
+test('the installed G1 link path needs the selected deferred SHA-512 export in the package graph', async () => {
+  const selected = selectedSources();
+  const edges = selected.buyer.edges.filter(edge => edge.parent === 'src/zenon-payment.js');
+  for (const exported of ['sha512', 'other']) {
+    const graph = packageGraph({}, edges.map(({ path }) => [path, ['module',
+      'export const ' + exported + ' = null; throw Error("package evaluated");']]));
+    const packages = await graph.run();
+    let stage;
+    const linking = linkProbeSources(selected, read, value => { stage = value; }, packages);
+    if (exported === 'sha512') assert.equal((await linking).deferredPackageImports, 3);
+    else {
+      await assert.rejects(linking, { name: 'SyntaxError' });
+      assert.match(stage, /^probes-deferred-/);
+    }
+    for (const { path } of edges) assert.equal(packages.modules.get(path).status, 'linked');
   }
 });
 

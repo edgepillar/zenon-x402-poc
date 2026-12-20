@@ -26,6 +26,19 @@ const SMOKE_PARENT = 'qualification/full-package-smoke.mjs';
 const ISSUED_FIXTURE = 'qualification/issued-x402-interop.mjs';
 const RPC_SERVER = 'qualification/api-credit-linux-rpc-server.mjs';
 const RPC_FIXTURE = 'qualification/api-credit-linux-rpc-fixture.mjs';
+// The five Node entries used by bounded_stage for a clean G1 run.
+const linuxFile = name => 'qualification/api-credit-linux-' + name + '.mjs';
+const probeEntries = [
+  'acceptance-preflight', 'payer-setup', 'observer-preparation', 'negative-probe', 'ledger-probe',
+].map(linuxFile);
+const probeSources = [
+  ...probeEntries, RPC_FIXTURE,
+  ...['acceptance-contract', 'budget-contract', 'ledger-contract', 'negative-contract',
+    'negative-reply', 'offer-refusal-contract', 'provider-contract', 'signer-contract'].map(linuxFile),
+  'src/api-credit-prepare-buyer-recovery.js', 'src/api-credit-prepare-grant-recovery.js',
+  'src/api-credit-service-command.js', 'src/service-credit-zenon-funding-observation-producer.js',
+  'src/service-credit-zenon-funding-observation-producer-core.js',
+];
 const WS_ENTRY = 'node_modules/ws/wrapper.mjs';
 const RPC_WS_IMPORT = '../' + WS_ENTRY;
 
@@ -179,7 +192,7 @@ const dynamicStart = /\bimport\s*(?:\(|\/[/*])/gu;
 function scanDeferredImports(identifier, source, context, sites) {
   const imports = [];
   for (const match of source.matchAll(dynamicStart)) {
-    const literal = /^import\('([@\w./-]+)'\)/.exec(source.slice(match.index));
+    const literal = /^import\('(node:fs|[@\w./-]+)'\)/.exec(source.slice(match.index));
     assert.ok(literal);
     const specifier = literal[1];
     const before = source.slice(0, match.index), after = source.slice(match.index + literal[0].length);
@@ -188,7 +201,8 @@ function scanDeferredImports(identifier, source, context, sites) {
     // would still parse with a missing argument and must not count as a call.
     const invalid = before + 'import(,)' + after;
     assert.throws(() => new vm.SourceTextModule(invalid, { context }), { name: 'SyntaxError' });
-    if (specifier.startsWith('./') || specifier.startsWith('../')) {
+    if (specifier.startsWith('./') || specifier.startsWith('../')
+        || (identifier === linuxFile('payer-setup') && specifier === 'node:fs')) {
       sites.push(localSite(identifier, specifier, before, after));
       continue;
     }
@@ -234,12 +248,13 @@ async function linkBootstrap({ entry, admission, guard }, context, boundary) {
   return gate;
 }
 
-async function linkRole(role, { modules, edges, bootstrap }, mark, packages) {
+async function linkRole(role, { modules, edges, bootstrap, roots }, mark, packages) {
   const local = new Map(), external = new Map();
   const sites = [];
   const counts = { modules: 0, relativeImports: 0, builtinImports: 0, packageImports: 0 };
   const unused = new Set(edges);
   if (role !== 'rpc') counts.deferredPackageImports = 0;
+  if (role === 'probes') counts.deferredBuiltinImports = 0;
   const context = packages?.context ?? vm.createContext();
   function parse(identifier) {
     if (!local.has(identifier)) {
@@ -249,11 +264,7 @@ async function linkRole(role, { modules, edges, bootstrap }, mark, packages) {
     }
     return local.get(identifier);
   }
-  if (role === 'rpc') {
-    parse(RPC_SERVER);
-  } else {
-    for (const identifier of modules.keys()) parse(identifier);
-  }
+  for (const identifier of roots ?? modules.keys()) parse(identifier);
   function boundary(specifier, names) {
     if (!external.has(specifier)) {
       external.set(specifier, new vm.SyntheticModule(names, () => assert.fail('unexpected evaluation'),
@@ -275,6 +286,11 @@ async function linkRole(role, { modules, edges, bootstrap }, mark, packages) {
       if (role === 'rpc' && parent.identifier === RPC_SERVER && specifier === './api-credit-linux-rpc-fixture.mjs') {
         counts.relativeImports++;
         return parse(RPC_FIXTURE);
+      }
+      if (role === 'probes' && parent.identifier.startsWith('qualification/')
+          && /^\.\/api-credit-linux-[\w-]+\.mjs$/.test(specifier)) {
+        counts.relativeImports++;
+        return parse('qualification/' + specifier.slice(2));
       }
       assert.match(specifier, /^[\w./-]+\.js$/);
       const target = posix.join(posix.dirname(parent.identifier), specifier);
@@ -302,7 +318,7 @@ async function linkRole(role, { modules, edges, bootstrap }, mark, packages) {
   }
   // Include modules reached only after bootstrap, without executing the
   // dynamic import sites. V8 checks named imports and re-exports in cycles.
-  // The separate RPC server reaches a subset of both catalogs. Map iteration
+  // The RPC server and probes reach subsets of both catalogs. Map iteration
   // includes newly parsed dependencies and visits each member of a cycle once.
   for (const mod of local.values()) {
     counts.modules++;
@@ -311,12 +327,22 @@ async function linkRole(role, { modules, edges, bootstrap }, mark, packages) {
     const imports = [];
     for (const request of mod.moduleRequests) {
       imports.push(await resolve(mod, request));
-      if (role === 'rpc') mark(stage);
+      if (roots) mark(stage);
     }
     mod.linkRequests(imports);
     if (role !== 'rpc') {
       mark(role + '-deferred-' + counts.modules);
+      const start = sites.length;
       const probe = scanDeferredImports(mod.identifier, modules.get(mod.identifier), context, sites);
+      if (role === 'probes') {
+        // These owners are opened only at their selected stage. Discover
+        // their static dependencies now, then inspect the exports after linking.
+        for (const [, specifier] of sites.slice(start)) {
+          if (specifier === 'node:fs') continue;
+          assert.match(specifier, /^\.\.\/src\/[\w-]+\.js$/);
+          parse(posix.join(posix.dirname(mod.identifier), specifier));
+        }
+      }
       if (probe) {
         const targets = [];
         for (const request of probe.moduleRequests) targets.push(await resolve(mod, request, true));
@@ -334,6 +360,9 @@ async function linkRole(role, { modules, edges, bootstrap }, mark, packages) {
     mark(role + '-coverage');
     assert.equal(unused.size, 0);
     assert.equal(counts.deferredPackageImports, role === 'buyer' ? 4 : 3);
+    if (role === 'probes') {
+      for (const path of probeSources) assert.ok(local.has(path));
+    }
   }
   for (const [index, mod] of [...local.values()].entries()) {
     mark(role + '-link-' + (index + 1));
@@ -341,35 +370,101 @@ async function linkRole(role, { modules, edges, bootstrap }, mark, packages) {
     assert.equal(mod.status, 'linked');
   }
   if (role !== 'rpc') {
-    mark(role + '-bootstrap');
-    assert.ok(!local.has(bootstrap.entry) && !local.has(SOURCE_GUARD));
-    const gate = await linkBootstrap(bootstrap, context, boundary);
-    for (const [index, [caller, specifier, , names]] of sites.entries()) {
-      mark(role + '-local-' + (index + 1));
-      const path = posix.join(posix.dirname(caller), specifier);
-      const target = caller === bootstrap.cli && path === bootstrap.entry ? gate : local.get(path);
-      assert.ok(target);
-      // Values are still uninitialized. Inspect only the linked export names.
-      const provided = Object.getOwnPropertyNames(target.namespace);
-      for (const name of names) assert.ok(provided.includes(name));
-    }
-    mark(role + '-local-coverage');
-    assert.equal(hash(JSON.stringify(sites)), LOCAL_SITES[role]);
-    counts.deferredLocalImports = sites.length;
+    await checkLocalImports(role, { bootstrap, local, sites, context, boundary }, mark, counts);
   }
   return counts;
 }
 
-export function linkRpcSources({ buyer, provider }, source, mark, packages) {
-  mark('rpc-inputs');
+async function checkLocalImports(role, { bootstrap, local, sites, context, boundary }, mark, counts) {
+  let gate;
+  if (role !== 'probes') {
+    mark(role + '-bootstrap');
+    assert.ok(!local.has(bootstrap.entry) && !local.has(SOURCE_GUARD));
+    gate = await linkBootstrap(bootstrap, context, boundary);
+  }
+  counts.deferredLocalImports = 0;
+  for (const [index, [caller, specifier, , names]] of sites.entries()) {
+    mark(role + '-local-' + (index + 1));
+    if (specifier === 'node:fs') {
+      assert.ok(role === 'probes' && caller === linuxFile('payer-setup'));
+      const fs = await import('node:fs');
+      for (const name of names) assert.ok(Object.hasOwn(fs, name));
+      counts.deferredBuiltinImports++;
+      continue;
+    }
+    const path = posix.join(posix.dirname(caller), specifier);
+    const target = bootstrap && caller === bootstrap.cli && path === bootstrap.entry ? gate : local.get(path);
+    assert.ok(target);
+    // Values are still uninitialized. Inspect only the linked export names.
+    const provided = Object.getOwnPropertyNames(target.namespace);
+    for (const name of names) assert.ok(provided.includes(name));
+    counts.deferredLocalImports++;
+  }
+  mark(role + '-local-coverage');
+  if (role === 'probes') checkProbeSites(sites);
+  else assert.equal(hash(JSON.stringify(sites)), LOCAL_SITES[role]);
+}
+
+function combinedModules({ buyer, provider }) {
   const modules = new Map(buyer.modules);
   for (const [path, text] of provider.modules) {
     if (modules.has(path)) assert.equal(modules.get(path), text);
     modules.set(path, text);
   }
+  return modules;
+}
+
+export function linkRpcSources(selected, source, mark, packages) {
+  mark('rpc-inputs');
+  const modules = combinedModules(selected);
   const decoder = new TextDecoder('utf-8', { fatal: true });
   for (const path of [RPC_SERVER, RPC_FIXTURE]) modules.set(path, decoder.decode(source(path)));
-  return linkRole('rpc', { modules, edges: [] }, mark, packages);
+  return linkRole('rpc', { modules, edges: [], roots: [RPC_SERVER] }, mark, packages);
+}
+
+function checkProbeSites(sites) {
+  const payer = linuxFile('payer-setup'), observer = linuxFile('observer-preparation');
+  const ledger = linuxFile('ledger-probe');
+  const store = '../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js';
+  const intake = [ledger, '../src/service-credit-zenon-funding-intake-sqlite-store.js',
+    '{readExistingZenonFundingIntakeOfficialSnapshot}'];
+  // Both ledger reads must survive. A second valid export on the same
+  // module cannot stand in for the selected owner or the history reader.
+  assert.deepEqual(sites.map(([caller, target, binding]) => [caller, target, binding]), [
+    [payer, 'node:fs', '{lstatSync}'],
+    [payer, store, '{createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6:create}'],
+    [observer, '../src/service-credit-zenon-funding-observer-sqlite-store.js', '{openZenonFundingObserverSqliteStore}'],
+    [observer, '../src/service-credit-zenon-funding-observation-producer.js', '{createZenonFundingObservationProducer}'],
+    [ledger, '../src/original-funding-spending-file-owner.js', '{openOriginalFundingSpendingInspectionFileOwner}'],
+    [ledger, '../src/service-credit-sqlite-store.js', '{ServiceCreditSqliteStore}'],
+    intake, intake,
+    [ledger, store, '{readZenonFundingPayerFundingAndServiceHistoryV6}'],
+  ]);
+}
+
+export function linkProbeSources(selected, source, mark, packages) {
+  mark('probes-inputs');
+  const modules = combinedModules(selected);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  for (const path of probeSources) {
+    assert.ok(!modules.has(path));
+    modules.set(path, decoder.decode(source(path)));
+  }
+  const payment = role => role.edges.filter(edge => edge.parent === 'src/zenon-payment.js');
+  const edges = payment(selected.buyer);
+  assert.deepEqual(edges, payment(selected.provider));
+  return linkRole('probes', { modules, edges, roots: probeEntries }, mark, packages);
+}
+
+async function linkGraphs(selected, source, mark, packages) {
+  const buyer = await linkRole('buyer', selected.buyer, mark, packages);
+  const provider = await linkRole('provider', selected.provider, mark, packages);
+  // Link in separate module maps using the same fixture bytes.
+  let fixture;
+  const shared = path => path === RPC_FIXTURE ? (fixture ??= source(path)) : source(path);
+  const rpc = await linkRpcSources(selected, shared, mark, packages);
+  const probes = await linkProbeSources(selected, shared, mark, packages);
+  return { buyer, provider, rpc, probes };
 }
 
 export async function linkApplicationSources(source = read, mark = () => {}) {
@@ -380,9 +475,7 @@ export async function linkApplicationSources(source = read, mark = () => {}) {
   assert.equal(typeof vm.SourceTextModule?.prototype.instantiate, 'function');
   return {
     status: 'APPLICATION_SOURCES_LINKED',
-    buyer: await linkRole('buyer', buyer, mark),
-    provider: await linkRole('provider', provider, mark),
-    rpc: await linkRpcSources({ buyer, provider }, source, mark),
+    ...await linkGraphs({ buyer, provider }, source, mark),
     installedFilesChecked: 0, applicationsExecuted: 0,
   };
 }
@@ -758,9 +851,7 @@ export async function linkSelectedSources(ports, mark = () => {}) {
   return {
     status: 'SELECTED_PACKAGE_SOURCES_LINKED', packageRowsSha256: PACKAGES, packages: packages.counts,
     requires: packages.requires,
-    buyer: await linkRole('buyer', selected.buyer, mark, packages),
-    provider: await linkRole('provider', selected.provider, mark, packages),
-    rpc: await linkRpcSources(selected, read, mark, packages),
+    ...await linkGraphs(selected, read, mark, packages),
     applicationsExecuted: 0, packagesEvaluated: 0, moduleAdmission: 'NOT_ESTABLISHED',
   };
 }
