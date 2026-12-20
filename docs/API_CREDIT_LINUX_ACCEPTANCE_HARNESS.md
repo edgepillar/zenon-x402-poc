@@ -31,6 +31,20 @@ with the [fresh purchase example](#check-a-fresh-purchase-before-acquiring-a-tas
 Use Python 3.10 or later and Node 24 from the repository root. No package
 installation or private fixtures are required.
 
+Inspect the current selection before running the suites.
+
+```sh
+python3 -I -S -B scripts/test-linux-data.py --list-suites
+```
+
+The tab-separated output lists the file paths and minimum case counts
+used by the driver. The `source-only` entries have a blank minimum. The
+linker reads those eight files without running their tests. The listing
+starts no child processes and reports no results. It covers this driver
+only. The required V3 job and proposed durable job select tests separately.
+
+Run the Linux DATA suites and simulated exchange together.
+
 ```sh
 python3 -I -S -B scripts/test-linux-data.py
 ```
@@ -43,7 +57,7 @@ the target flow. The summary reports the actual platform and runtimes.
 
 | Suite | Minimum passing cases |
 | --- | ---: |
-| Acceptance | 65 |
+| Acceptance | 68 |
 | Ledger | 62 |
 | Recorded result inspection | 110 |
 | Paired payer and provider history | 105 |
@@ -58,7 +72,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Service negatives | 40 |
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
-| Public offer refusal and fixture preparation | 46 |
+| Public offer refusal and fixture preparation | 48 |
 | Simulated exchange | 211 |
 
 The original grant checks use an in-memory provider and ledger. They verify
@@ -406,7 +420,7 @@ store. A failed grant read cannot run twice. A refused opening guard cannot
 open a file, and a failed snapshot leaves the inspection profile consumed.
 These cases use declared data and exercise no cryptographic verification.
 
-The 31 suites run separately so their hooks cannot affect each
+The recovery suites run separately so their hooks cannot affect each
 other. Each process can read its test and reporter. The [demo source
 suite](../test/service-credit-demo-source.test.js) and the [issued POST
 project checks](../test/issued-x402-project.test.mjs) also read the import
@@ -433,13 +447,14 @@ needed for the offline checks.
 | Database open state | 1 | 3 |
 | Payer history and recovery | 5 | 143 |
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
-| Service ledger, provider admission and execution recovery | 4 | 152 |
+| Service ledger, provider admission and execution recovery | 4 | 159 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 94 |
-| Provider CLI package outcomes with synthetic launchers | 1 | 7 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 101 |
+| Provider CLI package outcomes with synthetic launchers | 1 | 25 |
+| Managed journal ownership and revision, observer and spending owners | 4 | 20 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
-| Funding intake, spending and buyer outcomes | 3 | 92 |
+| Funding intake, spending and buyer outcomes | 3 | 96 |
 | SPV commitment expectations with a simulated verifier | 1 | 71 |
 | Durable test reporter with synthetic events | 1 | 8 |
 
@@ -745,10 +760,10 @@ Modules shared by both roles count once per role.
 
 | Role | Source modules | Static relative | Static builtin | Static package | Deferred package | Deferred local |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Buyer | 181 | 486 | 336 | 5 | 4 | 25 |
-| Provider | 107 | 321 | 215 | 1 | 3 | 3 |
+| Buyer | 182 | 487 | 341 | 5 | 4 | 25 |
+| Provider | 108 | 325 | 220 | 1 | 3 | 3 |
 | RPC server | 72 | 178 | 127 | 1 | Out of scope | Out of scope |
-| Clean G1 helper programs (combined) | 135 | 425 | 278 | 0 | 3 | 8 |
+| Clean G1 helper programs (combined) | 135 | 426 | 278 | 0 | 3 | 8 |
 
 V8 links the checked source bytes in separate module maps without
 evaluating application code. Static relative requests from each role stay
@@ -1511,7 +1526,7 @@ the four test entries and counts shared modules once within that group.
 | Group | Modules | Relative requests | Builtin requests | Package requests |
 | --- | ---: | ---: | ---: | ---: |
 | `official` | 13 | 25 | 23 | 10 |
-| `funding` | 73 | 197 | 154 | 4 |
+| `funding` | 73 | 198 | 154 | 4 |
 
 The inactive proposal would link both groups before and after installation,
 regardless of which tests are selected to run. The first pass uses declared
