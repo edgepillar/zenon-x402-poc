@@ -25,15 +25,20 @@ mock mode or implicit operator environment is accepted. The native guard and
 ordinary installed namespace remain unqualified; trusted early boot source and
 unchanged runtime intrinsics are premises, not a hostile-process sandbox.
 
-RUN and journal initialization both require the package state to be
-`READY` at opening, before importing the selected launcher and again
-before calling it. Only an explicit opening refusal prints
+RUN and journal initialization require `READY` at opening, before importing
+the selected launcher, before calling it and after it returns.
+Only an explicit opening refusal prints
 `ISSUED_PROVIDER_PACKAGES_REFUSED`. An unavailable admission module,
-an uncertain opening or a failed readiness check prints
+an uncertain opening or a failed check before entry prints
 `ISSUED_PROVIDER_PACKAGES_UNKNOWN` followed by `ISSUED_PROVIDER_HELD`.
-Both outcomes exit 4 without calling the launcher. A launcher import or
-execution exception keeps the generic held diagnostic. No diagnostic
-authorizes retry, cleanup or reuse of a journal.
+Both outcomes exit 4 without calling the launcher.
+
+When the final read fails or returns anything other than `READY`, the CLI
+prints only `ISSUED_PROVIDER_HELD` and exits 4. This suppresses success,
+input refusal and profile diagnostics. A launcher import or execution
+exception also produces the generic held diagnostic. The final check reads
+the existing guard state. It cannot undo earlier journal writes, replies
+or other work. No diagnostic authorizes retry, cleanup or journal reuse.
 
 For a nonempty UTF-8 public profile that fails decoding, RUN can emit
 `ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED` immediately before

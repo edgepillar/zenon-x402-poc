@@ -18,6 +18,11 @@ function packagesUnknown() {
   return 4;
 }
 
+function held() {
+  process.stderr.write('ISSUED_PROVIDER_HELD\n');
+  return 4;
+}
+
 function stillReady(readState) {
   try {
     return readState() === 'READY';
@@ -61,23 +66,28 @@ export async function runIssuedProviderCli(argv) {
   }
   if (state !== 'READY' || !stillReady(readState)) return packagesUnknown();
 
+  const journal = args.mode === 'INITIALIZE_JOURNAL';
   try {
-    if (args.mode === 'INITIALIZE_JOURNAL') {
+    let launch;
+    if (journal) {
       const { runNativeIssuedProviderJournalSetup } = await import('./issued-provider-native-journal-setup.js');
-      if (!stillReady(readState)) return packagesUnknown();
-      const result = await runNativeIssuedProviderJournalSetup(args, readState);
-      process.stderr.write(result.exitCode === 0 ? 'ISSUED_PROVIDER_JOURNAL_INITIALIZED\n' : 'ISSUED_PROVIDER_HELD\n');
-      return result.exitCode;
+      launch = runNativeIssuedProviderJournalSetup;
+    } else {
+      const { runNativeIssuedProviderOperator } = await import('./issued-provider-native-operator.js');
+      launch = runNativeIssuedProviderOperator;
     }
-
-    const { runNativeIssuedProviderOperator } = await import('./issued-provider-native-operator.js');
     if (!stillReady(readState)) return packagesUnknown();
-    const result = await runNativeIssuedProviderOperator(args, readState);
-    process.stderr.write(issuedProviderRunDiagnostic(result));
+    const result = await launch(args, readState);
+
+    // The launcher may already have performed work. A lost readback here
+    // must never look like a pre-entry refusal.
+    if (!stillReady(readState)) return held();
+    if (journal) {
+      process.stderr.write(result.exitCode === 0 ? 'ISSUED_PROVIDER_JOURNAL_INITIALIZED\n' : 'ISSUED_PROVIDER_HELD\n');
+    } else process.stderr.write(issuedProviderRunDiagnostic(result));
     return result.exitCode;
   } catch {
-    process.stderr.write('ISSUED_PROVIDER_HELD\n');
-    return 4;
+    return held();
   }
 }
 

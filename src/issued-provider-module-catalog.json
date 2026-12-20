@@ -2529,8 +2529,8 @@
     },
     {
       "path": "src/issued-provider-cli.js",
-      "bytes": 4026,
-      "sha256": "764d40338469685b0a27c7ff8540bd76c885aa599681ad68728df837f6b6ae7c",
+      "bytes": 4220,
+      "sha256": "df158f44548056af2ab3c7f83cf31c41afeeb2abf3083698ec6d11f4b81743e8",
       "format": "module"
     },
     {
