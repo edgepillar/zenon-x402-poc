@@ -6228,7 +6228,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(len(set(scopes)), 66)
             self.assertEqual(scopes, sorted(set(scopes)) * 2)
             self.assertEqual(result, dict(version=1, status="INSTALLED_PACKAGE_FILES_MATCHED",
-                sourcePinsSha256=pins[retained], retainedFunding=retained, sourceFilesChecked=281 if retained else 278,
+                sourcePinsSha256=pins[retained], retainedFunding=retained, sourceFilesChecked=282 if retained else 279,
                 packageFilesChecked=404, packageManifestsChecked=77, packageBytesChecked=2032787,
                 catalogsChecked=2, applicationProgramsExecuted=0, moduleAdmission="NOT_ESTABLISHED"))
 

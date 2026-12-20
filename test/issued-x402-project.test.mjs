@@ -80,18 +80,20 @@ test('the full install plan checks both catalogs without touching installed pack
     reads.add(path);
     return readFileSync(new URL('../' + path, import.meta.url));
   });
-  for (const path of ['package-lock.json', 'package.json', 'src/api-credit-cli.js', 'src/issued-provider-cli.js']) {
+  for (const path of ['package-lock.json', 'package.json', 'src/api-credit-cli.js', 'src/issued-provider-cli.js',
+    'src/sqlite-store-owner-channel.js']) {
     assert.ok(reads.has(path));
   }
   assert.deepEqual([plan.status, plan.installedFilesChecked, plan.applicationsExecuted], ['SOURCE_PLAN_ONLY', 0, 0]);
   assert.deepEqual([plan.sdkVersion, plan.coreVersion, plan.packageRows, plan.manifests], ['1.0.5', '2.23.0', 404, 77]);
-  assert.deepEqual([plan.buyerSources, plan.providerSources], [182, 108]);
+  assert.deepEqual([plan.buyerSources, plan.providerSources], [183, 109]);
   assert.deepEqual([plan.buyerImports, plan.providerImports], [9, 4]);
 });
 
 test('a changed lock, admission, catalog or selected source stops the full install plan', () => {
   for (const file of ['package-lock.json', 'src/api-credit-module-catalog.json', 'src/issued-provider-module-catalog.json',
-    'src/issued-provider-native-package-admission.js', 'src/api-credit-cli.js', 'src/issued-provider-cli.js']) {
+    'src/issued-provider-native-package-admission.js', 'src/api-credit-cli.js', 'src/issued-provider-cli.js',
+    'src/sqlite-store-owner-channel.js']) {
     const source = path => {
       const raw = readFileSync(new URL('../' + path, import.meta.url));
       if (path !== file) return raw;
