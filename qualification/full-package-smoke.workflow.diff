@@ -2,7 +2,7 @@ diff --git a/.github/workflows/package-smoke.yml b/.github/workflows/package-smo
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/package-smoke.yml
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,308 @@
 +name: Installed package smoke
 +
 +on:
@@ -115,6 +115,7 @@ new file mode 100644
 +          printf 'pins=%s\n' "$pins" >> "$GITHUB_OUTPUT"
 +
 +      - name: Check all selected package files before importing installed code
++        id: installation
 +        env:
 +          PINS: ${{ steps.plan.outputs.pins }}
 +        run: |
@@ -124,6 +125,10 @@ new file mode 100644
 +          npm ci --ignore-scripts --no-audit --no-fund --cache "$cache"
 +          test -d node_modules && test ! -L node_modules
 +          python3 -I -S -B qualification/api-credit-linux-acceptance.py --check-installed-packages --source-pins-sha256 "$PINS"
++          report=$(python3 -I -S -B qualification/compare-package-tree.py --source-pins-sha256 "$PINS" --fresh-install)
++          test -n "$report"
++          printf '%s\n' "$report"
++          printf 'report=%s\n' "$report" >> "$GITHUB_OUTPUT"
 +
 +      - name: Link the application catalogs and eight test entries with installed sources without evaluation
 +        run: |
@@ -284,9 +289,18 @@ new file mode 100644
 +          printf 'Verified all four Zenon funding suites\n'
 +
 +      - name: Recheck the same installed files after the selected tests
++        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
 +        env:
 +          PINS: ${{ steps.plan.outputs.pins }}
-+        run: python3 -I -S -B qualification/api-credit-linux-acceptance.py --check-installed-packages --source-pins-sha256 "$PINS"
++          EXPECTED_REPORT: ${{ steps.installation.outputs.report }}
++        run: |
++          set -euo pipefail
++          python3 -I -S -B qualification/api-credit-linux-acceptance.py --check-installed-packages --source-pins-sha256 "$PINS"
++          report=$(python3 -I -S -B qualification/compare-package-tree.py --source-pins-sha256 "$PINS" --fresh-install)
++          if [[ -z "$EXPECTED_REPORT" || "$report" != "$EXPECTED_REPORT" ]]; then
++            printf 'Fresh installation report changed or missing\n' >&2
++            exit 1
++          fi
 +
 +      - name: Verify the revision and checkout outside the fresh install
 +        if: always()

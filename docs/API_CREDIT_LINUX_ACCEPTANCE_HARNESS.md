@@ -929,6 +929,38 @@ separately approved linking or admission.
 Run the diagnostic's memory tests with
 `python3 -I -S -B qualification/compare-package-tree.behavior.py`.
 
+#### Check the lock produced by a fresh npm installation
+
+After a separately approved install, run the following read-only check
+in addition to `--check-installed-packages`. It uses the clean plan and
+the checkout containing the script. It cannot select an alternate tree,
+run npm or import the installed packages.
+
+```sh
+python3 -I -S -B qualification/compare-package-tree.py \
+  --source-pins-sha256 "${REVIEWED_SOURCE_PINS_SHA256:?}" --fresh-install
+```
+
+The source lock lists 112 dependencies. For each entry present in the
+hidden npm lock, the check compares version, resolved URL, integrity and
+the boolean flags `dev`, `devOptional`, `optional` and `link`. Missing flags
+default to false. A dependency may be absent only if the source lock
+marks it optional and neither catalog requires it. In the current plan
+only `bufferutil` and `utf-8-validate` qualify. The 74 selected roots also
+undergo the full record and manifest comparison described above.
+
+On `INSTALLATION_LOCK_LAYOUT`, check for extra lock locations or a
+catalog root missing from the source lock. For `INSTALLATION_LOCK_NNN`
+and `omittedOptionalEntries`, count from one in the sorted source lock
+paths, excluding the empty project key. These positions differ from
+the 404 catalog file positions used for `PACKAGE_NNN_LOCK`.
+
+A successful `FRESH_PACKAGE_TREE_COMPARED` record includes the hidden
+lock's byte digest and the number of compared entries. Compare the full
+record before and after the selected checks. Only the catalog files have
+their bytes compared with source pins. No archive verification, complete
+filesystem inventory or runtime admission follows from a matching lock.
+
 #### Reserve package evidence before foreground capture
 
 Some task supervisors create their own stream files before starting the
@@ -1169,7 +1201,11 @@ check both applications, the RPC server, G1 helpers and the static imports
 of the eight [optional test files](#optional-package-test-suites) before a full
 `npm ci --ignore-scripts`.
 It carries the pre-install digest across steps and compares the installed
-files before loading packages and again after the selected checks succeed.
+files and [fresh lock](#check-the-lock-produced-by-a-fresh-npm-installation)
+before linking. After a successful installation check the job repeats both
+comparisons, even if a later probe fails, unless the job is cancelled.
+A missing or changed report fails the recheck. A matching report cannot
+turn an earlier failure into a pass.
 
 Select the scope explicitly when reviewing a future dispatch.
 
