@@ -59,7 +59,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 138 |
+| Simulated exchange | 140 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -4993,9 +4993,11 @@ still checks the floor plus the bytes left to write.
 | --- | --- |
 | `PURCHASE_CAPACITY` | The task has room for layout registration but cannot cover both profiles and the three private inputs. |
 | `CHANNEL_CAPACITY` | A layout measurement or the host receipt falls short of the projected channel minimum. |
+| `SPENDING_SPACE_READ` | The host could not validate the spending directory or measure available space. |
+| `SPENDING_CAPACITY` | The host rechecked directory identities and measured less than the spending floor plus reservations. |
 | `FIXTURE_SPACE_READ` or `STAGING_SPACE_READ` | The directory, device or filesystem measurement failed. No shortfall can be inferred. |
 | `FIXTURE_CAPACITY` | Live space fell below the requirement during collection or review. |
-| `STAGING_CAPACITY` | Check the plan or remaining write budget. |
+| `STAGING_CAPACITY` | Check the plan or remaining write budget. The final check still requires the full spending reserve after the last write. |
 
 For a measured refusal, `generator["CapacityError"]` carries
 `required_bytes`, `available_bytes` and `shortfall_bytes`. Before assembly
@@ -6449,6 +6451,15 @@ On a caught failure the runner exits with status 1 and writes
 `API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN` followed by a separate `stage=` line
 to standard error. The stage locates the last attempted step and does
 not imply successful completion, rollback or permission to retry.
+
+During host preparation, initial execution and subsequent startup checks,
+`SPENDING_SPACE_READ` means the runner could not validate the directory,
+device or filesystem measurement. A directory replacement detected during
+host preparation takes precedence over a low reading. Only a measured
+`SPENDING_CAPACITY` refusal adds a third line with `spending-available-bytes`,
+`spending-required-bytes` and `spending-shortfall-bytes` from the same
+observation. Keep those counts private. The file-only check still reports
+insufficient space in its result without attempting a launch.
 
 At initial admission, the file check and execution commands report the
 same package failures as the managed readback. For example, look up

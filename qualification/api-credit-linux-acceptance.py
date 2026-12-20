@@ -660,6 +660,22 @@ def spending_required_bytes(policy):
     return required
 
 
+class CapacityError(ValueError):
+    """A valid space observation fell short of the selected byte requirement."""
+
+    def __init__(self, required, available):
+        require(type(required) is int and type(available) is int and 0 <= available < required)
+        super().__init__("API_CREDIT_LINUX_ACCEPTANCE_REFUSED")
+        self.required_bytes = required
+        self.available_bytes = available
+        self.shortfall_bytes = required - available
+
+
+def require_capacity(required, available):
+    if available < required:
+        raise CapacityError(required, available)
+
+
 def spending_available_bytes(spending):
     # The caller has already confined this directory to the selected task.
     root = Path(spending["allowedRoot"])
@@ -669,6 +685,7 @@ def spending_available_bytes(spending):
     space = os.statvfs(root)
     # statvfs counts fragments. The Node owner uses statfs block size.
     # When they differ, require both measurements to cover the selection.
+    require(all(type(value) is int for value in (space.f_frsize, space.f_bsize, space.f_bavail)))
     require(space.f_frsize > 0 and space.f_bsize > 0 and space.f_bavail >= 0)
     require(space.f_bavail * space.f_bsize <= 2**63 - 1)
     return space.f_bavail * min(space.f_frsize, space.f_bsize)
@@ -715,12 +732,13 @@ def prepare_host_inputs(selection, digest, mark_stage, *, task_scratch=None):
     policy["expectedDevice"] = str(before[1][0])
     mark_stage("RUNTIME_PIN")
     runtime = binary_pin(node)
-    mark_stage("SPENDING_CAPACITY")
+    mark_stage("SPENDING_SPACE_READ")
     available = spending_available_bytes({"allowedRoot": str(spending), "filePolicy": policy})
-    require(available >= required)
     after = observe()
     mark_stage("HOST_IDENTITY")
     require(before == after)
+    mark_stage("SPENDING_CAPACITY")
+    require_capacity(required, available)
     return dict(version=1, status="HOST_INPUTS_PREPARED", selectionSha256=digest, runtimeBinaryPin=runtime,
                 filePolicy=policy, requiredFreeBytes=str(required), availableBytes=str(available),
                 applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
@@ -2665,23 +2683,32 @@ def check_prepared_handoff_refusal(profile, commands, replies, selected, digest)
                                       replies.splitlines(keepends=True), preflight, digest)
 
 
+def check_staging_capacity(spending, required, mark_stage):
+    mark_stage("STAGING_SPACE_READ")
+    available = spending_available_bytes(spending)
+    mark_stage("STAGING_CAPACITY")
+    require_capacity(required, available)
+    mark_stage("STAGING")
+
+
 def stage_clean_fixtures(task, *, manifest_sha256, profiles, prepared, observer_preparation,
-                         new_manifest=None, synthetic_parts=None, before_write=None):
+                         new_manifest=None, synthetic_parts=None, before_write=None, mark_stage=lambda _stage: None):
     """Stage reviewed clean inputs. Adding synthetic binaries requires a fresh manifest."""
     return _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparation,
-                           new_manifest, synthetic_parts, None, before_write)
+                           new_manifest, synthetic_parts, None, before_write, mark_stage)
 
 
 def stage_handoff_refusal_fixtures(task, *, manifest_sha256, profiles, prepared, observer_preparation,
-                                   new_manifest, synthetic_parts, handoff_refusal, before_write=None):
+                                   new_manifest, synthetic_parts, handoff_refusal, before_write=None,
+                                   mark_stage=lambda _stage: None):
     """Require a fresh, complete v12 candidate. Never replace an existing clean manifest."""
     require(new_manifest is not None and synthetic_parts is not None and type(handoff_refusal) is dict)
     return _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparation,
-                           new_manifest, synthetic_parts, handoff_refusal, before_write)
+                           new_manifest, synthetic_parts, handoff_refusal, before_write, mark_stage)
 
 
 def _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparation,
-                    new_manifest, synthetic_parts, handoff_refusal, before_write):
+                    new_manifest, synthetic_parts, handoff_refusal, before_write, mark_stage):
     require(type(manifest_sha256) is str and re.fullmatch(r"[a-f0-9]{64}", manifest_sha256))
     scratch = task.scratch
     manifest_path = scratch / "manifest.private.json"
@@ -2717,7 +2744,7 @@ def _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparat
         require(optional_lstat(manifest_path) is None)
         total += len(new_manifest)
     required = spending_required_bytes(spending["filePolicy"])
-    require(spending_available_bytes(spending) >= required + total)
+    check_staging_capacity(spending, required + total, mark_stage)
     require(optional_lstat(scratch / "linux-cli-acceptance") is None)
     require(all(optional_lstat(scratch / FILES[name]) is None for name in (*data, *binaries)))
 
@@ -2743,7 +2770,7 @@ def _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparat
     status = "CLEAN_TEXT_INPUTS_STAGED" if new_manifest is None else "CLEAN_CANDIDATE_STAGED"
     if binaries:
         # Keep the credential last. Never reopen binary contents during staging or file-only checks.
-        require(spending_available_bytes(spending) >= required + binary_size)
+        check_staging_capacity(spending, required + binary_size, mark_stage)
         for role, raw in binaries.items():
             path = scratch / FILES[role]
             write(path, raw)
@@ -2752,7 +2779,8 @@ def _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparat
                     and str(info.st_dev) == spending["filePolicy"]["expectedDevice"])
         read_manifest(scratch, manifest_path, manifest_sha256)
         status = "SYNTHETIC_CANDIDATE_STAGED" if handoff_refusal is None else "HANDOFF_REFUSAL_CANDIDATE_STAGED"
-    require(remaining == 0 and spending_available_bytes(spending) >= required)
+    require(remaining == 0)
+    check_staging_capacity(spending, required, mark_stage)
     return dict(version=1, status=status, manifestPin=manifest_pin,
                 files=len(data) + len(binaries) + int(new_manifest is not None),
                 bytes=total, applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
@@ -2935,9 +2963,10 @@ def _candidate(args, mark_stage, *, task_scratch=None):
                        "sourcePinsSha256": pin(canonical_line(source_rows))["sha256"], "runtimeBinaryPin": expected_node}
     if refusal:
         input_selection.update(executionMode=execution_mode, handoffRefusalSha256=manifest[REFUSAL_PIN])
-    mark_stage("SPENDING_CAPACITY")
+    mark_stage("SPENDING_POLICY")
     spending = run_profile["spendingFile"]
     required_bytes = spending_required_bytes(spending["filePolicy"])
+    mark_stage("SPENDING_SPACE_READ")
     available_bytes = spending_available_bytes(spending)
     expected_device = spending["filePolicy"]["expectedDevice"]
     if check_only:
@@ -2968,7 +2997,8 @@ def _candidate(args, mark_stage, *, task_scratch=None):
                 "maximumProbePayloadBytes": maximum_probe_bytes,
                 "privateFixtureMetadataChecked": True, "privateFixtureContentsChecked": False,
                 "applicationProgramsExecuted": 0, "productAcceptance": "NOT_ESTABLISHED"}
-    require(available_bytes >= required_bytes)
+    mark_stage("SPENDING_CAPACITY")
+    require_capacity(required_bytes, available_bytes)
     started = time.monotonic()
     deadline = started + manifest["totalMs"] / 1000
     durations = {}
@@ -3007,8 +3037,10 @@ def _candidate(args, mark_stage, *, task_scratch=None):
 
     def admit_startup(stage):
         # Source reads, evidence writes and peer startup consume the same budget.
+        mark_stage("SPENDING_SPACE_READ")
+        available = spending_available_bytes(spending)
         mark_stage("SPENDING_CAPACITY")
-        require(spending_available_bytes(spending) >= required_bytes)
+        require_capacity(required_bytes, available)
         require_funding_admission()
         mark_stage(stage)
 
@@ -3368,9 +3400,12 @@ def cli():
 
     try:
         main(mark_stage)
-    except Exception:
+    except Exception as error:
         # Raw data, private paths, credentials, proofs and exception text stay private.
         print(f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={stage}", file=sys.stderr)
+        if stage == "SPENDING_CAPACITY" and type(error) is CapacityError:
+            print(f"spending-available-bytes={error.available_bytes} spending-required-bytes={error.required_bytes} "
+                  f"spending-shortfall-bytes={error.shortfall_bytes}", file=sys.stderr)
         return 1
     return 0
 

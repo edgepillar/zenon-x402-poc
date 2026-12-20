@@ -3639,6 +3639,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertEqual(example["_capture"](command, raw, 64), (1, b""))
 
     def test_fresh_purchase_needs_room_for_both_bound_profiles_and_all_private_frames(self):
+        self.assertIs(GENERATOR["CapacityError"], GENERATOR["RUNNER"]["CapacityError"])
         with self.installed_task() as obs, self.fresh_layout():
             raw, inputs, options, request = self.flow_inputs()
             plan = self.plan_cli(request, "--plan-task-channel")
@@ -6358,6 +6359,10 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         with self.installed_task() as obs:
             raw, plan = self.installed_plan()
             floor = int(json.loads(self.template["hostReceipt"])["requiredFreeBytes"])
+            with patch.object(obs, "available", floor - 1), self.assertRaises(CANDIDATE["CapacityError"]) as low:
+                self.installed_stage(raw, plan)
+            self.assertEqual((obs.stages[-1], low.exception.shortfall_bytes), ("SPENDING_CAPACITY", 1))
+            self.task.write.assert_not_called()
             for changed, stage in ((dict(missing=404), "PACKAGE_404_MISSING"), (dict(device=456), "TASK_LAYOUT"),
                                    (dict(runtime=pin(bytes(121))), "RUNTIME_MATCH"),
                                    (dict(available=floor + plan["stagingBytes"] - 1), "STAGING_CAPACITY"),
@@ -6465,12 +6470,22 @@ try {
         floor = int(json.loads(self.candidate_selection()["hostReceipt"])["requiredFreeBytes"])
         room = floor + len(self.manifest) + sum(row["bytes"] for row in pins.values())
         balance = floor + sum(pins[k]["bytes"] for k in RUNNER["PRIVATE_FIXTURE_SIZES"])
-        self.ports["spending_available_bytes"].side_effect = (room - 1, room, balance - 1)
-        with self.assertRaises(ValueError):
-            self.stage(new_manifest=self.manifest, synthetic_parts=self.parts)
+        stages = []
+        self.ports["spending_available_bytes"].side_effect = (OSError(), room - 1, room, balance - 1)
+        with self.assertRaises(OSError):
+            self.stage(new_manifest=self.manifest, synthetic_parts=self.parts, mark_stage=stages.append)
+        self.assertEqual(stages[-1], "STAGING_SPACE_READ")
+        with self.assertRaises(RUNNER["CapacityError"]) as low:
+            self.stage(new_manifest=self.manifest, synthetic_parts=self.parts, mark_stage=stages.append)
+        self.assertEqual(stages[-1], "STAGING_CAPACITY")
+        self.assertEqual((low.exception.required_bytes, low.exception.available_bytes, low.exception.shortfall_bytes),
+                         (room, room - 1, 1))
         self.task.write.assert_not_called()
-        with self.assertRaises(ValueError):
-            self.stage(new_manifest=self.manifest, synthetic_parts=self.parts)
+        with self.assertRaises(RUNNER["CapacityError"]) as low:
+            self.stage(new_manifest=self.manifest, synthetic_parts=self.parts, mark_stage=stages.append)
+        self.assertEqual(stages[-1], "STAGING_CAPACITY")
+        self.assertEqual((low.exception.required_bytes, low.exception.available_bytes, low.exception.shortfall_bytes),
+                         (balance, balance - 1, 1))
         self.assertEqual(len(self.files), 15)
         self.ports["checked_stat"].assert_not_called()
 
@@ -6774,9 +6789,14 @@ try {
         self.assertEqual((len(self.files), self.task.write.call_count), (14, 14))
 
     def test_post_write_capacity_failure_keeps_the_complete_set(self):
+        floor = int(json.loads(self.candidate_selection()["hostReceipt"])["requiredFreeBytes"])
         self.ports["spending_available_bytes"].side_effect = (2**40, 0)
-        with self.assertRaises(ValueError):
-            self.stage()
+        stages = []
+        with self.assertRaises(RUNNER["CapacityError"]) as low:
+            self.stage(mark_stage=stages.append)
+        self.assertEqual(stages[-1], "STAGING_CAPACITY")
+        self.assertEqual((low.exception.required_bytes, low.exception.available_bytes, low.exception.shortfall_bytes),
+                         (floor, 0, floor))
         self.assertEqual((len(self.files), self.task.write.call_count), (14, 14))
         self.assertEqual(self.ports["checked"].call_count, 16)
 
