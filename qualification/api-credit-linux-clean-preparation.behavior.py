@@ -254,6 +254,59 @@ class WorkloadExample(unittest.TestCase):
         self.assertEqual((report["commands"], report["replies"], report["plannedWrites"]), (106, 105, 18))
         self.assertNotIn("selected.", errors.getvalue())
 
+    def test_public_refusal_rehearses_the_same_pinned_pair_as_the_fresh_reader(self):
+        inputs = dict(public_template_inputs(), version=3, ports=dict(https=30443, buyerRpc=30444, providerRpc=30445),
+                      workload=dict(originals=[dict(requestId=f"private.{i}", maxCostUnits=2) for i in range(100)]),
+                      batchSize=23)
+        raw = encode(inputs)
+        status, expected = public_template_cli(raw, rehearse=True)
+        self.assertEqual(status, 0)
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        output, errors = io.BytesIO(), io.StringIO()
+        with redirect_stderr(errors):
+            self.assertEqual(main(["--rehearse-public-refusal-sha256", pin(raw)["sha256"]], io.BytesIO(raw), output), 0)
+        self.assertEqual(output.getvalue(), expected)
+        line, selection = expected.splitlines(keepends=True)
+        key = inputs["capabilityPublicKey"].encode()
+        command = (sys.executable, "-I", "-S", "-B", "qualification/check-clean-preparation.py",
+                   "--rehearse-fresh-refusal", "--fresh-inputs-sha256", pin(line)["sha256"],
+                   "--selection-sha256", pin(selection)["sha256"])
+        status, report = self.example["_capture"](command, key + b"\n" + expected, 2048)
+        self.assertEqual(status, 0)
+        result = json.loads(report)
+        self.assertEqual(json.loads(errors.getvalue()), result)
+        self.assertEqual((result["status"], result["example"], result["manifestVersion"]),
+                         ("FRESH_HANDOFF_REFUSAL_DATA_MATCHED", False, 12))
+        self.assertEqual(result["expectedHandoff"], dict(commands=4, replies=4, outcome="INPUT_REFUSED",
+                         reason="PAYMENT_HASH_MISMATCH", providerActivationCommands=0))
+        reference = result["reference"]
+        self.assertEqual((reference["manifestVersion"], reference["originals"], reference["exactReplays"],
+                          reference["serviceBatches"]), (11, 100, 1, 5))
+        self.assertGreater(result["stagingBytes"], reference["stagingBytes"])
+        for row in (result, reference):
+            self.assertEqual((row["plannedWrites"], row["stagedFiles"], row["responsesCollected"],
+                              row["nativeExecutions"], row["authority"], row["G1"]), (18, 0, 0, 0, "NONE", "OPEN"))
+        for value in (key, inputs["payerAddress"].encode(), b"private.", b"ServiceCredit", b"sha256", b"/"):
+            self.assertNotIn(value, report)
+
+    def test_public_refusal_rejects_drift_in_the_v11_reference_before_releasing_either_line(self):
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        candidate = main.__globals__["GENERATOR"]["CANDIDATE"]
+        planner = candidate["_channel_plan"]
+
+        def changed(*args, **kwargs):
+            manifest, plan = planner(*args, **kwargs)
+            if kwargs["refusal"]:
+                plan["referenceManifestPin"] = pin(b"other")
+            return manifest, plan
+
+        raw = encode(public_template_inputs())
+        output, errors = io.BytesIO(), io.StringIO()
+        with patch.dict(candidate, _channel_plan=changed), redirect_stderr(errors):
+            self.assertEqual(main(["--rehearse-public-refusal-sha256", pin(raw)["sha256"]], io.BytesIO(raw), output), 1)
+        self.assertEqual(output.getvalue(), b"")
+        self.assertEqual(errors.getvalue(), "FRESH_INPUT_PREPARATION_UNKNOWN stage=REHEARSAL_HANDOFF_REFUSAL\n")
+
     def test_public_template_preserves_the_compact_workload(self):
         workload = dict(firstRequestId="batch.0", remainingIdPrefix="batch.", maxCostUnits=3)
         raw = encode(dict(public_template_inputs(), version=3, ports=dict(https=4443, buyerRpc=4444, providerRpc=35997),
@@ -3441,6 +3494,99 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             buffer.clear()
             response.clear()
             self.check_planned_stage(obs, stage, host, request, channel, observer, inputs["review_observer"], expected)
+            for name, callback in inputs.items():
+                if name.startswith(("read_", "review_")):
+                    self.assertEqual(callback.call_count, 4 if name == "read_service_batch" else 1, name)
+
+    def test_before_task_refusal_binds_both_reviews_before_collecting_any_response(self):
+        prepare = GENERATOR["prepare_handoff_refusal_from_fresh_inputs"]
+        with self.installed_task() as obs:
+            pair, inputs, *_ = self.before_task_pair()
+            reviews = dict(review_reference=Mock(), review_handoff_refusal=Mock())
+            for name in reviews:
+                stream = io.BytesIO(pair)
+                with self.assertRaises(ValueError):
+                    prepare(stream, **inputs, **dict(reviews, **{name: None}))
+                with self.assertRaises(TypeError):
+                    GENERATOR["prepare_clean_from_fresh_inputs"](stream, **inputs, **{name: reviews[name]})
+                self.assertEqual(stream.tell(), 0)
+            self.assertFalse(obs.packages)
+            inputs["read_block"].assert_not_called()
+            inputs["review_unsigned"].assert_not_called()
+            self.task.write.assert_not_called()
+
+    def test_before_task_refusal_reads_back_only_v12_with_all_reference_files(self):
+        self.check_before_task_refusal(reject=False)
+
+    def test_before_task_refusal_consumes_the_call_on_wrong_selector_without_writing_fixtures(self):
+        self.check_before_task_refusal(reject=True)
+
+    def check_before_task_refusal(self, *, reject):
+        with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
+            pair, inputs, host, request, plan = self.before_task_pair(schedule=not reject)
+            channel, messages, observer, table, response, _, clean, material = self.retained_channel_case(request)
+            expected = self.channel_cli(channel, material, request, refusal=True)
+            decision = json.loads(expected[1])
+            self.assertEqual(decision["referenceManifestPin"], pin(clean[2]))
+            inputs["read_service_batch"].side_effect = lambda batch: {msg: table[msg] for msg in reversed(batch)}
+            inputs["read_observer"].return_value = response
+            inputs["review_observer"].return_value = pin(observer)["sha256"]
+            reviews = []
+
+            def reference(manifest):
+                inputs["review_observer"].assert_called_once_with(observer)
+                self.assertEqual(manifest, clean[2])
+                reviews.append("reference")
+                return pin(clean[2])["sha256"]
+
+            def selector(raw):
+                self.assertEqual(raw, encode(decision["handoffRefusal"])[:-1])
+                self.task.write.assert_not_called()
+                reviews.append("selector")
+                return pin(raw + b"\n")["sha256"] if reject else decision["handoffRefusalSha256"]
+
+            stage = GENERATOR["prepare_handoff_refusal_from_fresh_inputs"](
+                io.BytesIO(pair), **inputs, review_reference=reference, review_handoff_refusal=selector)
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+            self.assertEqual(reviews, [])
+            inputs["review_messages"].assert_called_once_with(plan)
+            inputs["review_observer"].assert_not_called()
+            self.assertEqual([call.args[0] for call in inputs["read_service_batch"].call_args_list],
+                             [messages[i:i+33] for i in range(0, 100, 33)])
+            inputs["read_observer"].assert_called_once_with(*response)
+            response.clear()
+            table.clear()
+            registration.enter_context(self.fresh_layout())
+
+            def check_channel(actual, line):
+                self.assertEqual((actual, line), (request, channel))
+                registration.close()
+                reviews.append("channel")
+                return pin(channel)["sha256"]
+
+            def check_staging(selection, line):
+                self.assertEqual((selection, line), tuple(expected[:2]))
+                reviews.append("staging")
+                obs.now = int(decision["fundingStartWindowMs"]["opensAt"])
+                reads.enter_context(self.staged_files(obs))
+                return pin(expected[1])["sha256"]
+
+            run = partial(stage, self.task, **host, review_channel=check_channel, review_staging=check_staging)
+            if reject:
+                with self.assertRaises(ValueError):
+                    run()
+                self.task.write.assert_not_called()
+            else:
+                receipt, report = run()
+                self.check_staged_refusal(expected, receipt, report)
+                self.assertEqual(self.files["manifest.private.json"], expected[2])
+                self.assertEqual((receipt["files"], len(self.files), report["applicationProgramsExecuted"]), (18, 18, 0))
+                self.assertEqual(json.loads(clean[2])["fixturePins"],
+                                 {key: pin(self.files[name]) for key, name in RUNNER["FILES"].items()})
+            with self.assertRaises(ValueError):
+                run()
+            self.assertEqual(reviews, ["channel", "reference", "staging", "selector"])
             for name, callback in inputs.items():
                 if name.startswith(("read_", "review_")):
                     self.assertEqual(callback.call_count, 4 if name == "read_service_batch" else 1, name)

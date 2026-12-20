@@ -276,7 +276,7 @@ def prepare_planned_clean_fixtures(purchase_bytes, *, messages_sha256, service_r
     return _planned_stage(purchase_bytes, options, lambda _: messages_sha256, lambda *_: (reader, keys))
 
 
-def _planned_stage(purchase_bytes, options, review_messages, responses):
+def _planned_stage(purchase_bytes, options, review_messages, responses, *, review_reference=None, review_refusal=None):
     """Project once. Match either retained or newly collected responses to that exact projection."""
     mark_stage = options["mark_stage"]
     with io.BytesIO(purchase_bytes) as stream:
@@ -312,7 +312,7 @@ def _planned_stage(purchase_bytes, options, review_messages, responses):
                 task, stream, **options, node_path=node_path, runtime_pin=runtime_pin, parts=parts,
                 review_channel=review_channel, review_staging=review_staging, provision_layout=True,
                 read_groups=read, retained_keys=retained, review_before_read=None,
-                review_reference=None, review_refusal=None)
+                review_reference=review_reference, review_refusal=review_refusal)
 
     return stage
 
@@ -466,12 +466,23 @@ def _guarded_reader(reader, name, check_pending, mark_stage):
     return read
 
 
-def prepare_clean_from_fresh_inputs(stream, *, inputs_sha256, selection_sha256, source_pins_sha256,
-                                    read_block, read_lookup, read_service_batch, read_observer,
-                                    review_unsigned, review_block_return, review_commit_plan, review_lookup,
-                                    review_observations, review_messages, review_observer,
-                                    mark_stage=lambda _stage: None):
+def prepare_clean_from_fresh_inputs(stream, **options):
     """Collect the full synthetic purchase from two reviewed lines before opening a v11 task."""
+    return _prepare_from_fresh_inputs(stream, review_reference=None, review_refusal=None, **options)
+
+
+def prepare_handoff_refusal_from_fresh_inputs(stream, *, review_reference, review_handoff_refusal, **options):
+    """Collect once for a separate v12 task. Bind both reviews before requesting any response."""
+    require(callable(review_reference) and callable(review_handoff_refusal))
+    return _prepare_from_fresh_inputs(stream, review_reference=review_reference,
+                                      review_refusal=review_handoff_refusal, **options)
+
+
+def _prepare_from_fresh_inputs(stream, *, inputs_sha256, selection_sha256, source_pins_sha256,
+                               read_block, read_lookup, read_service_batch, read_observer,
+                               review_unsigned, review_block_return, review_commit_plan, review_lookup,
+                               review_observations, review_messages, review_observer,
+                               review_reference, review_refusal, mark_stage=lambda _stage: None):
     mark_stage("FIXTURE_READERS")
     require(all(callable(callback) for callback in (
         read_block, read_lookup, read_service_batch, read_observer, review_unsigned, review_block_return,
@@ -505,7 +516,8 @@ def prepare_clean_from_fresh_inputs(stream, *, inputs_sha256, selection_sha256, 
         # Review the full observer export only once the installed channel exists.
         return _snapshot_messages(services, observer, review_observer)
 
-    stage = _planned_stage(purchase, options, review_messages, responses)
+    stage = _planned_stage(purchase, options, review_messages, responses,
+                           review_reference=review_reference, review_refusal=review_refusal)
     check_window()
     return stage
 

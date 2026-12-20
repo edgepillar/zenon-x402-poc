@@ -68,6 +68,8 @@ For a new synthetic purchase, [prepare and rehearse a selected workload](docs/AP
 in one command. Version 3 of the public input binds the 100 requests and
 batch size to the same reviewed document as the public identities, ports
 and funding window. Keep the two output lines private.
+Use the [fresh refusal rehearsal](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#rehearse-a-fresh-payment-mismatch)
+to check the expected response to a changed payment hash before opening a task.
 
 ### Capacity checks and runtime dependencies
 
