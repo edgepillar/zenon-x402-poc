@@ -985,10 +985,20 @@ paths, excluding the empty project key. These positions differ from
 the 404 catalog file positions used for `PACKAGE_NNN_LOCK`.
 
 A successful `FRESH_PACKAGE_TREE_COMPARED` record includes the hidden
-lock's byte digest and the number of compared entries. Compare the full
-record before and after the selected checks. Only the catalog files have
-their bytes compared with source pins. No archive verification, complete
-filesystem inventory or runtime admission follows from a matching lock.
+lock's byte digest and the number of compared entries. It also includes
+`installationSnapshotSha256` for comparison within one job. This digest
+covers the observed identity of the installation directory, the hidden
+lock and all 404 selected files. It excludes access times. Replacing a
+file with identical bytes can still change the digest. Do not carry it
+over to a different installation.
+
+Compare the complete record before and after each admission. A changed
+identity during a comparison stops at `PACKAGE_NNN_IDENTITY`,
+`INSTALLATION_LOCK_IDENTITY` or `INSTALLATION_RECHECK`. These observations
+cannot establish uninterrupted stability between samples. Only the
+catalog files have their bytes compared with source pins. No archive
+verification, complete filesystem inventory or runtime admission follows
+from a matching lock.
 
 #### Reserve package evidence before foreground capture
 
@@ -1245,6 +1255,19 @@ before linking. After a successful installation check the job repeats both
 comparisons, even if a later probe fails, unless the job is cancelled.
 A missing or changed report fails the recheck. A matching report cannot
 turn an earlier failure into a pass.
+
+The buyer and provider have separate steps. The [admission script](../qualification/check-fresh-admission.sh)
+checks the original fresh installation report and the digest of the
+selected Node executable before each role and again after a successful
+probe. Each step requires exit zero, one exact success line for its role
+and empty stderr. Only then does the step report `READY`. A buyer failure
+leaves the provider unobserved. A provider failure preserves the buyer
+step's result and prevents runtime imports. Both steps and the final
+recheck must succeed for the complete admission observation.
+
+Run `bash qualification/check-fresh-admission.behavior.sh` to exercise
+the shell checks with substitute commands. This uses no installation
+or Node process. The hosted path remains unexecuted.
 
 Select the scope explicitly when reviewing a future dispatch.
 

@@ -36,6 +36,15 @@ class PackageTree(unittest.TestCase):
         self.stages = []
         self.identities = [1, 1]
         self.hidden = None
+        self.inodes = {}
+
+    def metadata(self, path, cap, private):
+        self.assertFalse(private)
+        name = str(path.relative_to(TREE))
+        raw = self.read(path, cap)
+        self.assertLessEqual(len(raw), cap)
+        return SimpleNamespace(st_dev=1, st_ino=self.inodes.setdefault(name, 10 + len(self.inodes)),
+                               st_uid=2, st_mode=stat.S_IFREG | 0o644, st_size=len(raw), st_mtime_ns=4, st_ctime_ns=5)
 
     def read(self, path, cap):
         key = str(path.relative_to(TREE))
@@ -48,7 +57,7 @@ class PackageTree(unittest.TestCase):
     def compare(self, *, fresh=False):
         check = tool["compare_tree"]
         with patch.dict(check.__globals__, installation_identity=lambda _: self.identities.pop(0)), \
-                patch.dict(harness, checked=self.read, optional_lstat=self.scopes.get), \
+                patch.dict(harness, checked=self.read, optional_lstat=self.scopes.get, checked_stat=self.metadata), \
                 patch.dict(harness["read_pinned_source"].__globals__, checked=self.read):
             return check(TREE, self.pins, self.formats, self.expected, self.stages.append, fresh=fresh)
 
@@ -79,7 +88,42 @@ class PackageTree(unittest.TestCase):
         second = self.compare(fresh=True)
         self.assertEqual(second["installedLockSha256"], harness["pin"](self.hidden)["sha256"])
         self.assertNotEqual(first.pop("installedLockSha256"), second.pop("installedLockSha256"))
+        self.assertNotEqual(first.pop("installationSnapshotSha256"), second.pop("installationSnapshotSha256"))
         self.assertEqual(first, second)
+
+    def test_same_bytes_in_another_installation_or_file_do_not_repeat_the_snapshot(self):
+        self.expected[""] = {}
+        self.identities = [1, 1, 1, 1, 2, 2]
+        original = self.compare(fresh=True)
+        self.assertEqual(original, self.compare(fresh=True))
+        snapshot = original.pop("installationSnapshotSha256")
+        self.assertRegex(snapshot, r"^[0-9a-f]{64}$")
+        self.assertNotIn("node_modules", str(original))
+        for name in (None, tool["HIDDEN"], *self.files):
+            with self.subTest(replaced=name):
+                if name is not None:
+                    self.identities = [1, 1]
+                    self.inodes[name] += 100
+                current = self.compare(fresh=True)
+                self.assertNotEqual(current.pop("installationSnapshotSha256"), snapshot)
+                self.assertEqual(current, original)
+                if name is not None:
+                    self.inodes[name] -= 100
+
+    def test_replacement_during_the_final_file_sweep_refuses_the_entire_comparison(self):
+        self.expected[""] = {}
+        metadata = self.metadata
+        for name, stage in ((tool["HIDDEN"], "INSTALLATION_LOCK_IDENTITY"), (INNER + "/index.js", "PACKAGE_004_IDENTITY")):
+            def replace(path, cap, private):
+                info = metadata(path, cap, private)
+                if path == TREE / name:
+                    self.inodes[name] += 1
+                return info
+
+            with self.subTest(replaced=name):
+                self.metadata = replace
+                self.identities = [1, 1]
+                self.refused(stage, fresh=True)
 
     def test_fresh_install_rejects_extra_locations_before_file_reads(self):
         self.expected[""] = {}
@@ -148,6 +192,7 @@ class PackageTree(unittest.TestCase):
         self.assertEqual((result["packageFilesChecked"], result["manifestsChecked"], result["packageRootsCompared"],
                           result["absentScopesChecked"], result["lockEntriesCompared"]), (404, 77, 74, 66, 112))
         self.assertEqual(result["omittedOptionalEntries"], [])
+        self.assertEqual(set(self.inodes), set(self.files) | {tool["HIDDEN"]})
         for key in optional:
             del self.observed[key]
         self.identities = [1, 1]
@@ -196,6 +241,9 @@ class PackageTree(unittest.TestCase):
     def test_missing_file(self):
         del self.files[INNER + "/index.js"]
         self.refused("PACKAGE_004_MISSING")
+        self.expected[""] = {}
+        self.identities = [1]
+        self.refused("PACKAGE_004_MISSING", fresh=True)
 
     def test_wrong_nearest_scope(self):
         self.formats[OUTER + "/esm/index.js"] = "commonjs"

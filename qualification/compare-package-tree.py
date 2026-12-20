@@ -62,6 +62,11 @@ def installation_identity(tree):
     return HARNESS["identity"](info), info.st_ctime_ns
 
 
+def file_identity(path, limit):
+    info = HARNESS["checked_stat"](path, limit, False)
+    return (*HARNESS["identity"](info), info.st_ctime_ns)
+
+
 def check_fresh_lock(expected, installed, roots, mark):
     # An npm v3 hidden lock omits the project itself. Reject unreviewed
     # locations before looking at their values. Never walk the installed tree.
@@ -91,6 +96,8 @@ def compare_tree(tree, files, formats, expected_lock, mark, *, fresh=False):
     mark("INSTALLATION")
     before = installation_identity(tree)
     mark("INSTALLATION_LOCK")
+    if fresh:
+        lock_id = file_identity(tree / HIDDEN, 2097152)
     hidden = HARNESS["checked"](tree / HIDDEN, 2097152)
     installed = lock_rows(hidden)
     positions = {name: i for i, name in enumerate(files, 1)}
@@ -100,9 +107,21 @@ def compare_tree(tree, files, formats, expected_lock, mark, *, fresh=False):
     if fresh:
         extra = check_fresh_lock(expected_lock, installed, roots, mark)
         extra["installedLockSha256"] = HARNESS["pin"](hidden)["sha256"]
-    types, changed = {}, []
+
+    def selected_identity(name):
+        index = positions[name]
+        mark(f"PACKAGE_{index:03d}_IDENTITY")
+        try:
+            return file_identity(tree / name, HARNESS["source_cap"](name))
+        except FileNotFoundError:
+            mark(f"PACKAGE_{index:03d}_MISSING")
+            raise
+
+    types, changed, identities = {}, [], {}
     for name, details in files.items():
         index = positions[name]
+        if fresh:
+            identities[name] = selected_identity(name)
         raw = HARNESS["read_pinned_source"](tree, name, details, index, mark)
         if name.endswith("/package.json"):
             mark(f"PACKAGE_{index:03d}_MANIFEST")
@@ -118,6 +137,14 @@ def compare_tree(tree, files, formats, expected_lock, mark, *, fresh=False):
     for index, name in enumerate(absent, 1):
         mark(f"PACKAGE_SCOPE_{index:03d}")
         require(HARNESS["optional_lstat"](tree / name) is None)
+    if fresh:
+        # The same lock and selected bytes can occur in two different installs.
+        # Keep machine-local details out of the report and exclude access times.
+        for name, original in identities.items():
+            require(selected_identity(name) == original)
+        mark("INSTALLATION_LOCK_IDENTITY")
+        require(file_identity(tree / HIDDEN, 2097152) == lock_id)
+        extra["installationSnapshotSha256"] = HARNESS["pin"](encode([before, lock_id, identities]))["sha256"]
     mark("INSTALLATION_RECHECK")
     require(installation_identity(tree) == before and HARNESS["checked"](tree / HIDDEN, 2097152) == hidden)
     return dict(packageFilesChecked=len(files), packageBytesChecked=sum(row["bytes"] for row in files.values()),
