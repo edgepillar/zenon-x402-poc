@@ -506,6 +506,69 @@ The grant remains quarantined with no new payment or dispatch authority.
 The reader and comparisons have memory-port coverage. Native reopening
 and physical close remain unverified.
 
+## Compare a complete clean service transcript
+
+Use `compareApiCreditCleanProviderHistory(text)` or the following command
+to check the clean reference workload after the independent history read.
+Keep every input private. Supply the data on a pipe, never in arguments.
+
+```sh
+node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src \
+  src/api-credit-compare-funding-history.js --provider-clean-history
+```
+
+Supply 211 canonical JSON lines with one LF each. Preserve the actual
+buyer replies with their result codes. Placeholder replies cannot match.
+
+| Lines | Source |
+| --- | --- |
+| 1–4 | The V3 grant query profile, BOUND payer inspection, local grant read command and reply described [below](#compare-stopped-receipts-using-a-local-provider-read) |
+| 5 | Original V1 first-request recovery profile |
+| 6–106 | The 100 buyer `submitService` commands followed by one `replayService` for the first original |
+| 107–207 | All 101 corresponding buyer replies in the same order |
+| 208 | The exact `recordedHistoryText` supplied to the stopped reader |
+| 209 | The reader's complete result array |
+| 210–211 | The FRESH provider's `CLOSE_RECEIPTS` command and reply |
+
+The service streams exclude funding, handoff and buyer close. Each has
+a 1 MiB limit including line endings. The first-request profile allows
+65,536 bytes before LF. The history input and result array each allow
+262,144 bytes before LF. Funding and provider controls retain their
+individual limits.
+
+The comparison checks the original payment across profiles and requires
+funding revision three with no ambiguity. It derives the request order
+and receipt codes from the buyer exchange. Every original must report a
+new dispatch. The final reply must report a local replay and return the
+first response unchanged. The reconstructed history input, including
+all 100 retained headers, must match line 208 exactly. Each result must
+have both the local response and provider cache, with the V6 reconciliation
+requirement intact. The grant must account for 100 consumed units and
+zero held units. The provider close must match all 100 receipts in order.
+
+A match adds `cleanServiceTranscript` to the local comparison report.
+It leaves `G1Acceptance` at `NOT_ESTABLISHED`. The comparison cannot
+authenticate the input streams, observe network activity or prove delivery.
+A stopped prefix, lost response or interleaved history read requires the
+appropriate separate recovery comparison. A refusal never starts a retry.
+
+For a source checkout, the following example pipes a complete synthetic
+exchange to the same CLI. The fixture uses memory ports for both stores
+and declared proof decisions. Only the comparison summary goes to the
+terminal. Neither process needs an installed SDK, a key or a socket.
+
+```sh
+set -o pipefail
+node --no-addons --no-experimental-sqlite --no-async-context-frame \
+  --permission --allow-fs-read=src --allow-fs-read=qualification \
+  --input-type=module -e '
+    import { createCleanProviderHistoryFixture } from "./qualification/api-credit-linux-ledger.behavior.mjs";
+    process.stdout.write(await createCleanProviderHistoryFixture());
+  ' |
+  node --no-addons --no-experimental-sqlite --permission --allow-fs-read=src \
+    src/api-credit-compare-funding-history.js --provider-clean-history
+```
+
 ## Compare stopped receipts using a local provider read
 
 The grant observed at handoff predates service debits. If the HTTP endpoint
