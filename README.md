@@ -67,7 +67,9 @@ Linux acceptance remains open.
 For a new synthetic purchase, [prepare and rehearse a selected workload](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#try-the-version-3-rehearsal-in-memory)
 in one command. Version 3 of the public input binds the 100 requests and
 batch size to the same reviewed document as the public identities, ports
-and funding window. Keep the two output lines private.
+and funding window. The [version 4 example](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#choose-disk-limits-and-confirmation-timing-in-version-4)
+also sets disk and timing limits and rehearses two waits before confirmation.
+Keep the two output lines private.
 Use the [fresh refusal rehearsal](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#rehearse-a-fresh-payment-mismatch)
 to check the expected response to a changed payment hash before opening a task.
 

@@ -13,6 +13,10 @@ GENERATOR = runpy.run_path(str(HERE / "generate-clean-fixtures.py"))
 RUNNER = GENERATOR["RUNNER"]
 require, pin, encode = GENERATOR["require"], GENERATOR["pin"], GENERATOR["encode"]
 DOCUMENT_LIMIT = 2 * GENERATOR["LIMIT"]
+RUN_LIMITS = ("reservedBytes", "maxDatabaseBytes", "bootstrapMs", "totalMs")
+BUYER_LIMITS = ("fundingDeadlineMs", "serviceDeadlineMs")
+PROFILE_LIMITS = ("recoveryDeadlineMs", "journalOperationBudgetMs")
+INGRESS_LIMITS = ("requestResponseDeadlineMs", "idleSocketDeadlineMs", "closeGraceMs")
 
 
 def read_pinned_json(stream, digest, limit):
@@ -29,17 +33,46 @@ def read_document(stream, digest):
     return document["options"], document["selection"]
 
 
+def check_public_limits(limits):
+    """Refuse partial overrides and impossible budgets before building an example."""
+    require(type(limits) is dict and set(limits) == set(RUN_LIMITS + BUYER_LIMITS + PROFILE_LIMITS))
+    RUNNER["spending_required_bytes"](limits)
+    for name in BUYER_LIMITS + PROFILE_LIMITS:
+        require(type(limits[name]) is int and 1 <= limits[name] <= 60000)
+    bootstrap, total = limits["bootstrapMs"], limits["totalMs"]
+    require(type(bootstrap) is int and RUNNER["HISTORY_PAUSE_MS"] < bootstrap <= 60000)
+    minimum = limits["fundingDeadlineMs"] + RUNNER["BUYER_SERVICE_PAUSE_MS"] + RUNNER["MIN_BEFORE_HISTORY_MS"]
+    require(type(total) is int and minimum <= total <= 120000)
+
+
+def check_confirmation(plan):
+    # The provider decoder checks capacity and the full wait against the offer
+    # and all four deadlines after the buyer and ingress profiles are built.
+    require(type(plan) is dict and set(plan) == {"beforeConfirmation", "requestDeadlineMs", *INGRESS_LIMITS})
+    polls = plan["beforeConfirmation"]
+    require(type(polls) is list and all(state in ("MISSING", "PENDING") for state in polls))
+    for name in ("requestDeadlineMs", *INGRESS_LIMITS):
+        require(type(plan[name]) is int and 1 <= plan[name] <= 60000)
+
+
 def read_public_inputs(stream, digest):
     inputs = read_pinned_json(stream, digest, 128 * 1024)
-    require(type(inputs) is dict and type(inputs.get("version")) is int and inputs["version"] in (1, 2, 3))
+    require(type(inputs) is dict and type(inputs.get("version")) is int and inputs["version"] in (1, 2, 3, 4))
     fields = {
         "version", "payerAddress", "payerPublicKey", "capabilityPublicKey", "observerPublicKey",
         "publicCaPem", "firstStartMs", "lastStartMs"}
-    if inputs["version"] in (2, 3):
+    if inputs["version"] >= 2:
         fields.add("ports")
-    if inputs["version"] == 3:
+    if inputs["version"] >= 3:
         fields.update(("workload", "batchSize"))
+    if inputs["version"] == 4:
+        fields.add("limits")
+        if "confirmation" in inputs:
+            fields.add("confirmation")
+            check_confirmation(inputs["confirmation"])
     require(set(inputs) == fields)
+    if "limits" in inputs:
+        check_public_limits(inputs["limits"])
     candidate = GENERATOR["CANDIDATE"]
     if "ports" in inputs:
         candidate["scenario_ports"](inputs["ports"])
@@ -88,6 +121,18 @@ def apply_public_inputs(options, selected, inputs):
             party["offer"]["resourceBinding"] = binding
     if "workload" in inputs:
         options.update(workload=inputs["workload"], batchSize=inputs["batchSize"])
+    if "limits" in inputs:
+        # The issue second and both ends of the start window depend on the
+        # selected funding deadline. Apply it before scheduling the observer.
+        limits = inputs["limits"]
+        options.update({key: limits[key] for key in RUN_LIMITS})
+        options["profileLimits"].update({key: limits[key] for key in PROFILE_LIMITS})
+        scenario["timing"].update({key: limits[key] for key in BUYER_LIMITS})
+    if "confirmation" in inputs:
+        plan = inputs["confirmation"]
+        options["observations"]["provider"]["pollPlan"]["beforeConfirmation"] = plan["beforeConfirmation"]
+        scenario["timing"]["client"]["requestDeadlineMs"] = plan["requestDeadlineMs"]
+        scenario["timing"]["ingress"].update({key: plan[key] for key in INGRESS_LIMITS})
     require(set(result) == {"capabilityCommitment", "recordDigest"})
     buyer.update(expectedAddress=address, expectedPublicKey=inputs["payerPublicKey"], publicCaPem=inputs["publicCaPem"])
     buyer["policy"]["accountId"] = address

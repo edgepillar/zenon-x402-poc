@@ -621,6 +621,45 @@ def check_candidate(workload=None, *, handoff_refusal=False):
     return build_example_fixtures(workload, handoff_refusal=handoff_refusal)[0]
 
 
+def _check_rehearsed_limits(runner, options, policy, files, review):
+    """Compare the files with the original selection, independently of the rebuilt manifest."""
+    require, encode = runner["require"], runner["canonical_line"]
+
+    def profile(role):
+        return json.loads(files[runner["FILES"][role]])
+
+    buyer = profile("runProfile")
+    for owner in (buyer, profile("signerProfile")):
+        require(encode(owner["spendingFile"]["filePolicy"]) == encode(policy))
+    require(review["requiredAfterStagingBytes"] == str(runner["spending_required_bytes"](policy)))
+    for record in (json.loads(files["manifest.private.json"]), review):
+        require(record["bootstrapMs"] == options["bootstrap_ms"] and record["totalMs"] == options["total_ms"])
+
+    timing = json.loads(options["selection"])["scenario"]["timing"]
+    config = buyer["configuration"]
+    require(config["fundingOptions"]["deadlineMs"] == timing["fundingDeadlineMs"]
+            and config["serviceOptions"]["deadlineMs"] == timing["serviceDeadlineMs"])
+    for client in (config["fundingOptions"]["fundingTransportOptions"], config["serviceOptions"]["transportOptions"]):
+        require(client["requestDeadlineMs"] == timing["client"]["requestDeadlineMs"])
+    ingress = profile("providerProfile")["transport"]["limits"]
+    require(all(ingress[key] == value for key, value in timing["ingress"].items()))
+    limits = options["profile_limits"]
+    require(profile("recoveryProfile")["payerOptions"]["deadlineMs"] == limits["recoveryDeadlineMs"]
+            and profile("providerJournalProfile")["operationBudgetMs"] == limits["journalOperationBudgetMs"])
+
+    # Only the lookups after publication belong to the confirmation plan.
+    plan = options["observations"]["provider"]["pollPlan"]
+    rows = profile("rpcFixture")["transcript"]["/"]
+    publication, = (i for i, row in enumerate(rows) if row["method"] == "ledger.publishRawTransaction")
+    polls = rows[publication + 1:]
+    require(polls and all(row["method"] == "ledger.getAccountBlockByHash" for row in polls))
+    confirmed = polls[-1]["result"]
+    require(encode(confirmed["confirmationDetail"]) == encode(plan["confirmationDetail"]))
+    pending = dict(confirmed, confirmationDetail=None)
+    for row, state in zip(polls[:-1], plan["beforeConfirmation"], strict=True):
+        require(encode(row["result"]) == encode(None if state == "MISSING" else pending))
+
+
 def rehearse_fresh(generator, options, public_key, mark_stage, *, handoff_refusal=False):
     """Use inert responses only. Never pass these inputs to an installed owner or export any frames."""
     candidate, runner = generator["CANDIDATE"], generator["RUNNER"]
@@ -692,6 +731,7 @@ def rehearse_fresh(generator, options, public_key, mark_stage, *, handoff_refusa
         actual = candidate["decode"](text)
         require(all(actual[k] == v for k, v in expected.items()))
     summary, files = _inspect_candidate(candidate, manifest, frames, review, plan, len(services), private)
+    _check_rehearsed_limits(runner, options, policy, files, review)
     del summary["observerRevisions"]
     summary.update(status="FRESH_REHEARSAL_DATA_MATCHED", authority="NONE", responsesCollected=0)
     if handoff_refusal:
