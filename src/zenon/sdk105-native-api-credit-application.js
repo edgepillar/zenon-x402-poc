@@ -11,7 +11,7 @@ import { consumeSdk105ApiCreditSelection, consumeSdk105NonDpApiCreditSelection, 
 import { consumeSdk105ApiCreditProductSelection, consumeSdk105NonDpApiCreditProductSelection, bindSdk105ApiCreditProductLifecycle, bindSdk105ApiCreditProductLifecycleWithRecordedResults } from './sdk105-api-credit-product-profile.js';
 import { captureSdk105FundingServiceConfiguration, captureSdk105NonDpFundingServiceConfiguration } from './sdk105-funding-service-lifecycle.js';
 import { createSdk105AgeBoundSignerContextWalletOwner } from './sdk105-prepared-hash-wallet-owner.js';
-import { openOriginalFundingSpendingSignerContextFileOwner, openOriginalFundingSpendingGrantRecoveryFileOwner } from '../original-funding-spending-file-owner.js';
+import { createManagedSpendingGrantRecoveryFileOwner, openOriginalFundingSpendingSignerContextFileOwner, openOriginalFundingSpendingGrantRecoveryFileOwner } from '../original-funding-spending-file-owner.js';
 import { createSdk105ApiCreditApplicationLifecycle } from './sdk105-api-credit-application-lifecycle.js';
 import { createApiCreditWireOwnerGuard, requireCurrentApiCreditWireOwner } from '../api-credit-wire-owner-guard.js';
 
@@ -54,7 +54,15 @@ export async function openSdk105NativeNonDpApiCreditProductApplication(selection
   const product = consumeSdk105NonDpApiCreditProductSelection(selection);
   return openApplication(product.selection, requireCurrentOpening, product.profile, true);
 }
-async function openApplication(selection, requireCurrentOpening, productProfile, nonDp = false) {
+export async function openManagedNonDpApiCreditProductApplication(selection, requireCurrentOpening, bindSpending) {
+  if (arguments.length !== 3 || failedApplication !== null || typeof requireCurrentOpening !== 'function'
+      || types.isProxy(requireCurrentOpening) || !Object.isFrozen(requireCurrentOpening)
+      || typeof bindSpending !== 'function' || types.isProxy(bindSpending) || !Object.isFrozen(bindSpending)) fail();
+  const product = consumeSdk105NonDpApiCreditProductSelection(selection);
+  return openApplication(product.selection, requireCurrentOpening, product.profile, true, bindSpending);
+}
+
+async function openApplication(selection, requireCurrentOpening, productProfile, nonDp = false, bindSpending = null) {
   if (failedApplication !== null || typeof requireCurrentOpening !== 'function'
       || types.isProxy(requireCurrentOpening) || !Object.isFrozen(requireCurrentOpening)) fail();
   const selected = (nonDp ? consumeSdk105NonDpApiCreditSelection : consumeSdk105ApiCreditSelection)(selection);
@@ -67,8 +75,17 @@ async function openApplication(selection, requireCurrentOpening, productProfile,
     const lookupPolicy=productProfile===null?null:F({caBase64:c.serviceOptions.transportOptions.ca.toString('base64'),maxTotalMs:c.serviceOptions.deadlineMs});
     requireCurrentOpening();
     if (localReadOptions !== null) requireCurrentSdk105ApiCreditSelection(selected);
-    file = (productProfile === null ? openOriginalFundingSpendingSignerContextFileOwner : openOriginalFundingSpendingGrantRecoveryFileOwner)({ storageProfile: selected.spendingFile.storageProfile,
+    const spending = F({ storageProfile: selected.spendingFile.storageProfile,
       allowedRoot: selected.spendingFile.allowedRoot, filePolicy: selected.spendingFile.filePolicy });
+    if (bindSpending !== null) {
+      if (!nonDp || localReadOptions === null || productProfile === null || spending.storageProfile.mode !== 'CREATE_NEW') fail();
+      const allocate = bindSpending(spending, requireCurrentOpening);
+      requireCurrentOpening();
+      file = createManagedSpendingGrantRecoveryFileOwner(spending, allocate);
+    } else {
+      file = productProfile === null ? openOriginalFundingSpendingSignerContextFileOwner(spending)
+        : openOriginalFundingSpendingGrantRecoveryFileOwner(spending);
+    }
     requireCurrentOpening();
     wireOwner = createApiCreditWireOwnerGuard({ fileOwner: file, clock: SIGNER_ENTRY.clock });
     const nativeClient = await import('./dynamic-plasma-native-funding-service-client.js');

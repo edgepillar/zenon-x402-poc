@@ -56,7 +56,15 @@ export async function openSdk105NativeNonDpApiCreditProductSelectionCommandSessi
   const selected = assertSdk105NonDpApiCreditProductSelection(c.selection);
   return openSelectedSession(c, selected, true, requireOperatorOpening, true);
 }
-async function openSelectedSession(c, selected, product, requireOperatorOpening, nonDp = false) {
+export async function openManagedNonDpApiCreditProductSession(configuration, requireOperatorOpening, bindSpending) {
+  if (arguments.length !== 3 || typeof requireOperatorOpening !== 'function' || types.isProxy(requireOperatorOpening)
+      || !Object.isFrozen(requireOperatorOpening) || typeof bindSpending !== 'function'
+      || types.isProxy(bindSpending) || !Object.isFrozen(bindSpending)) fail();
+  const c = fields(configuration, ['selection', 'input', 'output', 'limits']);
+  const selected = assertSdk105NonDpApiCreditProductSelection(c.selection);
+  return openSelectedSession(c, selected, true, requireOperatorOpening, true, bindSpending);
+}
+async function openSelectedSession(c, selected, product, requireOperatorOpening, nonDp = false, bindSpending = null) {
   let entered = false;
   try {
     if (requireOperatorOpening !== null) requireOperatorOpening();
@@ -75,6 +83,9 @@ async function openSelectedSession(c, selected, product, requireOperatorOpening,
           const openApplication = nonDp ? native.openSdk105NativeNonDpApiCreditProductApplication
             : product ? native.openSdk105NativeApiCreditProductApplication : native.openSdk105NativeApiCreditApplication;
           guard();
+          if (bindSpending !== null) {
+            return await native.openManagedNonDpApiCreditProductApplication(selected, guard, bindSpending);
+          }
           return await openApplication(selected, guard);
         } finally { selected.release(); }
       }) });

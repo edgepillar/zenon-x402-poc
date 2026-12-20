@@ -5,6 +5,7 @@ import { isApiCreditPublicProfileRefusal, API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDE
 
 const HELP = 'API credit operator source candidate (native acceptance is OPEN).\n'
   + 'node src/api-credit-cli.js --profile-fd 3 --key-fd 4 --input-fd 5 --output-fd 6 --bootstrap-ms 1000\n'
+  + 'Linux fresh spending store only, append --spending-request-fd 7 --spending-reply-fd 8 for two task-owned regular files.\n'
   + 'Candidate runtime: stable Node.js 24.x; Linux/macOS x64 or arm64 compatibility only.\n'
   + 'Candidate context: no Node flags; unset NODE_OPTIONS, NODE_PATH and NODE_PRESERVE_SYMLINKS.\n'
   + 'RUN also requires the reviewed ordinary package byte catalog before pipe adoption.\n'
