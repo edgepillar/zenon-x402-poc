@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_RECEIPT = 64 * 1024
-MIN_EXCHANGE_CASES = 205
+MIN_EXCHANGE_CASES = 208
 NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
         "--allow-fs-read=src", "--allow-fs-read=qualification")
 # The source suites never evaluate the selected application modules.
@@ -63,9 +63,9 @@ RECOVERY = {
     DEMO_SOURCE: 9,
     ISSUED_PROJECT: 44,
     PACKAGE_LINK: 50,
-    PROVIDER_CLI: 22,
+    PROVIDER_CLI: 25,
     JOURNAL_OWNER: 4,
-    JOURNAL_REVISION: 5,
+    JOURNAL_REVISION: 6,
     OBSERVER_OWNER: 5,
     SPENDING_OWNER: 5,
     "test/issued-x402-bridge.test.mjs": 7,

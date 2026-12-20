@@ -22,7 +22,7 @@ export function captureIssuedProviderCliInvocation(argv, version, release, platf
   if (arguments.length !== 6 || !Array.isArray(argv) || types.isProxy(argv)
       || Object.getPrototypeOf(argv) !== Array.prototype) fail();
   const n = D(argv, 'length')?.value;
-  if (![1, 6, 10, 14, 18].includes(n) || Reflect.ownKeys(argv).length !== n + 1) fail();
+  if (![1, 6, 10, 14, 18, 22].includes(n) || Reflect.ownKeys(argv).length !== n + 1) fail();
   const values = [];
   for (let i = 0; i < n; i++) {
     const d = D(argv, String(i));
@@ -49,14 +49,19 @@ export function captureIssuedProviderCliInvocation(argv, version, release, platf
   }
   let stores;
   if (n >= 14) {
-    const [request, out, reply, input, observerRequest, obsOut, observerReply, obsIn] = values.splice(10);
-    const fds = n === 18 ? [out, input, obsOut, obsIn] : [out, input];
-    if (request !== '--store-request-fd' || reply !== '--store-reply-fd'
-        || (n === 18 && (observerRequest !== '--observer-request-fd' || observerReply !== '--observer-reply-fd'))
-        || !fds.every(s => /^[1-9][0-9]{0,3}$/u.test(s) && Number(s) >= 3 && Number(s) <= 1023)
-        || new Set([values[1], values[3], values[5], values[7], ...fds]).size !== 4 + fds.length) fail();
-    stores = { storeRequestFd: Number(out), storeReplyFd: Number(input) };
-    if (n === 18) Object.assign(stores, { observerRequestFd: Number(obsOut), observerReplyFd: Number(obsIn) });
+    const used = new Set([values[1], values[3], values[5], values[7]]);
+    stores = {};
+    for (const role of ['store', 'observer', 'revision']) {
+      if (values.length === 10) break;
+      const [request, out, reply, input] = values.splice(10, 4);
+      if (request !== '--' + role + '-request-fd' || reply !== '--' + role + '-reply-fd') fail();
+      for (const fd of [out, input]) {
+        if (!/^[1-9][0-9]{0,3}$/u.test(fd) || Number(fd) < 3 || Number(fd) > 1023 || used.has(fd)) fail();
+        used.add(fd);
+      }
+      stores[role + 'RequestFd'] = Number(out);
+      stores[role + 'ReplyFd'] = Number(input);
+    }
   }
   const selected = captureApiCreditCliExecutionContext(values, version, release, platform, architecture, execution);
   if (journal && selected.mode === 'INSPECT') {
