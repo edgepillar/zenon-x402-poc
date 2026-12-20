@@ -860,7 +860,7 @@ invalid UTF-8, JSON, object shape or an unsupported `type`. On
 `PACKAGE_NNN_FORMAT`, inspect the JavaScript file at that position,
 its nearest selected manifest and the catalog format. Either failure
 stops fresh fixture preparation before layout writes and prevents the
-admission and startup checks from launching a child. These file checks
+link, admission and startup checks from launching a child. These file checks
 cannot prove that exports resolve or that the runtime loads the modules.
 
 On success expect exit zero and one `INSTALLED_PACKAGE_FILES_MATCHED`
@@ -890,8 +890,10 @@ The selection has exactly five fields.
 | `sourcePinsSha256` | The reviewed source plan digest for the same revision and funding mode |
 | `retainedFunding` | Boolean matching the source plan's retained funding option |
 
-The clean and retained plans now contain 680 and 683 entries respectively.
-Both include the [admission program](../qualification/api-credit-linux-package-admission.mjs).
+The clean and retained plans now contain 682 and 685 entries respectively.
+Both include the [admission program](../qualification/api-credit-linux-package-admission.mjs),
+[source linker](../qualification/full-package-smoke.mjs) and
+[dependency contract](../scripts/x402-runtime-dependency-contract.mjs).
 Regenerate the plan when changing revisions. In the approved foreground
 command, supply the exact reviewed bytes on standard input.
 
@@ -919,6 +921,38 @@ records both observations. The checks are separate samples. Each hook
 expires with its process. This step does not install packages, evaluate
 installed package bodies, run the buyer or provider CLI, verify imports
 at runtime or establish native G1 acceptance.
+
+#### Check installed module links before evaluating packages
+
+This separate Linux check is unexecuted. It needs approval, an existing
+installation and a fresh empty managed task. It can run after the file
+check, independently of the hook and CLI checks. Use the five fields
+above and add `"links": "G1_SOURCES_WITHOUT_EVALUATION"`. Review the
+new selection and supply those exact bytes on standard input.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --check-package-links --selection-sha256 "${REVIEWED_LINKS_SHA256:?}"
+```
+
+The runner verifies the source plan, all 404 package files, runtime
+binary and task identity before and after one Node process within a
+shared 60-second deadline. Only the fixed five-byte request `link\n`
+goes to the child. It checks the installed resolver targets, the
+CommonJS require map and linked export names for the buyer, provider,
+loopback RPC server and five clean-run probes. The VM links 168 ES
+modules. It also checks 157 CommonJS sources and 79 JSON files.
+CommonJS and builtin boundaries use synthetic VM modules. The check
+does not evaluate package or application bodies, register admission
+hooks, run test suites or load retained observer code.
+
+Preserve the three private records under `linux-package-links` (up to
+4 KiB stdout, 64 KiB stderr and a 64 KiB process record). On failure
+inspect the private child stage and the harness stage. No retry is
+automatic. Only exit zero and a complete `SELECTED_PACKAGE_SOURCES_LINKED`
+receipt establish this check. `moduleAdmission` and `nativeAcceptance`
+remain `NOT_ESTABLISHED`. Use separate selections for either subsequent
+check. Hosted workflows and their dispatch inputs are unchanged.
 
 #### Check both CLI decoders on the selected Linux host
 

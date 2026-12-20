@@ -2146,6 +2146,8 @@ class ExchangeTests(unittest.TestCase):
             ("buyer-admission", b"", True),
             ("provider-admission", b"", True),
             ("buyer-admission", warning, False),
+            ("package-links", b"", True),
+            ("package-links", warning, False),
             (scope["SPV_STAGE"], b"", True),
             (scope["SPV_STAGE"], warning, False),
             ("payer-setup", warning, True),
@@ -2258,6 +2260,8 @@ class ExchangeTests(unittest.TestCase):
                 }), contextlib.nullcontext() if accepted else self.assertRaises(ValueError) as error:
                     role = scope["ADMISSION_ROLES"].get(name)
                     payload = (role + "\n").encode() if role else b"{}"
+                    if name == "package-links":
+                        payload = b"link\n"
                     if name in scope["PROBE_INPUT_CAPS"]:
                         payload = b'{"id":"selected","marker":"\\u0061","value":"\xc3\xa9"}'
                     observer = name == "observer-preparation"
@@ -2284,6 +2288,16 @@ class ExchangeTests(unittest.TestCase):
                 if role:
                     self.assertEqual(launch.call_args.args[0], ["node", "--no-addons", "--no-experimental-sqlite",
                                                                scope["PACKAGE_ADMISSION"]])
+                    self.assertIs(launch.call_args.kwargs["shell"], False)
+                if name == "package-links":
+                    self.assertEqual(launch.call_args.args[0], [
+                        "node", "--no-addons", "--no-experimental-sqlite", "--experimental-import-meta-resolve",
+                        "--experimental-vm-modules", "--disable-warning=ExperimentalWarning", "--permission",
+                        "--allow-fs-read=src", "--allow-fs-read=qualification",
+                        "--allow-fs-read=scripts/x402-runtime-dependency-contract.mjs", "--allow-fs-read=node_modules",
+                        "--allow-fs-read=package.json", "--allow-fs-read=package-lock.json",
+                        "qualification/full-package-smoke.mjs", "--managed-links",
+                    ])
                     self.assertIs(launch.call_args.kwargs["shell"], False)
                 if name == scope["SPV_STAGE"]:
                     self.assertEqual(launch.call_args.args[0], ["node", scope["SPV_ENTRY"], "--observe"])
@@ -5148,7 +5162,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(len(set(scopes)), 66)
             self.assertEqual(scopes, sorted(set(scopes)) * 2)
             self.assertEqual(result, dict(version=1, status="INSTALLED_PACKAGE_FILES_MATCHED",
-                sourcePinsSha256=pins[retained], retainedFunding=retained, sourceFilesChecked=279 if retained else 276,
+                sourcePinsSha256=pins[retained], retainedFunding=retained, sourceFilesChecked=281 if retained else 278,
                 packageFilesChecked=404, packageManifestsChecked=77, packageBytesChecked=2032787,
                 catalogsChecked=2, applicationProgramsExecuted=0, moduleAdmission="NOT_ESTABLISHED"))
 
@@ -5195,11 +5209,11 @@ class ExchangeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check({module: "module"}, scopes, {module: 5}, None)
 
-    def admission_example(self, *, startup=False, retained=False, change=None, fault=None, failure=None, launches=0):
+    def admission_example(self, *, startup=False, links=False, retained=False, change=None, fault=None, failure=None, launches=0):
         metadata = {"node_modules/@noble/hashes/esm/package.json": b"{}"} if fault == "format" else None
         scope, ports, pins, files, reads, _ = self.installation_inputs(metadata=metadata)
         scratch = Path("/managed")
-        mode = "package-startup" if startup else "package-admission"
+        mode = "package-links" if links else "package-startup" if startup else "package-admission"
         output = scratch / ("linux-" + mode)
         node = Path("/runtime/node")
         runtime = scope["pin"](bytes(120))
@@ -5207,6 +5221,8 @@ class ExchangeTests(unittest.TestCase):
                       retainedFunding=retained, sourcePinsSha256=pins[retained])
         if startup and fault != "missing-scope":
             inputs["startup"] = "BOTH_CLI_PUBLIC_PROFILES"
+        if links and fault != "missing-scope":
+            inputs["links"] = "G1_SOURCES_WITHOUT_EVALUATION"
         raw = scope["canonical_line"]({**inputs, **(change or {})})
         digest = scope["pin"](raw)["sha256"] if fault != "digest" else "0" * 64
         stdout, stderr = io.BytesIO(), io.StringIO()
@@ -5228,9 +5244,10 @@ class ExchangeTests(unittest.TestCase):
             return SimpleNamespace(st_dev=1, st_ino=1 if path == scratch else inode)
 
         def stage(binary, repo, outdir, payload, deadline, environment, name):
-            role = ("buyer", "provider")[len(calls)]
+            role = "links" if links else ("buyer", "provider")[len(calls)]
             self.assertEqual((binary, repo, outdir, deadline), (node, HARNESS.resolve().parents[1], output, 65))
-            self.assertEqual((name, payload), (role + "-admission", (role + "\n").encode()))
+            self.assertEqual((name, payload), ("package-links", b"link\n") if links else
+                             (role + "-admission", (role + "\n").encode()))
             self.assertEqual(environment, scope["acceptance_child_environment"](node, scratch))
             self.assertEqual(len(reads), (len(calls) + 1) * 404)
             calls.append(role)
@@ -5240,9 +5257,16 @@ class ExchangeTests(unittest.TestCase):
                 files[reads[-1]] = FileNotFoundError("unreported path")
             if fault == role + "-runtime":
                 ports["binary_pin"].return_value = scope["pin"](bytes(121))
+            if fault == "links-identity":
+                executable.st_ino += 1
+            if fault == "linker-drift":
+                files[scope["PACKAGE_LINKER"]] += b"!"
             if fault == "timeout":
                 clock.monotonic = lambda: 65
             result = scope["canonical_line"](dict(nodeVersion="24.19.0", role=role, status="READY"))
+            if links and fault != "admission-reply":
+                result = scope["canonical_line"](dict(applicationsExecuted=0, moduleAdmission="NOT_ESTABLISHED",
+                    nodeVersion="24.19.0", packageFiles=404, packagesEvaluated=0, status="SELECTED_PACKAGE_SOURCES_LINKED"))
             if fault == "missing":
                 result = b""
             if fault == "version":
@@ -5294,7 +5318,7 @@ class ExchangeTests(unittest.TestCase):
         with patch.dict(scope["cli"].__globals__, ports), patch.object(Path, "mkdir") as mkdir, \
                 patch.object(Path, "iterdir", side_effect=entries):
             code = scope["cli"]()
-        self.assertEqual(calls, ["buyer", "provider", "buyer-cli", "provider-cli"][:launches])
+        self.assertEqual(calls, (["links"] if links else ["buyer", "provider", "buyer-cli", "provider-cli"])[:launches])
         if calls:
             mkdir.assert_called_once_with(mode=0o700)
         else:
@@ -5303,9 +5327,16 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual((code, stdout.getvalue()), (1, b""))
             self.assertEqual(stderr.getvalue(), f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={failure}\n")
             return
-        checks = 5 if startup else 3
+        checks = 2 if links else 5 if startup else 3
         self.assertEqual((code, stderr.getvalue(), len(reads), ports["binary_pin"].call_count),
                          (0, "", checks * 404, checks))
+        if links:
+            self.assertEqual(json.loads(stdout.getvalue()), dict(version=1, status="SELECTED_PACKAGE_SOURCES_LINKED",
+                selectionSha256=digest, sourcePinsSha256=pins[retained], retainedFunding=retained,
+                runtimeBinaryPin=runtime, nodeVersion="24.19.0", packageFilesChecked=404, packageFiles=404,
+                linkProcesses=1, admissionProcesses=0, applicationsExecuted=0, packagesEvaluated=0,
+                moduleAdmission="NOT_ESTABLISHED", nativeAcceptance="NOT_ESTABLISHED"))
+            return
         expected = dict(version=1, status="PACKAGE_ADMISSIONS_MATCHED",
             selectionSha256=digest, sourcePinsSha256=pins[retained], retainedFunding=retained,
             runtimeBinaryPin=runtime, nodeVersion="24.19.0", packageFilesChecked=404,
@@ -5318,6 +5349,28 @@ class ExchangeTests(unittest.TestCase):
                             providerStatus="HELD", applicationProcesses=2, credentialBytesProvided=0,
                             tlsBytesProvided=0, commandFramesProvided=0)
         self.assertEqual(json.loads(stdout.getvalue()), expected)
+
+    def test_managed_links_rechecks_both_catalogs_without_hooks_or_cli(self):
+        for retained in (False, True):
+            self.admission_example(links=True, retained=retained, launches=1)
+
+    def test_managed_links_requires_separate_selection_and_empty_task(self):
+        for fault in ("missing-scope", "digest", "platform"):
+            self.admission_example(links=True, fault=fault, failure="LINKS_SELECTION")
+        for change in (dict(startup="BOTH_CLI_PUBLIC_PROFILES"), dict(links="hosted"), dict(suites=True)):
+            self.admission_example(links=True, change=change, failure="LINKS_SELECTION")
+        self.admission_example(change=dict(links="G1_SOURCES_WITHOUT_EVALUATION"), failure="ADMISSION_SELECTION")
+        self.admission_example(links=True, fault="occupied", failure="ADMISSION_TASK")
+
+    def test_managed_links_never_accepts_a_partial_result_or_changed_installation(self):
+        for fault, stage in (("links-exit", "PACKAGE_LINKS"), ("missing", "PACKAGE_LINKS_RESULT"),
+                             ("version", "PACKAGE_LINKS_RESULT"), ("extra", "PACKAGE_LINKS_RESULT"),
+                             ("admission-reply", "PACKAGE_LINKS_RESULT"), ("links-files", "PACKAGE_404_MISSING"),
+                             ("links-runtime", "RUNTIME_PIN"), ("links-identity", "RUNTIME_PIN"),
+                             ("linker-drift", "SOURCE_PLAN"), ("timeout", "ADMISSION_DEADLINE"),
+                             ("replacement", "ADMISSION_TASK")):
+            with self.subTest(fault=fault):
+                self.admission_example(links=True, fault=fault, launches=1, failure=stage)
 
     def test_managed_startup_requires_its_own_selection_and_an_empty_task(self):
         self.admission_example(change=dict(startup="BOTH_CLI_PUBLIC_PROFILES"), failure="ADMISSION_SELECTION")
@@ -5410,6 +5463,7 @@ class ExchangeTests(unittest.TestCase):
             "OBSERVER_PREPARATION", "RPC_FIXTURE_CONTRACT", "RPC_FIXTURE_SERVER", "OBSERVATION_PRODUCER", "OBSERVATION_PRODUCER_CORE",
         )]
         supplements = [
+            "qualification/full-package-smoke.mjs", "scripts/x402-runtime-dependency-contract.mjs",
             "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
             "src/api-credit-prepare-buyer-recovery.js", "src/api-credit-prepare-grant-recovery.js",
         ]

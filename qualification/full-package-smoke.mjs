@@ -1,5 +1,5 @@
-// The default source plan never reads node_modules. Only the separate,
-// inactive hosted proposal supplies the installed-mode environment.
+// The default source plan never reads node_modules. The managed Linux
+// linker and the inactive hosted proposal have distinct entry conditions.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
@@ -741,7 +741,7 @@ export async function linkPackageModules(rows, { root, resolve, readPackage, res
   return { context, modules, counts, requires };
 }
 
-// Only the separate hosted proposal selects installed bytes on the CLI.
+// Read the selected installed file without following aliases.
 function readInstalled(path, expected) {
   const file = fileURLToPath(new URL('../' + path, import.meta.url));
   assert.equal(realpathSync(file), file);
@@ -969,6 +969,50 @@ export async function linkSelectedSources(ports, mark = () => {}, withSuites = f
     ...await linkGraphs(selected, read, mark, { ...packages, targets, root: ports.root, resolve: ports.resolve }, withSuites),
     applicationsExecuted: 0, packagesEvaluated: 0, moduleAdmission: 'NOT_ESTABLISHED',
   };
+}
+
+function linkInstalled(mark, withSuites = false) {
+  return linkSelectedSources({
+    root: new URL('../', import.meta.url), resolve: import.meta.resolve, readPackage: readInstalled,
+    resolveRequire: (name, parent) => createRequire(parent).resolve(name),
+  }, mark, withSuites);
+}
+
+// A managed host can check its resolver before running either application.
+// Accept only the fixed request through EOF. No hosted dispatch or suite inputs.
+export async function managedLinkLine(runtime, link) {
+  assert.equal(runtime.platform, 'linux');
+  assert.equal(runtime.versions.node, '24.19.0');
+  assert.ok(runtime.env.SPV_TASK_SCRATCH && !runtime.stdin.isTTY);
+  assert.equal(runtime.env.X402_PACKAGE_SMOKE, undefined);
+  assert.equal(runtime.env.X402_PACKAGE_INPUTS, undefined);
+  assert.deepEqual(runtime.execArgv, [
+    '--no-addons', '--no-experimental-sqlite', '--experimental-import-meta-resolve',
+    '--experimental-vm-modules', '--disable-warning=ExperimentalWarning', '--permission',
+    '--allow-fs-read=src', '--allow-fs-read=qualification',
+    '--allow-fs-read=scripts/x402-runtime-dependency-contract.mjs', '--allow-fs-read=node_modules',
+    '--allow-fs-read=package.json', '--allow-fs-read=package-lock.json',
+  ]);
+  assert.equal(runtime.permission.has('child'), false);
+  assert.equal(runtime.permission.has('fs.write'), false);
+  assert.equal(await readReceipts(runtime.stdin, 5), 'link\n');
+  const result = await link();
+  assert.equal(result.status, 'SELECTED_PACKAGE_SOURCES_LINKED');
+  assert.equal(result.packageRowsSha256, PACKAGES);
+  assert.equal(result.requires.sha256, REQUIRE_SITES);
+  assert.equal(result.applicationsExecuted, 0);
+  assert.equal(result.packagesEvaluated, 0);
+  assert.equal(result.moduleAdmission, 'NOT_ESTABLISHED');
+  assert.ok(!Object.hasOwn(result, 'suites'));
+  assert.deepEqual([result.buyer.packageImports, result.buyer.deferredPackageImports,
+    result.provider.packageImports, result.provider.deferredPackageImports,
+    result.rpc.packageImports, result.probes.packageImports, result.probes.deferredPackageImports],
+  [5, 4, 1, 3, 1, 0, 3]);
+  const { modules, commonjs, json } = result.packages;
+  assert.deepEqual([modules, commonjs, json], [168, 157, 79]);
+  return JSON.stringify({ applicationsExecuted: 0, moduleAdmission: result.moduleAdmission,
+    nodeVersion: runtime.versions.node, packageFiles: modules + commonjs + json, packagesEvaluated: 0,
+    status: result.status }) + '\n';
 }
 
 export async function checkInstalledExports(resolve, load, install, mark = () => {}) {
@@ -1296,6 +1340,9 @@ if (import.meta.main) {
     } else if (mode === '--link-sources') {
       const result = await linkApplicationSources(read, name => { stage = name; }, withSuites);
       process.stdout.write(JSON.stringify(result) + '\n');
+    } else if (mode === '--managed-links') {
+      stage = 'managed-links';
+      process.stdout.write(await managedLinkLine(process, () => linkInstalled(name => { stage = name; })));
     } else {
       assert.equal(process.env.X402_PACKAGE_SMOKE, 'hosted');
       assert.equal(process.platform, 'linux');
@@ -1317,10 +1364,7 @@ if (import.meta.main) {
         assert.equal(fetchCalls, 0);
         process.stdout.write(buyer ? output : 'FULL_PACKAGE_CHECK_PASS provider-issued\n');
       } else if (mode === 'link-installed') {
-        const report = await linkSelectedSources({
-          root: new URL('../', import.meta.url), resolve: import.meta.resolve, readPackage: readInstalled,
-          resolveRequire: (name, parent) => createRequire(parent).resolve(name),
-        }, name => { stage = name; }, withSuites);
+        const report = await linkInstalled(name => { stage = name; }, withSuites);
         process.stdout.write(JSON.stringify(report) + '\n');
       } else {
         if (mode === 'receipt') {

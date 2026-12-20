@@ -55,7 +55,7 @@ RECOVERY = {
     "test/service-credit-ledger-writes.test.mjs": 65,
     DEMO_SOURCE: 9,
     ISSUED_PROJECT: 41,
-    PACKAGE_LINK: 46,
+    PACKAGE_LINK: 49,
     PROVIDER_CLI: 7,
     "test/issued-x402-bridge.test.mjs": 7,
     "test/issued-provider-ledger-admission.test.mjs": 27,
@@ -775,7 +775,7 @@ def validate_recovery(path, result):
 def validate_exchange(result):
     require(set(result) == {"scope", "cases", "passed", "nativeExecutions"}
             and result["scope"] == "SIMULATED_TRANSCRIPT" and result["passed"] is True
-            and type(result["cases"]) is int and result["cases"] >= 160
+            and type(result["cases"]) is int and result["cases"] >= 163
             and type(result["nativeExecutions"]) is int and result["nativeExecutions"] == 0,
             "incomplete simulated exchange")
     return result["cases"]
