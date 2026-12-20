@@ -314,7 +314,7 @@ class ReceiptTests(unittest.TestCase):
     def test_recovery_runs_each_selected_file_once_and_withholds_partial_results(self):
         main, suites = CHECKS["main"], CHECKS["RECOVERY"]
         link_suite = "qualification/full-package-link.behavior.mjs"
-        for suite, before, current in ((link_suite, 33, 38), ("test/issued-x402-project.test.mjs", 28, 31),
+        for suite, before, current in ((link_suite, 33, 38), ("test/issued-x402-project.test.mjs", 31, 33),
                                        ("test/issued-x402-bridge.test.mjs", 4, 7)):
             self.assertEqual(suites[suite], current)
             previous = next(item for item in recovery_receipts() if item["file"] == suite)

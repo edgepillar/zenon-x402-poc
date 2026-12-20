@@ -342,12 +342,16 @@ function smokeExample() {
     },
     '@noble/ed25519': { verify: unused, etc: { concatBytes: unused, sha512Sync: undefined } },
     '@noble/hashes/sha2': { sha512: unused },
-    '@x402/core/client': { x402Client: api('register', 'setSpendControls'),
-      x402HTTPClient: api('createPaymentPayload', 'getPaymentRequiredResponse', 'encodePaymentSignatureHeader') },
-    '@x402/core/server': { x402ResourceServer: api('register', 'onBeforeSettle'),
+    '@x402/core/client': { DEFAULT_MAX_AMOUNT_PER_PAYMENT: 1n,
+      x402Client: api('register', 'setSpendControls', 'createPaymentPayload'),
+      x402HTTPClient: api('createPaymentPayload', 'getPaymentRequiredResponse', 'encodePaymentSignatureHeader',
+        'getPaymentSettleResponse', 'parsePaymentResult') },
+    '@x402/core/server': { x402ResourceServer: api('register', 'onBeforeSettle', 'hasRegisteredScheme',
+      'findMatchingRequirements', 'validateExtensions', 'getPaymentFlow', 'getExtensions'),
       x402HTTPResourceServer: api('initialize', 'processHTTPRequest', 'processSettlement') },
-    '@x402/core/http': { decodePaymentRequiredHeader: unused },
-    '@x402/core/schemas': { PaymentRequiredV2Schema: { parse: unused } },
+    '@x402/core/http': { decodePaymentRequiredHeader: unused, decodePaymentResponseHeader: unused,
+      decodePaymentSignatureHeader: unused, encodePaymentRequiredHeader: unused, encodePaymentSignatureHeader: unused },
+    '@x402/core/schemas': { PaymentRequiredV2Schema: { parse: unused }, PaymentPayloadV2Schema: { parse: unused } },
     ws: { WebSocketServer: api('handleUpgrade', 'close') },
   };
   for (const name of Object.keys(modules)) requests.push([name, smoke, targets.get(name)]);
@@ -451,9 +455,8 @@ test('failed import or incomplete SDK, Noble or x402 surface cannot satisfy the 
     ['exports-sdk-AccountBlockTemplate-fromJson', m => { m['znn-typescript-sdk'].AccountBlockTemplate.fromJson = true; }],
     ['exports-noble', m => { delete m['@noble/ed25519'].etc.concatBytes; }],
     ['exports-noble', m => { delete m['@noble/hashes/sha2'].sha512; }],
-    ['exports-x402', m => { delete m['@x402/core/client'].x402HTTPClient; }],
-    ['exports-x402', m => { delete m['@x402/core/server'].x402HTTPResourceServer.prototype.processSettlement; }],
-    ['exports-x402', m => { delete m['@x402/core/schemas'].PaymentRequiredV2Schema.parse; }],
+    ['exports-x402-x402HTTPClient', m => { delete m['@x402/core/client'].x402HTTPClient; }],
+    ['exports-x402-DEFAULT_MAX_AMOUNT_PER_PAYMENT', m => { m['@x402/core/client'].DEFAULT_MAX_AMOUNT_PER_PAYMENT = undefined; }],
   ]) {
     const { requests, modules, install, load } = smokeExample();
     change(modules);
@@ -466,13 +469,64 @@ test('failed import or incomplete SDK, Noble or x402 surface cannot satisfy the 
   }
 });
 
-async function missingInterface(change, expected) {
+async function refusedExport(change, expected) {
   const s = smokeExample();
-  change(s.modules['znn-typescript-sdk'], s.modules['@noble/ed25519'].etc);
+  change(s.modules);
   let last;
   await assert.rejects(checkInstalledExports(() => s.requests.shift()[2], s.load, s.install, name => { last = name; }),
     { code: 'ERR_ASSERTION' });
   assert.equal(last, expected);
+}
+
+function refusedX402(change, expected) {
+  return refusedExport(change, 'exports-x402-' + expected);
+}
+
+test('the exports probe requires each interop method, header codec and schema parser', async () => {
+  const { modules } = smokeExample();
+  for (const pkg of ['@x402/core/client', '@x402/core/server']) {
+    for (const [name, type] of Object.entries(modules[pkg])) {
+      if (typeof type !== 'function') continue;
+      for (const method of Object.keys(type.prototype)) {
+        await refusedX402(m => { delete m[pkg][name].prototype[method]; }, name + '-' + method);
+      }
+    }
+  }
+  for (const name of Object.keys(modules['@x402/core/http'])) {
+    await refusedX402(m => { m['@x402/core/http'][name] = true; }, name);
+  }
+  for (const name of Object.keys(modules['@x402/core/schemas'])) {
+    await refusedX402(m => { delete m['@x402/core/schemas'][name].parse; }, name + '-parse');
+  }
+});
+
+test('inherited methods are usable unless shadowed, without invoking accessors or proxy traps', async () => {
+  const schema = m => m['@x402/core/schemas'].PaymentPayloadV2Schema;
+  const inherit = m => {
+    const value = schema(m);
+    Object.setPrototypeOf(value, { parse: value.parse });
+    delete value.parse;
+    return value;
+  };
+  const s = smokeExample();
+  inherit(s.modules);
+  await checkInstalledExports(() => s.requests.shift()[2], s.load, s.install);
+  let calls = 0;
+  const unexpected = () => { calls++; throw Error(); };
+  await refusedX402(m => { inherit(m).parse = null; }, 'PaymentPayloadV2Schema-parse');
+  await refusedX402(m => Object.defineProperty(inherit(m), 'parse', { get: unexpected }), 'PaymentPayloadV2Schema-parse');
+  await refusedX402(m => Object.setPrototypeOf(inherit(m), new Proxy({}, {
+    getOwnPropertyDescriptor: unexpected, getPrototypeOf: unexpected,
+  })), 'PaymentPayloadV2Schema-parse');
+  await refusedX402(m => Object.defineProperty(m['@x402/core/http'], 'decodePaymentResponseHeader',
+    { get: unexpected }), 'decodePaymentResponseHeader');
+  await refusedX402(m => Object.defineProperty(m['@x402/core/client'].x402HTTPClient.prototype,
+    'parsePaymentResult', { get: unexpected }), 'x402HTTPClient-parsePaymentResult');
+  assert.equal(calls, 0);
+});
+
+function missingInterface(change, expected) {
+  return refusedExport(m => change(m['znn-typescript-sdk'], m['@noble/ed25519'].etc), expected);
 }
 
 test('the buyer requires its SDK methods on the selected classes and their own prototypes', async () => {
@@ -576,14 +630,13 @@ test('an unobserved root or caught transitive refusal stops before the second im
 
 test('a caught refusal during export inspection cannot produce a successful result', async () => {
   const s = smokeExample();
-  const schema = s.modules['@x402/core/schemas'].PaymentRequiredV2Schema;
-  const parse = schema.parse;
-  Object.defineProperty(schema, 'parse', { get() {
-    assert.throws(() => s.emit(s.child + '?other', s.result), /API_CREDIT_MODULE_SOURCE_REFUSED/);
-    return parse;
-  } });
   let last;
-  await assert.rejects(checkInstalledExports(() => s.requests.shift()[2], s.load, s.install, value => { last = value; }));
+  await assert.rejects(checkInstalledExports(() => s.requests.shift()[2], s.load, s.install, value => {
+    last = value;
+    if (value === 'exports-ws-close') {
+      assert.throws(() => s.emit(s.child + '?other', s.result), /API_CREDIT_MODULE_SOURCE_REFUSED/);
+    }
+  }));
   assert.equal(last, 'guard-final');
 });
 

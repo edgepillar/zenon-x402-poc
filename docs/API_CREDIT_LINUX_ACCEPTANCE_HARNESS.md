@@ -849,7 +849,12 @@ helpers against the selected SDK and Noble modules. SQLite remains a
 stand-in in both link modes.
 The SDK entry requires
 16 export names shared with the runtime probe. A missing name stops at
-`package-exports-sdk` before any package evaluation.
+`package-exports-sdk` before any package evaluation. The four x402 entry
+points must expose the same 12 names the official suites link against,
+including the client spending limit, five header codecs and both V2
+schemas. This checks names even when suite linking is omitted. The
+application-only stand-ins still expose just the four client and server
+classes across these entry points.
 
 The CommonJS check covers the literal assignments in this exact package
 selection, including repeated and conditional calls. It excludes three
@@ -923,7 +928,7 @@ The runtime probe checks the interfaces used by the
 | `exports-sdk` | Ten SDK classes expose prototypes. The selected static and instance methods must be functions on their declaring objects. This includes the key lease's four methods, address and token parsing, hash and block serialization, and network and chain configuration. An inherited generic `toString` cannot satisfy the address check. |
 | `exports-sdk-model` | Address and token core sizes are 20 and 10, the address user byte is zero and the selected SDK encodes both `UserSend` and `SyncDone` as 2. The empty address and hash and the two token constants have the expected prototypes. |
 | `exports-noble` | Verification, concatenation and SHA-512 functions exist. The callback slot assigned by the payment module is a writable data property. The probe leaves it unchanged. |
-| `exports-x402` | The HTTP client and server methods used by the adapters and the selected header and schema functions exist. |
+| `exports-x402` | The four client and server classes expose the 18 methods used by the adapters and official suites. Five header codecs and both V2 schema parsers are functions. The default spending limit is present and non-null. |
 | `exports-ws` | The wrapper exports `WebSocketServer` with callable `handleUpgrade` and `close` methods on its own prototype. The probe never constructs a server or invokes either method. |
 
 An SDK stage ends with the selected class or field, such as
@@ -931,7 +936,13 @@ An SDK stage ends with the selected class or field, such as
 `exports-noble-sha512Sync` identifies the writable slot check. The
 diagnostics use fixed names and omit values supplied by packages.
 The SDK check inspects own data properties without invoking accessor
-functions. It does not validate the contents of model instances. The exports
+functions. It does not validate the contents of model instances.
+For x402, a stage such as `exports-x402-x402HTTPClient-parsePaymentResult`
+or `exports-x402-PaymentPayloadV2Schema-parse` identifies the required
+method. Lookup accepts inherited methods but stops at the first declaration.
+An accessor or a non-function there fails even if a base class supplies
+a function. This check leaves the spending limit value, header round trips
+and schema behavior to the actual interop tests. The exports
 probe calls no package method and constructs no key or client. Package imports can
 run module initializers. This step does not run a CLI, a wallet or a funding
 flow. The catalogs pin selected modules, not every file installed by npm.
