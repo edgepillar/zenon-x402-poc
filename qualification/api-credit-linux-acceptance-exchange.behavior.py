@@ -23,6 +23,9 @@ PROFILE = b"synthetic profile"
 CREDENTIAL = b"synthetic input"
 CLOSED = b"API_CREDIT_OPERATOR_CLOSED\n"
 CLOSE_COMMAND = b'{"id":"close","input":{},"operation":"close","version":1}\n'
+INITIAL_JOURNAL = json.dumps(dict(schemaVersion=1, revision=0, records={},
+                                  checksum="33b3e5764dcf0856caaa4cdf90c780dc6603680ea993e187d76a0d21b921db7f"),
+                             indent=2) + "\n"
 SUBMIT_COMMAND = b'{"id":"submit","input":{},"operation":"submitFunding","version":1}\n'
 FUNDING_WINDOW = dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUntilSeconds=1006,
                       maximumFutureSkewSeconds=2, maximumInitialAgeSeconds=3)
@@ -2313,8 +2316,9 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(files[name + ".stdout.private.json"], result)
                 child.wait.assert_called_once()
                 if name == "preflight":
+                    flags = ["--initial-journal-state"] if managed else ["--handoff-refusal"] if handoff else []
                     self.assertEqual(launch.call_args.args[0],
-                                     ["node", scope["PREFLIGHT"], *(["--handoff-refusal"] if handoff else [])])
+                                     ["node", scope["PREFLIGHT"], *flags])
                 if role:
                     self.assertEqual(launch.call_args.args[0], ["node", "--no-addons", "--no-experimental-sqlite",
                                                                scope["PACKAGE_ADMISSION"]])
@@ -3163,6 +3167,146 @@ class ExchangeTests(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="allocation-" + fault)
 
+    def test_registered_execution_initializes_the_journal_only_after_payer_retention(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="allocation-journal")
+        self.journal_owner("ok")
+
+    def test_registered_execution_requires_the_selected_journal_state_and_parent(self):
+        for fault in ("payer", "receipt", "profile", "state", "root", "capacity", "occupied"):
+            with self.subTest(fault=fault):
+                self.journal_owner(fault)
+
+    def test_registered_execution_stops_before_marker_on_incomplete_journal(self):
+        for fault in ("short", "extra", "sync", "closed", "deadline", "descriptor", "directory"):
+            with self.subTest(fault=fault):
+                self.journal_owner(fault)
+
+    def test_registered_execution_requires_a_stable_pair_through_journal_retention(self):
+        for fault in ("marker", "replaced", "changed", "aliased", "retain", "missing"):
+            with self.subTest(fault=fault):
+                self.journal_owner(fault)
+
+    def journal_owner(self, fault):
+        # Simulate the completed payer operation and protected object read.
+        # All journal reads, writes, directory listings and syncs stay in memory.
+        scope = runpy.run_path(str(HARNESS))
+        prepare, pin, encode = (scope[k] for k in ("prepare_candidate_journal_setup", "pin", "canonical_line"))
+        root = Path("/owned")
+        parent = root / "ledger"
+        leaf = parent / "journal"
+        state, marker = leaf / "settlement-journal.json", leaf / ".settlement-journal.initialized"
+        initial = INITIAL_JOURNAL
+        data = timing_fixture_data(encode, 100)
+        data["providerJournalProfile"] = encode(dict(journal=dict(directory=str(leaf)), expectedDevice="7",
+                                                     operationBudgetMs=1000))
+        pins = {k: pin(v) for k, v in data.items()}
+        manifest = dict(version=11, fixturePins=pins)
+        selected = pin(encode(manifest))
+        summary = encode(dict(status="PREFLIGHT_PASS", inputPins=pins if fault != "profile" else
+                              dict(providerJournalProfile=pin(b"other")),
+                              initialJournalState=initial if fault != "state" else initial.rstrip()))
+        result = dict(manifestPin=selected, retainedPayer=pin(b"closed"), reservationSha256="c" * 64,
+                      registeredFiles={"preflight.stdout.private.json": pin(summary)},
+                      status="PAYER_SETUP_EVIDENCE_MATCHED")
+        payer = Mock(return_value=result, side_effect=ValueError if fault == "payer" else None)
+        dirs = {root: 1, parent: 2}
+        rows, writes, syncs, imports, closed = {}, [], [], [], []
+        cas = Path("/objects") / pin(summary)["sha256"]
+
+        def write(relative, raw, *, disposable):
+            payer.assert_called_once_with(timeout=10)
+            self.assertFalse(disposable)
+            path = root / relative
+            if not writes:
+                self.assertEqual((path, raw), (state, initial.encode()))
+                dirs[leaf] = 3
+                if fault == "extra":
+                    rows[leaf / "unexpected"] = b""
+                if fault == "short":
+                    raw = raw[:-1]
+            else:
+                self.assertEqual((path, raw, syncs), (marker, b"", [parent, state, leaf]))
+                if fault == "marker":
+                    raise OSError("marker unavailable")
+                if fault == "changed":
+                    rows[state] = b"x" * len(rows[state])
+            writes.append(path)
+            rows[path] = raw
+            return path
+
+        def info(path):
+            inode = dirs.get(path, 4 if path == state or fault == "aliased" else 5)
+            if ((path == parent and payer.called and fault == "root")
+                    or (path == leaf and leaf in syncs and fault == "directory")
+                    or (path == state and len(writes) == 2 and fault == "replaced")):
+                inode += 10
+            return SimpleNamespace(st_mode=stat.S_IFDIR | 0o700 if path in dirs else stat.S_IFREG | 0o600,
+                                   st_uid=7, st_dev=8 if path == state and fault == "descriptor" else 7,
+                                   st_ino=inode, st_size=len(rows.get(path, b"")), st_nlink=1,
+                                   st_mtime_ns=10, st_ctime_ns=11)
+
+        def sync(path):
+            syncs.append(path)
+            if fault == "sync" and path == state:
+                raise OSError("sync")
+
+        def close(path):
+            closed.append(path)
+            if fault == "closed" and path == state:
+                raise OSError("close")
+
+        def read(path, cap, private):
+            self.assertTrue(private)
+            raw = summary + b" " if path == cas and fault == "receipt" else summary if path == cas else rows[path]
+            self.assertLessEqual(len(raw), cap)
+            return raw
+
+        def preserve(path, *, expected_sha, expected_bytes):
+            imports.append(path)
+            self.assertEqual(pin(rows[path]), dict(sha256=expected_sha, bytes=expected_bytes))
+            if fault == "missing":
+                return pin(rows[path])
+            ref = pin(rows.pop(path))
+            return pin(b"other") if fault == "retain" else ref
+
+        task = SimpleNamespace(scratch=root, write=write, preserve=preserve, record=Mock(),
+                               store=SimpleNamespace(object=Mock(return_value=cas)))
+        files = SimpleNamespace(O_RDONLY=0, O_NOFOLLOW=1, O_DIRECTORY=2, O_NONBLOCK=4,
+                                getuid=lambda: 7, open=lambda path, flags: path, close=close, fstat=info, fsync=sync)
+        clock = SimpleNamespace(monotonic=lambda: 2 if fault == "deadline" and writes else 0)
+        with patch.dict(prepare.__globals__, os=files, time=clock, checked=read, private_store_directory=info,
+                        read_manifest=Mock(return_value=(manifest, selected)), read_fixture_inputs=Mock(return_value=(data, ())),
+                        spending_available_bytes=lambda _: 0 if fault == "capacity" else 2**40,
+                        optional_lstat=lambda path: True if path in dirs or fault == "occupied" and payer.called else None,
+                        database_identity=lambda path: scope["private_file_identity"](info(path)),
+                        prepare_candidate_payer_setup=Mock(return_value=(["payer"], payer))), \
+                patch.object(Path, "iterdir", lambda path: iter(tuple(rows))):
+            command, run = prepare(task, python="/runtime/python", manifest_sha256=selected["sha256"])
+            self.assertEqual(command, ["payer"])
+            self.assertFalse(writes or payer.called)
+            if fault == "ok":
+                actual = run(timeout=10)
+                self.assertEqual(actual["status"], "OWNER_JOURNAL_RETAINED")
+                self.assertEqual(actual["productAcceptance"], "NOT_ESTABLISHED")
+                self.assertEqual(actual["journal"], {state.name: pin(initial.encode()), marker.name: pin(b"")})
+                task.record.assert_called_once_with("linux-journal-allocation.json", actual)
+                self.assertEqual((writes, imports, rows), ([state, marker], [marker, state], {}))
+                self.assertEqual(syncs, [parent, state, leaf, marker, leaf])
+                self.assertEqual(closed, syncs)
+            else:
+                with self.assertRaises((ValueError, OSError)):
+                    run(timeout=10)
+                task.record.assert_not_called()
+                if fault in ("payer", "receipt", "profile", "state", "root", "capacity", "occupied"):
+                    self.assertFalse(writes)
+                elif fault in ("short", "extra", "sync", "closed", "deadline", "descriptor", "directory", "marker"):
+                    self.assertEqual(writes, [state])
+                    self.assertIn(state, rows)
+                self.assertEqual(imports, [marker] if fault in ("retain", "missing") else [])
+            with self.assertRaises(ValueError):
+                run(timeout=10)
+            payer.assert_called_once()
+
     def test_registered_execution_cannot_change_modes_or_reuse_a_reservation(self):
         for fault in ("wrong-plan", "other-mode", "occupied", "changed-id", "wrong-selection", "short-reservation"):
             with self.subTest(fault=fault):
@@ -3247,6 +3391,9 @@ class ExchangeTests(unittest.TestCase):
             return pin(retained[path.name])
 
         def checked(path, cap, private):
+            if path == Path("/objects/preflight"):
+                self.assertEqual((cap, private), (8192, True))
+                return retained["preflight.stdout.private.json"]
             if managed and path == payer:
                 self.assertEqual((cap, private), (scope["EMPTY_PAYER_CAP"], True))
                 return (b"E" if fault == "allocation-content" and slots["result.private.json"] else b"D") * 4096
@@ -3395,6 +3542,26 @@ class ExchangeTests(unittest.TestCase):
                 provider.start.side_effect = self.record_start(
                     provider.start.side_effect, lambda: record(provider_ctor.call_args.args[2], "provider"))
                 del options["mode"]
+                if fault == "allocation-journal":
+                    task.store.object.return_value = Path("/objects/preflight")
+
+                    def initialize(owner, scratch, directory, parent, state, guard):
+                        self.assertIs(owner, task)
+                        self.assertEqual((scratch, directory, parent), (root, root / "ledger/journal", (7, 2)))
+                        self.assertEqual(state, INITIAL_JOURNAL.encode())
+                        self.assertEqual(retained["payer"], b"D" * 4096)
+                        self.assertFalse(slots)
+                        guard()
+                        return {"settlement-journal.json": pin(state), ".settlement-journal.initialized": pin(b"")}
+
+                    ports["_initialize_owner_journal"] = initialize
+                    command, run = scope["prepare_candidate_journal_setup"](task, **options)
+                    self.assertFalse(allocated or calls)
+                    result = run(timeout=100)
+                    self.assertEqual(result["status"], "OWNER_JOURNAL_RETAINED")
+                    self.assertEqual(task.record.call_args.args, ("linux-journal-allocation.json", result))
+                    task.run.assert_called_once()
+                    return
                 command, run = scope["prepare_candidate_payer_setup"](task, **options)
                 self.assertEqual(command[5], "--check-owner-payer")
                 self.assertFalse(allocated or calls)
@@ -3546,6 +3713,9 @@ class ExchangeTests(unittest.TestCase):
                 data = {key: b"{}" for key in scope["CAPS"]}
                 data.update(history)
                 data.update(timing_fixture_data(encode, 100, fixture_window))
+                if capture_fault == "allocation-journal":
+                    data["providerJournalProfile"] = encode(dict(journal=dict(directory="/owned/ledger/journal"),
+                                                                expectedDevice="7", operationBudgetMs=1000))
                 if offer_only:
                     run = json.loads(data["runProfile"])
                     purchase = json.loads(run["purchaseExpectationJson"])
@@ -3597,6 +3767,8 @@ class ExchangeTests(unittest.TestCase):
                     "offerRefusalProfilePin": pin(rejected),
                     "offerRefusalMarkerPin": pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"),
                 }
+                if capture_fault == "allocation-journal":
+                    receipt["initialJournalState"] = INITIAL_JOURNAL
                 negative = service_refusal_fixture(scope, receipt)
                 if drift == "bad-refusal-order":
                     receipt["negativeRequestKinds"].reverse()

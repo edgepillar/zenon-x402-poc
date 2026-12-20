@@ -4,6 +4,8 @@ import { TextDecoder } from 'node:util';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
+import { createSettlementJournalInitialization } from '../src/settlement-journal.js';
+import { decodeIssuedProviderJournalSetup } from '../src/issued-provider-journal-setup.js';
 import { apiCreditBudgetExpectedOriginal, apiCreditBudgetProbeOptions,
   captureApiCreditBudgetAcceptanceSelection } from './api-credit-linux-budget-contract.mjs';
 import { buildApiCreditLinuxBuyerTranscript, buildLinuxFundingFrameSelection, captureLinuxBundleInputs, captureLinuxObserverPlan,
@@ -338,12 +340,24 @@ const preparations = new Map([
   ['--prepare-clean-fixtures', ['CLEAN_FIXTURES_PREPARED', prepareLinuxCleanFixtures, 2]],
 ]);
 
+// Only the empty state crosses the process boundary. The task owner
+// independently selects the destination from the reviewed fixture.
+export function initialJournalState(profile) {
+  const { journal } = decodeIssuedProviderJournalSetup(profile);
+  const initial = createSettlementJournalInitialization(journal.maxRecords, journal.maxFileBytes);
+  if (initial.fileName !== 'settlement-journal.json' || initial.markerFileName !== '.settlement-journal.initialized'
+      || Buffer.byteLength(initial.serialized) > 1024) throw new TypeError('JOURNAL');
+  return initial.serialized;
+}
+
 async function run(mark) {
   const args = process.argv.slice(2);
   const preparation = args.length === 1 && preparations.get(args[0]);
   const preparing = Boolean(preparation);
   const handoffRefusal = args.length === 1 && args[0] === '--handoff-refusal';
-  if (!preparing && ((args.length !== 0 && !handoffRefusal) || process.versions.node !== '24.19.0' || process.platform !== 'linux')) {
+  const ownerState = args.length === 1 && args[0] === '--initial-journal-state';
+  if (!preparing && ((args.length !== 0 && !handoffRefusal && !ownerState)
+      || process.versions.node !== '24.19.0' || process.platform !== 'linux')) {
     throw new TypeError('RUNTIME');
   }
   const maximumBytes = 16 * 1024 * 1024;
@@ -371,6 +385,7 @@ async function run(mark) {
     return;
   }
   const summary = await summarizeLinuxAcceptancePreflight(input, process.env.SPV_TASK_SCRATCH, Date.now(), handoffRefusal, mark);
+  if (ownerState) summary.initialJournalState = initialJournalState(input.providerJournalProfile);
   process.stdout.write(JSON.stringify(summary) + '\n');
 }
 

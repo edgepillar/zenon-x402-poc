@@ -13,7 +13,7 @@ import { createZenonUserSendObservationInput } from '../src/zenon/transaction-pl
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { buyerTranscriptSelection } from './api-credit-linux-acceptance.behavior.mjs';
 import { buildApiCreditLinuxBuyerTranscript, projectLinuxBuyerServiceBytes } from './api-credit-linux-acceptance-contract.mjs';
-import { preflightCapabilityChecks, summarizeLinuxAcceptancePreflight,
+import { initialJournalState, preflightCapabilityChecks, summarizeLinuxAcceptancePreflight,
   prepareLinuxHandoffRefusal, linuxCleanPurchaseWindowFits, planLinuxCleanGrant, planLinuxCleanRequests,
   planLinuxCleanChannel, prepareLinuxCleanFixtures, prepareLinuxFundingFrames,
   prepareLinuxCleanBundle, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
@@ -56,6 +56,21 @@ check('linux-preflight-separates-selection-and-observer-refusals-before-verifica
     await assert.rejects(inspect(input));
     assert.deepEqual(steps, handoff ? ['SELECTION', 'HANDOFF', 'OBSERVER'] : ['SELECTION', 'OBSERVER']);
   }
+});
+check('linux-preflight-serializes-only-the-expected-empty-journal-for-the-owner', async () => {
+  const { providerJournalProfile } = await fixture();
+  const profile = JSON.parse(providerJournalProfile);
+  const initial = initialJournalState(providerJournalProfile);
+  assert.equal(Buffer.byteLength(initial), 141);
+  assert.equal(createHash('sha256').update(initial).digest('hex'),
+    '057dafbf75e4e1ddca1c8c35296fdee1562f738634ef508471967dddade428c0');
+  assert.equal(JSON.parse(initial).revision, 0);
+  assert.deepEqual(JSON.parse(initial).records, {});
+  profile.journal.maxFileBytes = 1024;
+  assert.equal(initialJournalState(canonicalJson(profile)), initial);
+  profile.journal.maxFileBytes--;
+  assert.throws(() => initialJournalState(canonicalJson(profile)));
+  assert.throws(() => initialJournalState(providerJournalProfile + '\n'));
 });
 check('linux-preflight-numbers-the-query-and-100-service-proof-inputs-in-submission-order', () => {
   const query = { id: 'private.query' };
