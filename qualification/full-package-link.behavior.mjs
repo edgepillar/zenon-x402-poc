@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { linkApplicationSources, linkPackageModules, linkProbeSources, linkRpcSources, linkSuiteSources }
+import { linkApplicationSources, linkPackageModules, linkProbeSources, linkRpcSources, linkSuiteSources, managedLinkLine }
   from './full-package-smoke.mjs';
 
 const read = path => {
@@ -11,6 +11,73 @@ const read = path => {
   return readFileSync(new URL('../' + path, import.meta.url));
 };
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function managedHost() {
+  return {
+    platform: 'linux', versions: { node: '24.19.0' }, env: { SPV_TASK_SCRATCH: '/managed' },
+    stdin: [Buffer.from('li'), Buffer.from('nk\n')], permission: { has: () => false },
+    execArgv: [
+      '--no-addons', '--no-experimental-sqlite', '--experimental-import-meta-resolve',
+      '--experimental-vm-modules', '--disable-warning=ExperimentalWarning', '--permission',
+      '--allow-fs-read=src', '--allow-fs-read=qualification',
+      '--allow-fs-read=scripts/x402-runtime-dependency-contract.mjs', '--allow-fs-read=node_modules',
+      '--allow-fs-read=package.json', '--allow-fs-read=package-lock.json',
+    ],
+  };
+}
+
+const linked = {
+  status: 'SELECTED_PACKAGE_SOURCES_LINKED', applicationsExecuted: 0, packagesEvaluated: 0,
+  buyer: { packageImports: 5, deferredPackageImports: 4 }, provider: { packageImports: 1, deferredPackageImports: 3 },
+  rpc: { packageImports: 1 }, probes: { packageImports: 0, deferredPackageImports: 3 },
+  moduleAdmission: 'NOT_ESTABLISHED', packages: { modules: 168, commonjs: 157, json: 79 },
+  packageRowsSha256: 'c0d46a22c2122e1a7dda5e5f5bc46d1316b9b464efae67029160f8d124ce6623',
+  requires: { sha256: '8915ac310279fcf84916463b3844766b977a03e72c57afb7ee9b531adb30d0e8' },
+};
+
+test('managed linker reads one request through EOF and emits only the fixed source receipt', async () => {
+  let calls = 0, ended = false;
+  const input = managedHost();
+  const chunks = input.stdin;
+  input.stdin = (async function* () { yield* chunks; ended = true; })();
+  const line = await managedLinkLine(input, async (...args) => {
+    calls++;
+    assert.ok(ended);
+    assert.deepEqual(args, []);
+    return linked;
+  });
+  assert.equal(calls, 1);
+  assert.equal(line, '{"applicationsExecuted":0,"moduleAdmission":"NOT_ESTABLISHED","nodeVersion":"24.19.0",'
+    + '"packageFiles":404,"packagesEvaluated":0,"status":"SELECTED_PACKAGE_SOURCES_LINKED"}\n');
+});
+
+test('managed linker rejects mismatched roles, hosts, permissions and dispatch inputs before linking', async () => {
+  let calls = 0;
+  for (const change of [
+    { stdin: [] }, { stdin: [Buffer.from('link')] }, { stdin: [Buffer.from('link\n\n')] },
+    { stdin: [Buffer.from('buyer\n')] }, { stdin: Object.assign(managedHost().stdin, { isTTY: true }) },
+    { platform: 'darwin' }, { versions: { node: '24.18.0' } }, { env: {} },
+    { env: { SPV_TASK_SCRATCH: '/managed', X402_PACKAGE_SMOKE: 'hosted' } },
+    { env: { SPV_TASK_SCRATCH: '/managed', X402_PACKAGE_INPUTS: '{}' } },
+    { execArgv: managedHost().execArgv.slice(1) }, { execArgv: [...managedHost().execArgv, '--allow-fs-read=test'] },
+    ...['child', 'fs.write'].map(name => ({ permission: { has: value => name === value } })),
+  ]) {
+    await assert.rejects(managedLinkLine({ ...managedHost(), ...change }, () => { calls++; return linked; }));
+  }
+  assert.equal(calls, 0);
+});
+
+test('managed linker refuses incomplete, evaluated or suite results and propagates a link failure', async () => {
+  for (const change of [
+    { status: 'APPLICATION_SOURCES_LINKED' }, { packageRowsSha256: '' }, { requires: { sha256: '' } },
+    { packages: { modules: 167, commonjs: 158, json: 79 } }, { applicationsExecuted: 1 },
+    { packagesEvaluated: 1 }, { moduleAdmission: 'READY' }, { suites: {} },
+    { probes: { packageImports: 0, deferredPackageImports: 2 } }, { rpc: {} }, { buyer: {} }, { provider: {} },
+  ]) {
+    await assert.rejects(managedLinkLine(managedHost(), () => ({ ...linked, ...change })));
+  }
+  await assert.rejects(managedLinkLine(managedHost(), async () => { throw new Error('link failed'); }), /link failed/);
+});
 
 // Change one member and its declaring pins together. A refusal must come
 // from the linker, not from a stale source or catalog digest.
