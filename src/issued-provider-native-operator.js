@@ -8,7 +8,7 @@ import { Buffer } from 'node:buffer';
 import { join } from 'node:path';
 import { setTimeout, clearTimeout } from 'node:timers';
 import { types } from 'node:util';
-import { canonicalJson } from './canonical.js';
+import { canonicalJson, sha256Hex } from './canonical.js';
 import {
   decodeIssuedProviderStartupProfile,
   readIssuedProviderOperatorBootstrap,
@@ -23,10 +23,11 @@ import {
   requireIssuedProviderReceiptObservationCurrent
 } from './issued-provider-operator-control.js';
 import { createIssuedProviderStartupStop } from './issued-provider-startup-stop.js';
-import { createNativeIssuedProviderOperatorPipes } from './issued-provider-native-pipes.js';
+import { createNativeIssuedProviderOperatorPipes, captureProviderStoreChannel } from './issued-provider-native-pipes.js';
 import { createBuyerCommandLineChannel } from './buyer-command-line-channel.js';
 import {
-  createOwnedIssuedFundingGrantNativeApplication
+  createOwnedIssuedFundingGrantNativeApplication,
+  createOwnedIssuedFundingGrantNativeApplicationWithAllocator
 } from './x402-issued-funding-grant-owned-native-application.js';
 import { createIssuedProviderNativeFundingRoles } from './issued-provider-native-funding-roles.js';
 import { SettlementJournal } from './settlement-journal.js';
@@ -92,6 +93,7 @@ export async function runNativeIssuedProviderOperator(args, readPackageState) {
   const frame = {
     receiptObservation: null,
     pipes: null,
+    stores: null,
     pipesEntered: false,
     prepared: null,
     config: null,
@@ -263,17 +265,23 @@ export async function runNativeIssuedProviderOperator(args, readPackageState) {
     guard();
     frame.pipesEntered = true;
     frame.pipes = createNativeIssuedProviderOperatorPipes(args);
+    if (Object.hasOwn(args, 'storeRequestFd') || Object.hasOwn(args, 'storeReplyFd')) {
+      frame.stores = captureProviderStoreChannel(args);
+    }
     guard();
+    let profileDigest;
     const raw = await frame.pipes.readProfile(guard, args.bootstrapMs);
     try {
       guard();
       frame.prepared = decodeIssuedProviderStartupProfile(raw);
+      if (frame.stores && frame.prepared !== null) profileDigest = sha256Hex(raw.toString('utf8'));
     } finally {
       raw.fill(0);
     }
     guard();
     if (frame.prepared === null) throw profileFailure;
     const c = frame.config = readIssuedProviderOperatorBootstrap(frame.prepared);
+    if (frame.stores && c.applicationMode !== 'FRESH') fail();
 
     // Older DATA decoders remain inspectable; native product startup needs explicit execution terms.
     if (c.providerBootstrapVersion !== 3)
@@ -374,7 +382,10 @@ export async function runNativeIssuedProviderOperator(args, readPackageState) {
       configuration = F({ ...configuration, service: measured.service });
     }
     frame.appEntered = true;
-    frame.app = createOwnedIssuedFundingGrantNativeApplication(configuration);
+    frame.app = frame.stores
+      ? createOwnedIssuedFundingGrantNativeApplicationWithAllocator(configuration,
+        frame.stores.bind(configuration, profileDigest, guard))
+      : createOwnedIssuedFundingGrantNativeApplication(configuration);
     frame.tls.release();
     guard();
     frame.commandsEntered = true;
@@ -503,6 +514,11 @@ export async function runNativeIssuedProviderOperator(args, readPackageState) {
       hold();
     }
     try {
+      if (frame.stores !== null) frame.stores.close();
+    } catch {
+      hold();
+    }
+    try {
       if (frame.pipes !== null && !await closeObservation(frame.pipes.close(), remaining()))
         fail();
     } catch {
@@ -521,6 +537,7 @@ export async function runNativeIssuedProviderOperator(args, readPackageState) {
     // cannot repair HELD, repeat a stop or establish atomic/physical release.
     try {
       if (exitCode === 0 || exitCode === 1) {
+        if (frame.stores !== null && !frame.stores.completed()) fail();
         if (frame.control === null || frame.app === null || frame.channel === null) fail();
         if (frame.receiptObservation)
           requireIssuedProviderReceiptObservationCurrent(frame.receiptObservation);

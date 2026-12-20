@@ -3157,6 +3157,111 @@ class ExchangeTests(unittest.TestCase):
     def test_registered_execution_owner_creates_only_at_payer_setup_and_preserves_after_close(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="allocation-ok")
 
+    def test_managed_stores_link_payer_and_ordered_provider_requests_through_recovery(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-ok")
+
+    def test_managed_stores_pass_only_the_selected_pair_to_the_provider_and_release_parent_ends(self):
+        scope = self.harness.__globals__
+        for mode in ("clean", "owner-stores"):
+            files = SimpleNamespace(mode=mode, folder=Path("/memory"), open=lambda _: io.BytesIO())
+            outdir = scope["_ExecutionOutputs"](files)
+            closed = []
+
+            def channel(stack):
+                stack.callback(closed.append, "channel")
+                return 12, 13
+
+            outdir.provider_descriptors = channel
+            ports = Transcript([])
+            plan = dict(startupReply=b"ready\n", activationReply=b"ok\n", closeReply=b"closed\n")
+            provider = scope["ProviderProcess"]("node", Path("."), outdir, plan, 100, 5, {})
+            with ports.patched_ports(provider.start):
+                launch = scope["subprocess"].Popen = Mock(side_effect=OSError("declared stop at launch"))
+                try:
+                    with self.assertRaisesRegex(OSError, "declared stop"):
+                        provider.start(PROFILE, b"test")
+                finally:
+                    provider.dispose()
+            self.assertFalse(ports.open_fds)
+            args = launch.call_args.args[0]
+            expected = ["--store-request-fd", "12", "--store-reply-fd", "13"] if mode == "owner-stores" else []
+            self.assertEqual(args[12:], expected)
+            self.assertEqual(launch.call_args.kwargs["pass_fds"], (3, 5, 7, 10, *map(int, expected[1::2])))
+            self.assertEqual(closed, ["channel"] if expected else [])
+
+    def test_managed_stores_hold_partial_allocations_on_out_of_order_or_unconfirmed_requests(self):
+        scope = self.harness.__globals__
+        for fault in ("order", "capacity", "wrong-digest", "occupied", "extra", "empty", "reply", "changed", "alias"):
+            with self.subTest(fault=fault):
+                root = Path("/owner")
+                folder = root / "reserved"
+                paths = (root / "data/service", root / "data/intake")
+                request, reply = scope["STORE_REQUEST"], scope["STORE_REPLY"]
+                digest = "f" * 64
+                rows = {request: b"", reply: b"", "started.private.json": scope["canonical_line"](dict(reservationSha256=digest))}
+                allocated = []
+                calls = []
+
+                def snapshot(name, cap):
+                    if len(rows[name]) > cap:
+                        raise ValueError("excess")
+                    return 7, list(rows).index(name), 12, 0o600, len(rows[name]), 100, 201
+
+                def send(data):
+                    rows[reply] += data
+                    return len(data)
+
+                def wait(delay):
+                    calls.append(delay)
+                    self.assertLessEqual(len(calls), 2)
+                    if len(calls) == 1:
+                        first = "intake" if fault == "order" else "service"
+                        selected = "e" * 64 if fault == "wrong-digest" else digest
+                        rows[request] = f"{first} {selected}\n".encode()
+                    else:
+                        self.assertEqual(rows[reply], b"service 7:44:201\n")
+                        if fault == "reply":
+                            rows[reply] = b"service 7:45:201\n"
+                        rows[request] += f"intake {digest}\n".encode()
+                        if fault == "extra":
+                            rows[request] += b"x"
+                    return False
+
+                def observe(path):
+                    self.assertIn(path, allocated)
+                    size = int(len(calls) == 2 and path == paths[0] and fault != "empty")
+                    inode = 44 + paths.index(path)
+                    if fault == "alias" or (fault == "changed" and size):
+                        inode = 42
+                    return 7, inode, 12, 0o600, size, 100, 201
+
+                def write(relative, data, *, disposable):
+                    self.assertFalse(disposable)
+                    self.assertEqual(data, b"")
+                    allocated.append(root / relative)
+                    return root / relative
+
+                task = SimpleNamespace(scratch=root, write=write)
+                files = SimpleNamespace(root=root, folder=folder, owner=(7, 1), directory=(7, 2), digest=digest,
+                                        open=lambda _: contextlib.nullcontext(SimpleNamespace(write=send, flush=Mock())),
+                                        slots={name: snapshot(name, 128) for name in rows}, snapshot=snapshot)
+                with patch.dict(scope, _directory_id=lambda path: (7, 2 if path == folder else 1),
+                                checked=lambda path, *_: rows[path.name], check_reserved_siblings=Mock(),
+                                optional_lstat=lambda p: True if fault == "occupied" and calls else None,
+                                database_identity=observe, spending_required_bytes=lambda _: 1,
+                                spending_available_bytes=lambda _: int(fault != "capacity")):
+                    serve, verify = scope["_provider_allocations"](task, files, digest, paths, {"filePolicy": {}})
+                    with self.assertRaises(ValueError):
+                        serve(SimpleNamespace(wait=wait, is_set=lambda: False), (7, 42))
+                    with self.assertRaises(ValueError):
+                        verify()
+                self.assertEqual(allocated, [] if fault in ("order", "capacity", "wrong-digest", "occupied") else [paths[0]])
+
+    def test_managed_stores_refuse_changed_reply_before_buyer_and_changed_file_at_finish(self):
+        for fault in ("stores-reply", "stores-replaced"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault=fault)
+
     def test_registered_execution_owner_rejects_wrong_profile_or_unavailable_file(self):
         for fault in ("message", "occupied", "failure", "nonempty"):
             with self.subTest(fault=fault):
@@ -3356,8 +3461,14 @@ class ExchangeTests(unittest.TestCase):
         read, probe, exchange, ledger = (ports[k] for k in ("checked", "bounded_stage", "exchange", "ledger_stage"))
         provider_ctor, rpc_ctor = ports["ProviderProcess"], ports["RpcFixtureProcess"]
         provider, rpc = provider_ctor.return_value, rpc_ctor.return_value
-        managed = fault.startswith("allocation-")
+        stores = fault.startswith("stores-")
+        managed = stores or fault.startswith("allocation-")
         request, reply = scope["PAYER_REQUEST"], scope["PAYER_REPLY"]
+        store_request, store_reply = scope["STORE_REQUEST"], scope["STORE_REPLY"]
+        store_paths = (root / "service.sqlite", root / "intake.sqlite")
+        credential_reads = []
+        messages = [threading.Event(), threading.Event()]
+        initialized = set()
         allocated = []
         answered = threading.Event()
         payer = root / "payer.sqlite"
@@ -3365,6 +3476,13 @@ class ExchangeTests(unittest.TestCase):
         def write(relative, value, *, disposable):
             path = root / relative
             self.assertFalse(disposable)
+            if stores and path in store_paths:
+                self.assertEqual(allocated, [payer, *store_paths[:store_paths.index(path)]])
+                self.assertEqual(value, b"")
+                self.assertIn("provider-journal", calls)
+                self.assertNotIn("run", calls)
+                allocated.append(path)
+                return path
             if managed and path == payer:
                 self.assertEqual((calls, value, allocated), (["preflight", "offer-refusal"], b"", []))
                 if fault == "allocation-failure":
@@ -3405,6 +3523,8 @@ class ExchangeTests(unittest.TestCase):
                 return raw
             if path == root / scope["FILES"]["providerTls"]:
                 return b"test-frame"
+            if path == root / scope["FILES"]["credential"]:
+                credential_reads.append(path)
             return read(path, cap, private)
 
         def info(path, cap, private):
@@ -3475,7 +3595,13 @@ class ExchangeTests(unittest.TestCase):
             return result
 
         def stream(path, flags):
-            if managed and path.name == request:
+            if stores and path.name == store_reply:
+                class Replies(io.BytesIO):
+                    def flush(self):
+                        slots[store_reply] = self.getvalue()
+                        messages[slots[store_reply].count(b"\n") - 1].set()
+                return Replies()
+            if managed and path.name in (request, store_request):
                 return contextlib.nullcontext(SimpleNamespace(fileno=lambda: 11))
             if managed and path.name == reply:
                 class Answer(io.BytesIO):
@@ -3491,8 +3617,9 @@ class ExchangeTests(unittest.TestCase):
         task = SimpleNamespace(scratch=root, write=write, preserve=preserve, record=Mock(),
                                store=SimpleNamespace(object=Mock()))
         files = SimpleNamespace(**vars(ports["os"]), O_WRONLY=1, O_APPEND=2, O_NONBLOCK=4, O_NOFOLLOW=8, O_RDONLY=0,
-                                open=lambda path, flags: 12 if path.name == reply and not flags & 1 else path,
-                                fstat=lambda path: info(folder / reply if path == 12 else path, 0, True),
+                                open=lambda path, flags: (12 if path.name == reply else 13)
+                                if path.name in (reply, store_reply) and not flags & 1 else path,
+                                fstat=lambda path: info({12: folder / reply, 13: folder / store_reply}.get(path, path), 0, True),
                                 fdopen=stream, close=Mock(), lockf=Mock(), F_TLOCK=2)
         directory = SimpleNamespace(st_dev=7, st_ino=1, st_uid=12, st_mode=stat.S_IFDIR | 0o700)
         with patch.dict(ports, sys=system, os=files, read_manifest=scope["read_manifest"], checked=checked,
@@ -3506,9 +3633,18 @@ class ExchangeTests(unittest.TestCase):
                 original = ports["database_identity"]
 
                 def observe(path):
+                    if stores and path in store_paths and (not provider.start.called or "provider" not in calls
+                                                          or slots.get("result.private.json")):
+                        self.assertIn(path, allocated)
+                        inode = 44 + store_paths.index(path)
+                        if fault == "stores-replaced" and slots["result.private.json"]:
+                            inode += 1
+                        return (7, inode, 12, 0o600, 8192 if path in initialized else 0, 100, 201)
                     if path != payer:
                         return original(path)
-                    self.assertEqual(allocated, [payer])
+                    if stores and "provider" in calls and not slots.get("result.private.json"):
+                        return original(path)
+                    self.assertEqual(allocated[:1], [payer])
                     if "payer-setup" in calls:
                         inode, size = (43 if fault == "allocation-replaced" else 42), (0 if fault == "allocation-empty" else 4096)
                     else:
@@ -3518,9 +3654,20 @@ class ExchangeTests(unittest.TestCase):
                 def foreground(argv, **kwargs):
                     self.assertEqual(kwargs, dict(stdout_limit=65536, timeout=100, retain_argv=True))
                     self.assertEqual(argv, command)
-                    self.assertEqual(len(slots), 16)
+                    self.assertEqual(len(slots), 49 if stores else 16)
                     system.argv = argv[4:]
                     code = scope["cli"]()
+                    if stores:
+                        if fault == "stores-reply":
+                            self.assertEqual(code, 1)
+                            self.assertFalse(credential_reads)
+                            self.assertNotIn("run", calls)
+                        else:
+                            self.assertEqual((code, system.stderr.getvalue()), (0, ""))
+                            self.assertTrue(credential_reads)
+                            self.assertIn("recovery", calls)
+                        return dict(state="COMPLETE", actual_exit=code, output_complete=True, reason=None, argv=argv,
+                                    stdout=pin(system.stdout.buffer.getvalue()), stderr=pin(b""))
                     rpc.start.assert_not_called()
                     provider_ctor.assert_not_called()
                     if fault in ("allocation-message", "allocation-occupied", "allocation-failure", "allocation-nonempty",
@@ -3539,9 +3686,45 @@ class ExchangeTests(unittest.TestCase):
                     ports["optional_lstat"] = lambda path: True if path == payer and slots.get(request) else None
                 rpc.start.side_effect = self.record_start(
                     rpc.start.side_effect, lambda: record(rpc_ctor.call_args.args[0], "rpc-fixture"))
-                provider.start.side_effect = self.record_start(
-                    provider.start.side_effect, lambda: record(provider_ctor.call_args.args[2], "provider"))
+                def start():
+                    outdir = provider_ctor.call_args.args[2]
+                    if stores:
+                        with contextlib.ExitStack() as stack:
+                            self.assertEqual(outdir.provider_descriptors(stack), (11, 13))
+                        digest = pin(data["providerProfile"])["sha256"]
+                        expected = b""
+                        for index, role in enumerate(("service", "intake")):
+                            slots[store_request] += f"{role} {digest}\n".encode()
+                            self.assertTrue(messages[index].wait(2))
+                            expected += f"{role} 7:{44 + index}:201\n".encode()
+                            self.assertEqual(slots[store_reply], expected)
+                            initialized.add(store_paths[index])
+                        if fault == "stores-reply":
+                            slots[store_reply] = expected.replace(b"7:45:", b"7:46:")
+                    record(outdir, "provider")
+
+                provider.start.side_effect = self.record_start(provider.start.side_effect, start)
                 del options["mode"]
+                if stores:
+                    command, run = scope["prepare_candidate_store_evidence"](task, **options)
+                    self.assertEqual(command[5], "--execute-owner-stores")
+                    self.assertFalse(allocated or calls)
+                    if fault == "stores-ok":
+                        result = run(timeout=100)
+                        self.assertEqual(result["status"], "RUNNER_EVIDENCE_MATCHED")
+                        self.assertEqual(result["productAcceptance"], "NOT_ESTABLISHED")
+                        self.assertEqual(len(retained), 49)
+                        self.assertEqual(retained[store_reply], b"service 7:44:201\nintake 7:45:201\n")
+                    else:
+                        with self.assertRaises(ValueError):
+                            run(timeout=100)
+                        self.assertFalse(retained)
+                        task.record.assert_not_called()
+                    self.assertEqual(allocated, [payer, *store_paths])
+                    with self.assertRaises(ValueError):
+                        run(timeout=100)
+                    task.run.assert_called_once()
+                    return
                 if fault == "allocation-journal":
                     task.store.object.return_value = Path("/objects/preflight")
 
