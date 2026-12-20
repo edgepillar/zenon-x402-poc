@@ -162,7 +162,7 @@ class PreparationShardTests(unittest.TestCase):
             self.assertIn("      EXPECTED_TREE: ${{ needs.offline.outputs.tree }}", additions)
 
     def test_missing_and_duplicate_cases_or_invalid_shard_numbers_stop_before_execution(self):
-        truncated = unittest.TestSuite([case for group in self.suite for case in group][:355])
+        truncated = unittest.TestSuite([case for group in self.suite for case in group][:359])
         for suite in (truncated, unittest.TestSuite([self.suite, self.suite])):
             with self.assertRaises(ValueError):
                 self.preparation["preparation_shards"](suite)
@@ -591,7 +591,7 @@ class ReceiptTests(unittest.TestCase):
                 run.assert_not_called()
 
     def test_exchange_is_separate_from_javascript_data(self):
-        self.assertGreaterEqual(EXCHANGE_CASES, 226)
+        self.assertGreaterEqual(EXCHANGE_CASES, 227)
         self.assertEqual(CHECKS["validate_exchange"](transcript()), EXCHANGE_CASES)
         for change in (dict(cases=EXCHANGE_CASES - 1), dict(passed=1), dict(nativeExecutions=False),
                        dict(nativeExecutions=1), dict(scope="other"), dict(extra="other")):

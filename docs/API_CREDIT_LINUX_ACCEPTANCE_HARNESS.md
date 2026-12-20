@@ -73,7 +73,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 48 |
-| Simulated exchange | 226 |
+| Simulated exchange | 227 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -657,7 +657,7 @@ for shard in 1 2 3 4; do
 done
 ```
 
-Each job discovers the complete suite, checks for at least 356 unique
+Each job discovers the complete suite, checks for at least 360 unique
 test IDs, sorts them and runs every fourth case starting at its own
 one-based position. New cases enter the same partition automatically.
 Skips, expected failures, unexpected successes and incomplete runs fail
@@ -6046,27 +6046,47 @@ callback. Preserve any files already registered and propagate the error.
 
 #### Defer the clean store reservation until the start window
 
-Choose this form **instead of** the two-result staging call above when
-the same trusted owner will also [reserve the managed store channels](#reserve-the-managed-store-channels).
-The default call still returns just the receipt and file check. The v12
-refusal flow cannot reserve clean stores.
+To prepare one managed command in the original v11 task, select its
+scope at staging. The generator passes the reviewed manifest digest
+directly to the selected owner function. The default call still returns
+just the receipt and file check. The v12 refusal flow and `staged_check`
+cannot be combined with a store reservation.
+
+| `prepare_stores` | Capture files | Last step if separately approved and launched | Requires `exchange_registered` |
+| --- | ---: | --- | --- |
+| [`payer-only`](#stop-after-creating-the-managed-payer) | 16 | Retain the empty payer after preflight and public offer refusal | No |
+| [`journal-setup`](#initialize-the-empty-provider-journal-under-task-ownership) | 16 | Retain the payer, then initialize and retain the empty journal in the owner | No |
+| [`owner-stores`](#reserve-the-managed-store-channels) | 57 | Complete the managed clean exchange and recovery | Yes |
 
 ```python
 receipt, file_check, reserve_once = stage(
     task, node_path=str(target_node), runtime_pin=reviewed_node_pin, parts=parts,
     review_channel=review_channel, review_staging=review_staging,
-    prepare_stores=owner_prepare_stores,
+    prepare_stores="payer-only",
 )
 
 # Keep the original task open. Call once inside the reviewed start window.
-reservation = reserve_once()
+command, run_once = reserve_once(python=reviewed_python)
 ```
 
-Supply a trusted reservation function accepting the original task and
-the keyword `manifest_sha256`. It must only prepare the owner resources
-and return the unlaunched reservation. The task must support
-`exchange_registered` before staging. A callable method alone cannot
-establish SQLite sidecar accounting or permission to execute.
+Stop here for review. Both setup modes use the same payer command.
+Keep the returned `run_once` with its command because the journal step
+belongs to the owner. Each attempt needs a fresh task. Never reuse a
+setup database or promote a setup into a full run.
+
+The named modes require the task's write, preserve, record, run and
+protected object lookup operations. Only the full mode replaces live
+journal state. If the required operations are missing, the generator
+refuses the selection without switching modes. For a purchase collected
+before task acquisition these checks start at staging. To check the
+owner before collecting responses, use the [fresh task entry](#prepare-all-17-inputs-in-one-fresh-task).
+
+A custom `prepare_stores` callback still receives the original task and
+the keyword `manifest_sha256`. It must only prepare owner resources and
+return the unlaunched reservation. Use `reserve_once()` without arguments
+for this form. The task must support `exchange_registered` before staging.
+Method availability alone cannot establish SQLite sidecar accounting
+or permission to execute.
 
 The staging report may be early. At reservation time the generator
 rechecks the manifest, runtime, sources, installed packages and staged
@@ -6078,7 +6098,7 @@ space and clock around the owner call. It never requests new responses.
 | --- | --- |
 | `STAGED_TASK` or `STAGED_FILE_CHECK` | The original task, directory identities and reviewed pins must still match. |
 | `STORE_DEVICE` | The run profile and its directory must match the selected device. |
-| `STORE_OWNER` | All five directories and the managed exchange method must remain available. |
+| `STORE_OWNER` | All five directories and the operations required by the selected mode must remain available. |
 | `STORE_SPACE_READ` or `STORE_CAPACITY` | Refresh the spending measurement. A measured shortfall carries the required and available bytes. |
 | `STORE_WINDOW` | The start time includes `opensAt` and excludes `closesBefore`. |
 | `STORE_RESERVATION` | Check the final binding and clock, then the owner's reservation outcome. |
@@ -6168,18 +6188,17 @@ responses only once.
 
 ```python
 receipt, file_check, reserve_once = generator["generate_fresh_clean_fixtures"](
-    task, unsigned_selection, prepare_stores=owner_prepare_stores, **fresh_options,
+    task, unsigned_selection, prepare_stores="journal-setup", **fresh_options,
 )
 
 # Keep the same task open until the reviewed start window.
-reservation = reserve_once()
+command, run_once = reserve_once(python=reviewed_python)
 ```
 
-The generator checks for the reservation callback and the task's
-`exchange_registered` method before the first review. It checks again
-around block and lookup collection and between service batches. After
-recording each response stage, it confirms that the exchange method is
-still available before calling the reader. The final clock check also
+The generator checks the selected owner operations before the first
+review, around block and lookup collection and between service batches.
+After recording each response stage, it confirms that the operations
+are still available before calling the reader. The final clock check also
 applies without a store reservation, including the combined message reader
 and the separate v12 preparation. The clock history belongs to this
 preparation. Later reservation and process launch have independent checks.
@@ -7430,6 +7449,13 @@ and a task budget covering the files, the empty database (up to 1 MiB),
 SQLite temporary space, fixtures and supervisor overhead. The spending
 floor and reservations still apply.
 
+The payer and journal setup owners recheck the reviewed manifest, source
+and package pins, runtime, fixtures and original destinations before
+starting the supervisor. They check the 16 captures, directories, device,
+capacity and start window before and immediately after supervisor startup.
+The allocation handler waits for this second check. A late refusal consumes
+the attempt and joins the supervisor without launching the command.
+
 1. After both earlier stages match, only payer setup inherits the
    append-only request and read-only reply descriptors. The new V6
    constructor checks for an absent file and sidecars before requesting
@@ -7526,7 +7552,10 @@ state for review and do not retry, adopt or remove the files.
 
 For a clean v11 fixture without retained SPV, the task owner can prepare
 a single-use command with managed payer, journal, service, intake, spending
-and observer creation. Preparation reserves 57 capture files and starts no processes.
+and observer creation. The direct reservation checks for
+`exchange_registered` before allocating any of the 57 capture files.
+A missing method raises `MANAGED_JOURNAL_EXCHANGE_UNAVAILABLE`.
+Preparation starts no processes.
 
 ```python
 command, run_once = runner["prepare_candidate_store_evidence"](

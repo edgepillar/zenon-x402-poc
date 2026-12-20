@@ -27,6 +27,11 @@ _STAGED_CHECKS = {
     "preflight": RUNNER["prepare_candidate_preflight"],
     "offer-refusal": RUNNER["prepare_candidate_offer_refusal"],
 }
+_STORE_RESERVATIONS = {
+    "payer-only": RUNNER["prepare_candidate_payer_setup"],
+    "journal-setup": RUNNER["prepare_candidate_journal_setup"],
+    "owner-stores": RUNNER["prepare_candidate_store_evidence"],
+}
 _UNSET = object()
 
 
@@ -568,8 +573,19 @@ def _check_reservation_mode(staged_check, prepare_stores, mark_stage):
 
 
 def _check_store_owner(task, prepare_stores, mark_stage, *, clean):
-    if prepare_stores is not None and not (
-            clean and callable(prepare_stores) and callable(getattr(task, "exchange_registered", None))):
+    if prepare_stores is None:
+        return
+    # The two setup commands stop before the provider can replace journal state.
+    # Custom owner callbacks keep the full store requirements.
+    if type(prepare_stores) is str:
+        supported = (prepare_stores in _STORE_RESERVATIONS
+                     and all(callable(getattr(task, key, None)) for key in ("write", "preserve", "run", "record"))
+                     and callable(getattr(getattr(task, "store", None), "object", None)))
+        needs_exchange = prepare_stores == "owner-stores"
+    else:
+        supported = callable(prepare_stores)
+        needs_exchange = True
+    if not clean or not supported or (needs_exchange and not callable(getattr(task, "exchange_registered", None))):
         mark_stage("STORE_OWNER")
         require(False)
 
@@ -815,34 +831,36 @@ def _checked_handoff(task, layout, plan, spending, prepare, mark_stage, *, store
     required = int(plan["requiredAfterStagingBytes"])
     opens = int(plan["fundingStartWindowMs"]["opensAt"])
     closes = int(plan["fundingStartWindowMs"]["closesBefore"])
+    builtin = stores and type(prepare) is str
     pending = [prepare]
 
-    def check_binding():
+    def check_binding(selection):
         if stores:
-            require(callable(getattr(task, "exchange_registered", None)))
+            _check_store_owner(task, selection, mark_stage, clean=True)
         CANDIDATE["task_layout"](task, root, layout)
 
-    def check_owner(*, reserving):
+    def check_owner(selection, *, reserving):
         mark_stage(prefix + "OWNER")
-        check_binding()
+        check_binding(selection)
         mark_stage(prefix + "SPACE_READ")
         available = RUNNER["spending_available_bytes"](spending)
         mark_stage(prefix + "CAPACITY")
         CANDIDATE["require_capacity"](required, available)
         mark_stage(prefix + "OWNER")
-        check_binding()
+        check_binding(selection)
         mark_stage(prefix + "WINDOW")
         require(opens <= time.time_ns() // 1_000_000 < closes)
         if reserving:
             # The stage recorder can also consume time. Leave no callback
             # between the last binding and clock checks and the reservation.
             mark_stage(prefix + "RESERVATION")
-            check_binding()
+            check_binding(selection)
             require(opens <= time.time_ns() // 1_000_000 < closes)
 
     def reserve(**options):
         require(bool(pending))
-        prepare = pending.pop()
+        selection = pending.pop()
+        reserve_files = _STORE_RESERVATIONS[selection] if builtin else selection
         # Staging may precede the start window. Never reuse the old observations.
         report = CANDIDATE["check_reviewed_files"](task, layout, plan, mark_stage)
         mark_stage(prefix + "DEVICE")
@@ -852,12 +870,12 @@ def _checked_handoff(task, layout, plan, spending, prepare, mark_stage, *, store
         require(report["spendingCapacityFitsAtCheck"] is True)
         mark_stage(prefix + "WINDOW")
         require(report["fundingWindowFitsAtCheck"] is True)
-        check_owner(reserving=True)
-        result = prepare(task, manifest_sha256=plan["manifestPin"]["sha256"], **options)
-        check_owner(reserving=False)
+        check_owner(selection, reserving=True)
+        result = reserve_files(task, manifest_sha256=plan["manifestPin"]["sha256"], **options)
+        check_owner(selection, reserving=False)
         return result
 
-    if stores:
+    if stores and not builtin:
         return lambda: reserve()
     return lambda *, python: reserve(python=python)
 
@@ -875,6 +893,9 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
     Both receive the observer line. Any refusal escapes the task without retry.
     A staged_check of "preflight" or "offer-refusal" adds a single-use
     reserve(*, python) to the result and excludes a store reservation.
+    For a fresh v11 layout, prepare_stores can select "payer-only",
+    "journal-setup" or "owner-stores" for a separate reserve(*, python).
+    No returned reservation starts the selected command.
     """
     mark_stage("FIXTURE_INPUTS")
     _check_reservation_mode(staged_check, prepare_stores, mark_stage)
