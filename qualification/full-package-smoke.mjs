@@ -629,6 +629,26 @@ function checkPackageTarget(specifier, parent, url, path, targets) {
   else targets.set(specifier, path);
 }
 
+// A VM parser accepts the format we choose, even for a body that would
+// load under a different format. Only consult manifests from checked bytes.
+function packageFormat(path, scopes) {
+  switch (posix.extname(path)) {
+    case '.mjs': return 'module';
+    case '.cjs': return 'commonjs';
+    case '.json': return 'json';
+    case '.js': break;
+    default: assert.fail('unexpected package file extension');
+  }
+  // A dependency cannot inherit the importing package's type. In this
+  // selection every .js file has a manifest inside its own installation.
+  let dir = posix.dirname(path);
+  while (posix.basename(dir) !== 'node_modules' && dir !== posix.dirname(dir)) {
+    if (scopes.has(dir)) return scopes.get(dir);
+    dir = posix.dirname(dir);
+  }
+  assert.fail('missing selected package scope');
+}
+
 // Read each row once. Never call the compiled functions or evaluate the
 // modules. A package request must resolve from its own parent to a selected
 // URL. An unselected copy of the same package cannot stand in.
@@ -638,7 +658,7 @@ export async function linkPackageModules(rows, { root, resolve, readPackage, res
   assert.equal(typeof vm.SourceTextModule?.prototype.instantiate, 'function');
   const context = vm.createContext();
   const modules = new Map(), boundaries = new Map(), byUrl = new Map();
-  const callers = new Map();
+  const callers = new Map(), scopes = new Map();
   const counts = { modules: 0, commonjs: 0, json: 0, moduleImports: 0, commonjsImports: 0, builtinImports: 0 };
   const decoder = new TextDecoder('utf-8', { fatal: true });
   for (const [index, row] of rows.entries()) {
@@ -660,9 +680,20 @@ export async function linkPackageModules(rows, { root, resolve, readPackage, res
       counts.commonjs++;
     } else {
       assert.equal(row.format, 'json');
-      JSON.parse(source);
+      const data = JSON.parse(source);
+      if (posix.basename(row.path) === 'package.json') {
+        assert.ok(data !== null && typeof data === 'object' && !Array.isArray(data));
+        const type = Object.hasOwn(data, 'type') ? data.type : 'commonjs';
+        assert.ok(type === 'module' || type === 'commonjs');
+        scopes.set(posix.dirname(row.path), type);
+      }
       counts.json++;
     }
+  }
+  // Catalog order can put the governing manifest after the module.
+  for (const [index, row] of rows.entries()) {
+    mark('package-format-' + (index + 1));
+    assert.equal(row.format, packageFormat(row.path, scopes));
   }
   const requires = checkRequires(callers, rows, root, byUrl, resolveRequire, mark);
   const packageTargets = new Map(targets);

@@ -429,7 +429,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 152 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 84 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 92 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -873,7 +873,21 @@ Record skipped runtime checks as unobserved. Neither scope establishes
 Linux G1 acceptance.
 
 After the first comparison, `link-installed` checks each file's length
-and digest again. It links 168 ES modules, compiles 157 CommonJS sources
+and digest again. Before resolving imports or CommonJS requests, it checks
+the catalog format against the selected files. For each of the 312 `.js`
+files, the nearest checked `package.json` determines the format. The search
+stops at the dependency's `node_modules` boundary. A manifest without
+`type` selects CommonJS in this profile. Missing scopes, malformed manifests
+and unrecognized types fail the check. The extensions `.mjs`, `.cjs` and
+`.json` determine their own formats.
+
+For `package-format-N`, inspect row N and its nearest selected manifest.
+For example, the ESM subdirectory of `@noble/hashes` has its own manifest.
+Check its declaration before the package root. This comparison uses the
+bytes already checked in the package pass. It does not observe a loader
+hook or evaluate a module.
+
+The installed check links 168 ES modules, compiles 157 CommonJS sources
 without running them and parses 79 JSON files. It checks 414 static ESM requests
 to ES modules, 13 to CommonJS and 25 to builtins. Each request resolves
 from its own parent. A relative import must match the exact file URL
