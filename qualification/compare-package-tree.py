@@ -1,10 +1,13 @@
-"""Compare an npm tree to a reviewed plan without loading packages.
+"""Check the reviewed runtime lock and compare npm trees without loading packages.
 
-The diagnostic can inspect another checkout. The fresh-install check only
-accepts this checkout. Neither uses the installed lock to choose file paths.
+The source check needs no installation. The diagnostic can inspect another
+checkout. The fresh-install check only accepts this checkout. Neither uses
+the installed lock to choose file paths.
 """
+from collections import deque
 import json
 from pathlib import Path, PurePosixPath
+import re
 import runpy
 import stat
 import sys
@@ -39,8 +42,70 @@ def package_root(name):
     return prefix + boundary + "/".join(parts[:count])
 
 
+def locked_dependency(rows, parent, name):
+    # Location lookup in this project's npm v3 lock, never a filesystem walk.
+    # A nearer record shadows its ancestors even when that record is invalid.
+    require(re.fullmatch(r"(?:@[a-z0-9_][a-z0-9_.-]*/)?[a-z0-9_][a-z0-9_.-]*", name))
+    require("node_modules" not in name.split("/"))
+    while True:
+        candidate = (parent + "/" if parent else "") + "node_modules/" + name
+        if candidate in rows:
+            return candidate
+        require(parent)
+        parent = parent.rpartition("node_modules/")[0].rstrip("/")
+
+
+def check_declarations(manifest, record):
+    require(type(manifest) is dict and type(record) is dict)
+    for field in ("dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta"):
+        declared = manifest.get(field, {})
+        require(type(declared) is dict and encode(declared) == encode(record.get(field, {})))
+
+
+def source_lock_coverage(project, rows, files, mark):
+    mark("SOURCE_LOCK_PROJECT")
+    check_declarations(project, rows.get(""))
+    positions = {name: i for i, name in enumerate(sorted(rows))}
+    pending, reached, edges = deque([""]), set(), 0
+    while pending:
+        parent = pending.popleft()
+        stage = f"SOURCE_LOCK_{positions[parent]:03d}"
+        mark(stage)
+        row = rows[parent]
+        required, optional = row.get("dependencies", {}), row.get("optionalDependencies", {})
+        require(type(required) is dict and type(optional) is dict)
+        # Optional overrides and peer-only edges cannot prove that a package
+        # belongs to the mandatory runtime graph.
+        for index, name in enumerate(sorted(required.keys() - optional.keys()), 1):
+            mark(f"{stage}_EDGE_{index:03d}")
+            require(type(required[name]) is str and required[name].strip())
+            target = locked_dependency(rows, parent, name)
+            edges += 1
+            if target in reached:
+                continue
+            record = rows[target]
+            require(type(record) is dict)
+            for field in ("version", "resolved", "integrity"):
+                require(type(record.get(field)) is str and record[field].strip())
+            for flag in ("dev", "devOptional", "optional", "link"):
+                require(record.get(flag, False) is False)
+            reached.add(target)
+            pending.append(target)
+
+    roots = set()
+    for index, name in enumerate(files, 1):
+        mark(f"PACKAGE_{index:03d}_RUNTIME")
+        package = package_root(name)
+        require(package in reached and package + "/package.json" in files)
+        roots.add(package)
+    return dict(runtimeLockEntries=len(reached), runtimeEdgesChecked=edges, packageRootsCovered=len(roots),
+                nestedPackageRoots=sum(name.count("node_modules/") > 1 for name in roots),
+                packageFilesPlanned=len(files))
+
+
 def compare_record(root, manifest, expected, observed):
     require(type(expected) is dict and type(observed) is dict)
+    check_declarations(manifest, expected)
     require(manifest.get("name") == root.rsplit("node_modules/", 1)[1])
     require(manifest.get("version") == expected.get("version"))
     for field in ("version", "resolved", "integrity"):
@@ -152,7 +217,8 @@ def compare_tree(tree, files, formats, expected_lock, mark, *, fresh=False):
                 absentScopesChecked=len(absent), **extra)
 
 
-def compare(tree, digest, retained, mark, *, fresh=False):
+def compare(tree, digest, retained, mark, *, fresh=False, source_only=False):
+    require(not source_only or (tree is None and not fresh))
     mark("SOURCE_PLAN")
     repo = HERE.parent
     rows = HARNESS["source_pin_plan"](repo, retained_funding=retained)
@@ -168,9 +234,15 @@ def compare(tree, digest, retained, mark, *, fresh=False):
         require(list(declared) == list(files) and (formats is None or formats == declared))
         formats = declared
     mark("SOURCE_LOCK")
-    lock = HARNESS["read_pinned_source"](repo, "package-lock.json", pins["package-lock.json"], None, mark)
-    result = compare_tree(repo if fresh else tree, files, formats, lock_rows(lock), mark, fresh=fresh)
-    status = "FRESH_PACKAGE_TREE_COMPARED" if fresh else "PACKAGE_TREE_COMPARED"
+    lock = lock_rows(HARNESS["read_pinned_source"](repo, "package-lock.json", pins["package-lock.json"], None, mark))
+    project = decode(HARNESS["read_pinned_source"](repo, "package.json", pins["package.json"], None, mark))
+    coverage = source_lock_coverage(project, lock, files, mark)
+    if source_only:
+        result = dict(installedFilesChecked=0, **coverage)
+        status = "SOURCE_PACKAGE_LOCK_MATCHED"
+    else:
+        result = compare_tree(repo if fresh else tree, files, formats, lock, mark, fresh=fresh)
+        status = "FRESH_PACKAGE_TREE_COMPARED" if fresh else "PACKAGE_TREE_COMPARED"
     return dict(status=status, sourcePinsSha256=digest, retainedFunding=retained,
                 moduleAdmission="NOT_ESTABLISHED", applicationProgramsExecuted=0, **result)
 
@@ -184,7 +256,9 @@ def cli(args):
 
     try:
         require(len(args) >= 3 and args[0] == "--source-pins-sha256")
-        if args[2:] == ["--fresh-install"]:
+        if args[2:] in (["--source-lock"], ["--source-lock", "--retained-funding"]):
+            result = compare(None, args[1], len(args) == 4, mark, source_only=True)
+        elif args[2:] == ["--fresh-install"]:
             result = compare(None, args[1], False, mark, fresh=True)
         else:
             require(len(args) in (4, 5) and args[2] == "--installation-root")

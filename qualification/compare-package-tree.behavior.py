@@ -17,6 +17,112 @@ OUTER = "node_modules/@scope/example"
 INNER = OUTER + "/node_modules/example"
 
 
+class SourceLock(unittest.TestCase):
+    def setUp(self):
+        self.project = dict(dependencies={"@scope/example": "2"})
+        self.rows = {
+            "": self.project.copy(),
+            OUTER: dict(version="2", resolved="registry/2", integrity="digest-2", dependencies={"example": "1"}),
+            INNER: dict(version="1", resolved="registry/1", integrity="digest-1", dependencies={"@scope/example": "2"}),
+        }
+        self.files = {OUTER + "/package.json", INNER + "/package.json", INNER + "/esm/package.json"}
+        self.stages = []
+
+    def check(self):
+        return tool["source_lock_coverage"](self.project, self.rows, sorted(self.files), self.stages.append)
+
+    def refused(self, stage):
+        with self.assertRaises(ValueError):
+            self.check()
+        self.assertEqual(self.stages[-1], stage)
+
+    def test_nested_scope_hoisted_cycle_and_unused_rows(self):
+        self.rows["node_modules/unused"] = dict(dev=True)
+        self.assertEqual(self.check(), dict(runtimeLockEntries=2, runtimeEdgesChecked=3, packageRootsCovered=2,
+                                            nestedPackageRoots=1, packageFilesPlanned=3))
+
+    def test_nearest_copy_cannot_fall_through_to_a_usable_ancestor(self):
+        self.rows["node_modules/example"] = self.rows[INNER]
+        for changes in (dict(dev=True), dict(optional=True), dict(devOptional=True), dict(link=True),
+                        dict(dev=0), dict(integrity=""), dict(resolved=None), dict(version=" ")):
+            with self.subTest(changes=changes):
+                self.rows[INNER] = dict(self.rows["node_modules/example"], **changes)
+                self.refused("SOURCE_LOCK_001_EDGE_001")
+        del self.rows[INNER]
+        self.refused("PACKAGE_001_RUNTIME")
+
+    def test_missing_required_edge_even_outside_selected_files(self):
+        self.rows[INNER]["dependencies"]["not-in-lock"] = "1"
+        self.refused("SOURCE_LOCK_002_EDGE_002")
+
+    def test_optional_and_peer_only_edges_do_not_qualify(self):
+        self.rows[OUTER]["optionalDependencies"] = {"example": "1"}
+        self.refused("PACKAGE_001_RUNTIME")
+        del self.rows[OUTER]["optionalDependencies"]
+        self.rows[OUTER]["peerDependencies"] = self.rows[OUTER].pop("dependencies")
+        self.refused("PACKAGE_001_RUNTIME")
+
+    def test_project_declarations_must_match_the_lock(self):
+        self.rows[""] = dict(dependencies={"@scope/example": "3"})
+        self.refused("SOURCE_LOCK_PROJECT")
+
+    def test_development_only_core_or_zod_stops_before_reading_an_installation(self):
+        repo = tool["HERE"].parent
+        digest = harness["pin"](encode(harness["source_pin_plan"](repo)))["sha256"]
+        check = tool["compare"]
+        decode_lock = tool["lock_rows"]
+        for package in ("@x402/core", "zod"):
+            def changed(raw):
+                rows = decode_lock(raw)
+                rows["node_modules/" + package]["dev"] = True
+                return rows
+
+            inspect = Mock()
+            with self.subTest(package=package), patch.dict(check.__globals__, lock_rows=changed, compare_tree=inspect):
+                with self.assertRaises(ValueError):
+                    check(None, digest, False, self.stages.append, fresh=True)
+                inspect.assert_not_called()
+                self.assertRegex(self.stages[-1], r"^SOURCE_LOCK_\d{3}_EDGE_\d{3}$")
+
+    def test_invalid_name_cannot_select_a_lock_location(self):
+        for name in ("../other", "other/node_modules/example", "@scope/..", "node_modules", "a\\b", ""):
+            with self.subTest(name=name):
+                self.rows[OUTER]["dependencies"] = {name: "1"}
+                self.refused("SOURCE_LOCK_001_EDGE_001")
+
+    def test_current_plans_never_inspect_an_installation(self):
+        original = Path.lstat
+
+        def source_only(path):
+            self.assertNotIn("node_modules", path.parts)
+            return original(path)
+
+        with patch.object(Path, "lstat", source_only):
+            for retained in (False, True):
+                rows = harness["source_pin_plan"](tool["HERE"].parent, retained_funding=retained)
+                digest = harness["pin"](encode(rows))["sha256"]
+                args = ["--source-pins-sha256", digest, "--source-lock"]
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    self.assertEqual(tool["cli"](args + (["--retained-funding"] if retained else [])), 0)
+                self.assertEqual(tool["decode"](out.getvalue().encode()), dict(
+                    status="SOURCE_PACKAGE_LOCK_MATCHED", sourcePinsSha256=digest, retainedFunding=retained,
+                    moduleAdmission="NOT_ESTABLISHED", applicationProgramsExecuted=0, installedFilesChecked=0,
+                    runtimeLockEntries=110, runtimeEdgesChecked=212, packageRootsCovered=74,
+                    nestedPackageRoots=5, packageFilesPlanned=404))
+
+    def test_cli_refuses_mixed_modes_and_wrong_plan_without_a_partial_receipt(self):
+        args = ["--source-pins-sha256", "0" * 64, "--source-lock"]
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(tool["cli"](args + ["--fresh-install"]), 1)
+            self.assertEqual(tool["cli"](args + ["--installation-root", str(TREE)]), 1)
+            self.assertEqual(tool["cli"](args), 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(err.getvalue(), "PACKAGE_TREE_COMPARISON_UNKNOWN\nstage=ARGUMENTS\n" * 2
+                         + "PACKAGE_TREE_COMPARISON_UNKNOWN\nstage=SOURCE_PLAN\n")
+
+
 class PackageTree(unittest.TestCase):
     def setUp(self):
         self.files = {
@@ -75,6 +181,15 @@ class PackageTree(unittest.TestCase):
     def test_dev_difference_reports_only_the_manifest_position(self):
         self.observed[INNER]["dev"] = True
         self.assertEqual(self.compare()["devFlagDifferences"], [5])
+
+    def test_matching_locks_cannot_override_the_selected_manifest(self):
+        for field in ("dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta"):
+            with self.subTest(field=field):
+                self.identities = [1]
+                self.expected[INNER] = dict(self.observed[INNER], **{field: {"other": "2"}})
+                self.observed[INNER] = self.expected[INNER]
+                self.refused("PACKAGE_005_LOCK")
+                del self.expected[INNER][field]
 
     def test_unselected_hidden_records_never_choose_files(self):
         self.observed["node_modules/unselected"] = dict(version="1")
@@ -185,7 +300,11 @@ class PackageTree(unittest.TestCase):
                 if name == root + "/package.json":
                     record = tool["decode"](raw)
                     record.update(name=root.rsplit("node_modules/", 1)[1], version=self.expected[root]["version"])
+                    for field in ("dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta"):
+                        if field in self.expected[root]:
+                            record[field] = self.expected[root][field]
                     raw = encode(record).ljust(len(raw))
+                    self.assertEqual(len(raw), selected[name]["bytes"])
                 self.files[name] = raw
         self.pins = {name: harness["pin"](raw) for name, raw in self.files.items()}
         result = self.compare(fresh=True)
