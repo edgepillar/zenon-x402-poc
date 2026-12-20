@@ -2834,7 +2834,7 @@ try {
         packages = []
         self.observed = SimpleNamespace(available=int(receipt["availableBytes"]), device=123,
             runtime=receipt["runtimeBinaryPin"], missing=None, packages=packages, stages=[], now=0, occupied=False,
-            scratch_inode=1)
+            scratch_inode=1, layout_inodes={"budget": 2, "funding": 3, "provider": 4, "provider/observers": 5})
         obs = self.observed
         self.channel_args = dict(node_path=host["nodePath"], runtime_pin=receipt["runtimeBinaryPin"],
             reserved_bytes=host["reservedBytes"], max_database_bytes=host["maxDatabaseBytes"],
@@ -2857,7 +2857,9 @@ try {
 
         def directory(root):
             self.assertIsNotNone(self.lookup(root))
-            return SimpleNamespace(st_dev=obs.device, st_ino=obs.scratch_inode if root == self.task.scratch else len(root.parts))
+            inode = (obs.scratch_inode if root == self.task.scratch
+                     else obs.layout_inodes[str(root.relative_to(self.task.scratch))])
+            return SimpleNamespace(st_dev=obs.device, st_ino=inode)
 
         clock = SimpleNamespace(time_ns=lambda: obs.now * 1000000)
         with patch.dict(env, sys=SimpleNamespace(platform="linux"), read_pinned_source=source,
@@ -2884,6 +2886,13 @@ try {
                       profile_limits=limits, bootstrap_ms=self.template["bootstrapMs"], total_ms=self.template["totalMs"],
                       parts=dict(self.parts))
         return line + material + original, inputs, encode(compact)
+
+    def channel_stub(self, request, channel):
+        def plan(task, *, include_layout, **_inputs):
+            self.assertTrue(include_layout)
+            return request, channel, CANDIDATE["task_layout"](task, task.scratch)
+
+        return plan
 
     def test_fixture_generator_stages_all_files_from_a_compact_purchase_in_one_fresh_task(self):
         self.check_managed_generation(refusal=False)
@@ -3002,7 +3011,7 @@ try {
                 obs.now = int(plan["fundingStartWindowMs"]["closesBefore"])
                 return plan["handoffRefusalSha256"]
 
-            with patch.dict(CANDIDATE, plan_installed_channel=Mock(return_value=(request, channel)),
+            with patch.dict(CANDIDATE, plan_installed_channel=self.channel_stub(request, channel),
                             prepare_channel_messages=Mock(return_value=((), observer)),
                             plan_installed_from_channel=Mock(return_value=(selection, staging)),
                             stage_and_check_installation=stopped):
@@ -4787,7 +4796,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             del partial[messages[-1]]
             stopped = Mock(side_effect=AssertionError)
             args.update(review_channel=Mock(return_value=digest), review_staging=stopped)
-            with patch.dict(CANDIDATE, plan_installed_channel=Mock(return_value=(request, channel)),
+            with patch.dict(CANDIDATE, plan_installed_channel=self.channel_stub(request, channel),
                             prepare_channel_messages=Mock(return_value=(services, observer)),
                             plan_installed_from_channel=stopped):
                 for table in (partial, {**complete, b"extra": bytes(64)}, {**partial, b"foreign": bytes(64)},
@@ -4924,14 +4933,14 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             args.update(review_channel=Mock(return_value=pin(channel)["sha256"]), read_responses=reader,
                         review_handoff_refusal=stopped, review_staging=stopped)
             generate = GENERATOR["generate_handoff_refusal_fixtures"]
-            with patch.dict(CANDIDATE, plan_installed_channel=Mock(return_value=(request, channel)),
+            with patch.dict(CANDIDATE, plan_installed_channel=self.channel_stub(request, channel),
                             prepare_channel_messages=Mock(return_value=((), b"observer")),
                             plan_installed_from_channel=Mock(return_value=(selection, staging))):
                 # A rise in live capacity cannot change the reviewed host receipt.
                 old = json.loads(request)
                 old["hostReceipt"] = encode(dict(json.loads(old["hostReceipt"]),
                                                  availableBytes=str(minimum - 1))).decode()
-                with patch.dict(CANDIDATE, plan_installed_channel=Mock(return_value=(encode(old), channel))), \
+                with patch.dict(CANDIDATE, plan_installed_channel=self.channel_stub(encode(old), channel)), \
                         self.assertRaises(GENERATOR["CapacityError"]) as stale:
                     generate(self.task, io.BytesIO(raw), **args)
                 self.assertEqual((obs.stages[-1], stale.exception.shortfall_bytes), ("CHANNEL_CAPACITY", 1))
@@ -4960,6 +4969,25 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                         self.assertEqual(review.call_count, int(available == full))
             stopped.assert_not_called()
             self.task.write.assert_not_called()
+
+    def test_fixture_generator_rechecks_registered_observers_before_reading_responses(self):
+        with self.installed_task() as obs, self.fresh_layout() as layout:
+            raw, args, _ = self.generator_inputs()
+            reader, staging = Mock(side_effect=AssertionError), Mock(side_effect=AssertionError)
+
+            def review(_request, channel):
+                layout.dirs[self.task.scratch / "provider" / "observers"].st_ino += 50
+                return pin(channel)["sha256"]
+
+            with self.assertRaises(ValueError):
+                GENERATOR["generate_clean_fixtures"](
+                    self.task, io.BytesIO(raw), **args, provision_layout=True,
+                    review_channel=review, read_responses=reader, review_staging=staging)
+            self.assertEqual(obs.stages[-1], "FIXTURE_TASK")
+            reader.assert_not_called()
+            staging.assert_not_called()
+            self.assertEqual((self.task.write.call_count, self.task.preserve.call_count), (3, 3))
+            self.assertFalse(layout.files)
 
     def test_fixture_generator_rechecks_owner_across_reviews_and_never_retries(self):
         with self.installed_task() as obs:
@@ -4991,7 +5019,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 obs.now = 74500
                 return proofs, reply
 
-            with patch.dict(CANDIDATE, plan_installed_channel=Mock(return_value=(request, channel)),
+            with patch.dict(CANDIDATE, plan_installed_channel=self.channel_stub(request, channel),
                             prepare_channel_messages=Mock(return_value=((), observer)),
                             plan_installed_from_channel=Mock(side_effect=AssertionError)):
                 for change, expected in (
@@ -5646,6 +5674,12 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         refuse.assert_not_called()
 
     def test_staged_files_reject_task_replacement_during_readback(self):
+        self.check_readback_replacement(lambda obs: setattr(obs, "device", obs.device + 1))
+
+    def test_staged_files_reject_funding_replacement_during_readback(self):
+        self.check_readback_replacement(lambda obs: obs.layout_inodes.update(funding=61))
+
+    def check_readback_replacement(self, replace):
         with self.installed_task() as obs:
             raw, plan = self.installed_plan()
             line = encode(plan)
@@ -5653,7 +5687,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             def replace_at_end(stage):
                 obs.stages.append(stage)
                 if stage == "STAGED_FILE_CHECK":
-                    obs.device += 1
+                    replace(obs)
 
             with self.staged_files(obs), self.assertRaises(ValueError):
                 CANDIDATE["stage_and_check_installation"](
@@ -5781,6 +5815,63 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertEqual(obs.stages[-1], "STAGED_TASK")
             self.assertEqual(list(self.files), ["manifest.private.json"])
             self.task.write.assert_called_once()
+
+    def test_split_channel_rejects_a_changed_provider_before_rebuilding(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            request, line, layout = CANDIDATE["plan_installed_channel"](
+                self.task, **self.channel_args, include_layout=True)
+            self.assertEqual((request, line), (encode(self.channel_input), encode(self.channel)))
+            obs.layout_inodes["provider"] += 50
+            staging = encode(plan)
+            stopped = Mock(side_effect=AssertionError)
+            stage = CANDIDATE["stage_and_check_installation"]
+            with patch.dict(stage.__globals__, prepare_candidate=stopped), self.assertRaises(ValueError):
+                stage(self.task, raw, staging, staging_sha256=pin(staging)["sha256"],
+                      parts=self.parts, expected_layout=layout, mark_stage=obs.stages.append)
+            self.assertEqual(obs.stages[-1], "STAGED_TASK")
+            stopped.assert_not_called()
+            self.task.write.assert_not_called()
+
+    def test_installed_layout_refuses_aliases_and_swapped_parents_before_writing(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            ids = obs.layout_inodes
+            with patch.dict(ids, funding=ids["budget"]), self.assertRaises(ValueError):
+                self.installed_stage(raw, plan)
+            self.assertEqual(obs.stages[-1], "STAGED_TASK")
+
+            def swap(stage):
+                obs.stages.append(stage)
+                if stage == "REVIEWED_PINS":
+                    ids["budget"], ids["funding"] = ids["funding"], ids["budget"]
+
+            with self.assertRaises(ValueError):
+                self.installed_stage(raw, plan, mark_stage=swap)
+            self.assertIn("REVIEWED_PINS", obs.stages)
+            self.assertEqual(obs.stages[-1], "STAGED_TASK")
+            self.task.write.assert_not_called()
+
+    def test_installed_writes_stop_on_same_device_layout_replacement(self):
+        with self.installed_task() as obs:
+            raw, plan = self.installed_plan()
+            for child, stop in (("budget", 1), ("funding", 7), ("provider", 15),
+                                ("provider/observers", 17), ("provider/observers", 18)):
+                with self.subTest(directory=child, after=stop):
+                    self.files = {}
+                    self.task.write.reset_mock()
+
+                    def write(name, data, *, disposable):
+                        result = self.write(name, data, disposable=disposable)
+                        if len(self.files) == stop:
+                            obs.layout_inodes[child] += 50
+                        return result
+
+                    self.task.write.side_effect = write
+                    with self.assertRaises(ValueError):
+                        self.installed_stage(raw, plan)
+                    self.assertEqual(obs.stages[-1], "STAGED_TASK")
+                    self.assertEqual((len(self.files), self.task.write.call_count), (stop, stop))
 
     def test_installed_writes_refuse_the_last_handoff_file_one_byte_below_capacity(self):
         request = encode(self.planned_poll_channel())

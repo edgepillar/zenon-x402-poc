@@ -1308,7 +1308,23 @@ def stage_synthetic_candidate(task, stream, *, selection_sha256, header_sha256, 
 
 
 LAYOUT_STEPS = (("budget",), ("funding",), ("provider", "provider/observers"))
-LAYOUT_BYTES = encode(dict(version=1, directories=[name for step in LAYOUT_STEPS for name in step]))
+LAYOUT_NAMES = tuple(name for step in LAYOUT_STEPS for name in step)
+LAYOUT_BYTES = encode(dict(version=1, directories=list(LAYOUT_NAMES)))
+
+
+def task_layout(task, scratch, expected=None):
+    """Bind each directory to its path in memory, including after files start arriving."""
+    require(task.scratch == scratch and os.environ.get("SPV_TASK_SCRATCH", str(scratch)) == str(scratch))
+    require(absolute(str(scratch)) == scratch and scratch != scratch.parent)
+    rows = []
+    for root in (scratch, *(scratch / name for name in LAYOUT_NAMES)):
+        info = RUNNER["private_store_directory"](root)
+        rows.append((root, info.st_dev, info.st_ino))
+    require(all(dev == rows[0][1] for _, dev, _ in rows))
+    require(len({ino for _, _, ino in rows}) == len(rows))
+    observed = tuple(rows)
+    require(expected is None or observed == expected)
+    return observed
 
 
 def _check_layout(task, scratch, directories, identities, marker=None):
@@ -1520,15 +1536,16 @@ def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, c
     raw = encode(complete)
     require(len(raw) <= LIMIT)
     report["selectionSha256"] = pin(raw)["sha256"]
-    return raw, encode(report)
+    layout = tuple((path, *identity) for path, identity in identities.items())
+    return raw, encode(report), layout
 
 
 def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes,
                            max_database_bytes, workload, bundle_input=None, channel_input=None,
                            purchase_input=None, provision_layout=False, layout_closes_before_ms=None,
                            layout_messages=None, before_layout=None, layout_private_bytes=0,
-                           mark_stage=lambda _stage: None):
-    """Return the exact private request bytes and the channel plan line for independent review."""
+                           mark_stage=lambda _stage: None, include_layout=False):
+    """Return the review bytes and optionally the in-process directory identities."""
     # Validate and snapshot the selection before any optional layout writes.
     mark_stage("WORKLOAD")
     originals = service_workload(workload)
@@ -1545,7 +1562,7 @@ def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, 
     require(len(snapshot) <= LIMIT)
     inputs = decode(snapshot)
     mark_stage("HOST_SELECTION")
-    require(type(provision_layout) is bool)
+    require(type(provision_layout) is bool and type(include_layout) is bool)
     require(type(layout_private_bytes) is int and layout_private_bytes >= 0
             and (provision_layout or layout_private_bytes == 0))
     require(layout_messages is None or provision_layout)
@@ -1559,13 +1576,19 @@ def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, 
                    sourcePinsSha256=source_pins_sha256, workload=workload, **inputs)
     if provision_layout:
         require(type(runtime_pin) is dict)
-        return _plan_fresh_channel(task, scratch, host, dict(runtime_pin), request, mark_stage,
-                                   layout_closes_before_ms, layout_messages, before_layout, layout_private_bytes)
-    observed = installed_task_host(scratch, host, runtime_pin, source_pins_sha256, mark_stage)
-    mark_stage("SELECTION")
-    raw = encode(dict(request, hostReceipt=encode(observed).decode()))
-    report = plan_service_requests(io.BytesIO(raw), pin(raw)["sha256"], mark_stage, channel=True)
-    return raw, encode(report)
+        raw, line, layout = _plan_fresh_channel(
+            task, scratch, host, dict(runtime_pin), request, mark_stage,
+            layout_closes_before_ms, layout_messages, before_layout, layout_private_bytes)
+    else:
+        mark_stage("TASK_LAYOUT")
+        layout = task_layout(task, scratch)
+        observed = installed_task_host(scratch, host, runtime_pin, source_pins_sha256, mark_stage)
+        mark_stage("SELECTION")
+        raw = encode(dict(request, hostReceipt=encode(observed).decode()))
+        line = encode(plan_service_requests(io.BytesIO(raw), pin(raw)["sha256"], mark_stage, channel=True))
+    mark_stage("TASK_LAYOUT")
+    task_layout(task, scratch, layout)
+    return (raw, line, layout) if include_layout else (raw, line)
 
 
 def clean_profile_plan(buyer, originals, limits):
@@ -2040,10 +2063,12 @@ def stage_installed_candidate(task, stream, *, selection_sha256, header_sha256, 
     mark_stage("PRIVATE_PINS")
     require(type(parts) is dict)
     scratch = task.scratch
+    mark_stage("STAGED_TASK")
+    layout = task_layout(task, scratch)
     inputs = reviewed_candidate_inputs(stream, selection_sha256=selection_sha256, header_sha256=header_sha256,
                                        manifest_sha256=manifest_sha256, complete=True, task_scratch=scratch,
                                        mark_stage=mark_stage, require_channel=True)
-    return _stage_installed(task, scratch, inputs, parts, mark_stage)
+    return _stage_installed(task, scratch, inputs, parts, mark_stage, layout)
 
 
 def _reviewed_plan(selection_bytes, staging_line, staging_sha256, mark_stage, *, refusal=False):
@@ -2104,12 +2129,14 @@ def stage_reviewed_installation(task, selection_bytes, staging_line, *, staging_
     return _stage_reviewed(task, selection_bytes, reviewed, parts, mark_stage)
 
 
-def _stage_reviewed(task, selection_bytes, reviewed, parts, mark_stage, captured_manifest=None):
+def _stage_reviewed(task, selection_bytes, reviewed, parts, mark_stage, captured_manifest=None, *, layout=None):
     require(type(parts) is dict)
     digest = reviewed["selectionSha256"]
     mark_stage("FUNDING_WINDOW")
     require(time.time_ns() // 1000000 < decimal(reviewed["fundingStartWindowMs"]["closesBefore"]))
     scratch = task.scratch
+    mark_stage("STAGED_TASK")
+    layout = task_layout(task, scratch, layout)
     reference, frames = prepare_candidate(io.BytesIO(selection_bytes), digest, mark_stage, include_manifest=True,
                                           include_private=True, task_scratch=scratch, require_channel=True)
     refusal = reviewed["version"] == 3
@@ -2125,7 +2152,7 @@ def _stage_reviewed(task, selection_bytes, reviewed, parts, mark_stage, captured
     if refusal:
         # Only the positive bundle is an input to the builder. Write the reviewed v12 manifest once.
         inputs.update(manifest_sha256=plan["manifestPin"]["sha256"], handoff_refusal=plan["handoffRefusal"])
-    result = _stage_installed(task, scratch, dict(new_manifest=manifest, **inputs), parts, mark_stage)
+    result = _stage_installed(task, scratch, dict(new_manifest=manifest, **inputs), parts, mark_stage, layout)
     mark_stage("STAGING_RECEIPT")
     status = "HANDOFF_REFUSAL_CANDIDATE_STAGED" if refusal else "SYNTHETIC_CANDIDATE_STAGED"
     expected = dict(version=1, status=status, manifestPin=plan["manifestPin"],
@@ -2152,31 +2179,31 @@ def stage_assembled_handoff_refusal(task, output, *, assembly_exit, staging_sha2
 
 
 def stage_and_check_installation(task, selection_bytes, staging_line, *, staging_sha256, parts,
-                                 mark_stage=lambda _stage: None):
+                                 mark_stage=lambda _stage: None, expected_layout=None):
     """Stage once, then read the finished files through the acceptance runner without executing them."""
     plan = _reviewed_plan(selection_bytes, staging_line, staging_sha256, mark_stage)
-    return _stage_and_check(task, selection_bytes, plan, parts, mark_stage)
+    return _stage_and_check(task, selection_bytes, plan, parts, mark_stage, expected_layout=expected_layout)
 
 
 def stage_and_check_handoff_refusal(task, selection_bytes, staging_line, *, staging_sha256,
-                                    handoff_refusal_sha256, parts, mark_stage=lambda _stage: None):
+                                    handoff_refusal_sha256, parts, mark_stage=lambda _stage: None, expected_layout=None):
     """Rebuild both manifests from the approved plan and stage only the separately reviewed refusal."""
     plan = _reviewed_plan(selection_bytes, staging_line, staging_sha256, mark_stage, refusal=True)
     _check_handoff_review(plan, handoff_refusal_sha256, mark_stage)
-    return _stage_and_check(task, selection_bytes, plan, parts, mark_stage)
+    return _stage_and_check(task, selection_bytes, plan, parts, mark_stage, expected_layout=expected_layout)
 
 
-def _stage_and_check(task, selection_bytes, plan, parts, mark_stage, captured_manifest=None):
+def _stage_and_check(task, selection_bytes, plan, parts, mark_stage, captured_manifest=None, *, expected_layout=None):
     mark_stage("STAGED_TASK")
     scratch = task.scratch
-    before = RUNNER["private_store_directory"](scratch)
-    staged = _stage_reviewed(task, selection_bytes, plan, parts, mark_stage, captured_manifest)
+    layout = task_layout(task, scratch, expected_layout)
+    require(str(layout[0][1]) == plan["expectedDevice"])
+    staged = _stage_reviewed(task, selection_bytes, plan, parts, mark_stage, captured_manifest, layout=layout)
     mark_stage("STAGED_TASK")
-    require(task.scratch == scratch and str(before.st_dev) == plan["expectedDevice"])
+    task_layout(task, scratch, layout)
     report = RUNNER["check_staged_candidate"](scratch, plan["manifestPin"]["sha256"], mark_stage)
     mark_stage("STAGED_FILE_CHECK")
-    after = RUNNER["private_store_directory"](scratch)
-    require(task.scratch == scratch and (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino))
+    task_layout(task, scratch, layout)
     require(report["status"] == "CANDIDATE_FILE_CHECKS_MATCHED"
             and report["spendingRequiredFreeBytes"] == plan["requiredAfterStagingBytes"])
     for field in ("manifestVersion", "manifestPin", "runtimeBinaryPin", "sourcePinsSha256"):
@@ -2188,7 +2215,7 @@ def _stage_and_check(task, selection_bytes, plan, parts, mark_stage, captured_ma
     return staged, report
 
 
-def _stage_installed(task, scratch, inputs, parts, mark_stage):
+def _stage_installed(task, scratch, inputs, parts, mark_stage, layout):
     manifest = decode(inputs["new_manifest"])
     mark_stage("PRIVATE_PINS")
     require(all(manifest["fixturePins"][key] == value
@@ -2201,7 +2228,7 @@ def _stage_installed(task, scratch, inputs, parts, mark_stage):
     spending = buyer["spendingFile"]
     policy = spending["filePolicy"]
     mark_stage("STAGED_TASK")
-    original = RUNNER["private_store_directory"](scratch)
+    task_layout(task, scratch, layout)
     runtime = manifest["node"]
     host = task_host_selection(scratch, node_path=runtime["path"], reserved_bytes=policy["reservedBytes"],
                                max_database_bytes=policy["maxDatabaseBytes"])
@@ -2220,10 +2247,10 @@ def _stage_installed(task, scratch, inputs, parts, mark_stage):
         # Source checks, readback and earlier registered writes can consume
         # the last permitted start or the spare space on this device.
         mark_stage("STAGED_TASK")
-        require(task.scratch == scratch and os.environ.get("SPV_TASK_SCRATCH", str(scratch)) == str(scratch))
-        current = RUNNER["private_store_directory"](scratch)
-        require((current.st_dev, current.st_ino) == (original.st_dev, original.st_ino))
+        task_layout(task, scratch, layout)
         RUNNER["check_staging_capacity"](spending, required + remaining, mark_stage)
+        mark_stage("STAGED_TASK")
+        task_layout(task, scratch, layout)
         if time.time_ns() // 1_000_000 >= closes:
             mark_stage("FUNDING_WINDOW")
             require(False)
@@ -2234,7 +2261,10 @@ def _stage_installed(task, scratch, inputs, parts, mark_stage):
     require(time.time_ns() // 1000000 < closes)
     mark_stage("STAGING")
     writer = "stage_handoff_refusal_fixtures" if "handoff_refusal" in inputs else "stage_clean_fixtures"
-    return RUNNER[writer](task, synthetic_parts=parts, before_write=before_write, mark_stage=mark_stage, **inputs)
+    result = RUNNER[writer](task, synthetic_parts=parts, before_write=before_write, mark_stage=mark_stage, **inputs)
+    mark_stage("STAGED_TASK")
+    task_layout(task, scratch, layout)
+    return result
 
 
 def main():
