@@ -59,7 +59,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 144 |
+| Simulated exchange | 148 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -894,6 +894,51 @@ records both observations. The checks are separate samples. Each hook
 expires with its process. This step does not install packages, evaluate
 installed package bodies, run the buyer or provider CLI, verify imports
 at runtime or establish native G1 acceptance.
+
+#### Check both CLI decoders on the selected Linux host
+
+This separate native command is unexecuted. Use it only with approval
+for installed module execution on the intended Linux host. Both CLIs
+can evaluate package initializers and import the SQLite builtin.
+The admission-only command above never starts either CLI.
+
+Select a fresh, empty managed task. Include the same five fields as the
+admission check and a sixth field `"startup": "BOTH_CLI_PUBLIC_PROFILES"`.
+Review and pin the complete new input. Neither command accepts the other
+command's selection. Supply the reviewed bytes through standard input.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --check-package-startup --selection-sha256 "${REVIEWED_STARTUP_SHA256:?}"
+```
+
+Both admissions must first open and read back `READY`. The runner then
+starts the ordinary buyer CLI followed by the provider CLI, each in a
+fresh process without Node flags. Each receives exactly `{}` and EOF on
+its public profile pipe. The key or TLS pipe and command pipe are empty.
+The result pipe and stdout must stay empty. The same diagnostic checks
+as the hosted [buyer](#check-the-installed-buyer-cli-before-supplying-a-key)
+and [provider](#check-the-installed-provider-cli-before-supplying-tls-material)
+probes require the following outcomes.
+
+| CLI | Exit | Required diagnostic |
+| --- | ---: | --- |
+| Buyer | 1 | `API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED` |
+| Provider | 4 | `ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED` followed by `ISSUED_PROVIDER_HELD` |
+
+The runner checks all 404 package files, scopes and the selected Node
+binary before the first process and after each of the four exits. It
+also compares executable identity across those checks. The four processes
+and checks share one 60-second deadline. Each CLI gets at most 10 seconds
+for bootstrap. No retry is automatic.
+
+Reserve space under `linux-package-startup` for the six admission files
+and four private files per CLI. Each CLI has two empty output files on
+success, up to 64 KiB of diagnostics and a process record up to 64 KiB.
+Preserve partial observations on failure. Only exit zero with
+`PACKAGE_STARTUP_CHECKS_MATCHED` records both decoder observations.
+The provider remains `HELD`. No valid profile, private fixture, database
+operation, network exchange, payment or native G1 result is established.
 
 #### Proposed hosted package check
 

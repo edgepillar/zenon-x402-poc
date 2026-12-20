@@ -2858,10 +2858,31 @@ def acceptance_child_environment(node, scratch):
     }
 
 
-def check_package_admission(selection, digest, mark_stage):
-    """Run both admission gates on the selected installation, before G1 provisioning."""
-    require(sys.platform == "linux" and type(selection) is dict
-            and set(selection) == {"version", "nodePath", "runtimeBinaryPin", "sourcePinsSha256", "retainedFunding"}
+def check_cli_startup(node, repo, outdir, role, deadline, environment):
+    """Reach the public profile decoder on the normal CLI with no command or private input."""
+    require(role in ("buyer", "provider"))
+    phase = "provider-package-startup" if role == "provider" else "package-startup"
+    result = exchange(node, repo, outdir, phase, b"{}", b"", [], [], 10000, deadline, environment)
+    require(result["phase"] == phase and result["childObservedLive"] is False
+            and result["outputEOF"] is True and result["stdoutBytes"] == 0
+            and result["commandFramesProvided"] == result["commandsWritten"] == result["repliesMatched"] == 0)
+    if role == "provider":
+        require(result["status"] == "PROVIDER_PROFILE_DECODE_FAILURE_MATCHED"
+                and result["providerStatus"] == "HELD" and result["childExit"] == 4 and result["tlsBytesProvided"] == 0)
+    else:
+        require(result["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS"
+                and result["childExit"] == 1 and result["credentialBytesProvided"] == 0)
+    return result["status"]
+
+
+def check_package_admission(selection, digest, mark_stage, *, startup=False):
+    """Run both admissions and, only with a separate selection, both public profile probes."""
+    require(sys.platform == "linux" and type(selection) is dict and type(startup) is bool)
+    fields = {"version", "nodePath", "runtimeBinaryPin", "sourcePinsSha256", "retainedFunding"}
+    if startup:
+        fields.add("startup")
+        require(selection.get("startup") == "BOTH_CLI_PUBLIC_PROFILES")
+    require(set(selection) == fields
             and type(selection["version"]) is int and selection["version"] == 1
             and type(selection["retainedFunding"]) is bool)
     runtime = selection["runtimeBinaryPin"]
@@ -2871,7 +2892,7 @@ def check_package_admission(selection, digest, mark_stage):
     mark_stage("ADMISSION_TASK")
     scratch = absolute_host_path(os.environ["SPV_TASK_SCRATCH"])
     require(scratch != scratch.parent)
-    outdir = scratch / "linux-package-admission"
+    outdir = scratch / ("linux-package-startup" if startup else "linux-package-admission")
 
     def directory(path):
         info = private_store_directory(path)
@@ -2879,14 +2900,32 @@ def check_package_admission(selection, digest, mark_stage):
 
     original = directory(scratch)
     require(optional_lstat(outdir) is None)
+    if startup:
+        require(not any(scratch.iterdir()))
     deadline = time.monotonic() + 60
+    reserved = None
+
+    def executable_identity():
+        info = checked_stat(node, 268435456, False)
+        return (*identity(info), info.st_ctime_ns)
+
+    mark_stage("RUNTIME_PIN")
+    executable = executable_identity() if startup else None
 
     def verify():
         files = check_installed_packages(repo, selection["sourcePinsSha256"], selection["retainedFunding"], mark_stage)
         mark_stage("RUNTIME_PIN")
+        if startup:
+            require(executable_identity() == executable)
         require(binary_pin(node) == runtime)
+        if startup:
+            require(executable_identity() == executable)
         mark_stage("ADMISSION_TASK")
         require(directory(scratch) == original)
+        if reserved is not None:
+            require(directory(outdir) == reserved)
+        elif startup:
+            require(not any(scratch.iterdir()))
         mark_stage("ADMISSION_DEADLINE")
         require(time.monotonic() < deadline)
         return files
@@ -2895,6 +2934,7 @@ def check_package_admission(selection, digest, mark_stage):
     mark_stage("ADMISSION_TASK")
     outdir.mkdir(mode=0o700)
     reserved = directory(outdir)
+    require(directory(scratch) == original)
     environment = acceptance_child_environment(node, scratch)
     results = {}
     for stage, role in ADMISSION_ROLES.items():
@@ -2906,17 +2946,24 @@ def check_package_admission(selection, digest, mark_stage):
         raw = checked(outdir / (stage + ".stdout.private.json"), 4096, True)
         require(raw == canonical_line(dict(nodeVersion="24.19.0", role=role, status="READY")))
         results[role] = "READY"
-        # Hooks have process lifetime. Check the installation between the
-        # two processes and once more after the last one exits.
+        # Each process owns its hooks. Check the installation again after each exit.
         require(verify() == files)
-        mark_stage("ADMISSION_TASK")
-        require(directory(outdir) == reserved)
+    report = dict(version=1, selectionSha256=digest, sourcePinsSha256=files["sourcePinsSha256"],
+                  retainedFunding=files["retainedFunding"], runtimeBinaryPin=runtime, nodeVersion="24.19.0",
+                  packageFilesChecked=files["packageFilesChecked"], admissions=results,
+                  admissionProcesses=len(results), nativeAcceptance="NOT_ESTABLISHED")
+    if startup:
+        profiles = {}
+        for role in ADMISSION_ROLES.values():
+            mark_stage(role.upper() + "_CLI_STARTUP")
+            profiles[role] = check_cli_startup(node, repo, outdir, role, deadline, environment)
+            require(verify() == files)
+        mark_stage("STARTUP_REPORT")
+        return dict(report, status="PACKAGE_STARTUP_CHECKS_MATCHED", profileChecks=profiles,
+                    installedModuleExecution="CLI_STARTUP_ONLY", applicationProcesses=len(profiles),
+                    providerStatus="HELD", credentialBytesProvided=0, tlsBytesProvided=0, commandFramesProvided=0)
     mark_stage("ADMISSION_REPORT")
-    return dict(version=1, status="PACKAGE_ADMISSIONS_MATCHED", selectionSha256=digest,
-                sourcePinsSha256=files["sourcePinsSha256"], retainedFunding=files["retainedFunding"],
-                runtimeBinaryPin=runtime, nodeVersion="24.19.0", packageFilesChecked=files["packageFilesChecked"],
-                admissions=results, admissionProcesses=len(results), installedModuleExecution="NOT_TESTED",
-                nativeAcceptance="NOT_ESTABLISHED")
+    return dict(report, status="PACKAGE_ADMISSIONS_MATCHED", installedModuleExecution="NOT_TESTED")
 
 
 def main(mark_stage=lambda _stage: None):
@@ -2936,15 +2983,15 @@ def main(mark_stage=lambda _stage: None):
         print(canonical_line(report).decode("utf-8"), end="")
         return
     selections = {"--prepare-candidate-manifest": "MANIFEST_PREPARATION", "--prepare-host-inputs": "HOST_SELECTION",
-                  "--check-package-admission": "ADMISSION_SELECTION"}
+                  "--check-package-admission": "ADMISSION_SELECTION", "--check-package-startup": "STARTUP_SELECTION"}
     if len(args) == 3 and args[0] in selections and args[1] == "--selection-sha256":
         mark_stage(selections[args[0]])
         require(re.fullmatch(r"[a-f0-9]{64}", args[2]) is not None)
         raw = sys.stdin.buffer.read(MANIFEST_CAP + 1)
         require(0 < len(raw) <= MANIFEST_CAP and pin(raw)["sha256"] == args[2])
         selection = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
-        if args[0] == "--check-package-admission":
-            report = check_package_admission(selection, args[2], mark_stage)
+        if args[0] in ("--check-package-admission", "--check-package-startup"):
+            report = check_package_admission(selection, args[2], mark_stage, startup=args[0] == "--check-package-startup")
             write_json(sys.stdout.buffer, report)
             return
         if args[0] == "--prepare-host-inputs":

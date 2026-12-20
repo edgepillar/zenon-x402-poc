@@ -85,19 +85,8 @@ def check_startup(harness, env, mark, *, provider=False):
     runtime = verify()
     require(directory(empty=True) == original)
     mark(role + "_PROFILE")
-    # Empty credential and command pipes cannot substitute for the
-    # role-specific diagnostic after decoding this invalid public profile.
-    phase = "provider-package-startup" if provider else "package-startup"
-    result = harness["exchange"](
-        node, HERE.parent, scratch, phase, b"{}", b"", [], [],
-        10000, time.monotonic() + 60, harness["acceptance_child_environment"](node, scratch))
-    require(result["childObservedLive"] is False and result["commandFramesProvided"] == 0)
-    if provider:
-        require(result["status"] == "PROVIDER_PROFILE_DECODE_FAILURE_MATCHED"
-                and result["providerStatus"] == "HELD" and result["childExit"] == 4 and result["tlsBytesProvided"] == 0)
-    else:
-        require(result["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS"
-                and result["childExit"] == 1 and result["credentialBytesProvided"] == 0)
+    harness["check_cli_startup"](node, HERE.parent, scratch, role.lower(), time.monotonic() + 60,
+                                 harness["acceptance_child_environment"](node, scratch))
     # The exchange leaves its own observations in this directory.
     require(directory(empty=False) == original)
     require(verify() == runtime)
