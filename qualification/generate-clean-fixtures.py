@@ -276,7 +276,8 @@ def prepare_planned_clean_fixtures(purchase_bytes, *, messages_sha256, service_r
     return _planned_stage(purchase_bytes, options, lambda _: messages_sha256, lambda *_: (reader, keys))
 
 
-def _planned_stage(purchase_bytes, options, review_messages, responses, *, review_reference=None, review_refusal=None):
+def _planned_stage(purchase_bytes, options, review_messages, responses, *, review_reference=None, review_refusal=None,
+                   response_clock=None):
     """Project once. Match either retained or newly collected responses to that exact projection."""
     mark_stage = options["mark_stage"]
     with io.BytesIO(purchase_bytes) as stream:
@@ -300,7 +301,9 @@ def _planned_stage(purchase_bytes, options, review_messages, responses, *, revie
         # Set equality alone would allow a different first request for replay and recovery.
         mark_stage("PLANNED_SERVICES")
         require(groups == batches)
-        return reader(_originals(groups), observer)
+        originals = _originals(groups)
+        check_owner("FIXTURE_RESPONSES")
+        return reader(originals, observer)
 
     pending = [(purchase_bytes, read_groups, keys)]
 
@@ -311,7 +314,7 @@ def _planned_stage(purchase_bytes, options, review_messages, responses, *, revie
             return _generate_fixtures(
                 task, stream, **options, node_path=node_path, runtime_pin=runtime_pin, parts=parts,
                 review_channel=review_channel, review_staging=review_staging, provision_layout=True,
-                prepare_stores=prepare_stores,
+                prepare_stores=prepare_stores, response_clock=response_clock,
                 read_groups=read, retained_keys=retained, review_before_read=None,
                 review_reference=review_reference, review_refusal=review_refusal)
 
@@ -340,21 +343,17 @@ def prepare_retained_clean_fixtures(selection, *, selection_sha256, request_id, 
 
 def prepare_clean_fixture_flow(selection, **options):
     """Collect synthetic responses at their reviewed messages, without a prior task or channel."""
-    return _prepare_fixture_flow(selection, review_reference=None, review_refusal=None, **options)
+    return _prepare_fixture_flow(selection, review_reference=None, review_refusal=None, response_clock=None, **options)
 
 
-def _read_batches(groups, message, read_service_batch, read_observer, mark_stage, *, check_owner=None):
+def _read_batches(groups, message, read_service_batch, read_observer, check_owner):
     # Copy and match each table before requesting another batch or the observer.
     require(all(message not in group for group in groups))
     services = {}
     for index, group in enumerate(groups, 1):
-        if check_owner is not None:
-            check_owner()
-        mark_stage(f"SERVICE_RESPONSES_{index:03d}")
+        check_owner(f"SERVICE_RESPONSES_{index:03d}")
         services.update(_retained_signatures(read_service_batch(group), set(group)))
-    if check_owner is not None:
-        check_owner()
-    mark_stage("OBSERVER_RESPONSE")
+    check_owner("OBSERVER_RESPONSE")
     return services, _retained_signatures(read_observer(message), {message})
 
 
@@ -362,7 +361,7 @@ def _prepare_fixture_flow(selection, *, selection_sha256, request_id, observatio
                           read_block, read_lookup, read_messages=None, read_service_batch=None, read_observer=None,
                           review_unsigned, review_block_return,
                           review_commit_plan, review_lookup, review_observations, review_observer,
-                          review_reference, review_refusal, mark_stage=lambda _stage: None):
+                          review_reference, review_refusal, response_clock, mark_stage=lambda _stage: None):
     mark_stage("FIXTURE_READERS")
     require(all(callable(callback) for callback in (
         read_block, read_lookup, review_unsigned, review_block_return,
@@ -374,13 +373,14 @@ def _prepare_fixture_flow(selection, *, selection_sha256, request_id, observatio
         exported = decode(observer_line)
         message = base64.b64decode(exported["messageBase64"], validate=True)
         if read_messages is not None:
-            result = read_messages(_originals(groups), message)
+            originals = _originals(groups)
+            check_owner("FIXTURE_RESPONSES")
+            result = read_messages(originals, message)
             require(type(result) is tuple and len(result) == 2)
             services, observer = result
             observer = _retained_signatures(observer, {message})
         else:
-            services, observer = _read_batches(groups, message, read_service_batch, read_observer, mark_stage,
-                                               check_owner=check_owner)
+            services, observer = _read_batches(groups, message, read_service_batch, read_observer, check_owner)
         return services, _observer_response(exported, pin(observer_line)["sha256"], observer[message])
 
     return _prepare_clean_stage(
@@ -388,7 +388,8 @@ def _prepare_fixture_flow(selection, *, selection_sha256, request_id, observatio
         read_lookup=read_lookup, read_groups=read, retained_keys=None, allow_position=True,
         review_unsigned=review_unsigned, review_block_return=review_block_return, review_commit_plan=review_commit_plan,
         review_lookup=review_lookup, review_observations=review_observations, review_before_read=review_observer,
-        review_reference=review_reference, review_refusal=review_refusal, mark_stage=mark_stage)
+        review_reference=review_reference, review_refusal=review_refusal, response_clock=response_clock,
+        mark_stage=mark_stage)
 
 
 def generate_fresh_clean_fixtures(task, selection, **options):
@@ -456,10 +457,43 @@ def _fresh_inputs_and_cutoff(stream, inputs_sha256, selection_sha256, mark_stage
     return options, int(window["closesBefore"])
 
 
+class _ResponseClock:
+    """Keep one history of observed whole milliseconds through collection and staging."""
+
+    def __init__(self, closes):
+        self.closes = closes
+        self.last_ms = 0
+
+    def _fits(self):
+        try:
+            now = time.time_ns()
+        except (OSError, OverflowError):
+            return False
+        if type(now) is not int:
+            return False
+        ms = now // 1_000_000
+        if not self.last_ms <= ms < self.closes:
+            return False
+        self.last_ms = ms
+        return True
+
+    def check(self, mark_stage, response_stage=None, check_binding=None):
+        mark_stage("FUNDING_WINDOW")
+        require(self._fits())
+        if response_stage is not None:
+            # A recorder can consume the last millisecond or lose the owner.
+            # Leave no further callback between the final sample and the read.
+            mark_stage(response_stage)
+            if check_binding is not None:
+                check_binding()
+            if not self._fits():
+                mark_stage("FUNDING_WINDOW")
+                require(False)
+
+
 def _guarded_reader(reader, name, check_pending, mark_stage):
     def read(message):
-        check_pending()
-        mark_stage(name)
+        check_pending(name)
         result = reader(message)
         check_pending()
         mark_stage(name)
@@ -492,11 +526,10 @@ def _prepare_from_fresh_inputs(stream, *, inputs_sha256, selection_sha256, sourc
     CANDIDATE["check_source"](source, mark_stage)
     options, closes = _fresh_inputs_and_cutoff(stream, inputs_sha256, selection_sha256, mark_stage)
 
-    def check_window():
-        # Future starts allow preparation. Never spend a response on a
-        # purchase that can no longer fit the full funding budget.
-        mark_stage("FUNDING_WINDOW")
-        require(time.time_ns() // 1_000_000 < closes)
+    clock = _ResponseClock(closes)
+
+    def check_window(response_stage=None):
+        clock.check(mark_stage, response_stage)
 
     check_window()
     purchase, pins = _reviewed_purchase(
@@ -512,13 +545,12 @@ def _prepare_from_fresh_inputs(stream, *, inputs_sha256, selection_sha256, sourc
 
     def responses(batches, message):
         CANDIDATE["check_source"](source, mark_stage)
-        services, observer = _read_batches(batches, message, read_service_batch, read_observer, mark_stage,
-                                          check_owner=check_window)
+        services, observer = _read_batches(batches, message, read_service_batch, read_observer, check_window)
         # Review the full observer export only once the installed channel exists.
         return _snapshot_messages(services, observer, review_observer)
 
     stage = _planned_stage(purchase, options, review_messages, responses,
-                           review_reference=review_reference, review_refusal=review_refusal)
+                           review_reference=review_reference, review_refusal=review_refusal, response_clock=clock)
     check_window()
     return stage
 
@@ -561,37 +593,27 @@ def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, o
                + sum(row["bytes"] for row in private_pins.values()))
     closes = int(window["closesBefore"])
 
-    def check_pending():
+    def check_binding():
+        _check_store_owner(task, prepare_stores, mark_stage, clean=review_refusal is None)
+
+    clock = _ResponseClock(closes)
+
+    def check_pending(response_stage=None):
         available = recheck()
         mark_stage("PURCHASE_CAPACITY")
         CANDIDATE["require_capacity"](minimum, available)
         mark_stage("PRIVATE_PINS")
         require(RUNNER["synthetic_fixture_pins"](parts) == private_pins)
-        _check_store_owner(task, prepare_stores, mark_stage, clean=review_refusal is None)
-        mark_stage("FUNDING_WINDOW")
-        require(time.time_ns() // 1_000_000 < closes)
-
-    def bind_reader(reader):
-        if prepare_stores is None or not callable(reader):
-            return reader
-
-        def read(*messages):
-            # Recording a response stage can consume the remaining window.
-            # Leave no callback between these final checks and the reader.
-            _check_store_owner(task, prepare_stores, mark_stage, clean=review_refusal is None)
-            if time.time_ns() // 1_000_000 >= closes:
-                mark_stage("FUNDING_WINDOW")
-                require(False)
-            return reader(*messages)
-        return read
+        check_binding()
+        clock.check(mark_stage, response_stage, check_binding)
 
     check_pending()
     stage = _prepare_fixture_flow(
         selection, selection_sha256=selection_sha256, request_id=request_id, observations=observations,
-        read_block=_guarded_reader(bind_reader(read_block), "BLOCK_RESPONSE", check_pending, mark_stage),
-        read_lookup=_guarded_reader(bind_reader(read_lookup), "LOOKUP_RESPONSE", check_pending, mark_stage),
-        read_messages=bind_reader(read_messages), read_service_batch=bind_reader(read_service_batch),
-        read_observer=bind_reader(read_observer),
+        read_block=_guarded_reader(read_block, "BLOCK_RESPONSE", check_pending, mark_stage),
+        read_lookup=_guarded_reader(read_lookup, "LOOKUP_RESPONSE", check_pending, mark_stage),
+        read_messages=read_messages, read_service_batch=read_service_batch, read_observer=read_observer,
+        response_clock=clock,
         review_unsigned=review_unsigned, review_block_return=review_block_return,
         review_commit_plan=review_commit_plan, review_lookup=review_lookup, review_observations=review_observations,
         review_observer=review_observer, review_reference=review_reference, review_refusal=review_refusal,
@@ -633,7 +655,8 @@ def _reviewed_purchase(selection, selection_sha256, request_id, observations, *,
 
 
 def _prepare_clean_stage(selection, selection_sha256, request_id, observations, *, read_groups, retained_keys,
-                         review_before_read, mark_stage, review_reference=None, review_refusal=None, **purchase):
+                         review_before_read, mark_stage, review_reference=None, review_refusal=None,
+                         response_clock=None, **purchase):
     raw, pins = _reviewed_purchase(selection, selection_sha256, request_id, observations,
                                    mark_stage=mark_stage, **purchase)
     pending = [(raw, read_groups, retained_keys, review_before_read)]
@@ -654,7 +677,7 @@ def _prepare_clean_stage(selection, selection_sha256, request_id, observations, 
                 batch_size=batch_size, issued_at=issued_at, valid_until=valid_until, profile_limits=profile_limits,
                 bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts, review_channel=review_channel,
                 review_staging=review_staging, provision_layout=provision_layout, before_layout=before_layout,
-                mark_stage=mark_stage, prepare_stores=prepare_stores)
+                mark_stage=mark_stage, prepare_stores=prepare_stores, response_clock=response_clock)
 
     return stage
 
@@ -668,7 +691,13 @@ def _all_at_once(read_signatures):
     if read_signatures is None:
         return None
     require(callable(read_signatures))
-    return lambda groups, observer, check_owner: read_signatures(_originals(groups), observer)
+
+    def read(groups, observer, check_owner):
+        originals = _originals(groups)
+        check_owner("FIXTURE_RESPONSES")
+        return read_signatures(originals, observer)
+
+    return read
 
 
 def _service_responses(services, observer, public_key, batch_size, read_groups, check_owner):
@@ -697,7 +726,7 @@ def generate_clean_fixtures(task, stream, *, read_signatures=None, **options):
     """Prepare the positive v11 candidate with channel and staging reviews."""
     return _generate_fixtures(task, stream, review_refusal=None, review_reference=None,
                               read_groups=_all_at_once(read_signatures), retained_keys=None,
-                              review_before_read=None, **options)
+                              review_before_read=None, response_clock=None, **options)
 
 
 def generate_handoff_refusal_fixtures(task, stream, *, review_handoff_refusal, read_signatures=None, **options):
@@ -705,7 +734,7 @@ def generate_handoff_refusal_fixtures(task, stream, *, review_handoff_refusal, r
     require(callable(review_handoff_refusal))
     return _generate_fixtures(task, stream, review_refusal=review_handoff_refusal, retained_keys=None,
                               read_groups=_all_at_once(read_signatures),
-                              review_before_read=None, review_reference=None, **options)
+                              review_before_read=None, review_reference=None, response_clock=None, **options)
 
 
 def _workload_inputs(workload, batch_size, profile_limits, bootstrap_ms):
@@ -815,7 +844,7 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
                        workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
                        parts, review_channel, review_staging, review_refusal, read_responses=None, read_groups,
                        retained_keys, review_before_read, review_reference, provision_layout=False, before_layout=None,
-                       mark_stage=lambda _stage: None, prepare_stores=None):
+                       mark_stage=lambda _stage: None, prepare_stores=None, response_clock=None):
     """Use the compact purchase stream, independent reviews and synthetic responses.
 
     Select exactly one reader. read_responses receives service batch lines,
@@ -850,8 +879,15 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
     layout = None
     required_bytes = None
 
-    def check_owner():
+    def check_binding():
         _check_store_owner(task, prepare_stores, mark_stage, clean=clean_layout)
+
+    if response_clock is None:
+        response_clock = _ResponseClock(closes_before_ms)
+    require(type(response_clock) is _ResponseClock and response_clock.closes == closes_before_ms)
+
+    def check_owner(response_stage=None):
+        check_binding()
         mark_stage("FIXTURE_TASK")
         require(task.scratch == root and os.environ.get("SPV_TASK_SCRATCH", str(root)) == str(root))
         current = RUNNER["private_store_directory"](root)
@@ -865,8 +901,7 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
             available = RUNNER["spending_available_bytes"](spending)
             mark_stage("FIXTURE_CAPACITY")
             CANDIDATE["require_capacity"](required_bytes, available)
-        mark_stage("FUNDING_WINDOW")
-        require(time.time_ns() // 1_000_000 < closes_before_ms)
+        response_clock.check(mark_stage, response_stage, check_binding)
 
     check_owner()
     private_bytes = sum(row["bytes"] for row in private_pins.values())
@@ -892,10 +927,11 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         mark_stage("OBSERVER_REVIEW")
         _review_observer(observer, review_before_read)
         check_owner()
-    mark_stage("FIXTURE_RESPONSES")
     if read_groups is None:
+        check_owner("FIXTURE_RESPONSES")
         batches, response = read_responses(services, observer)
     else:
+        mark_stage("FIXTURE_RESPONSES")
         batches, response = _service_responses(services, observer, public_key, batch_size, read_groups, check_owner)
     require(type(batches) is dict and batches.get("batchSize") == batch_size)
     require(type(response) is dict and response.get("messageSha256") == pin(observer)["sha256"])

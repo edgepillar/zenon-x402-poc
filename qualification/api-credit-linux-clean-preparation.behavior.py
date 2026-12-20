@@ -3884,6 +3884,54 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertFalse(obs.packages)
             self.task.write.assert_not_called()
 
+    def test_before_task_pair_rechecks_time_after_recording_each_response_stage(self):
+        with self.installed_task() as obs:
+            pair, inputs, *_ = self.before_task_pair(schedule=True)
+            names = ("read_block", "read_lookup", "read_service_batch", "read_observer")
+            inputs["read_service_batch"].side_effect = lambda group: dict.fromkeys(group, bytes(64))
+            inputs["read_observer"].side_effect = lambda message: {message: bytes(64)}
+
+            def record(stage):
+                if stage == stop and obs.stages[-1:] == ["FUNDING_WINDOW"]:
+                    obs.now = 74500
+                obs.stages.append(stage)
+
+            inputs["mark_stage"] = record
+            for stop, expected in (("BLOCK_RESPONSE", (0, 0, 0, 0)), ("LOOKUP_RESPONSE", (1, 0, 0, 0)),
+                                   ("SERVICE_RESPONSES_002", (1, 1, 1, 0)), ("OBSERVER_RESPONSE", (1, 1, 4, 0))):
+                with self.subTest(stop=stop):
+                    obs.now = 74499
+                    obs.stages.clear()
+                    for name in names:
+                        inputs[name].reset_mock()
+                    with self.assertRaises(ValueError):
+                        GENERATOR["prepare_clean_from_fresh_inputs"](io.BytesIO(pair), **inputs)
+                    self.assertEqual(tuple(inputs[name].call_count for name in names), expected)
+                    self.assertEqual(obs.stages[-2:], [stop, "FUNDING_WINDOW"])
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+
+    def test_before_task_pair_rejects_a_reversed_clock_on_transfer_without_reusing_responses(self):
+        with self.installed_task() as obs:
+            pair, inputs, host, *_ = self.before_task_pair(schedule=True)
+            obs.now = 17001
+            inputs["read_service_batch"].side_effect = lambda group: dict.fromkeys(group, bytes(64))
+            inputs["read_observer"].side_effect = lambda message: {message: bytes(64)}
+            stage = GENERATOR["prepare_clean_from_fresh_inputs"](io.BytesIO(pair), **inputs)
+            obs.now -= 1
+            stopped = Mock(side_effect=AssertionError("unexpected review"))
+            for attempt in range(2):
+                with self.assertRaises(ValueError):
+                    stage(self.task, **host, review_channel=stopped, review_staging=stopped)
+                if attempt == 0:
+                    self.assertEqual(obs.stages[-1], "FUNDING_WINDOW")
+                    obs.now += 2
+            self.assertEqual(inputs["read_service_batch"].call_count, 4)
+            inputs["read_observer"].assert_called_once()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+            stopped.assert_not_called()
+
     def test_before_task_pair_stops_between_batches_and_after_the_final_response(self):
         with self.installed_task() as obs:
             pair, inputs, *_ = self.before_task_pair(schedule=True)
@@ -4194,12 +4242,16 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
     def test_fresh_store_handoff_stops_if_exchange_is_lost_while_recording_the_next_batch(self):
         self.check_store_batch_stop("record", "STORE_OWNER")
 
-    def check_store_batch_stop(self, when, expected_stage):
+    def test_fresh_batch_without_a_reservation_rechecks_time_after_recording(self):
+        self.check_store_batch_stop("record", "FUNDING_WINDOW", reserve=False)
+
+    def check_store_batch_stop(self, when, expected_stage, *, reserve=True):
         with self.installed_task() as obs, ExitStack() as registration:
             raw, inputs, options, _ = self.flow_inputs()
             del inputs["read_messages"]
             stopped = Mock(side_effect=AssertionError("unexpected observer, review or reservation"))
-            self.task.exchange_registered = stopped
+            if reserve:
+                self.task.exchange_registered = stopped
             registration.enter_context(self.fresh_layout())
 
             def channel(_request, line):
@@ -4226,12 +4278,39 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             with self.assertRaises(ValueError):
                 GENERATOR["generate_fresh_clean_fixtures"](
                     self.task, raw, **inputs, **options, read_service_batch=reader, read_observer=stopped,
-                    review_channel=channel, review_staging=stopped, prepare_stores=stopped)
+                    review_channel=channel, review_staging=stopped, prepare_stores=stopped if reserve else None)
             self.assertEqual(obs.stages[-1], expected_stage)
             self.assertEqual("SERVICE_RESPONSES_002" in obs.stages, when == "record")
             self.assertEqual(reader.call_count, 1)
             self.task.write.assert_not_called()
             stopped.assert_not_called()
+
+    def test_combined_reader_stops_on_clock_reversal_after_recording_without_a_reservation(self):
+        with self.installed_task() as obs, ExitStack() as registration:
+            raw, inputs, options, _ = self.flow_inputs()
+            registration.enter_context(self.fresh_layout())
+            obs.now = 17001
+
+            def channel(_request, line):
+                registration.close()
+                return pin(line)["sha256"]
+
+            def record(stage):
+                if stage == "FIXTURE_RESPONSES" and obs.stages[-1:] == ["FUNDING_WINDOW"]:
+                    obs.now = 17000
+                obs.stages.append(stage)
+
+            inputs["mark_stage"] = record
+            inputs["review_observer"].side_effect = lambda line: pin(line)["sha256"]
+            review = Mock(side_effect=AssertionError("unexpected staging"))
+            with self.assertRaises(ValueError):
+                GENERATOR["generate_fresh_clean_fixtures"](
+                    self.task, raw, **inputs, **options, review_channel=channel, review_staging=review)
+            self.assertEqual(obs.stages[-1], "FUNDING_WINDOW")
+            inputs["review_observer"].assert_called_once()
+            inputs["read_messages"].assert_not_called()
+            self.task.write.assert_not_called()
+            review.assert_not_called()
 
     def test_fresh_handoff_requires_both_reviews_and_does_not_change_the_clean_mode(self):
         with self.installed_task() as obs:
@@ -7721,6 +7800,34 @@ try {
         self.assertEqual(self.ports["checked"].call_count, 16)
 
 
+class ResponseClock(unittest.TestCase):
+    def test_equal_whole_milliseconds_allow_both_samples_up_to_the_exclusive_bound(self):
+        clock = GENERATOR["_ResponseClock"](2)
+        stages = []
+        read = Mock(side_effect=[0, 0, 1_999_999, 1_999_000, 1_999_999, 2_000_000])
+        with patch.dict(clock.check.__globals__, time=SimpleNamespace(time_ns=read)):
+            clock.check(stages.append, "FIRST")
+            clock.check(stages.append, "SECOND")
+            with self.assertRaises(ValueError):
+                clock.check(stages.append, "THIRD")
+        self.assertEqual(stages, ["FUNDING_WINDOW", "FIRST", "FUNDING_WINDOW", "SECOND",
+                                  "FUNDING_WINDOW", "THIRD", "FUNDING_WINDOW"])
+
+    def test_missing_invalid_or_reversed_sample_stops_before_the_reader(self):
+        for fault in (None, True, 1.0, -1, 999_999, OSError(), OverflowError()):
+            with self.subTest(fault=fault):
+                clock = GENERATOR["_ResponseClock"](2)
+                stages = []
+                read = Mock(side_effect=[1_000_000, fault])
+                reader = Mock(side_effect=AssertionError("unexpected response"))
+                guarded = GENERATOR["_guarded_reader"](
+                    reader, "BLOCK_RESPONSE", lambda name=None: clock.check(stages.append, name), stages.append)
+                with patch.dict(clock.check.__globals__, time=SimpleNamespace(time_ns=read)), self.assertRaises(ValueError):
+                    guarded(b"message")
+                self.assertEqual(stages, ["FUNDING_WINDOW", "BLOCK_RESPONSE", "FUNDING_WINDOW"])
+                reader.assert_not_called()
+
+
 class StoreHandoff(unittest.TestCase):
     """Observe the gap between staging, reservation and return without any real files or owner."""
 
@@ -7871,7 +7978,7 @@ def preparation_shards(suite):
                 yield item
 
     ordered = sorted(cases(suite), key=lambda case: case.id())
-    if len(ordered) < 288 or len({case.id() for case in ordered}) != len(ordered):
+    if len(ordered) < 350 or len({case.id() for case in ordered}) != len(ordered):
         raise ValueError("Incomplete or duplicate preparation selection")
     # Interleave neighboring tests so a group of expensive cases does not
     # consume one job's entire budget. Keep each class together within a job.
