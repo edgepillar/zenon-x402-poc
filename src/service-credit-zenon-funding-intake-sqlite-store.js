@@ -13,7 +13,7 @@ import {
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { types as utilTypes } from 'node:util';
-import { readOwnedSqliteOpenState } from './sqlite-database-open-state.js';
+import { allocateFreshSqliteFile, readOwnedSqliteOpenState, sqliteFileAllocationPending } from './sqlite-database-open-state.js';
 import { paymentIntentDigest } from './canonical.js';
 import {
   MAX_X402_HEADER_ENCODED_BYTES,
@@ -377,6 +377,7 @@ function sameFile(left, right) {
 }
 
 function requireNoIntakeFileHold(config, identity) {
+  if (sqliteFileAllocationPending(config.databasePath)) fail('ZENON_FUNDING_INTAKE_STORE_QUARANTINED');
   for (const hold of INTAKE_FILE_HOLDS) {
     if (hold.databasePath === config.databasePath || (identity && sameFile(identity, hold.identity))) {
       fail('ZENON_FUNDING_INTAKE_STORE_QUARANTINED');
@@ -517,7 +518,7 @@ function pragmaValue(database, sql, field) {
   return database.prepare(sql).get()?.[field];
 }
 
-function openDatabase(config, identity, { creating, officialCustody, inspection = null }) {
+function openDatabase(config, identity, { creating, officialCustody, inspection = null, allocation = null }) {
   const readOnly = inspection !== null;
   const inspect = readOnly ? inspectStoppedFile : inspectFile;
   let database;
@@ -529,7 +530,12 @@ function openDatabase(config, identity, { creating, officialCustody, inspection 
       readOnly,
       timeout: 5000,
     });
-    inspect(config, identity);
+    if (allocation !== null) {
+      inspectStoppedFile(config, identity);
+      try { allocation.recheck(); } catch { fail('ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE'); }
+    } else {
+      inspect(config, identity);
+    }
     database.exec('PRAGMA busy_timeout = 5000');
     const journalMode = database.prepare(creating ? 'PRAGMA journal_mode = DELETE' : 'PRAGMA journal_mode').get()?.journal_mode;
     if (journalMode !== 'delete') fail('ZENON_FUNDING_INTAKE_STORE_SCHEMA_UNSUPPORTED');
@@ -975,7 +981,7 @@ export class ZenonFundingIntakeSqliteStore {
   }
 }
 
-function open(options, creating, officialCustody = false) {
+function open(options, creating, officialCustody = false, allocate = null) {
   if (options === null || typeof options !== 'object' || utilTypes.isProxy(options)) {
     fail('ZENON_FUNDING_INTAKE_STORE_INVALID_CONFIGURATION');
   }
@@ -993,7 +999,7 @@ function open(options, creating, officialCustody = false) {
     configurationInput[key] = descriptor.value;
   }
   const hookDescriptor = Object.getOwnPropertyDescriptor(options, 'testHooks');
-  if (hookDescriptor && (!hookDescriptor.enumerable || !Object.hasOwn(hookDescriptor, 'value'))) {
+  if (hookDescriptor && (allocate !== null || !hookDescriptor.enumerable || !Object.hasOwn(hookDescriptor, 'value'))) {
     fail('ZENON_FUNDING_INTAKE_STORE_INVALID_CONFIGURATION');
   }
   const testHooks = hookDescriptor?.value;
@@ -1008,9 +1014,24 @@ function open(options, creating, officialCustody = false) {
   )) fail('ZENON_FUNDING_INTAKE_STORE_INVALID_CONFIGURATION');
   const config = configuration(configurationInput);
   requireNoIntakeFileHold(config);
-  const identity = creating ? createFile(config) : inspectFile(config);
+  let allocation = null;
+  if (allocate !== null) {
+    const prefix = basename(config.databasePath) + '-';
+    try {
+      if (readdirSync(config.allowedRoot).some(name => name.startsWith(prefix))) {
+        fail('ZENON_FUNDING_INTAKE_STORE_UNEXPECTED_SIDECAR');
+      }
+      allocation = allocateFreshSqliteFile(config, allocate, {
+        constants: fsConstants, lstatSync, realpathSync, openSync, fstatSync, fsyncSync, closeSync,
+      });
+      inspectStoppedFile(config, allocation.identity);
+    } catch (error) {
+      fail(knownCode(error) ?? 'ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE');
+    }
+  }
+  const identity = allocation !== null ? allocation.identity : creating ? createFile(config) : inspectFile(config);
   requireNoIntakeFileHold(config, identity);
-  const database = openDatabase(config, identity, { creating, officialCustody });
+  const database = openDatabase(config, identity, { creating, officialCustody, allocation });
   if (creating) {
     try { syncParentDirectory(config.allowedRoot); } catch (error) {
       closeWritableIntake(config, identity, database);
@@ -1031,6 +1052,10 @@ export function openZenonFundingIntakeSqliteStore(options) {
 /** New files only; no legacy adoption, migration or profile fallback. */
 export function createZenonFundingIntakeOfficialCustodySqliteStore(options) {
   return open(options, true, true);
+}
+export function createZenonFundingIntakeOfficialCustodySqliteStoreWithAllocator(options, allocate) {
+  if (arguments.length !== 2 || typeof allocate !== 'function') fail('ZENON_FUNDING_INTAKE_STORE_INVALID_CONFIGURATION');
+  return open(options, true, true, allocate);
 }
 export function openZenonFundingIntakeOfficialCustodySqliteStore(options) {
   return open(options, false, true);

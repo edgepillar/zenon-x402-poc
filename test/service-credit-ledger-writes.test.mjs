@@ -8,8 +8,117 @@ import { captureApiCreditRecordedResultInspection } from '../src/api-credit-reco
 import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src/service-credit-model.js';
 import { exerciseHolderOverlap } from '../qualification/service-credit-holder-isolation.fixture.mjs';
 import { exerciseLastUnitOverlap } from '../qualification/service-credit-last-unit.fixture.mjs';
-import { Store, hashes, encodings, durableStore, ledgerState, configuration, storedEnvelope, useDatabase }
+import { Store, hashes, encodings, durableStore, ledgerState, configuration, storedEnvelope, useDatabase, allocation, files, deriveCost }
   from '../qualification/service-credit-ledger-memory.fixture.mjs';
+
+function withFreshLedger(run) {
+  const path = '/declared/new-ledger.sqlite';
+  const options = { allowedRoot: '/declared', databasePath: path, deriveCost };
+  const trace = useDatabase({ readOnly: false });
+  Object.assign(allocation, { path, size: 0n, events: [] });
+  const allocate = name => {
+    assert.equal(name, path);
+    assert.equal(files.has(path), false);
+    files.set(path, 701n);
+    return '1:701:1';
+  };
+  try { run(options, allocate, trace); }
+  finally {
+    for (const suffix of ['', '-journal', '-shm', '-wal']) files.delete(path + suffix);
+    for (const key of Object.keys(allocation)) delete allocation[key];
+  }
+}
+
+test('the owner registers the empty ledger before its first transaction and parent sync', () => {
+  withFreshLedger((options, allocate, trace) => {
+    const path = options.databasePath;
+    const store = Store.createWithAllocator(options, name => {
+      assert.deepEqual(trace, []);
+      const receipt = allocate(name);
+      assert.throws(() => Store.openExisting(options), { code: 'SERVICE_CREDIT_STORE_QUARANTINED' });
+      assert.throws(() => Store.createWithAllocator(options, allocate), { code: 'SERVICE_CREDIT_STORE_QUARANTINED' });
+      return receipt;
+    });
+    assert.deepEqual(allocation.events, [
+      ['open', path, 14], ['sync', path], ['close', path],
+      ['open', '/declared', 3], ['sync', '/declared'], ['close', '/declared'],
+    ]);
+    assert.deepEqual(trace.filter(item => ['BEGIN IMMEDIATE', 'initialize', 'COMMIT'].includes(item)),
+      ['BEGIN IMMEDIATE', 'initialize', 'COMMIT']);
+    store.close();
+    assert.equal(trace.at(-1), 'close');
+  });
+});
+
+test('occupied names and sidecars refuse the owner before it can allocate', () => {
+  for (const suffix of ['', '-journal', '-shm', '-wal']) withFreshLedger((options, _, trace) => {
+    let calls = 0;
+    files.set(options.databasePath + suffix, 9n);
+    assert.throws(() => Store.createWithAllocator(options, () => calls++), { code: 'SERVICE_CREDIT_STORE_UNSAFE_FILE' });
+    assert.equal(calls, 0);
+    assert.deepEqual(trace, []);
+  });
+});
+
+test('a managed ledger requires a synchronous direct capability and excludes test hooks', () => {
+  withFreshLedger((options, allocate, trace) => {
+    let calls = 0;
+    for (const fn of [async () => calls++, function* () {}, new Proxy(() => calls++, {})]) {
+      assert.throws(() => Store.createWithAllocator(options, fn));
+    }
+    assert.throws(() => Store.createWithAllocator({ ...options, testHooks: {} }, allocate));
+    assert.equal(calls, 0);
+    assert.equal(files.has(options.databasePath), false);
+    assert.deepEqual(trace, []);
+  });
+});
+
+test('wrong receipt, nonempty file and callback failure preserve the allocation without opening it', () => {
+  for (const fault of ['receipt', 'size', 'exception', 'sidecar']) withFreshLedger((options, allocate, trace) => {
+    assert.throws(() => Store.createWithAllocator(options, name => {
+      const receipt = allocate(name);
+      if (fault === 'size') allocation.size = 1n;
+      if (fault === 'exception') throw new Error('private detail');
+      if (fault === 'sidecar') files.set(name + '-wal', 702n);
+      return fault === 'receipt' ? '1:701:2' : receipt;
+    }), { code: 'SERVICE_CREDIT_STORE_UNSAFE_FILE' });
+    assert.equal(files.get(options.databasePath), 701n);
+    assert.deepEqual(allocation.events, []);
+    assert.deepEqual(trace, []);
+  });
+});
+
+test('managed ledger rejects a replaced parent, foreign device, owner, extra link or unsafe mode', () => {
+  for (const attributes of [null, { dev: 2n }, { uid: -1n }, { nlink: 2n }, { mode: 0o640n }, { mode: 0o4600n }]) {
+    withFreshLedger((options, allocate, trace) => {
+      assert.throws(() => Store.createWithAllocator(options, name => {
+        const receipt = allocate(name);
+        if (attributes === null) allocation.directoryInode = 99n;
+        else allocation.attributes = attributes;
+        return attributes?.dev ? '2:701:1' : receipt;
+      }), { code: 'SERVICE_CREDIT_STORE_UNSAFE_FILE' });
+      assert.deepEqual(allocation.events, []);
+      assert.deepEqual(trace, []);
+    });
+  }
+});
+
+test('ledger descriptor drift or sync failure closes once before any database constructor', () => {
+  for (const fault of ['drift', 'failSync']) withFreshLedger((options, allocate, trace) => {
+    allocation[fault] = true;
+    assert.throws(() => Store.createWithAllocator(options, allocate), { code: 'SERVICE_CREDIT_STORE_UNSAFE_FILE' });
+    assert.deepEqual(allocation.events.filter(([op]) => op === 'close'), [['close', options.databasePath]]);
+    assert.deepEqual(trace, []);
+  });
+});
+
+test('a ledger sidecar appearing during open closes the database before any statement', () => {
+  withFreshLedger((options, allocate, trace) => {
+    allocation.onOpen = () => files.set(options.databasePath + '-journal', 702n);
+    assert.throws(() => Store.createWithAllocator(options, allocate), { code: 'SERVICE_CREDIT_STORE_UNSAFE_FILE' });
+    assert.deepEqual(trace, [['open', options.databasePath], 'close']);
+  });
+});
 
 // Use the actual committed request and execution from the in-memory store.
 // Payer history and backend admission are declared, with no local response.
