@@ -427,6 +427,7 @@ test('managed intake refuses hooks, stale owner receipts and generation changes 
 async function providerOnMemoryPorts() {
   const app = new URL('../src/x402-issued-funding-grant-owned-native-application.js', import.meta.url).href;
   const owner = new URL('./issued-provider-store-owner.js', app).href;
+  const binding = new URL('./service-credit-zenon-funding-intake.js', app).href;
   const excluded = new Map([
     ['./issued-provider-funding-resource-admission.js', ['admitRetainedIssuedProviderFundingResource']],
     ['./service-credit-zenon-funding-provider-attestation.js', ['parseZenonFundingProviderAttestationAuthorityRecord']],
@@ -438,6 +439,23 @@ async function providerOnMemoryPorts() {
   const substitute = source => ({ url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true });
   const hook = registerHooks({
     resolve(name, context, next) {
+      if (context.parentURL === binding) {
+        // Load the real managed intake constructor. No binding takes place
+        // during startup, so payment, evidence and authority cannot run.
+        if (name === 'node:fs') return { url: filePortUrl, shortCircuit: true };
+        if (name === './zenon-payment.js') return substitute('export function preflightZenonPayment(){throw Error()}');
+        if (name === './service-credit-zenon-funding-evidence.js') {
+          return substitute('export function deriveZenonFundingObserverTarget(){throw Error()}'
+            + 'export function prepareZenonFundingResource(){throw Error()}');
+        }
+        if (name === './service-credit-zenon-funding-provider-attestation.js') {
+          return substitute('export function parseZenonFundingProviderAttestationAuthorityRecord(){throw Error()}');
+        }
+        if (!['node:crypto', 'node:path', 'node:util', './canonical.js', './x402-wire.js',
+          './service-credit-zenon-funding-intake-sqlite-store.js', './service-credit-sqlite-store.js',
+          './service-credit-zenon-funding-observer-sqlite-store.js',
+          './service-credit-zenon-funding-observer-state.js'].includes(name)) throw Error('unexpected binding dependency');
+      }
       if (context.parentURL === app || context.parentURL === owner) {
         if (excluded.has(name)) {
           return substitute(excluded.get(name).map(key => 'export function ' + key + '(){throw Error()}').join('\n'));
@@ -455,7 +473,9 @@ async function providerOnMemoryPorts() {
         }
         if (!['./issued-provider-store-owner.js', './issued-provider-database-paths.js', './issued-provider-execution-setup.js',
           './service-credit-sqlite-store.js', './service-credit-zenon-funding-intake-sqlite-store.js',
-          'node:util', './canonical.js'].includes(name)) throw Error('unexpected owner dependency');
+          './service-credit-zenon-funding-intake.js', 'node:util', './canonical.js'].includes(name)) {
+          throw Error('unexpected owner dependency');
+        }
       }
       return next(name, context);
     },
@@ -467,7 +487,8 @@ test('fresh provider allocates service then intake only after confirming durable
   const ledger = await import('../qualification/service-credit-ledger-memory.fixture.mjs');
   const { createOwnedIssuedFundingGrantNativeApplication: ordinary,
     createOwnedIssuedFundingGrantNativeApplicationWithAllocator: managed } = await providerOnMemoryPorts();
-  for (const stop of ['service', 'setup', 'intake', 'provider']) {
+  for (const stop of ['service', 'setup', 'intake', 'provider', 'managed-observer']) {
+    const reachedProvider = stop === 'provider' || stop === 'managed-observer';
     const servicePath = '/declared/' + stop + '-ledger.sqlite';
     const intakePath = '/declared/' + stop + '-intake.sqlite';
     const serviceStore = {
@@ -520,22 +541,22 @@ test('fresh provider allocates service then intake only after confirming durable
           assert.deepEqual(intakeTrace, []);
           const receipt = allocate(path);
           return stop === 'intake' ? 'wrong' : receipt;
-        });
+        }, ...(stop === 'managed-observer' ? [refuse] : []));
         assert.deepEqual(calls, []);
         startup = controller.start();
       });
       await assert.rejects(startup, /ISSUED_PROVIDER_START_UNKNOWN/);
-      const reachedIntake = stop === 'intake' || stop === 'provider';
+      const reachedIntake = stop === 'intake' || reachedProvider;
       const expected = [['service', servicePath]];
       if (reachedIntake) expected.push(['intake', intakePath]);
-      if (stop === 'provider') expected.push('provider');
+      if (reachedProvider) expected.push('provider');
       assert.deepEqual(calls, expected);
       assert.equal(trace.filter(item => item === 'update').length, stop === 'service' ? 0 : reachedIntake ? 2 : 1);
       if (stop === 'setup') assert.equal(trace.at(-1), 'ROLLBACK');
       const state = controller.snapshot();
       assert.equal(state.held, true);
       assert.equal(state.intakeOpenCalls, Number(reachedIntake));
-      assert.equal(state.providerOpenCalls, Number(stop === 'provider'));
+      assert.equal(state.providerOpenCalls, Number(reachedProvider));
       assert.equal(state.providerStartCalls, 0);
       await assert.rejects(controller.start());
       assert.deepEqual(calls, expected);
