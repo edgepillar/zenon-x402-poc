@@ -397,7 +397,7 @@ def _open_journal_queue(stack):
 
 
 class _JournalEvents:
-    """Observe ephemeral rollback names between owner registration and command exit."""
+    """Observe rollback names and sample visible file sizes during supervision."""
 
     def __init__(self, stack, paths, parents):
         watch, self.read = _open_journal_queue(stack)
@@ -406,10 +406,16 @@ class _JournalEvents:
         self.registered = set()
         self.active = set()
         self.cycles = dict.fromkeys(DATABASE_ROLES, 0)
+        self.journals = {}
+        self.sampled_inodes = {}
+        self.passes = 0
+        self.sizes = {role: dict(samples=0, sampledCycles=0, maximumLogicalBytes=None)
+                      for role in DATABASE_ROLES}
         self.digest = hashlib.sha256()
         self.remaining = 32768
         for role, path, expected in zip(DATABASE_ROLES, paths, parents, strict=True):
             directory = path.parent
+            self.journals[role] = (path.with_name(path.name + "-journal"), expected)
             require(_directory_id(directory) == expected)
             if directory not in directories:
                 wd = watch(directory)
@@ -478,6 +484,7 @@ class _JournalEvents:
                 else:
                     require(role in self.active)
                     self.active.remove(role)
+                    self.sampled_inodes.pop(role, None)
                     self.cycles[role] += 1
                     event = "delete"
             self.digest.update(canonical_line([role, event]))
@@ -488,11 +495,48 @@ class _JournalEvents:
         self._drain(role)
         self.registered.add(role)
 
+    def sample(self):
+        # Only the supervisor drains while running. Bracket metadata reads
+        # with drains so a name reused during a pass cannot inherit a sample.
+        self._drain()
+        self.passes += 1
+        if not self.active:
+            return
+        observations = {}
+        for role in self.active:
+            path, parent = self.journals[role]
+            require(_directory_id(path.parent) == parent)
+            info = optional_lstat(path)
+            require(_directory_id(path.parent) == parent)
+            if info is None:
+                continue
+            row = private_file_identity(info)
+            require(row[0] == parent[0] and type(info.st_size) is int and info.st_size >= 0)
+            observations[role] = (self.cycles[role], row[1], info.st_size)
+        self._drain()
+        for role, (cycle, inode, size) in observations.items():
+            if role not in self.active or self.cycles[role] != cycle:
+                continue
+            stats = self.sizes[role]
+            if role not in self.sampled_inodes:
+                self.sampled_inodes[role] = inode
+                stats["sampledCycles"] += 1
+            elif self.sampled_inodes[role] != inode:
+                raise ValueError("MANAGED_SQLITE_JOURNAL_REPLACED")
+            stats["samples"] += 1
+            if stats["maximumLogicalBytes"] is None or size > stats["maximumLogicalBytes"]:
+                stats["maximumLogicalBytes"] = size
+
     def finish(self):
         self._drain()
         if self.registered != set(DATABASE_ROLES) or self.active or not all(self.cycles.values()):
             raise ValueError("MANAGED_SQLITE_EVENTS_INCOMPLETE")
-        return dict(version=1, source="LINUX_INOTIFY", observedCycles=self.cycles.copy(),
+        sizes = {}
+        for role, stats in self.sizes.items():
+            maximum = stats["maximumLogicalBytes"]
+            sizes[role] = dict(stats, maximumLogicalBytes=None if maximum is None else str(maximum))
+        return dict(version=2, source="LINUX_INOTIFY", observedCycles=self.cycles.copy(),
+                    sizeSampling=dict(passes=self.passes, byRole=sizes),
                     eventOrderSha256=self.digest.hexdigest())
 
 
@@ -985,6 +1029,7 @@ class _StoreCapacity:
     def __init__(self, spending):
         self.spending = spending
         self.required = spending_required_bytes(spending["filePolicy"])
+        self.journals = None
         self.samples = 0
         self.minimum = None
 
@@ -1001,6 +1046,8 @@ class _StoreCapacity:
         if done.wait(0.01):
             return False
         self.check(stage)
+        if self.journals is not None:
+            self.journals.sample()
         return True
 
     def summary(self):
@@ -4818,8 +4865,8 @@ def _payer_operation(task, files, manifest, command, finish):
                         revisions.append(_serve_revisions(task, files, done, (*origin, profile_digest, limit),
                                                           pair, capacity, serve_stores))
                         # A third exchange can finish well before service and recovery.
-                        while not done.wait(0.01):
-                            capacity.check("FOREGROUND")
+                        while capacity.waiting(done, "FOREGROUND"):
+                            pass
                     return
             except Exception as error:
                 errors.append(error)
@@ -4827,6 +4874,7 @@ def _payer_operation(task, files, manifest, command, finish):
         with ExitStack() as stack:
             if stores:
                 monitor = _JournalEvents(stack, paths, parents)
+                capacity.journals = monitor
             supervisor = threading.Thread(target=serve)
             supervisor.start()
             try:

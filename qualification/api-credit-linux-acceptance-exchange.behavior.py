@@ -430,6 +430,12 @@ class JournalQueue:
         self.emit(path, 0x100, "-journal")
         self.emit(path, 0x200, "-journal")
 
+    @staticmethod
+    def metadata(size, **changes):
+        values = dict(st_dev=7, st_ino=61, st_uid=12, st_nlink=1, st_mode=stat.S_IFREG | 0o600,
+                      st_size=size, st_ctime_ns=1, st_mtime_ns=2)
+        return SimpleNamespace(**(values | changes))
+
     def read(self):
         if not self.blocks:
             raise BlockingIOError(errno.EAGAIN, "queue empty")
@@ -447,6 +453,7 @@ class ExchangeTests(unittest.TestCase):
         env = api["_open_journal_queue"].__globals__
         with contextlib.ExitStack() as stack, patch.dict(
                 env, _open_journal_queue=queue.open, _directory_id=parents.__getitem__,
+                os=SimpleNamespace(getuid=lambda: 12, fsencode=lambda name: name.encode()),
                 optional_lstat=lambda _: None, check_reserved_siblings=Mock()):
             observer = api["_JournalEvents"](stack, paths, tuple(parents[path.parent] for path in paths))
             self.assertEqual(len(queue.parents), 4)
@@ -500,6 +507,104 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(result["observedCycles"], dict.fromkeys(roles, 1))
             expected = "".join(json.dumps(item, separators=(",", ":")) + "\n" for item in events)
             self.assertEqual(result["eventOrderSha256"], hashlib.sha256(expected.encode()).hexdigest())
+
+    def test_managed_journal_watch_samples_distinct_cycles_and_keeps_zero_separate_from_unseen(self):
+        with self.observe_journals() as (observer, queue, paths):
+            env = observer.sample.__globals__
+            roles = env["DATABASE_ROLES"]
+            for path, role in zip(paths, roles, strict=True):
+                queue.emit(path, 0x100)
+                observer.created(role)
+            payer, spending, service, intake, other = paths
+            queue.cycle(other)
+            queue.cycle(intake)
+            queue.emit(payer, 0x100, "-journal")
+            queue.emit(spending, 0x100, "-journal")
+            queue.emit(service, 0x100, "-journal")
+            visible = {payer.with_name("data-journal"): queue.metadata(512),
+                       spending.with_name("data-journal"): queue.metadata(0, st_ino=62),
+                       service.with_name("service-journal"): None}
+            capacity = env["_StoreCapacity"]({"filePolicy": dict(maxDatabaseBytes=65536, reservedBytes="0")})
+            capacity.journals = observer
+            done = Mock()
+            done.wait.side_effect = [False, False, False, True]
+            with patch.dict(env, optional_lstat=visible.__getitem__, spending_available_bytes=lambda _: capacity.required):
+                self.assertTrue(capacity.waiting(done, "STORE_WAIT"))
+                queue.emit(spending, 0x200, "-journal")
+                queue.emit(service, 0x200, "-journal")
+                visible[payer.with_name("data-journal")] = queue.metadata(4096)
+                self.assertTrue(capacity.waiting(done, "REVISION_WAIT"))
+                queue.emit(payer, 0x200, "-journal")
+                queue.emit(payer, 0x100, "-journal")
+                visible[payer.with_name("data-journal")] = queue.metadata(10, st_ino=63)
+                self.assertTrue(capacity.waiting(done, "FOREGROUND"))
+                self.assertFalse(capacity.waiting(done, "FOREGROUND"))
+            queue.emit(payer, 0x200, "-journal")
+            receipt = observer.finish()
+            self.assertEqual(receipt["version"], 2)
+            self.assertEqual(receipt["observedCycles"], dict(dict.fromkeys(roles, 1), payer=2))
+            self.assertEqual(receipt["sizeSampling"]["passes"], 3)
+            rows = receipt["sizeSampling"]["byRole"]
+            self.assertEqual(rows["payer"], dict(samples=3, sampledCycles=2, maximumLogicalBytes="4096"))
+            self.assertEqual(rows["spending"], dict(samples=1, sampledCycles=1, maximumLogicalBytes="0"))
+            for role in ("service", "intake", "observer"):
+                self.assertEqual(rows[role], dict(samples=0, sampledCycles=0, maximumLogicalBytes=None))
+
+    def test_managed_journal_watch_discards_a_sample_if_the_name_turns_over_during_lstat(self):
+        for reused in (False, True):
+            with self.subTest(reused=reused), self.observe_journals() as (observer, queue, paths):
+                payer = paths[0]
+                queue.emit(payer, 0x100)
+                observer.created("payer")
+                queue.emit(payer, 0x100, "-journal")
+
+                def read(path):
+                    self.assertEqual(path, payer.with_name("data-journal"))
+                    queue.emit(payer, 0x200, "-journal")
+                    if reused:
+                        queue.emit(payer, 0x100, "-journal")
+                    return queue.metadata(9000)
+
+                with patch.dict(observer.sample.__globals__, optional_lstat=read):
+                    observer.sample()
+                self.assertEqual(observer.cycles["payer"], 1)
+                self.assertEqual(observer.sizes["payer"]["samples"], 0)
+                if reused:
+                    with patch.dict(observer.sample.__globals__, optional_lstat=lambda _: queue.metadata(20)):
+                        observer.sample()
+                    self.assertEqual(observer.sizes["payer"]["maximumLogicalBytes"], 20)
+
+    def test_managed_journal_watch_refuses_invalid_metadata_or_unreported_replacement(self):
+        for change in (dict(st_mode=stat.S_IFLNK | 0o600), dict(st_mode=stat.S_IFREG | 0o644),
+                       dict(st_uid=13), dict(st_nlink=2), dict(st_dev=8), dict(st_ino=99), dict(st_size=-1)):
+            with self.subTest(change=change), self.observe_journals() as (observer, queue, paths):
+                queue.emit(paths[0], 0x100)
+                observer.created("payer")
+                queue.emit(paths[0], 0x100, "-journal")
+                read = Mock(side_effect=[queue.metadata(0), queue.metadata(1, **change)])
+                with patch.dict(observer.sample.__globals__, optional_lstat=read):
+                    observer.sample()
+                    with self.assertRaises(ValueError):
+                        observer.sample()
+                self.assertEqual(observer.sizes["payer"]["samples"], 1)
+
+    def test_managed_journal_watch_refuses_parent_drift_or_watch_loss_mid_sample(self):
+        for fault in ("directory", "watch"):
+            with self.subTest(fault=fault), self.observe_journals() as (observer, queue, paths):
+                queue.emit(paths[0], 0x100)
+                observer.created("payer")
+                queue.emit(paths[0], 0x100, "-journal")
+
+                def read(_):
+                    if fault == "watch":
+                        queue.blocks.append(notification(1, 0x8000))
+                    return queue.metadata(42)
+
+                directory = Mock(side_effect=[(7, 1), (7, 2 if fault == "directory" else 1)])
+                with patch.dict(observer.sample.__globals__, optional_lstat=read, _directory_id=directory):
+                    with self.assertRaises(ValueError):
+                        observer.sample()
+                self.assertEqual(observer.sizes["payer"]["samples"], 0)
 
     def test_managed_journal_watch_requires_one_owner_creation_before_writer_access(self):
         for fault in ("absent", "different-parent", "duplicate", "early-journal", "remove", "directory"):
@@ -4588,6 +4693,11 @@ class ExchangeTests(unittest.TestCase):
                         self.assertEqual(complete["images"], plan["images"])
                         events = complete["sqliteJournalEvents"]
                         self.assertEqual(events, plan["sqliteJournalEvents"])
+                        self.assertEqual(events["version"], 2)
+                        self.assertGreater(events["sizeSampling"]["passes"], 0)
+                        self.assertEqual(events["sizeSampling"]["byRole"],
+                                         dict.fromkeys(scope["DATABASE_ROLES"],
+                                                       dict(samples=0, sampledCycles=0, maximumLogicalBytes=None)))
                         self.assertEqual(events["observedCycles"], dict(payer=1, spending=1, service=2, intake=1, observer=1))
                         self.assertEqual(events["source"], "LINUX_INOTIFY")
                         self.assertRegex(events["eventOrderSha256"], "^[a-f0-9]{64}$")
