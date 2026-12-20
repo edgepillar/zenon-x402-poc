@@ -3765,6 +3765,124 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         self.assertEqual([row["input"] for row in commands if row["operation"] == "replayService"], original[:1])
         return report
 
+    def public_owner(self, obs, raw, callback):
+        generate = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["generate_public_clean_fixtures"]
+        # Use the very same generator whose host, package and task ports are simulated here.
+        generate.__globals__["GENERATOR"] = GENERATOR
+        options = dict(public_sha256=pin(raw)["sha256"], inputs_sha256="0" * 64, selection_sha256="0" * 64,
+                       node_path=self.channel_args["node_path"], runtime_pin=obs.runtime, parts=self.parts,
+                       source_pins_sha256=self.template["sourcePinsSha256"], mark_stage=obs.stages.append)
+        options.update(dict.fromkeys((
+            "read_block", "read_capability_batch", "read_observer", "review_unsigned", "review_block_return",
+            "review_commit_plan", "review_lookup", "review_observations", "review_channel", "review_observer",
+            "review_staging"), callback))
+        return generate, options
+
+    def test_public_owner_reproduces_every_precollected_byte_on_the_checked_host(self):
+        self.check_public_owner(public_confirmation_inputs(), [1] + [13] * 7 + [9])
+
+    def test_public_owner_binds_payer_only_to_the_rehearsed_manifest_without_exchange(self):
+        self.check_public_owner(dict(public_limits_inputs(), batchSize=25), [1, 25, 25, 25, 25], setup="payer-only")
+
+    def check_public_owner(self, inputs, expected_groups, setup=None):
+        self.stage_public_template(inputs)
+        previous, self.files = self.files, {}
+        self.task.write.reset_mock()
+        raw = encode(inputs)
+        status, pair = public_template_cli(raw, rehearse=True)
+        self.assertEqual(status, 0)
+        line, selection = pair.splitlines(keepends=True)
+        received, groups, reviewed = [], [], []
+
+        def digest(value):
+            return pin(value)["sha256"]
+
+        with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
+            generate, options = self.public_owner(obs, raw, digest)
+            unused = Mock(side_effect=AssertionError("unexpected execution or promotion"))
+            if setup:
+                self.task.run = self.task.record = self.task.preserve = unused
+                self.task.store = SimpleNamespace(object=unused)
+            registration.enter_context(self.fresh_layout())
+
+            def table(messages):
+                self.assertGreaterEqual(len(obs.packages), 404)
+                received.extend(messages)
+                return dict.fromkeys(messages, bytes(64))
+
+            def batch(messages):
+                self.assertIsInstance(messages, tuple)
+                groups.append(len(messages))
+                return table(messages)
+
+            def channel(_, line):
+                self.assertEqual(len(received), 2)
+                registration.close()
+                return digest(line)
+
+            def staging(selected, line):
+                reviewed.extend((selected, line, previous["manifest.private.json"]))
+                obs.now = inputs["firstStartMs"]
+                reads.enter_context(self.staged_files(obs))
+                return digest(line)
+
+            options.update(inputs_sha256=digest(line), selection_sha256=digest(selection),
+                           read_block=lambda message: table([message]), read_capability_batch=batch,
+                           read_observer=lambda message: table([message]), review_channel=channel,
+                           review_lookup=lambda material, lookup: (digest(material), digest(lookup)),
+                           review_staging=staging)
+            receipt, report, *handoff = generate(self.task, io.BytesIO(raw), **options, prepare_stores=setup)
+            self.assertEqual(self.files, previous)
+            if setup:
+                reserve, = handoff
+                self.check_managed_reservation(obs, setup, reserve, reviewed)
+                unused.assert_not_called()
+            else:
+                self.assertEqual(handoff, [])
+        self.assertEqual(groups, expected_groups)
+        self.assertEqual((len(received), len(set(received))), (103, 103))
+        self.assertEqual((receipt["files"], report["manifestVersion"], report["applicationProgramsExecuted"]),
+                         (18, 11, 0))
+
+    def test_public_owner_refuses_unsupported_reservations_before_reading_the_stream(self):
+        stopped = Mock(side_effect=AssertionError("unexpected input, review, response or write"))
+        with self.installed_task() as obs:
+            generate, options = self.public_owner(obs, b"", stopped)
+            self.task.run = self.task.record = self.task.preserve = stopped
+            self.task.store = SimpleNamespace(object=stopped)
+            for mode, check, stage in (("owner-stores", None, "STORE_OWNER"),
+                                       ("payer-only", "preflight", "CHECK_SELECTION")):
+                with self.assertRaises(ValueError):
+                    generate(self.task, SimpleNamespace(read=stopped), **options, prepare_stores=mode, staged_check=check)
+                self.assertEqual(obs.stages[-1], stage)
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+            stopped.assert_not_called()
+
+    def test_public_owner_checks_all_three_pins_and_host_before_any_response(self):
+        raw = encode(public_limits_inputs())
+        status, pair = public_template_cli(raw)
+        self.assertEqual(status, 0)
+        status, pair = prepare_fresh_cli(pair)
+        self.assertEqual(status, 0)
+        line, selection = pair.splitlines(keepends=True)
+        stopped = Mock(side_effect=AssertionError("unexpected review or response"))
+        with self.installed_task() as obs, self.fresh_layout():
+            generate, options = self.public_owner(obs, raw, stopped)
+            options.update(inputs_sha256=pin(line)["sha256"], selection_sha256=pin(selection)["sha256"])
+            for key, stage in (("public_sha256", "PUBLIC_INPUTS"), ("inputs_sha256", "FRESH_INPUTS"),
+                               ("selection_sha256", "SELECTION")):
+                with self.assertRaises(ValueError):
+                    generate(self.task, io.BytesIO(raw), **{**options, key: "0" * 64})
+                self.assertEqual(obs.stages[-1], stage)
+                self.assertFalse(obs.packages)
+            obs.missing = 1
+            with self.assertRaises(FileNotFoundError):
+                generate(self.task, io.BytesIO(raw), **options)
+            self.assertEqual(obs.stages[-1], "PACKAGE_001_MISSING")
+            self.task.write.assert_not_called()
+            stopped.assert_not_called()
+
     def test_before_task_pair_collects_scheduled_batches_and_reproduces_v11_without_an_earlier_task(self):
         self.check_scheduled_pair()
 
