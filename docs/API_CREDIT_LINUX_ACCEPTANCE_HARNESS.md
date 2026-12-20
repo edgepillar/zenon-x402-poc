@@ -73,7 +73,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 48 |
-| Simulated exchange | 211 |
+| Simulated exchange | 214 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -7403,8 +7403,25 @@ above retains its own evidence and cannot supply the live journal for this
 command.
 
 After separate approval and with that support, the owner would call
-`run_once(timeout=reviewed_seconds)` once. The owner handles the payer
-request after preflight and offer refusal.
+`run_once(timeout=reviewed_seconds)` once. The reservation may have aged
+since preparation. Before starting the supervisor, the owner reads the
+manifest again and checks the selected repository, sources, installed
+packages, Node binary and fixture inputs. The original store paths and
+directory identities must still match. Private binary inputs receive
+metadata checks only.
+
+Before and immediately after supervisor startup the owner checks the
+57 capture files, run profile device, free space, directory identities,
+exchange support and funding window. The supervisor waits for the
+second check before serving requests. A refusal consumes this attempt
+and leaves the reservation in place. If the supervisor has started,
+the owner stops and joins it without launching the foreground command.
+The owner reports `MANAGED_STORE_START_WINDOW` for a start before the
+opening time or at or after the exclusive cutoff. A capacity shortfall
+reports required and available bytes through `CapacityError`.
+
+The foreground runner repeats its own checks. The owner handles the
+payer request after preflight and offer refusal.
 
 Only the journal setup process receives `--journal-request-fd` and
 `--journal-reply-fd`. It checks that the destination is absent and sends
