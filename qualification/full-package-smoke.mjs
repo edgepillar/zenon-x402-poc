@@ -488,8 +488,9 @@ function checkProbeSites(sites) {
   // Both ledger reads must survive. A second valid export on the same
   // module cannot stand in for the selected owner or the history reader.
   assert.deepEqual(sites.map(([caller, target, binding]) => [caller, target, binding]), [
-    [payer, 'node:fs', '{lstatSync}'],
-    [payer, store, '{createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6:create}'],
+    [payer, 'node:fs', '{lstatSync,fstatSync,readSync,writeSync}'],
+    [payer, store, '{createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6:create,'
+      + 'createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6WithAllocator:createOwned}'],
     [observer, '../src/service-credit-zenon-funding-observer-sqlite-store.js', '{openZenonFundingObserverSqliteStore}'],
     [observer, '../src/service-credit-zenon-funding-observation-producer.js', '{createZenonFundingObservationProducer}'],
     [ledger, '../src/original-funding-spending-file-owner.js', '{openOriginalFundingSpendingInspectionFileOwner}'],

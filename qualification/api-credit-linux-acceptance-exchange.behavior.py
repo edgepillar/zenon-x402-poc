@@ -10,6 +10,7 @@ import runpy
 from selectors import EVENT_READ, EVENT_WRITE
 import stat
 import struct
+import threading
 from subprocess import TimeoutExpired
 from types import SimpleNamespace
 import unittest
@@ -2209,8 +2210,12 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(cli(), 1)
             self.assertEqual(stderr.getvalue(), f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={expected}\n")
 
+    def test_registered_execution_owner_passes_descriptors_only_to_payer_setup(self):
+        self.check_probe_exits([(name, b"", True, 0, b"{}\n", False)
+                                for name in ("preflight", "payer-setup", "ledger-before")], managed=True)
+
     def check_probe_exits(self, cases, *, preflight_refusal=None, handoff=False, exit_at=2.125,
-                          reserved=None, staged_input=None):
+                          reserved=None, staged_input=None, managed=False):
         scope = runpy.run_path(str(HARNESS))
         stage = scope["bounded_stage"]
         for name, diagnostics, accepted, exit_code, result, window_refused in cases:
@@ -2275,10 +2280,21 @@ class ExchangeTests(unittest.TestCase):
                     observer = name == "observer-preparation"
                     slots = None if reserved is None else reserved[0]
                     folder = Path("/out") if slots is None else slots.folder
+                    if managed:
+                        folder = scope["_ExecutionOutputs"](SimpleNamespace(
+                            folder=folder, mode="payer-only", open=lambda path: capture_file(files, path.name)))
+                        folder.payer_descriptors = Mock(return_value=(11, 12))
                     captured = stage("node", Path("/repo"), folder, payload, 4.5 if observer else 3.5, {}, name, peer,
                                      observer_window=FUNDING_WINDOW if observer else None, refusal=handoff,
                                      package_files=slots)
                 report = json.loads(files[name + ".process.private.json"])
+                if managed and name == "payer-setup":
+                    folder.payer_descriptors.assert_called_once()
+                    self.assertEqual(launch.call_args.args[0], ["node", scope["PAYER_SETUP"], "--owner-create", "11", "12"])
+                    self.assertEqual(launch.call_args.kwargs["pass_fds"], (11, 12))
+                elif managed:
+                    folder.payer_descriptors.assert_not_called()
+                    self.assertNotIn("pass_fds", launch.call_args.kwargs)
                 if not accepted:
                     self.assertEqual(isinstance(error.exception, scope["ProbePurchaseWindowRefused"]), window_refused)
                     self.assertEqual(isinstance(error.exception, scope["PreflightRefused"]), preflight_refusal is not None)
@@ -3134,6 +3150,19 @@ class ExchangeTests(unittest.TestCase):
         self.exercise_candidate([(1010000, 0, "RESULT", case) for case in ("complete", "refusal-ok")],
                                 capture_fault="matched")
 
+    def test_registered_execution_owner_creates_only_at_payer_setup_and_preserves_after_close(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="allocation-ok")
+
+    def test_registered_execution_owner_rejects_wrong_profile_or_unavailable_file(self):
+        for fault in ("message", "occupied", "failure", "nonempty"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "PAYER_SETUP", "complete")], capture_fault="allocation-" + fault)
+
+    def test_registered_execution_owner_requires_the_original_reply_and_final_database(self):
+        for fault in ("changed-reply", "replaced", "empty", "content", "child"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="allocation-" + fault)
+
     def test_registered_execution_cannot_change_modes_or_reuse_a_reservation(self):
         for fault in ("wrong-plan", "other-mode", "occupied", "changed-id", "wrong-selection", "short-reservation"):
             with self.subTest(fault=fault):
@@ -3183,10 +3212,21 @@ class ExchangeTests(unittest.TestCase):
         read, probe, exchange, ledger = (ports[k] for k in ("checked", "bounded_stage", "exchange", "ledger_stage"))
         provider_ctor, rpc_ctor = ports["ProviderProcess"], ports["RpcFixtureProcess"]
         provider, rpc = provider_ctor.return_value, rpc_ctor.return_value
+        managed = fault.startswith("allocation-")
+        request, reply = scope["PAYER_REQUEST"], scope["PAYER_REPLY"]
+        allocated = []
+        answered = threading.Event()
+        payer = root / "payer.sqlite"
 
         def write(relative, value, *, disposable):
             path = root / relative
             self.assertFalse(disposable)
+            if managed and path == payer:
+                self.assertEqual((calls, value, allocated), (["preflight", "offer-refusal"], b"", []))
+                if fault == "allocation-failure":
+                    raise OSError("declared refusal")
+                allocated.append(path)
+                return path
             self.assertEqual(path.parent, folder)
             self.assertNotIn(path.name, slots)
             if fault == "short-reservation" and len(slots) == 5:
@@ -3195,13 +3235,21 @@ class ExchangeTests(unittest.TestCase):
             ids[path.name] = len(slots) + 1
             return path
 
-        def preserve(path, *, expected_sha, expected_bytes):
+        def preserve(path, *, expected_sha=None, expected_bytes):
+            if managed and path == payer:
+                self.assertEqual((expected_bytes, allocated, slots), (4096, [payer], {}))
+                retained["payer"] = b"D" * 4096
+                self.assertEqual(expected_sha, pin(retained["payer"])["sha256"])
+                return pin(retained["payer"])
             self.assertEqual(path.parent, folder)
             retained[path.name] = slots.pop(path.name)
             self.assertEqual(pin(retained[path.name]), dict(sha256=expected_sha, bytes=expected_bytes))
             return pin(retained[path.name])
 
         def checked(path, cap, private):
+            if managed and path == payer:
+                self.assertEqual((cap, private), (scope["EMPTY_PAYER_CAP"], True))
+                return (b"E" if fault == "allocation-content" and slots["result.private.json"] else b"D") * 4096
             if path.parent == folder:
                 self.assertTrue(private)
                 self.assertLessEqual(len(slots[path.name]), cap)
@@ -3253,6 +3301,16 @@ class ExchangeTests(unittest.TestCase):
                 slots[name + ".stdout.private.json"] += b" "
 
         def stage(*args, **kwargs):
+            if managed and args[6] == "payer-setup":
+                with contextlib.ExitStack() as stack:
+                    self.assertEqual(args[2].payer_descriptors(stack), (11, 12))
+                    self.assertFalse(allocated)
+                    digest = "0" * 64 if fault == "allocation-message" else pin(data["runProfile"])["sha256"]
+                    slots[request] = (digest + "\n").encode()
+                    if not answered.wait(timeout=2):
+                        raise ValueError("owner refused")
+                    if fault == "allocation-changed-reply":
+                        slots[reply] = b"7:43:201\n"
             if args[6] != "observer-preparation":
                 probe(*args, **kwargs)
             record(args[2], args[6], bounded=True)
@@ -3270,13 +3328,24 @@ class ExchangeTests(unittest.TestCase):
             return result
 
         def stream(path, flags):
+            if managed and path.name == request:
+                return contextlib.nullcontext(SimpleNamespace(fileno=lambda: 11))
+            if managed and path.name == reply:
+                class Answer(io.BytesIO):
+                    def close(self):
+                        if not self.closed:
+                            slots[reply] = self.getvalue()
+                            answered.set()
+                        super().close()
+                return Answer()
             stop = fault == "short-write" and path.name == "result.private.json"
             return capture_file(slots, path.name, incomplete="short" if stop else None)
 
         task = SimpleNamespace(scratch=root, write=write, preserve=preserve, record=Mock(),
                                store=SimpleNamespace(object=Mock()))
-        files = SimpleNamespace(**vars(ports["os"]), O_WRONLY=1, O_APPEND=2, O_NONBLOCK=4, O_NOFOLLOW=8,
-                                open=lambda path, flags: path, fstat=lambda path: info(path, 0, True),
+        files = SimpleNamespace(**vars(ports["os"]), O_WRONLY=1, O_APPEND=2, O_NONBLOCK=4, O_NOFOLLOW=8, O_RDONLY=0,
+                                open=lambda path, flags: 12 if path.name == reply and not flags & 1 else path,
+                                fstat=lambda path: info(folder / reply if path == 12 else path, 0, True),
                                 fdopen=stream, close=Mock(), lockf=Mock(), F_TLOCK=2)
         directory = SimpleNamespace(st_dev=7, st_ino=1, st_uid=12, st_mode=stat.S_IFDIR | 0o700)
         with patch.dict(ports, sys=system, os=files, read_manifest=scope["read_manifest"], checked=checked,
@@ -3286,6 +3355,66 @@ class ExchangeTests(unittest.TestCase):
                 patch.object(Path, "stat", return_value=directory), \
                 patch.object(Path, "iterdir", lambda path: (path / name for name in slots)):
             options = dict(python="/runtime/python", manifest_sha256=pin(raw)["sha256"], mode=mode)
+            if managed:
+                original = ports["database_identity"]
+
+                def observe(path):
+                    if path != payer:
+                        return original(path)
+                    self.assertEqual(allocated, [payer])
+                    if "payer-setup" in calls:
+                        inode, size = (43 if fault == "allocation-replaced" else 42), (0 if fault == "allocation-empty" else 4096)
+                    else:
+                        inode, size = 42, int(fault == "allocation-nonempty")
+                    return (7, inode, 12, 0o600, size, 100, 201)
+
+                def foreground(argv, **kwargs):
+                    self.assertEqual(kwargs, dict(stdout_limit=65536, timeout=100, retain_argv=True))
+                    self.assertEqual(argv, command)
+                    self.assertEqual(len(slots), 16)
+                    system.argv = argv[4:]
+                    code = scope["cli"]()
+                    rpc.start.assert_not_called()
+                    provider_ctor.assert_not_called()
+                    if fault in ("allocation-message", "allocation-occupied", "allocation-failure", "allocation-nonempty",
+                                 "allocation-changed-reply"):
+                        self.assertEqual(code, 1)
+                    else:
+                        self.assertEqual((code, system.stderr.getvalue()), (0, ""))
+                        self.assertEqual(calls, ["preflight", "offer-refusal", "payer-setup"])
+                    return dict(state="COMPLETE", actual_exit=1 if fault == "allocation-child" else code,
+                                output_complete=True, reason=None, argv=argv,
+                                stdout=pin(system.stdout.buffer.getvalue()), stderr=pin(b""))
+
+                task.run = Mock(side_effect=foreground)
+                ports["database_identity"] = observe
+                if fault == "allocation-occupied":
+                    ports["optional_lstat"] = lambda path: True if path == payer and slots.get(request) else None
+                rpc.start.side_effect = self.record_start(
+                    rpc.start.side_effect, lambda: record(rpc_ctor.call_args.args[0], "rpc-fixture"))
+                provider.start.side_effect = self.record_start(
+                    provider.start.side_effect, lambda: record(provider_ctor.call_args.args[2], "provider"))
+                del options["mode"]
+                command, run = scope["prepare_candidate_payer_setup"](task, **options)
+                self.assertEqual(command[5], "--check-owner-payer")
+                self.assertFalse(allocated or calls)
+                if fault == "allocation-ok":
+                    result = run(timeout=100)
+                    self.assertEqual(result["retainedPayer"], pin(b"D" * 4096))
+                    self.assertEqual(retained[reply], b"7:42:201\n")
+                    self.assertEqual(task.record.call_args.args[0], "linux-payer-allocation.json")
+                    self.assertEqual(result["status"], "PAYER_SETUP_EVIDENCE_MATCHED")
+                    self.assertEqual(result["productAcceptance"], "NOT_ESTABLISHED")
+                else:
+                    with self.assertRaises((ValueError, OSError)):
+                        run(timeout=100)
+                    self.assertNotIn("payer", retained)
+                    if fault in ("allocation-message", "allocation-occupied", "allocation-failure"):
+                        self.assertFalse(allocated)
+                with self.assertRaises(ValueError):
+                    run(timeout=100)
+                task.run.assert_called_once()
+                return
             prepare = scope["prepare_candidate_evidence"]
             if fault == "wrong-plan":
                 with self.assertRaises(ValueError):

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import process from 'node:process';
 import { createHash } from 'node:crypto';
-import { capturePayerSetup, initializeEmptyPayer } from './api-credit-linux-payer-setup.mjs';
+import { capturePayerSetup, initializeEmptyPayer, payerFileAllocator } from './api-credit-linux-payer-setup.mjs';
 import { fileURLToPath } from 'node:url';
 import { purchasedGrantHandoffFixture } from './purchased-grant-handoff.fixture.mjs';
 import { createBuyerApiCreditFundingCommandSession } from '../src/buyer-original-funding-command-session.js';
@@ -928,6 +928,96 @@ check('linux-payer-setup-creates-once-and-reopens-empty', async () => {
   assert.equal(file.meta.owner_epoch, 2);
   assert.deepEqual(trace.filter(Array.isArray), Array(2).fill(['open', options.databasePath, false]));
   assert.equal(trace.filter(x => x === 'close').length, 2);
+});
+function channelStat(fd) {
+  return { dev: 1n, ino: BigInt(fd), uid: BigInt(process.getuid()), isFile: () => true,
+    size: 0n, mode: 0o600n, nlink: 1n };
+}
+check('linux-payer-setup-registers-only-the-fresh-owner-file', async () => {
+  const { selected } = await payerSetupFixture();
+  const { payerRecoveryFixture, files } = await import('./payer-recovery.fixture.mjs');
+  const { options } = selected;
+  const { store, writer, trace } = await payerRecoveryFixture(options, { initialize: false });
+  const create = store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6WithAllocator;
+  const path = options.databasePath;
+  const file = { inode: 42n, size: 0n, rows: { payer_recovery_state: [], original_payment_checkpoint: [] } };
+  let writes = 0, waits = 0;
+  const allocate = payerFileAllocator(selected, ['11', '12'], {
+    fstatSync: channelStat,
+    writeSync(fd, bytes) {
+      assert.equal(fd, 11);
+      assert.equal(bytes.toString(), selected.runProfileSha256 + '\n');
+      assert.equal(files.size, 0);
+      assert.equal(trace.length, 0);
+      writes++;
+      files.set(path, file);
+      return bytes.length;
+    },
+    readSync(fd, bytes, offset, length, position) {
+      assert.deepEqual([fd, offset, length, position], [12, 0, 65, 0]);
+      return bytes.write(['', '1:', '1:42:1\n'][waits]);
+    },
+  }, () => {}, () => waits++);
+  const stat = () => ({ dev: 1n, ino: file.inode, nlink: 1n, mode: 0o600n, isFile: () => true });
+  const receipt = initializeEmptyPayer(selected, opts => create(opts, allocate), stat, () => {});
+  assert.equal(receipt.databaseInode, '42');
+  assert.equal(file.meta.owner_epoch, 1);
+  assert.throws(() => allocate(path));
+  assert.deepEqual([writes, waits], [1, 2]);
+  const buyer = writer(options);
+  try { assert.equal(buyer.load(), null); } finally { buyer.close(); }
+  assert.equal(file.meta.owner_epoch, 2);
+  assert.equal(trace.filter(x => x === 'close').length, 2);
+});
+check('linux-payer-setup-rejects-occupied-or-unmatched-allocations-before-sqlite', async () => {
+  const { selected: { options } } = await payerSetupFixture();
+  const { payerRecoveryFixture, files } = await import('./payer-recovery.fixture.mjs');
+  const { store, trace, create } = await payerRecoveryFixture(options, { initialize: false });
+  const managed = store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6WithAllocator;
+  for (const fault of ['occupied', 'journal', 'missing', 'nonempty', 'inode', 'ctime', 'device', 'failure', 'sidecar']) {
+    files.clear();
+    const path = options.databasePath;
+    const file = { inode: 42n, size: fault === 'nonempty' ? 1n : 0n };
+    if (fault === 'occupied') files.set(path, file);
+    if (fault === 'journal') files.set(path + '-journal', file);
+    let calls = 0;
+    const allocator = target => {
+      calls++;
+      if (fault !== 'missing') files.set(target, file);
+      if (fault === 'sidecar') files.set(target + '-wal', file);
+      if (fault === 'failure') throw Error('stopped');
+      return ({ inode: '1:41:1', ctime: '1:42:2', device: '2:42:1' })[fault] ?? '1:42:1';
+    };
+    assert.throws(() => create(options, allocator));
+    assert.throws(() => managed(options, allocator));
+    assert.equal(calls, ['occupied', 'journal'].includes(fault) ? 0 : 1);
+    if (files.has(path)) assert.equal(files.get(path), file);
+    assert.equal(trace.length, 0);
+  }
+});
+check('linux-payer-setup-bounds-the-one-use-owner-channel', async () => {
+  const { selected } = await payerSetupFixture();
+  const path = selected.options.databasePath;
+  for (const fds of [['2', '3'], ['4', '4'], ['03', '4'], ['3'], ['3', '4', '5']]) {
+    assert.throws(() => payerFileAllocator(selected, fds));
+  }
+  for (const drift of [{ size: 1n }, { nlink: 2n }, { ino: 4n }, { dev: 2n }, { isFile: () => false }]) {
+    const allocate = payerFileAllocator(selected, ['4', '5'], {
+      fstatSync: fd => fd === 4 ? channelStat(fd) : { ...channelStat(fd), ...drift },
+      writeSync: () => assert.fail('unexpected write'),
+    }, () => {});
+    assert.throws(() => allocate(path), /PAYER_SETUP_UNKNOWN/);
+  }
+  for (const reply of ['short', 'timeout', '1:42:2\nextra\n', 'x'.repeat(65), '1:2\n']) {
+    let attempts = 0;
+    const allocate = payerFileAllocator(selected, ['4', '5'], {
+      fstatSync: channelStat,
+      writeSync: () => reply === 'short' ? 64 : 65,
+      readSync: (_, buffer) => reply === 'timeout' ? 0 : buffer.write(reply),
+    }, () => { if (++attempts > 3) throw Error('deadline'); }, () => {});
+    assert.throws(() => allocate(path), reply === 'timeout' ? /deadline/ : /PAYER_SETUP_UNKNOWN/);
+    assert.throws(() => allocate(path), /PAYER_SETUP_UNKNOWN/);
+  }
 });
 check('linux-payer-setup-refuses-unbound-input-before-create', async () => {
   const { frame, bytes, scratch } = await payerSetupFixture();

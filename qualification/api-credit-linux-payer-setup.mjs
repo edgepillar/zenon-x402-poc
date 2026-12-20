@@ -56,10 +56,44 @@ export function initializeEmptyPayer(selected, create, stat, requireTime) {
     authority: 'NONE', nativeAcceptance: 'NOT_ESTABLISHED' };
 }
 
+// The supervisor selects the destination independently. Only the profile
+// digest and the file identity cross these inherited descriptors.
+export function payerFileAllocator(selected, descriptors, io, requireTime, pause) {
+  requireSetup(descriptors.length === 2 && descriptors[0] !== descriptors[1]
+    && descriptors.every(s => /^[1-9][0-9]{0,8}$/u.test(s) && Number(s) >= 3));
+  const [request, reply] = descriptors.map(Number);
+  let used = false;
+  return path => {
+    requireSetup(!used && path === selected.options.databasePath);
+    used = true;
+    requireTime();
+    const [out, input] = [request, reply].map(fd => io.fstatSync(fd, { bigint: true }));
+    requireSetup(out.dev === input.dev && out.ino !== input.ino
+      && [out, input].every(s => s.isFile() && s.size === 0n && s.nlink === 1n
+        && (s.mode & 0o7777n) === 0o600n && s.uid === BigInt(process.getuid())));
+    const message = Buffer.from(selected.runProfileSha256 + '\n', 'ascii');
+    requireSetup(io.writeSync(request, message) === message.length);
+    const bytes = Buffer.alloc(65);
+    for (;;) {
+      requireTime();
+      const n = io.readSync(reply, bytes, 0, bytes.length, 0);
+      requireSetup(n < bytes.length);
+      if (n && bytes[n - 1] === 10) {
+        const id = bytes.toString('latin1', 0, n - 1);
+        requireSetup(/^[0-9]{1,20}:[0-9]{1,20}:[0-9]{1,20}$/u.test(id));
+        requireTime();
+        return id;
+      }
+      pause();
+    }
+  };
+}
+
 async function main() {
   const start = process.hrtime.bigint();
+  const managed = process.argv.length === 5 && process.argv[2] === '--owner-create';
   requireSetup(process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch)
-    && process.versions.node === '24.19.0' && process.argv.length === 2 && process.execArgv.length === 0);
+    && process.versions.node === '24.19.0' && (process.argv.length === 2 || managed) && process.execArgv.length === 0);
   const chunks = [];
   let size = 0;
   for await (const chunk of process.stdin) {
@@ -71,10 +105,18 @@ async function main() {
   const deadline = start + BigInt(selected.maximumOpenMs) * 1000000n;
   const requireTime = () => requireSetup(process.hrtime.bigint() < deadline);
   requireTime();
-  const { lstatSync } = await import('node:fs');
-  const { createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6: create } =
+  const { lstatSync, fstatSync, readSync, writeSync } = await import('node:fs');
+  const { createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6: create,
+    createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6WithAllocator: createOwned } =
     await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
-  const receipt = initializeEmptyPayer(selected, create, lstatSync, requireTime);
+  let initialize = create;
+  if (managed) {
+    const timer = new Int32Array(new SharedArrayBuffer(4));
+    const allocate = payerFileAllocator(selected, process.argv.slice(3), { fstatSync, readSync, writeSync }, requireTime,
+      () => Atomics.wait(timer, 0, 0, 10));
+    initialize = options => createOwned(options, allocate);
+  }
+  const receipt = initializeEmptyPayer(selected, initialize, lstatSync, requireTime);
   process.stdout.write(canonicalJson(receipt) + '\n');
 }
 
