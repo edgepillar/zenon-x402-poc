@@ -3118,18 +3118,21 @@ class _PackageFiles:
 
     def evidence_pins(self):
         require(not self.pending)
+        return self.read_pins()
+
+    def read_pins(self):
         self.verify()
         pins = {name: pin(checked(self.folder / name, row[4], True)) for name, row in self.slots.items()}
         self.verify()
         return pins
 
 
-def reserve_package_check(task, *, mode, selection, selection_sha256):
-    """Return foreground arguments and registered paths. Never start a process."""
+def _reserve_package_check(task, mode, selection, selection_sha256):
     require(type(selection) is bytes and 0 < len(selection) <= MANIFEST_CAP
             and pin(selection)["sha256"] == selection_sha256)
-    _package_selection(json.loads(selection.decode("utf-8"), object_pairs_hook=unique_json_members,
-                                  parse_constant=reject_json_constant), mode)
+    selected = json.loads(selection.decode("utf-8"), object_pairs_hook=unique_json_members,
+                          parse_constant=reject_json_constant)
+    _package_selection(selected, mode)
     scratch = absolute_host_path(str(task.scratch))
     owner = _directory_id(scratch)
     require(scratch != scratch.parent and not any(scratch.iterdir()))
@@ -3149,8 +3152,80 @@ def reserve_package_check(task, *, mode, selection, selection_sha256):
     files = _PackageFiles(scratch, mode, selection_sha256)
     require(files.owner == owner and task.scratch == scratch and list(scratch.iterdir()) == [folder])
     require(files.directory == directory and files.slots == registered)
-    return (["--check-package-" + mode, "--selection-sha256", selection_sha256,
-             "--reservation-sha256", files.digest], tuple(folder / name for name in registered))
+    args = ["--check-package-" + mode, "--selection-sha256", selection_sha256, "--reservation-sha256", files.digest]
+    return args, files, selected, tuple(folder / name for name in registered)
+
+
+def reserve_package_check(task, *, mode, selection, selection_sha256):
+    """Return foreground arguments and registered paths. Never start a process."""
+    args, _, _, paths = _reserve_package_check(task, mode, selection, selection_sha256)
+    return args, paths
+
+
+def prepare_package_check(task, *, python, mode, selection, selection_sha256):
+    """Return a private command and its single-use owner callback. Never launch it."""
+    interpreter = absolute_host_path(str(python))
+    require(interpreter != interpreter.parent)
+    args, files, selected, paths = _reserve_package_check(task, mode, selection, selection_sha256)
+    command = [str(interpreter), "-I", "-S", "-B", str(Path(__file__).resolve()), *args]
+    used = False
+
+    def finish(receipt):
+        nonlocal used
+        require(not used)
+        used = True
+        require(task.scratch == files.root and type(receipt) is dict and receipt.get("argv") == command
+                and receipt.get("state") == "COMPLETE" and receipt.get("output_complete") is True
+                and type(receipt.get("actual_exit")) is int and receipt["actual_exit"] == 0
+                and "reason" in receipt and receipt["reason"] is None)
+        # The child owns the writes. Allow only size and timestamps to change
+        # on output slots, then freeze the entire set before consuming any path.
+        files.writing.update(files.pending)
+        pins = files.read_pins()
+        require(pins["selection.private.json"] == pin(selection)
+                and pins["started.private.json"] == pin(canonical_line(dict(reservationSha256=files.digest))))
+        expected = _package_result(selected, selection_sha256, mode)
+        expected.update(registeredFiles=pins, reservationSha256=files.digest)
+        for stream, raw in (("stdout", canonical_line(expected)), ("stderr", b"")):
+            ref = receipt.get(stream)
+            require_pin(ref, len(raw), len(raw))
+            require(ref == pin(raw))
+            task.store.object(ref["sha256"], expected_bytes=ref["bytes"])
+        for path in paths:
+            require(task.scratch == files.root)
+            files.verify()
+            ref = pins[path.name]
+            retained = task.preserve(path, expected_sha=ref["sha256"], expected_bytes=ref["bytes"])
+            require_pin(retained, ref["bytes"], ref["bytes"])
+            require(retained == ref)
+            del files.slots[path.name]
+        files.verify()
+        task.record("linux-package-" + mode + ".json", dict(result=expected, stdout=receipt["stdout"],
+                                                            stderr=receipt["stderr"]))
+        return expected
+
+    return command.copy(), finish
+
+
+def _package_result(selection, digest, mode):
+    report = dict(version=1, selectionSha256=digest, sourcePinsSha256=selection["sourcePinsSha256"],
+                  retainedFunding=selection["retainedFunding"], runtimeBinaryPin=selection["runtimeBinaryPin"],
+                  nodeVersion="24.19.0", packageFilesChecked=404, nativeAcceptance="NOT_ESTABLISHED")
+    if mode == "links":
+        return dict(report, **_package_link_result(), linkProcesses=1, admissionProcesses=0)
+    report.update(admissions={role: "READY" for role in ADMISSION_ROLES.values()}, admissionProcesses=2)
+    if mode == "startup":
+        profiles = dict(buyer="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS", provider="PROVIDER_PROFILE_DECODE_FAILURE_MATCHED")
+        return dict(report, status="PACKAGE_STARTUP_CHECKS_MATCHED", profileChecks=profiles,
+                    installedModuleExecution="CLI_STARTUP_ONLY", applicationProcesses=2,
+                    providerStatus="HELD", credentialBytesProvided=0, tlsBytesProvided=0, commandFramesProvided=0)
+    require(mode == "admission")
+    return dict(report, status="PACKAGE_ADMISSIONS_MATCHED", installedModuleExecution="NOT_TESTED")
+
+
+def _package_link_result():
+    return dict(applicationsExecuted=0, moduleAdmission="NOT_ESTABLISHED", nodeVersion="24.19.0",
+                packageFiles=404, packagesEvaluated=0, status="SELECTED_PACKAGE_SOURCES_LINKED")
 
 
 def check_package_host(selection, digest, mark_stage, mode, *, package_files=None):
@@ -3226,22 +3301,16 @@ def check_package_host(selection, digest, mark_stage, mode, *, package_files=Non
         require(raw == canonical_line(expected))
         require(verify() == files)
 
-    report = dict(version=1, selectionSha256=digest, sourcePinsSha256=files["sourcePinsSha256"],
-                  retainedFunding=files["retainedFunding"], runtimeBinaryPin=runtime, nodeVersion="24.19.0",
-                  packageFilesChecked=files["packageFilesChecked"], nativeAcceptance="NOT_ESTABLISHED")
+    require(files["sourcePinsSha256"] == selection["sourcePinsSha256"]
+            and files["retainedFunding"] is selection["retainedFunding"] and files["packageFilesChecked"] == 404)
     if mode == "links":
-        expected = dict(applicationsExecuted=0, moduleAdmission="NOT_ESTABLISHED", nodeVersion="24.19.0",
-                        packageFiles=404, packagesEvaluated=0, status="SELECTED_PACKAGE_SOURCES_LINKED")
-        check_line("package-links", "PACKAGE_LINKS", b"link\n", expected)
+        check_line("package-links", "PACKAGE_LINKS", b"link\n", _package_link_result())
         mark_stage("LINKS_REPORT")
-        return dict(report, **expected, linkProcesses=1, admissionProcesses=0)
+        return _package_result(selection, digest, mode)
 
-    results = {}
     for stage, role in ADMISSION_ROLES.items():
         check_line(stage, role.upper() + "_ADMISSION", (role + "\n").encode("ascii"),
                    dict(nodeVersion="24.19.0", role=role, status="READY"))
-        results[role] = "READY"
-    report.update(admissions=results, admissionProcesses=len(results))
     if mode == "startup":
         profiles = {}
         for role in ADMISSION_ROLES.values():
@@ -3249,11 +3318,11 @@ def check_package_host(selection, digest, mark_stage, mode, *, package_files=Non
             profiles[role] = check_cli_startup(node, repo, outdir, role, deadline, environment, **outputs)
             require(verify() == files)
         mark_stage("STARTUP_REPORT")
-        return dict(report, status="PACKAGE_STARTUP_CHECKS_MATCHED", profileChecks=profiles,
-                    installedModuleExecution="CLI_STARTUP_ONLY", applicationProcesses=len(profiles),
-                    providerStatus="HELD", credentialBytesProvided=0, tlsBytesProvided=0, commandFramesProvided=0)
+        report = _package_result(selection, digest, mode)
+        require(profiles == report["profileChecks"])
+        return report
     mark_stage("ADMISSION_REPORT")
-    return dict(report, status="PACKAGE_ADMISSIONS_MATCHED", installedModuleExecution="NOT_TESTED")
+    return _package_result(selection, digest, mode)
 
 
 def main(mark_stage=lambda _stage: None):

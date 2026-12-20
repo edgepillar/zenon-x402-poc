@@ -886,24 +886,31 @@ The Linux path is unexecuted. Use a separately approved, fresh, empty
 task per check. In the owner process, choose exactly one of `links`,
 `admission` or `startup`. Prepare the corresponding reviewed selection
 described below. The selection includes the digest of the current source
-plan. Regenerate that plan after changing the runner.
+plan. Regenerate that plan after changing the runner. Keep the task open
+through retention. Use a trusted supervisor that retains both streams
+and the exact argument list in private storage. Set the outer timeout
+above the 60-second inner budget and allow time for startup and capture.
 
 ```python
 import runpy
 
 entry = repo / "qualification/api-credit-linux-acceptance.py"
 runner = runpy.run_path(str(entry))
-args, paths = runner["reserve_package_check"](
-    task, mode=mode, selection=reviewed_bytes, selection_sha256=reviewed_digest,
+command, finish = runner["prepare_package_check"](
+    task, python=reviewed_python, mode=mode,
+    selection=reviewed_bytes, selection_sha256=reviewed_digest,
 )
-command = [str(reviewed_python), "-I", "-S", "-B", str(entry), *args]
+# Only after separate approval for this command and its task limits
+receipt = task.run(command, timeout=approved_timeout, stdout_limit=65536, retain_argv=True)
+result = finish(receipt)
 ```
 
 Reservation starts no process. It registers the private selection,
 an empty start record and all output files with the owner. It checks
 that scratch contains only the new mode directory before returning.
 Budget for the selection (up to 256 KiB), the start record and all
-outputs below in addition to supervisor capture and storage reserves.
+outputs below (up to 64 KiB per slot) in addition to supervisor capture
+and storage reserves. Keep command paths and all receipts private.
 
 | Mode | Directory | Registered files including selection and start |
 | --- | --- | ---: |
@@ -920,15 +927,25 @@ runner locks and fills the start record before any child launch. Writers
 only append to the selected empty files after checking the opened
 descriptors. Extra names in the reserved directory stop the check.
 
-Require a complete capture, exit zero and the full result for the chosen
-mode. Match `selectionSha256` and `reservationSha256` to the two digests
-in the command. The private result adds `registeredFiles`, keyed by
-basename with `bytes` and `sha256` for every registered file. Require
-exact coverage of the returned paths. Before successful task closure,
-preserve each path through its owner using both expected values and retain
-the private result with those references. On any failure retain the
-partial evidence and propagate the failure. Never reuse the reservation.
-This path does not reserve files for a purchase or run acceptance.
+Pass the supervisor's original receipt directly to `finish` once. It
+requires the exact command, complete capture, exit zero and empty stderr.
+It checks the start record and re-reads the full file set against the
+original identities. The retained stdout must match the canonical result
+for this mode, selection and reservation, including every size and digest
+in `registeredFiles`. Both stream references must resolve in the store.
+
+The callback preserves each file by digest and byte count and records
+`linux-package-<mode>.json` with the result and both stream references
+only after the last promotion. Successful task closure can remove scratch.
+Propagate errors through the task owner so it retains partial evidence.
+Do not retry completion or rerun a command after a storage failure.
+Reconcile the private command record, retained objects and remaining
+files before consuming any result. A successful callback still requires
+checking task closure. This path does not run purchase acceptance.
+
+The lower-level `reserve_package_check` still returns arguments and paths
+for owners that implement these checks and retention themselves. Choose
+one owner interface per fresh task.
 
 #### Check both admissions on the selected Linux host
 

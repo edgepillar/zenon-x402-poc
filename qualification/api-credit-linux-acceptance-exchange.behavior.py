@@ -5355,7 +5355,7 @@ class ExchangeTests(unittest.TestCase):
                             tlsBytesProvided=0, commandFramesProvided=0)
         self.assertEqual(json.loads(stdout.getvalue()), expected)
 
-    def reserved_package(self, mode, fault=None, failure=None):
+    def reserved_package(self, mode, fault=None, failure=None, *, completion=None, retained=False):
         # A fresh task first registers the inputs and evidence slots. Its
         # supervisor adds capture streams alongside them before the CLI starts.
         scope, ports, pins, _, reads, _ = self.installation_inputs()
@@ -5364,7 +5364,7 @@ class ExchangeTests(unittest.TestCase):
         node = Path("/runtime/node")
         runtime = scope["pin"](bytes(120))
         selection = dict(version=1, nodePath=str(node), runtimeBinaryPin=runtime,
-                         sourcePinsSha256=pins[False], retainedFunding=False)
+                         sourcePinsSha256=pins[retained], retainedFunding=retained)
         if mode == "links":
             selection["links"] = "G1_SOURCES_WITHOUT_EVALUATION"
         if mode == "startup":
@@ -5472,7 +5472,14 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(len(content), 5 if fault == "during" else 0)
                 self.assertFalse(opened)
                 return
-            args, paths = reserve()
+            if completion is None:
+                args, paths = reserve()
+            else:
+                command, finish = scope["prepare_package_check"](
+                    task, python=Path("/runtime/python"), mode=mode, selection=raw, selection_sha256=digest)
+                self.assertEqual(command[:5], ["/runtime/python", "-I", "-S", "-B", str(HARNESS.resolve())])
+                args = command[5:]
+                paths = tuple(folder / name for name in content)
             self.assertEqual(len(paths), {"links": 5, "admission": 8, "startup": 16}[mode])
             self.assertEqual(set(paths), {folder / name for name in content})
             with self.assertRaises(ValueError):
@@ -5515,11 +5522,112 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(len(opened), len(set(opened)))
             self.assertEqual(len(calls), {"links": 1, "admission": 2, "startup": 4}[mode])
             self.assertEqual(len(reads), 404 * (len(calls) + 1))
+            if completion is not None:
+                return self.complete_package(scope, task, mode, command, finish, system.stdout.buffer.getvalue(),
+                                             content, ids, completion)
             # Reusing the original reservation cannot start the check again.
             system.stdout.buffer = io.BytesIO()
             before = dict(content)
             self.assertEqual((scope["cli"](), system.stdout.buffer.getvalue()), (1, b""))
             self.assertEqual(content, before)
+
+    def complete_package(self, scope, task, mode, command, finish, stdout, content, ids, fault):
+        pin = scope["pin"]
+        report = json.loads(stdout)
+        original = dict(content)
+        last = next(reversed(content))
+        kept = {}
+
+        def keep(path, *, expected_sha, expected_bytes):
+            self.assertEqual(path.parent, task.scratch / ("linux-package-" + mode))
+            self.assertEqual(dict(sha256=expected_sha, bytes=expected_bytes), pin(original[path.name]))
+            if len(kept) == 2 and fault == "partial":
+                raise OSError("retention stopped")
+            kept[path.name] = content.pop(path.name)
+            if fault == "late":
+                ids[last] += 1
+            return pin(b"wrong") if fault == "wrong-ref" else pin(kept[path.name])
+
+        task.preserve = Mock(side_effect=keep)
+        task.record = Mock(side_effect=OSError if fault == "record" else None)
+        task.store = SimpleNamespace(object=Mock(side_effect=OSError if fault == "missing-object" else None))
+        receipt = dict(state="COMPLETE", actual_exit=0, output_complete=True, reason=None,
+                       argv=command, stdout=pin(stdout), stderr=pin(b""))
+        if fault == "command":
+            command[-1] = "f" * 64
+        elif fault == "replacement":
+            ids[last] += 1
+        elif fault == "edited":
+            content[last] += b"!"
+        elif fault == "other-task":
+            task.scratch = Path("/other")
+        elif fault == "stderr":
+            receipt["stderr"] = pin(b"unexpected\n")
+        elif fault == "truncated":
+            receipt["stdout"] = pin(stdout[:-1])
+        elif fault in ("marker", "missing", "wrong-result", "extra"):
+            if fault == "marker":
+                content["started.private.json"] = b"{}\n"
+                report["registeredFiles"]["started.private.json"] = pin(b"{}\n")
+            elif fault == "missing":
+                del report["registeredFiles"][last]
+            elif fault == "extra":
+                report["registeredFiles"]["unexpected"] = pin(b"")
+            else:
+                report["nativeAcceptance"] = "PASS"
+            receipt["stdout"] = pin(scope["canonical_line"](report))
+        elif isinstance(fault, dict):
+            receipt.update(fault)
+        if fault == "success":
+            self.assertEqual(finish(receipt), report)
+            self.assertEqual(kept, original)
+            self.assertEqual(content, {})
+            self.assertEqual(task.store.object.call_count, 2)
+            for stream in ("stdout", "stderr"):
+                ref = receipt[stream]
+                task.store.object.assert_any_call(ref["sha256"], expected_bytes=ref["bytes"])
+            task.record.assert_called_once_with("linux-package-" + mode + ".json",
+                                                dict(result=report, stdout=receipt["stdout"], stderr=receipt["stderr"]))
+        else:
+            error = OSError if fault in ("partial", "missing-object", "record") else ValueError
+            with self.assertRaises(error):
+                finish(receipt)
+            if fault != "record":
+                task.record.assert_not_called()
+            progress = {"record": len(original), "partial": 2, "late": 1, "wrong-ref": 1}
+            expected_count = progress.get(fault, 0) if isinstance(fault, str) else 0
+            self.assertEqual(len(kept), expected_count)
+            if expected_count == 0:
+                task.preserve.assert_not_called()
+            self.assertEqual(set(content) | set(kept), set(original))
+        before = task.preserve.call_count, task.record.call_count
+        with self.assertRaises(ValueError):
+            finish(receipt)
+        self.assertEqual((task.preserve.call_count, task.record.call_count), before)
+
+    def test_reserved_package_owner_retains_all_three_results_before_close(self):
+        for mode in ("links", "admission", "startup"):
+            for retained in (False, True):
+                with self.subTest(mode=mode, retained=retained):
+                    self.reserved_package(mode, completion="success", retained=retained)
+
+    def test_reserved_package_owner_requires_complete_matching_foreground_receipt(self):
+        for fault in ("command", "missing-object", "other-task", "stderr", "truncated",
+                      dict(state="RUNNING"), dict(actual_exit=False),
+                      dict(actual_exit=1), dict(output_complete=False), dict(reason="STOP"), dict(argv=None),
+                      dict(stderr=dict(bytes=False, sha256="0" * 64)), dict(stdout=dict(bytes=1, sha256="a" * 64))):
+            with self.subTest(fault=fault):
+                self.reserved_package("links", completion=fault)
+
+    def test_reserved_package_owner_checks_all_slots_before_first_promotion(self):
+        for fault in ("replacement", "edited", "marker", "missing", "wrong-result", "extra"):
+            with self.subTest(fault=fault):
+                self.reserved_package("admission", completion=fault)
+
+    def test_reserved_package_owner_stops_on_partial_retention_without_restarting(self):
+        for fault in ("partial", "late", "wrong-ref", "record"):
+            with self.subTest(fault=fault):
+                self.reserved_package("startup", completion=fault)
 
     def test_reserved_package_checks_share_only_the_registered_outputs_with_the_owner(self):
         for mode in ("links", "admission", "startup"):
