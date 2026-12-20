@@ -4950,6 +4950,10 @@ For `TASK_PROFILES`, review the public profiles and the three loopback
 ports. Neither refusal consumes a response or registers a directory.
 The complete profiles are checked again during channel assembly.
 
+After unsigned review, both fresh paths also check the
+[provider observations](#check-provider-observations-before-the-first-response)
+before requesting a block response or registering the layout.
+
 The generator checks the original directory identity, layout capacity,
 private input pins and closing time on both sides of the block and lookup
 readers and after observation review. A future start is allowed. An
@@ -5033,6 +5037,32 @@ with `inclusion` instead. Supplying both fields or adding a transaction
 hash to `inclusionPosition` is refused. A mismatch in a supplied hash
 stops preparation before any response reader runs. Retained purchases
 always require the original three-field `inclusion`.
+
+#### Check provider observations before the first response
+
+The fresh and retained owner flows replay the provider reads in memory
+at `PROVIDER_OBSERVATIONS`. The generator uses the reviewed unsigned block,
+the two shared frontiers and the provider's own readiness and account
+observations. No signed block, grant lookup proof, SDK or listener is needed.
+
+If preparation stops here, check the following inputs.
+
+- Check peer count, synchronization, height two and the asset against the
+  selected provider chain. The provider must pass both readiness checks.
+- Check the payer address, account height and balance for the selected
+  asset. Both frontier checks must agree with the previous block and the
+  unconfirmed page must be empty.
+- Check the [poll plan](#generate-provider-lookups-from-the-retained-transaction).
+  The 128-row limit includes both initial misses, the subscription refusal,
+  publication and final confirmation. For ZNN or QSR this leaves at most
+  108 entries before confirmation. Other assets need two token reads.
+
+This check stops before publication. The later channel assembly still
+checks the full transcript against the returned transaction, including
+the lookup replies, encoded size and journal capacity. A successful
+preparation check establishes no remote chain observation.
+
+#### Collect the reviewed responses
 
 Run the following inside the trusted owner process. It can run before
 task acquisition or after the [empty task check](#check-a-fresh-task-before-collecting-responses).

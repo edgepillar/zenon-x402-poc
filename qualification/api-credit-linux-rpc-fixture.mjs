@@ -227,30 +227,62 @@ function originalFundingPayload(commands) {
 
 // Synthetic lookup history only. Retain the exact checkpoint transaction
 // and select the confirmation independently of the publication response.
-function plannedPolls(input, block, capacity) {
+function plannedConfirmation(input, capacity) {
   const { beforeConfirmation, basePlasma, confirmationDetail } = fields(input,
     ['beforeConfirmation', 'basePlasma', 'confirmationDetail']);
   if (!Array.isArray(beforeConfirmation) || beforeConfirmation.length + 1 > capacity
+      || beforeConfirmation.some(state => state !== 'MISSING' && state !== 'PENDING')
       || !Number.isSafeInteger(basePlasma) || basePlasma < 0) refuse();
   fields(confirmationDetail, ['numConfirmations', 'momentumHeight', 'momentumHash', 'momentumTimestamp']);
   if (typeof confirmationDetail.momentumHash !== 'string') refuse();
-  const detail = normalizeConfirmationDetail(confirmationDetail);
+  return normalizeConfirmationDetail(confirmationDetail);
+}
+
+function plannedPolls(input, block, capacity) {
+  const detail = plannedConfirmation(input, capacity);
   validateAccountBlockJson(block);
-  const pending = { ...block, basePlasma, descendantBlocks: [], confirmationDetail: null };
-  const polls = beforeConfirmation.map(state => {
-    if (state === 'MISSING') return null;
-    if (state === 'PENDING') return pending;
-    refuse();
-  });
+  const pending = { ...block, basePlasma: input.basePlasma, descendantBlocks: [], confirmationDetail: null };
+  const polls = input.beforeConfirmation.map(state => state === 'MISSING' ? null : pending);
   polls.push({ ...pending, confirmationDetail: detail });
   return polls;
+}
+
+function row(method, params, result) {
+  return { method, params, result };
+}
+
+// Stop before subscription and publication. This part of the transcript
+// depends only on the unsigned identity and the independent observations.
+function providerReadPlan(input, block, payerAddress, planned) {
+  const native = [SDK_READINESS_VALUES.ZNN_ZTS, SDK_READINESS_VALUES.QSR_ZTS].includes(block.tokenStandard);
+  const host = fields(input.provider, ['networkInfo', 'syncInfo', 'heightTwo', 'accountInfo', 'unconfirmed',
+    planned ? 'pollPlan' : 'polls',
+    ...(native ? [] : ['token'])]);
+  if (host.unconfirmed?.count !== 0 || !Array.isArray(host.unconfirmed.list) || host.unconfirmed.list.length !== 0
+      || host.unconfirmed.more !== false) refuse();
+
+  const momentum = row('ledger.getFrontierMomentum', [], input.frontierMomentum);
+  const heightTwo = result => row('ledger.getMomentumsByHeight', [2, 1], result);
+  const account = result => row('ledger.getAccountInfoByAddress', [payerAddress], result);
+  const frontier = row('ledger.getFrontierAccountBlock', [payerAddress], input.frontierAccountBlock);
+  const ready = [row('stats.networkInfo', [], host.networkInfo), row('stats.syncInfo', [], host.syncInfo),
+    momentum, heightTwo(host.heightTwo)];
+  if (!native) ready.push(row('embedded.token.getByZts', [block.tokenStandard], host.token));
+  const page = row('ledger.getUnconfirmedBlocksByAddress', [payerAddress, 0, 50], host.unconfirmed);
+  const checkFrontier = [frontier, page, page];
+  const lookup = result => row('ledger.getAccountBlockByHash', [block.hash], result);
+  // These are expected requests and synthetic replies, never RPC calls.
+  // Both pre-publication lookups must miss in this clean scenario.
+  const reads = [...ready, ...checkFrontier, ...ready,
+    lookup(null), account(host.accountInfo), lookup(null), ...checkFrontier];
+  return { reads, momentum, heightTwo, account, frontier, lookup };
 }
 
 // Preparation only. A stable cycle shares two frontiers, but the two
 // height-2 observations and the account replies remain independent.
 function cycleFromObservations(input, buyer, provider, commands, inclusion) {
   fields(input, ['version', 'originalTransactionHash', 'frontierMomentum', 'frontierAccountBlock', 'buyer', 'provider']);
-  const { originalTransactionHash, frontierMomentum, frontierAccountBlock } = input;
+  const { originalTransactionHash, provider: host } = input;
   const { payload } = originalFundingPayload(commands);
   const block = payload.payload.transaction;
   if (originalTransactionHash !== block.hash || originalTransactionHash !== inclusion.transactionHash) refuse();
@@ -259,32 +291,12 @@ function cycleFromObservations(input, buyer, provider, commands, inclusion) {
     observationIntentVersion: 1, phase, paymentRequired, accepted, payerAddress, compiledSporkIds,
   });
   const observed = fields(input.buyer, ['heightTwo', 'sporks', 'plasma', 'accountInfo']);
-  const native = [SDK_READINESS_VALUES.ZNN_ZTS, SDK_READINESS_VALUES.QSR_ZTS].includes(block.tokenStandard);
   const planned = input.version === 3;
-  const host = fields(input.provider, ['networkInfo', 'syncInfo', 'heightTwo', 'accountInfo', 'unconfirmed',
-    planned ? 'pollPlan' : 'polls',
-    ...(native ? [] : ['token'])]);
-  if (host.unconfirmed?.count !== 0 || !Array.isArray(host.unconfirmed.list) || host.unconfirmed.list.length !== 0
-      || host.unconfirmed.more !== false) refuse();
-
-  const row = (method, params, result) => ({ method, params, result });
-  const momentum = row('ledger.getFrontierMomentum', [], frontierMomentum);
-  const heightTwo = result => row('ledger.getMomentumsByHeight', [2, 1], result);
-  const account = result => row('ledger.getAccountInfoByAddress', [payerAddress], result);
-  const frontier = row('ledger.getFrontierAccountBlock', [payerAddress], frontierAccountBlock);
+  const { reads, momentum, heightTwo, account, frontier, lookup } = providerReadPlan(input, block, payerAddress, planned);
   const buyerCycle = [momentum, heightTwo(observed.heightTwo),
     row('embedded.spork.getAll', [0, 128], observed.sporks),
     row('embedded.plasma.getRequiredPoWForAccountBlock', [quoteRequest], observed.plasma), momentum];
-  const ready = [row('stats.networkInfo', [], host.networkInfo), row('stats.syncInfo', [], host.syncInfo),
-    momentum, heightTwo(host.heightTwo)];
-  if (!native) ready.push(row('embedded.token.getByZts', [block.tokenStandard], host.token));
-  const page = row('ledger.getUnconfirmedBlocksByAddress', [payerAddress, 0, 50], host.unconfirmed);
-  const checkFrontier = [frontier, page, page];
-  const lookup = result => row('ledger.getAccountBlockByHash', [originalTransactionHash], result);
-  // These are expected requests and synthetic replies, never RPC calls.
-  // Both pre-publication lookups must miss in this clean scenario.
-  const beforePolls = [...ready, ...checkFrontier, ...ready,
-    lookup(null), account(host.accountInfo), lookup(null), ...checkFrontier,
+  const beforePolls = [...reads,
     { method: 'ledger.subscribe', params: ['accountBlocksByAddress', payerAddress], error: 'METHOD_UNAVAILABLE' },
     row('ledger.publishRawTransaction', [block], null)];
   const capacity = ROUTES['/'].maximum - beforePolls.length;
@@ -328,10 +340,7 @@ function requireProviderBalance(account, original) {
   if (BigInt(entry.balance) < BigInt(original.amount)) refuse();
 }
 
-async function observeProviderReads(fixture, { chainProfile, operatorTrustedChainPolicy }, { payload, accepted }, inclusion) {
-  const original = payload.transaction;
-  validateAccountBlockJson(original);
-  const signedText = canonicalJson(original);
+async function observeBeforePublication(fixture, { chainProfile, operatorTrustedChainPolicy }, original) {
   let id = 0;
   function exchange(method, params) {
     return JSON.parse(fixture.reply('/', canonicalJson({ jsonrpc: '2.0', id: ++id, method, params })));
@@ -381,11 +390,7 @@ async function observeProviderReads(fixture, { chainProfile, operatorTrustedChai
   let lookupCalls = 0;
   function lookup() {
     lookupCalls++;
-    const block = read('ledger.getAccountBlockByHash', [original.hash]);
-    if (block !== null && canonicalJson(Object.fromEntries(Object.keys(original).map(name => [name, block[name]]))) !== signedText) {
-      refuse();
-    }
-    return block;
+    return read('ledger.getAccountBlockByHash', [original.hash]);
   }
 
   // Fresh verification checks frontier and unconfirmed blocks. The separate
@@ -398,20 +403,61 @@ async function observeProviderReads(fixture, { chainProfile, operatorTrustedChai
   if (lookup() !== null) refuse();
   requireProviderBalance(account, original);
   await frontier();
+  return { read, exchange, lookup, get lookupCalls() { return lookupCalls; } };
+}
+
+function requireConfirmation(confirmation, accepted, inclusion) {
+  if (confirmation.numConfirmations < effectiveMinimumMomentumConfirmations(accepted)
+      || confirmation.momentumHeight !== inclusion.momentumHeight || confirmation.momentumHash !== inclusion.momentumHash) refuse();
+}
+
+// Preparation only. Consume the exact provider read prefix in memory.
+// No payment checkpoint, block response or publication row exists yet.
+export async function checkUnsignedProviderObservations(text) {
+  const input = fields(parse(text, RPC_FIXTURE_MAX_BYTES), ['block', 'accepted', 'inclusion', 'chain',
+    'buyerPort', 'providerPort', 'frontierMomentum', 'frontierAccountBlock', 'provider']);
+  const { block, accepted, chain, inclusion, buyerPort, providerPort } = input;
+  if (canonicalJson(input) !== text || block.signature !== '' || block.hash !== inclusion.transactionHash
+      || block.tokenStandard !== accepted.asset || block.amount !== accepted.amount) refuse();
+  const connection = captureIssuedProviderChainSelection(chain, accepted);
+  if (connection.boundRpcUrl !== undefined
+      || connection.environment.ZENON_RPC_URL !== `ws://127.0.0.1:${port(providerPort)}/`) refuse();
+  const { reads } = providerReadPlan(input, block, block.address, true);
+  // Leave room for the subscription refusal, publication and all lookups.
+  const confirmation = plannedConfirmation(input.provider.pollPlan, ROUTES['/'].maximum - reads.length - 2);
+  requireConfirmation(confirmation, accepted, inclusion);
+  const prefix = canonicalJson({ version: 1, buyerPort, providerPort, originalTransactionHash: block.hash,
+    transcript: { '/rpc/first': [], '/rpc/second': [], '/rpc/account': [], '/': reads } });
+  const fixture = createApiCreditLinuxRpcFixture(prefix, sha256Hex(prefix));
+  await observeBeforePublication(fixture, connection, block);
+  if (fixture.inspect().counts['/'].matched !== reads.length) refuse();
+}
+
+async function observeProviderReads(fixture, connection, { payload, accepted }, inclusion) {
+  const original = payload.transaction;
+  validateAccountBlockJson(original);
+  const signedText = canonicalJson(original);
+  const session = await observeBeforePublication(fixture, connection, original);
+  function lookupOriginal() {
+    const block = session.lookup();
+    if (block !== null && canonicalJson(Object.fromEntries(Object.keys(original).map(name => [name, block[name]]))) !== signedText) {
+      refuse();
+    }
+    return block;
+  }
 
   // This clean fixture selects the SDK's polling fallback with one declared
   // ordinary subscription refusal. It requires no server notifications.
-  const subscription = exchange('ledger.subscribe', ['accountBlocksByAddress', original.address]);
+  const subscription = session.exchange('ledger.subscribe', ['accountBlocksByAddress', original.address]);
   if (subscription.error?.code !== -32601) refuse();
-  if (read('ledger.publishRawTransaction', [original]) !== null) refuse();
-  let observed = lookup();
-  while (observed?.confirmationDetail == null) observed = lookup();
+  if (session.read('ledger.publishRawTransaction', [original]) !== null) refuse();
+  let observed = lookupOriginal();
+  while (observed?.confirmationDetail == null) observed = lookupOriginal();
   const confirmation = normalizeConfirmationDetail(observed.confirmationDetail);
-  if (confirmation.numConfirmations < effectiveMinimumMomentumConfirmations(accepted)
-      || confirmation.momentumHeight !== inclusion.momentumHeight || confirmation.momentumHash !== inclusion.momentumHash) refuse();
+  requireConfirmation(confirmation, accepted, inclusion);
   const provider = fixture.inspect().counts['/'];
   if (provider.matched !== provider.expected) refuse();
-  return { lookupCalls, confirmation };
+  return { lookupCalls: session.lookupCalls, confirmation };
 }
 
 // Validate the independently reviewed clean transcript before either application

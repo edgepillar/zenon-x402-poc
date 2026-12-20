@@ -126,7 +126,7 @@ def _review_unsigned(selection, selection_sha256, review_unsigned, mark_stage):
     mark_stage("UNSIGNED_REVIEW")
     approved = review_unsigned(projection)
     require(type(approved) is str and approved == projection_pin["sha256"])
-    return selected["scenario"], decode(projection)["originalUnsignedBlock"], projection_pin
+    return selected, decode(projection)["originalUnsignedBlock"], projection_pin
 
 
 def _collect_block(selection, selection_sha256, unsigned, projection_pin, read_block, review_block_return, mark_stage):
@@ -324,14 +324,15 @@ def _prepare_clean_stage(selection, selection_sha256, request_id, observations, 
         observations["inclusion"] = position
     observed = _snapshot_observations(observations)
     mark_stage("FIXTURE_FUNDING")
-    scenario, unsigned, projection_pin = _review_unsigned(selection, selection_sha256, review_unsigned, mark_stage)
+    selected, unsigned, projection_pin = _review_unsigned(selection, selection_sha256, review_unsigned, mark_stage)
     # Only a fresh position can acquire the approved transaction hash. Check
     # the independent poll and pages before consuming the first response.
     mark_stage("OBSERVER_PLAN")
     if bind_position:
         observed["inclusion"]["transactionHash"] = unsigned["hash"]
-    CANDIDATE["synthetic_observer_pages"](observed["observerPlan"], scenario, unsigned,
+    CANDIDATE["synthetic_observer_pages"](observed["observerPlan"], selected["scenario"], unsigned,
                                            observed["inclusion"], observed["provider"])
+    CANDIDATE["check_provider_observations"](selected, unsigned, observed, mark_stage)
     returned, plan = _collect_block(selection, selection_sha256, unsigned, projection_pin, read_block,
                                     review_block_return, mark_stage)
     mark_stage("COMMIT_REVIEW")

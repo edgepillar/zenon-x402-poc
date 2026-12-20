@@ -227,6 +227,26 @@ def prepare_grant_query(selected):
     return encode(result)
 
 
+def provider_chain(scenario):
+    return dict(selection=scenario["provider"]["chainSelection"],
+                rpcUrl=f"ws://127.0.0.1:{scenario['ports']['providerRpc']}/",
+                rpcTimeoutMs=scenario["timing"]["rpcTimeoutMs"])
+
+
+def check_provider_observations(selected, unsigned, observed, mark_stage):
+    """Check the provider's independent reads without a signed block or lookup response."""
+    mark_stage("PROVIDER_OBSERVATIONS")
+    scenario, frontiers = selected["scenario"], selected["observations"]
+    provider, ports = scenario["provider"], scenario["ports"]
+    raw = encode(dict(block=unsigned, accepted=provider["terms"]["requirement"], inclusion=observed["inclusion"],
+                      chain=provider_chain(scenario), buyerPort=ports["buyerRpc"], providerPort=ports["providerRpc"],
+                      frontierMomentum=frontiers["frontierMomentum"], frontierAccountBlock=frontiers["frontierAccountBlock"],
+                      provider=observed["provider"]))
+    require(len(raw) <= 2 * 1024 * 1024)
+    result = node_line(("qualification/prepare-clean-purchase.mjs", "--provider-observations"), raw, 64)
+    require(result == b"CLEAN_PROVIDER_OBSERVATIONS_MATCHED\n")
+
+
 def task_profile_templates(scenario):
     """Build the two path-free profiles for one fresh, synthetic 100-request purchase."""
     ports, buyer, provider, timing, client, ingress = scenario_fields(scenario)
@@ -268,8 +288,7 @@ def task_profile_templates(scenario):
                      authorityRecord=provider["authorityRecord"], observerCatchUp=provider["observerCatchUp"],
                      pendingObservationMode="JOURNAL_ONLY", maxIntakeAttempts=1,
                      maxPendingReconciliations=2, closeBudgetMs=1000),
-        chain=dict(selection=provider["chainSelection"], rpcUrl=f"ws://127.0.0.1:{ports['providerRpc']}/",
-                   rpcTimeoutMs=timing["rpcTimeoutMs"]),
+        chain=provider_chain(scenario),
         transport=dict(origin=origin, bind=dict(host="127.0.0.1", port=ports["https"], exclusive=True),
                        limits=limits, generation=provider["generation"]),
         serviceStore=dict(busyTimeoutMs=timing["busyTimeoutMs"], maxStateBytes=1048576,
