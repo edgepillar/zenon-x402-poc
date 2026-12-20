@@ -59,7 +59,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 133 |
+| Simulated exchange | 134 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -6406,9 +6406,25 @@ without replacing any evidence. A successful check reserves no path.
 
 On a caught failure the runner exits with status 1 and writes
 `API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN` followed by a separate `stage=` line
-to standard error. Only a fixed stage name is reported. The stage locates
-the last attempted step and does not imply successful completion, rollback
-or permission to retry.
+to standard error. The stage locates the last attempted step and does
+not imply successful completion, rollback or permission to retry.
+
+At initial admission, the file check and execution commands report the
+same package failures as the managed readback. For example, look up
+`PACKAGE_004_DIGEST` in the fourth `node_modules/` row of the selected
+manifest's `sourcePins`, counting from one and skipping local rows.
+`BUYER_SCOPE_NNN` and `PROVIDER_SCOPE_NNN` use the same sorted scope
+positions as `--check-installed-packages`. The later checks inside a
+running exchange keep their enclosing execution stage.
+
+For a fixture failure, match the fixed role to a `fixturePins` key.
+For example, `FIXTURE_RUN_REPLIES_DIGEST` means the bytes for `runReplies`
+had the expected length but a different digest. `SIZE` means the text
+length differed after a successful read. `READ` includes file policy
+and size limit failures during the read. `METADATA` covers the private
+binaries and the initial RPC descriptor checks. `FIXTURE_PATHS` covers
+the subsequent store and journal path checks. Diagnostics omit paths,
+digests, input values and exception messages.
 
 The check reads only file metadata for the buyer
 credential and both TLS bundles. It launches no application and writes

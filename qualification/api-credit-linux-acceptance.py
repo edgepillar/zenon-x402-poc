@@ -2727,22 +2727,35 @@ def _stage_fixtures(task, manifest_sha256, profiles, prepared, observer_preparat
                 bytes=total, applicationProgramsExecuted=0, nativeAcceptance="NOT_ESTABLISHED")
 
 
-def read_fixture_inputs(scratch, pins):
+def read_fixture_inputs(scratch, pins, *, mark_stage=lambda _stage: None):
     require_fixture_pins(pins)
+
+    def stage(name, operation):
+        # Only callers below supply roles, always from the runner's constants.
+        role = re.sub(r"([A-Z])", r"_\1", name).upper()
+        mark_stage(f"FIXTURE_{role}_{operation}")
+
     for name, (_, maximum) in PRIVATE_FIXTURE_SIZES.items():
         if name not in RPC_DESCRIPTOR_CAPS:
+            stage(name, "METADATA")
             require(checked_stat(scratch / FILES[name], maximum, True).st_size == pins[name]["bytes"])
     for name, cap in RPC_DESCRIPTOR_CAPS.items():
+        stage(name, "METADATA")
         check_rpc_descriptor_file(scratch / FILES[name], cap, pins[name])
-    data = {}
-    for name, cap in CAPS.items():
-        value = checked(scratch / FILES[name], cap, True)
-        require(pin(value) == pins[name])
-        data[name] = value
+
+    def read_text(name, filename, cap):
+        stage(name, "READ")
+        value = checked(scratch / filename, cap, True)
+        matches = pin(value) == pins[name]
+        if not matches:
+            stage(name, "SIZE" if len(value) != pins[name]["bytes"] else "DIGEST")
+        require(matches)
+        return value
+
+    data = {name: read_text(name, FILES[name], cap) for name, cap in CAPS.items()}
     if SPV_FIXTURE in pins:
-        selected = checked(scratch / SPV_FIXTURE_FILE, SPV_INPUT_CAP, True)
-        require(pin(selected) == pins[SPV_FIXTURE])
-        data[SPV_FIXTURE] = selected
+        data[SPV_FIXTURE] = read_text(SPV_FIXTURE, SPV_FIXTURE_FILE, SPV_INPUT_CAP)
+    mark_stage("FIXTURE_PATHS")
     return data, fixture_paths(scratch, data)
 
 
@@ -2850,14 +2863,12 @@ def _candidate(args, mark_stage, *, task_scratch=None):
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
     require(binary_pin(node) == expected_node)
     mark_stage("SOURCE_PINS")
-    if task_scratch is None:
-        verify_sources(repo, manifest["sourcePins"])
-    else:
-        verify_sources(repo, manifest["sourcePins"], mark_stage=mark_stage)
+    verify_sources(repo, manifest["sourcePins"], mark_stage=mark_stage)
     if retained_funding:
+        mark_stage("RETAINED_SOURCES")
         require(SPV_SOURCES.issubset(row["path"] for row in manifest["sourcePins"]))
     mark_stage("FIXTURE_FILES")
-    data, recovery_files = read_fixture_inputs(scratch, manifest["fixturePins"])
+    data, recovery_files = read_fixture_inputs(scratch, manifest["fixturePins"], mark_stage=mark_stage)
     mark_stage("FIXTURE_INPUTS")
     run_profile = json.loads(data["runProfile"], object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     provider_profile = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members,

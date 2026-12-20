@@ -638,6 +638,44 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(stderr.getvalue(), f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={expected}\n")
                 ports["bounded_stage"].assert_not_called()
 
+    def test_candidate_cli_identifies_the_first_bad_package_or_fixture_before_output(self):
+        scope = runpy.run_path(str(HARNESS))
+        cli, pin = scope["cli"], scope["pin"]
+        repo = HARNESS.resolve().parents[1]
+        runtime = pin(b"runtime")
+        fixture_pins = {key: pin(b"x") for key in scope["CAPS"]}
+        sizes = {scope["FILES"][key]: low for key, (low, _) in scope["PRIVATE_FIXTURE_SIZES"].items()}
+        sizes["rpc-fixture.json"] = 1
+        fixture_pins.update({key: pin(bytes(low)) for key, (low, _) in scope["PRIVATE_FIXTURE_SIZES"].items()})
+        rows = [dict(path=name, **pin(b"x")) for name in ("node_modules/a", "b", "node_modules/c")]
+        manifest = dict(repository=str(repo), node=dict(path="/selected/node", **runtime),
+                        sourcePins=rows, fixturePins=fixture_pins)
+        for mode in ("--check-candidate", "--execute-candidate"):
+            for expected, failure in (("PACKAGE_002_MISSING", FileNotFoundError("/private/value")),
+                                      ("PACKAGE_002_DIGEST", b"z"), ("FIXTURE_COMMANDS_READ", OSError("/private/value")),
+                                      ("FIXTURE_COMMANDS_SIZE", b"xx"), ("FIXTURE_COMMANDS_DIGEST", b"z")):
+                stderr, stdout = io.StringIO(), io.StringIO()
+                argv = ["runner", mode, "/owned/manifest.private.json", "--manifest-sha256", "b" * 64]
+                forbidden = Mock(side_effect=AssertionError("unexpected output or launch"))
+                package = expected.startswith("PACKAGE_")
+                read = Mock(side_effect=[b"x", b"x", failure] if package else [b"x", failure])
+                ports = dict(sys=SimpleNamespace(argv=argv, platform="linux", stderr=stderr),
+                             os=SimpleNamespace(environ={"SPV_TASK_SCRATCH": "/owned"}),
+                             read_manifest=Mock(return_value=(manifest, {})), binary_pin=Mock(return_value=runtime),
+                             optional_lstat=Mock(return_value=None), checked=read,
+                             checked_stat=lambda path, *_: SimpleNamespace(st_size=sizes[path.name], st_mode=0o600),
+                             bounded_stage=forbidden, save=forbidden, fixture_paths=forbidden)
+                if not package:
+                    ports["verify_sources"] = Mock()
+                with self.subTest(mode=mode, stage=expected), patch.dict(cli.__globals__, ports), \
+                        patch.object(Path, "mkdir", forbidden), contextlib.redirect_stdout(stdout):
+                    self.assertEqual(cli(), 1)
+                    self.assertEqual(stderr.getvalue(), f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={expected}\n")
+                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertEqual(read.call_count, 3 if package else 2)
+                    self.assertEqual(read.call_args.args[0], repo / "node_modules/c" if package else Path("/owned/run-commands.jsonl"))
+                    forbidden.assert_not_called()
+
     def test_manifest_digest_precedes_source_fixture_and_process_admission(self):
         main = runpy.run_path(str(HARNESS))["main"]
         read = Mock(return_value=b'{"version":11}\n')
@@ -853,7 +891,8 @@ class ExchangeTests(unittest.TestCase):
         }), patch.object(Path, "is_dir", return_value=True), \
                 patch.object(Path, "stat", return_value=directory), \
                 patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", stdout):
-            main()
+            stages = []
+            main(stages.append)
             report = json.loads(stdout.getvalue())
             self.assertEqual(report["status"], "CANDIDATE_FILE_CHECKS_MATCHED")
             self.assertEqual(report["manifestPin"], pin(raw))
@@ -875,7 +914,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertFalse(report["privateFixtureContentsChecked"])
             self.assertEqual({call.args[0].name for call in stat_file.call_args_list}, {*sizes, files["runProfile"]})
             self.assertEqual({call.args[0].name for call in read.call_args_list}, set(contents))
-            check_sources.assert_called_once_with(repo, rows)
+            check_sources.assert_called_once_with(repo, rows, mark_stage=stages.append)
             check_paths.assert_called_once_with(scratch, text_inputs)
             probe_sizes = report["maximumProbePayloadBytes"]
             provider_keys = ("runProfile", "commands", "runReplies", "recoveryProfile", "recoveryReply",
@@ -1413,6 +1452,10 @@ class ExchangeTests(unittest.TestCase):
             retained, _ = load(scratch, {**fields, name: pin(selected)})
             self.assertEqual(retained, {**ordinary, name: selected})
             read.assert_called_with(scratch / "funding-spv.json", cap, True)
+            stages = []
+            with self.assertRaises(ValueError):
+                load(scratch, {**fields, name: pin(b"x" * len(selected))}, mark_stage=stages.append)
+            self.assertEqual(stages[-1], "FIXTURE_FUNDING_SPV_DIGEST")
             for invalid in ({name: pin(selected + b"x")}, {name: {**pin(selected), "bytes": cap + 1}},
                             {"other": pin(selected)}, {name: pin(b"")}):
                 with self.subTest(fields=invalid), self.assertRaises(ValueError):
@@ -2983,7 +3026,7 @@ class ExchangeTests(unittest.TestCase):
                     rpc.report = dict(fundingCheckpointMatched=True)
                     rpc.finish.side_effect = finish_rpc
 
-                def verify_sources(*_args):
+                def verify_sources(*_args, mark_stage=None):
                     if complete and preflight.called and not buyer_credentials:
                         clock.now += 0.015625
                     # Pin verification itself can use up the remaining allowance.
