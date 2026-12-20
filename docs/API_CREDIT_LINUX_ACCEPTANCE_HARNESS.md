@@ -7016,6 +7016,54 @@ The provider, RPC fixture and payer setup never start in this mode.
 It does not test the v12 payment handoff, recovery or service delivery.
 `productAcceptance` remains `NOT_ESTABLISHED`.
 
+## Stop after creating the managed payer
+
+Use a fresh v11 task for this separate, single-use check. The source
+implements the same preflight, public offer refusal and V6 setup as the
+clean candidate. It stops before the RPC fixture, provider, buyer
+credential, signer and service workload. Testing so far used in-memory
+file, database and process substitutes. Linux execution remains open.
+
+Only after separate execution approval, the task owner can prepare the
+operation with the reviewed Python interpreter and manifest digest.
+
+```python
+command, run_once = runner["prepare_candidate_payer_setup"](
+    task, python=reviewed_python, manifest_sha256=reviewed_manifest_sha256,
+)
+```
+
+Preparation checks the fixture selection and reserves 16 private files
+under `linux-cli-acceptance`. The database path must remain absent.
+Review the returned command. Only the returned `run_once(timeout=...)`
+operation can serve the allocation request during foreground capture.
+Use an approved positive whole-second timeout, a 64 KiB stdout allowance
+and a task budget covering the files, the empty database (up to 1 MiB),
+SQLite temporary space, fixtures and supervisor overhead. The spending
+floor and reservations still apply.
+
+1. After both earlier stages match, only payer setup inherits the
+   append-only request and read-only reply descriptors. The new V6
+   constructor checks for an absent file and sidecars before requesting
+   creation with the run profile digest. Ordinary V6 creation and recovery
+   keep their existing interfaces.
+2. The task owner selects the destination independently from the pinned
+   profiles. It exclusively creates and registers the empty file through
+   the task writer, then returns its device, inode and change time. The
+   constructor checks the private file and descriptor before initializing
+   the V6 schema. No path is accepted from the subprocess.
+3. After an empty read and close, the runner records the setup receipt
+   and database digests. The owner checks the actual command result and
+   closed bytes, retains the same registered file and writes
+   `linux-payer-allocation.json`. Require `PAYER_SETUP_EVIDENCE_MATCHED`,
+   `retainedPayer`, the owner record and successful task closure together.
+
+Preserve failures, incomplete writes and unexpected sidecars for review.
+Never retry in the same task or reuse the resulting database in a clean
+candidate. This path establishes no permission to launch a full run.
+The other four databases, interrupted SQLite journals and the provider
+journal still require separate ownership support.
+
 ## Reserve process evidence for a full candidate
 
 The task owner can register the runner's entire output directory after

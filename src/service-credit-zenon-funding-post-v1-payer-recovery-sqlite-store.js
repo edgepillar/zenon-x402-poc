@@ -1231,7 +1231,29 @@ function requireV6ReadIdentity(config, identity, journal) {
   }
 }
 
-function createFile(configuration) {
+// The task owner performs the exclusive create only after this store has
+// claimed the path. Never initialize a pre-existing file, even an empty one.
+function allocateFreshFile(configuration, allocate) {
+  const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE';
+  const parent = privateRoot(configuration.allowedRoot);
+  const path = configuration.databasePath;
+  const prefix = basename(path) + '-';
+  if (readdirSync(configuration.allowedRoot).some(name => name.startsWith(prefix))) fail(code);
+  try {
+    lstatSync(path, { bigint: true });
+    fail(code);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const receipt = allocate(path);
+  const file = inspectFile(configuration, null, true);
+  if (file.size !== 0n || file.dev !== parent.dev
+      || !sameFile(parent, privateRoot(configuration.allowedRoot))
+      || receipt !== `${file.dev}:${file.ino}:${file.ctimeNs}`) fail(code);
+  return file;
+}
+
+function createFile(configuration, allocate = null) {
   let descriptor;
   try {
     const {
@@ -1242,18 +1264,28 @@ function createFile(configuration) {
       O_RDWR,
     } = fsConstants;
     if (O_NOFOLLOW === 0) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
-    descriptor = openSync(
-      configuration.databasePath,
-      O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
-      0o600,
-    );
-    fchmodSync(descriptor, 0o600);
+    const allocated = allocate === null ? null : allocateFreshFile(configuration, allocate);
+    if (allocated === null) {
+      descriptor = openSync(
+        configuration.databasePath,
+        O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+        0o600,
+      );
+      fchmodSync(descriptor, 0o600);
+    } else {
+      if (!fsConstants.O_NONBLOCK) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
+      descriptor = openSync(configuration.databasePath, O_RDWR | O_NOFOLLOW | O_CLOEXEC | fsConstants.O_NONBLOCK);
+    }
     const opened = fstatSync(descriptor, { bigint: true });
-    if (!safeFile(opened)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
+    if (!safeFile(opened) || (allocated && !sameReadIdentity(allocated, opened))) {
+      fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
+    }
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = undefined;
-    return inspectFile(configuration, opened, true);
+    const file = inspectFile(configuration, opened, true);
+    if (allocated && !sameReadIdentity(allocated, file)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
+    return file;
   } catch (error) {
     if (descriptor !== undefined) {
       try { closeSync(descriptor); } catch {}
@@ -1493,7 +1525,7 @@ function closeWritablePayerDatabase(database) {
   fail(STORE_CLOSE_FAILED);
 }
 
-function openDatabase(config, identity, creating, storeAdmission = null) {
+function openDatabase(config, identity, creating, storeAdmission = null, allocated = false) {
   if (!creating) assertVersionHeader(config, identity);
   let database;
   let transaction = false;
@@ -1507,7 +1539,8 @@ function openDatabase(config, identity, creating, storeAdmission = null) {
       readOnly: false,
       timeout: 0,
     });
-    inspectFile(config, identity);
+    const current = inspectFile(config, identity, allocated);
+    if (allocated && !sameReadIdentity(identity, current)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
     if (!creating) lockAttempted = true;
     configureConnection(database, creating);
     database.exec('BEGIN IMMEDIATE');
@@ -2603,7 +2636,8 @@ export class ZenonFundingPayerRecoverySqliteStore {
 }
 
 function openStore(options, creating, custody = false, dispatchIntent = false, custodyQuarantine = false,
-  responseObservation = false, originalPaymentCheckpoint = false, storeAdmission = null, inspection = null, heldKey = null) {
+  responseObservation = false, originalPaymentCheckpoint = false, storeAdmission = null, inspection = null,
+  heldKey = null, allocate = null) {
   const inspectionOnly = inspection !== null;
   const code = 'ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_CONFIGURATION';
   if (
@@ -2628,7 +2662,7 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
     base[key] = descriptor.value;
   }
   const hookDescriptor = Object.getOwnPropertyDescriptor(options, 'testHooks');
-  if (hookDescriptor && (inspectionOnly || !hookDescriptor.enumerable || !Object.hasOwn(hookDescriptor, 'value'))) {
+  if (hookDescriptor && (inspectionOnly || allocate !== null || !hookDescriptor.enumerable || !Object.hasOwn(hookDescriptor, 'value'))) {
     fail(code);
   }
   const hooks = captureHooks(hookDescriptor?.value);
@@ -2655,7 +2689,7 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
   let database = null;
   let identity = null;
   try {
-    const file = creating ? createFile(config) : inspectFile(config);
+    const file = creating ? createFile(config, allocate) : inspectFile(config);
     for (const owned of OPEN_DATABASE_FILES.values()) {
       if (owned !== null && sameFile(owned, file)) {
         fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY');
@@ -2724,7 +2758,7 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
         { journal, custodyDigest: observation.custodyDigest },
         v6OwnerWitness(observation.ownerEpoch, observation.current, observation.serializedCheckpoint));
     }
-    const opened = openDatabase(config, identity, creating, storeAdmission);
+    const opened = openDatabase(config, identity, creating, storeAdmission, allocate !== null);
     database = opened.database;
     if (creating) {
       syncParentDirectory(config.allowedRoot);
@@ -2827,6 +2861,16 @@ export function openZenonFundingPayerRecoveryResponseObservationSqliteStoreV5(op
 export function createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(options) {
   if (arguments.length !== 1) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_CONFIGURATION');
   return openStore(options, true, true, true, true, true, true);
+}
+
+/** Synthetic setup only. The synchronous owner must exclusively create
+ * and register the selected file, close it and return dev:ino:ctimeNs. */
+export function createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6WithAllocator(options, allocate) {
+  if (arguments.length !== 2 || typeof allocate !== 'function' || utilTypes.isProxy(allocate)
+      || utilTypes.isAsyncFunction(allocate) || utilTypes.isGeneratorFunction(allocate)) {
+    fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_CONFIGURATION');
+  }
+  return openStore(options, true, true, true, true, true, true, null, null, null, allocate);
 }
 export function openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6(options) {
   if (arguments.length !== 1) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_INVALID_CONFIGURATION');

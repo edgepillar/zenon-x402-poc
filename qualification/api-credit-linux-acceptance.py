@@ -19,6 +19,7 @@ import stat
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 CAPS = {"runProfile": 262144, "commands": 2097152, "runReplies": 2097152,
@@ -92,7 +93,11 @@ MANIFEST_VERSION = 11
 REFUSAL_MANIFEST_VERSION = 12
 REFUSAL_MODE = "--execute-handoff-refusal"
 REFUSAL_PIN = "handoffRefusalSha256"
-EXECUTION_MODES = {"clean": "--execute-candidate", "handoff-refusal": REFUSAL_MODE}
+PAYER_ONLY_MODE = "--check-owner-payer"
+PAYER_REQUEST = "payer-create.request.private.bin"
+PAYER_REPLY = "payer-create.reply.private.bin"
+EMPTY_PAYER_CAP = 1024 * 1024
+EXECUTION_MODES = {"clean": "--execute-candidate", "handoff-refusal": REFUSAL_MODE, "payer-only": PAYER_ONLY_MODE}
 MANIFEST_CAP = 262144
 PREFLIGHT_INPUT_CAP = 16 * 1024 * 1024
 LEDGER_PROBE_INPUT_CAP = 9 * 1024 * 1024
@@ -1015,6 +1020,11 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             err = owned.enter_context(open_output(outdir / (stage + ".stderr.private.bin")))
             selector = selectors.DefaultSelector()
             owned.callback(selector.close)
+            extra = {}
+            if stage == "payer-setup" and isinstance(outdir, _ExecutionOutputs) and outdir.files.mode == "payer-only":
+                fds = outdir.payer_descriptors(owned)
+                commands[stage] += ("--owner-create", *map(str, fds))
+                extra["pass_fds"] = fds
             if peer is not None:
                 peer.require_running()
             if stage in PROBE_INPUT_CAPS:
@@ -1041,7 +1051,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                 launch_start, _ = begin_launch(report, deadline)
             child = subprocess.Popen([str(node), *commands[stage]], cwd=repo, env=environment,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     close_fds=True, shell=False)
+                                     close_fds=True, shell=False, **extra)
             report.update(pid=child.pid, launchReturned=True)
             pipes = (child.stdin, child.stdout, child.stderr)
             for stream in pipes:
@@ -3093,16 +3103,22 @@ def _reserved_slots(mode):
     if mode in EXECUTION_MODES:
         yield "inputs.private.json"
         yield "result.private.json"
-        yield "rpc-fixture.process.private.json"
-        yield "rpc-fixture.stdout.private.bin"
-        yield "rpc-fixture.stderr.private.bin"
-        probes = ["preflight", "payer-setup", "ledger-before"]
-        exchanges = ["offer-refusal", "provider-journal", "provider"]
-        if mode == "clean":
-            probes.extend(["observer-preparation", "service-negatives", "ledger-after"])
-            exchanges.extend(["run", "recovery"])
+        probes = ["preflight", "payer-setup"]
+        exchanges = ["offer-refusal"]
+        if mode == "payer-only":
+            yield PAYER_REQUEST
+            yield PAYER_REPLY
         else:
-            exchanges.append("handoff-refusal")
+            yield "rpc-fixture.process.private.json"
+            yield "rpc-fixture.stdout.private.bin"
+            yield "rpc-fixture.stderr.private.bin"
+            probes.append("ledger-before")
+            exchanges.extend(["provider-journal", "provider"])
+            if mode == "clean":
+                probes.extend(["observer-preparation", "service-negatives", "ledger-after"])
+                exchanges.extend(["run", "recovery"])
+            else:
+                exchanges.append("handoff-refusal")
     else:
         require(mode in ("links", "admission", "exports", "startup") or mode in STAGED_CHECKS)
         probes = {"links": ["package-links"], "preflight": ["preflight"], "offer-refusal": ["preflight"],
@@ -3134,6 +3150,8 @@ def _check_folder(root, mode):
 
 
 def _slot_cap(name):
+    if name in (PAYER_REQUEST, PAYER_REPLY):
+        return 65
     if name == "selection.private.json":
         return MANIFEST_CAP
     if name in ("run.output.private.bin", "handoff-refusal.output.private.bin"):
@@ -3255,6 +3273,32 @@ class _ExecutionOutputs:
 
     def open(self, path):
         return _EvidenceStream(self.files.open(path), path.name, self.captured)
+
+    def payer_descriptors(self, stack):
+        # Give the setup child only an append-only request and a read-only
+        # reply. The task owner keeps the only writer for the reply.
+        files = self.files
+        require(files.mode == "payer-only")
+        request = stack.enter_context(files.open(self / PAYER_REQUEST))
+        path = self / PAYER_REPLY
+        require(PAYER_REPLY in files.pending)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        stack.callback(os.close, fd)
+        require(_slot_identity(os.fstat(fd)) == files.slots[PAYER_REPLY] == files.snapshot(PAYER_REPLY, 0))
+        require(min(fd, request.fileno()) >= 3 and fd != request.fileno())
+        files.pending.remove(PAYER_REPLY)
+        files.writing.add(PAYER_REPLY)
+        return request.fileno(), fd
+
+    def check_payer(self, profile_digest, device, inode):
+        require(self.files.mode == "payer-only" and not self.files.pending.intersection((PAYER_REQUEST, PAYER_REPLY)))
+        self.files.verify()
+        request = checked(self / PAYER_REQUEST, 65, True)
+        reply = checked(self / PAYER_REPLY, 64, True)
+        require(request == (profile_digest + "\n").encode("ascii"))
+        require(re.fullmatch(rb"[0-9]{1,20}:[0-9]{1,20}:[0-9]{1,20}\n", reply)
+                and reply.startswith(f"{device}:{inode}:".encode("ascii")))
+        self.captured.update({PAYER_REQUEST: pin(request), PAYER_REPLY: pin(reply)})
 
     def readback(self, selected, *, complete):
         files = self.files
@@ -3551,6 +3595,11 @@ def prepare_candidate_offer_refusal(task, *, python, manifest_sha256):
 
 def _execution_result(selected, mode):
     require(mode in EXECUTION_MODES)
+    if mode == "payer-only":
+        return dict(selected, executionMode=PAYER_ONLY_MODE, status="PAYER_SETUP_EVIDENCE_MATCHED",
+                    selectionSha256=pin(canonical_line(selected))["sha256"], payerSetupProcesses=1,
+                    providerProcesses=0, rpcProcesses=0, buyerCredentialBytes=0, serviceCommands=0,
+                    productAcceptance="NOT_ESTABLISHED")
     return dict(selected, executionMode=EXECUTION_MODES[mode], status="RUNNER_EVIDENCE_MATCHED",
                 selectionSha256=pin(canonical_line(selected))["sha256"],
                 durableFilesRegisteredByRunner=False, productAcceptance="NOT_ESTABLISHED")
@@ -3558,8 +3607,100 @@ def _execution_result(selected, mode):
 
 def prepare_candidate_evidence(task, *, python, manifest_sha256, mode):
     """Reserve process evidence only. The owner must separately manage the durable writers."""
-    require(mode in EXECUTION_MODES)
+    require(mode in ("clean", "handoff-refusal"))
     return _prepare_staged_check(task, python, manifest_sha256, mode)
+
+
+def prepare_candidate_payer_setup(task, *, python, manifest_sha256):
+    """Reserve v11 evidence for a single-use setup ending before RPC and provider launch."""
+    return _prepare_staged_check(task, python, manifest_sha256, "payer-only")
+
+
+def _payer_operation(task, files, manifest, command, finish):
+    # Derive the only allowed path from the verified fixture, never from
+    # a subprocess request. No durable file exists during preparation.
+    root, folder = files.root, files.folder
+    _, paths = read_fixture_inputs(root, manifest["fixturePins"])
+    payer = paths[0]
+    parent = _directory_id(payer.parent)
+    require(parent[0] == files.owner[0])
+    message = (manifest["fixturePins"]["runProfile"]["sha256"] + "\n").encode("ascii")
+    used = False
+
+    def location():
+        require(task.scratch == root and _directory_id(root) == files.owner
+                and _directory_id(folder) == files.directory and _directory_id(payer.parent) == parent)
+        check_reserved_siblings(payer, allow_journal=False)
+
+    def run(*, timeout):
+        nonlocal used
+        require(not used and type(timeout) is int and timeout > 0)
+        used = True
+        location()
+        require(optional_lstat(payer) is None)
+        files.verify()
+        done = threading.Event()
+        allocation = []
+        errors = []
+
+        def serve():
+            try:
+                while not done.wait(0.01):
+                    observed = files.snapshot(PAYER_REQUEST, len(message))
+                    require(observed[:4] == files.slots[PAYER_REQUEST][:4])
+                    if observed[4] < len(message):
+                        continue
+                    location()
+                    require(checked(folder / PAYER_REQUEST, len(message), True) == message
+                            and checked(folder / "started.private.json", 256, True)
+                            == canonical_line(dict(reservationSha256=files.digest))
+                            and files.snapshot(PAYER_REPLY, 0) == files.slots[PAYER_REPLY]
+                            and optional_lstat(payer) is None and not done.is_set())
+                    created = task.write(payer.relative_to(root).as_posix(), b"", disposable=False)
+                    require(created == payer)
+                    location()
+                    row = database_identity(payer)
+                    require(row[0] == parent[0] and row[4] == 0 and not done.is_set())
+                    reply = f"{row[0]}:{row[1]}:{row[6]}\n".encode("ascii")
+                    require(len(reply) <= 64)
+                    with files.open(folder / PAYER_REPLY) as stream:
+                        require(stream.write(reply) == len(reply))
+                    allocation.append((row[:2], reply))
+                    return
+            except Exception as error:
+                errors.append(error)
+
+        supervisor = threading.Thread(target=serve)
+        supervisor.start()
+        try:
+            receipt = task.run(command.copy(), timeout=timeout, stdout_limit=65536, retain_argv=True)
+        finally:
+            done.set()
+            supervisor.join()
+        if errors:
+            raise errors[0]
+        require(len(allocation) == 1)
+        created, reply = allocation[0]
+        location()
+        require(checked(folder / PAYER_REQUEST, 65, True) == message
+                and checked(folder / PAYER_REPLY, 64, True) == reply)
+        final = database_identity(payer)
+        require(final[:2] == created and 0 < final[4] <= EMPTY_PAYER_CAP)
+        payer_pin = pin(checked(payer, EMPTY_PAYER_CAP, True))
+        setup = checked(folder / "payer-setup.stdout.private.json", 4096, True)
+        expected = canonical_line(dict(setup=pin(setup), closedDatabase=payer_pin))
+        require(checked(folder / "result.private.json", 4096, True) == expected)
+        result = finish(receipt)
+        location()
+        require(result["registeredFiles"]["result.private.json"] == pin(expected)
+                and database_identity(payer) == final)
+        retained = task.preserve(payer, expected_sha=payer_pin["sha256"], expected_bytes=final[4])
+        require(retained == payer_pin)
+        task.record("linux-payer-allocation.json", dict(payer=retained, reservationSha256=files.digest,
+                                                       reply=pin(reply), productAcceptance="NOT_ESTABLISHED"))
+        return dict(result, retainedPayer=retained)
+
+    return command.copy(), run
 
 
 def _prepare_staged_check(task, python, manifest_sha256, mode):
@@ -3590,6 +3731,9 @@ def _prepare_staged_check(task, python, manifest_sha256, mode):
     files, paths = _reserve_outputs(task, mode, canonical_line(selected), digest)
     require(files.root == scratch and files.owner == owner)
     args = [command, "--selection-sha256", digest, "--reservation-sha256", files.digest]
+    if mode == "payer-only":
+        prepared, finish = _foreground_check(task, interpreter, args, files, paths, expected)
+        return _payer_operation(task, files, manifest, prepared, finish)
     return _foreground_check(task, interpreter, args, files, paths, expected)
 
 
@@ -3686,7 +3830,7 @@ def check_staged_candidate(scratch, manifest_sha256, mark_stage=lambda _stage: N
 
 def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execution_files=None):
     modes = ((STAGED_CHECKS[staged_files.mode],) if staged_files is not None
-             else ("--check-candidate", "--execute-candidate", SPV_MODE, REFUSAL_MODE))
+             else ("--check-candidate", "--execute-candidate", SPV_MODE, REFUSAL_MODE, PAYER_ONLY_MODE))
     require(len(args) == 4 and args[0] in modes
             and args[2] == "--manifest-sha256" and re.fullmatch(r"[a-f0-9]{64}", args[3]) is not None)
     check_only = args[0] == "--check-candidate"
@@ -3701,6 +3845,9 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
     retained_funding = SPV_FIXTURE in manifest["fixturePins"]
     refusal = REFUSAL_PIN in manifest
     execution_mode = REFUSAL_MODE if refusal else SPV_MODE if retained_funding else "--execute-candidate"
+    if args[0] == PAYER_ONLY_MODE:
+        require(execution_files is not None and execution_mode == "--execute-candidate")
+        execution_mode = PAYER_ONLY_MODE
     if staged_files is not None:
         require(not retained_funding and staged_files.root == scratch)
     else:
@@ -4009,6 +4156,16 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
                      "databaseDevice": str(prepared_payer[0][0]), "databaseInode": str(prepared_payer[0][1]),
                      "storeCloseReturned": True, "authority": "NONE", "nativeAcceptance": "NOT_ESTABLISHED"}
     require(read_evidence(outdir, "payer-setup.stdout.private.json", 4096) == canonical_line(payer_receipt))
+    if execution_mode == PAYER_ONLY_MODE:
+        outdir.check_payer(payer_receipt["runProfileSha256"], *prepared_payer[0][:2])
+        check_reserved_siblings(payer_path, allow_journal=False)
+        mark_stage("PAYER_SETUP_EVIDENCE")
+        raw = checked(payer_path, EMPTY_PAYER_CAP, True)
+        require(raw)
+        save_evidence(outdir, "result.private.json", dict(setup=pin(canonical_line(payer_receipt)), closedDatabase=pin(raw)))
+        require(payer_identity() == prepared_payer and prepared_payer[1] is None)
+        require(time.monotonic() < deadline)
+        return outdir.finish(input_selection)
 
     finish_startup_step("payerSetup", pin_interval)
 

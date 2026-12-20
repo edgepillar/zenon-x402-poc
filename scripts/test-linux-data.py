@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_RECEIPT = 64 * 1024
-MIN_EXCHANGE_CASES = 184
+MIN_EXCHANGE_CASES = 188
 NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
         "--allow-fs-read=src", "--allow-fs-read=qualification")
 # The source suites never evaluate the selected application modules.
@@ -71,7 +71,7 @@ RECOVERY = {
     "test/durable-integration-reporter.test.mjs": 8,
 }
 SUITES = {
-    "acceptance": (65, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
+    "acceptance": (68, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (62, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (110, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
     "recorded-funding": (105, "RECORDED_FUNDING_MEMORY"),
@@ -327,6 +327,9 @@ REQUIRED = {
         "linux-handoff-refusal-matches-the-non-dp-buyer-session-and-stops-before-lookup",
         "linux-handoff-refusal-requires-the-exact-clean-funding-exchange-first",
         "linux-payer-setup-creates-once-and-reopens-empty",
+        "linux-payer-setup-registers-only-the-fresh-owner-file",
+        "linux-payer-setup-rejects-occupied-or-unmatched-allocations-before-sqlite",
+        "linux-payer-setup-bounds-the-one-use-owner-channel",
         "linux-payer-setup-refuses-unbound-input-before-create",
         "linux-payer-setup-closes-on-read-or-deadline-failure",
         "linux-payer-setup-withholds-receipt-on-uncertain-close",

@@ -13,7 +13,7 @@ const storeLocation = new URL('../src/service-credit-zenon-funding-post-v1-payer
 const fixturePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   export const files = new Map();
   export const databasePort = {};
-  export const constants = { O_RDONLY: 0, O_NOFOLLOW: 1, O_RDWR: 2, O_CREAT: 4, O_EXCL: 8, O_DIRECTORY: 16 };
+  export const constants = { O_RDONLY: 0, O_NOFOLLOW: 1, O_RDWR: 2, O_CREAT: 4, O_EXCL: 8, O_DIRECTORY: 16, O_NONBLOCK: 32 };
   export const realpathSync = path => path;
   export const readdirSync = () => Array.from(files.keys(), path => path.slice(databasePort.root.length + 1));
   export function lstatSync(path) {
@@ -22,7 +22,7 @@ const fixturePortUrl = 'data:text/javascript,' + encodeURIComponent(`
     if (inode === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
     return {
       dev: 1n, ino: inode, uid: BigInt(process.getuid()), nlink: 1n,
-      mode: directory ? 0o700n : 0o600n, size: 4096n, mtimeNs: 1n, ctimeNs: 1n,
+      mode: directory ? 0o700n : 0o600n, size: files.get(path)?.size ?? 4096n, mtimeNs: 1n, ctimeNs: 1n,
       isDirectory: () => directory, isFile: () => !directory, isSymbolicLink: () => false,
     };
   }
