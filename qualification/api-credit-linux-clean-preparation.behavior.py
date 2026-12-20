@@ -3045,16 +3045,17 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         def digest(value):
             return pin(value)["sha256"]
 
-        # Simulate review callbacks only for the inert fixture.
-        stage = GENERATOR["prepare_clean_from_fresh_inputs"](
-            io.BytesIO(pair), inputs_sha256=digest(line + b"\n"), selection_sha256=digest(selection),
-            source_pins_sha256=source, read_block=lambda message: table([message]),
-            read_lookup=lambda message: (capability, table([message])), read_service_batch=table,
-            read_observer=lambda message: table([message]), review_unsigned=digest, review_block_return=digest,
-            review_commit_plan=digest, review_lookup=lambda material, lookup: (digest(material), digest(lookup)),
-            review_observations=digest, review_messages=digest, review_observer=digest)
-        self.assertEqual((len(received), len(set(received))), (103, 103))
         with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
+            # Simulate review callbacks only for the inert fixture. Collect
+            # before the window opens and stage at the chosen start.
+            stage = GENERATOR["prepare_clean_from_fresh_inputs"](
+                io.BytesIO(pair), inputs_sha256=digest(line + b"\n"), selection_sha256=digest(selection),
+                source_pins_sha256=source, read_block=lambda message: table([message]),
+                read_lookup=lambda message: (capability, table([message])), read_service_batch=table,
+                read_observer=lambda message: table([message]), review_unsigned=digest, review_block_return=digest,
+                review_commit_plan=digest, review_lookup=lambda material, lookup: (digest(material), digest(lookup)),
+                review_observations=digest, review_messages=digest, review_observer=digest)
+            self.assertEqual((len(received), len(set(received))), (103, 103))
             registration.enter_context(self.fresh_layout())
 
             def channel(_, line):
@@ -3123,6 +3124,84 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                     GENERATOR["prepare_clean_from_fresh_inputs"](io.BytesIO(pair), **dict(inputs, **change))
             inputs["review_unsigned"].assert_not_called()
             inputs["read_block"].assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+
+    def test_before_task_pair_rejects_expiry_and_age_cutoffs_before_the_first_review(self):
+        with self.installed_task() as obs:
+            pair, inputs, *_ = self.before_task_pair()
+            line, selection = pair.split(b"\n", 1)
+            # With a later expiry, the inclusive last age second (15 + 60)
+            # determines the cutoff. Reserve the 500 ms funding budget in both.
+            for until, cutoff in ((75, 74500), (300, 75500)):
+                with self.subTest(until=until):
+                    spec = encode(dict(json.loads(line), validUntil=until))
+                    obs.now = cutoff
+                    options = dict(inputs, inputs_sha256=pin(spec)["sha256"])
+                    with self.assertRaises(ValueError):
+                        GENERATOR["prepare_clean_from_fresh_inputs"](io.BytesIO(spec + selection), **options)
+                    self.assertEqual(obs.stages[-1], "FUNDING_WINDOW")
+            inputs["review_unsigned"].assert_not_called()
+            inputs["read_block"].assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+
+    def test_before_task_pair_rechecks_the_cutoff_around_funding_readers_and_after_review(self):
+        with self.installed_task() as obs:
+            pair, inputs, *_ = self.before_task_pair(schedule=True)
+            for step, calls in (("review_unsigned", (0, 0)), ("read_block", (1, 0)),
+                                ("review_lookup", (1, 0)), ("read_lookup", (1, 1)),
+                                ("review_messages", (1, 1))):
+                with self.subTest(step=step):
+                    obs.now = 74499
+                    for name, port in inputs.items():
+                        if name.startswith(("read_", "review_")):
+                            port.reset_mock(side_effect=True)
+
+                    def expire(*_):
+                        obs.now = 74500
+                        return inputs[step].return_value
+
+                    inputs[step].side_effect = expire
+                    with self.assertRaises(ValueError):
+                        GENERATOR["prepare_clean_from_fresh_inputs"](io.BytesIO(pair), **inputs)
+                    self.assertEqual(obs.stages[-1], "FUNDING_WINDOW")
+                    inputs[step].assert_called_once()
+                    self.assertEqual((inputs["read_block"].call_count, inputs["read_lookup"].call_count), calls)
+                    if step == "read_block":
+                        inputs["review_block_return"].assert_not_called()
+                    if step == "read_lookup":
+                        inputs["review_observations"].assert_not_called()
+                    inputs["read_service_batch"].assert_not_called()
+                    inputs["read_observer"].assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+
+    def test_before_task_pair_stops_between_batches_and_after_the_final_response(self):
+        with self.installed_task() as obs:
+            pair, inputs, *_ = self.before_task_pair(schedule=True)
+            calls = []
+
+            def collect(group):
+                calls.append(len(group))
+                if len(calls) == expire_at:
+                    obs.now = 74500
+                return dict.fromkeys(group, bytes(64))
+
+            inputs["read_service_batch"].side_effect = collect
+            inputs["read_observer"].side_effect = lambda message: collect([message])
+            for expire_at in (1, 4, 5, None):
+                with self.subTest(expire_at=expire_at):
+                    obs.now = 74499
+                    calls.clear()
+                    if expire_at is None:
+                        stage = GENERATOR["prepare_clean_from_fresh_inputs"](io.BytesIO(pair), **inputs)
+                        self.assertTrue(callable(stage))
+                    else:
+                        with self.assertRaises(ValueError):
+                            GENERATOR["prepare_clean_from_fresh_inputs"](io.BytesIO(pair), **inputs)
+                        self.assertEqual(obs.stages[-1], "FUNDING_WINDOW")
+                    self.assertEqual(calls, [33, 33, 33, 1, 1][:expire_at])
             self.assertFalse(obs.packages)
             self.task.write.assert_not_called()
 
@@ -6635,7 +6714,7 @@ def preparation_shards(suite):
                 yield item
 
     ordered = sorted(cases(suite), key=lambda case: case.id())
-    if len(ordered) < 277 or len({case.id() for case in ordered}) != len(ordered):
+    if len(ordered) < 280 or len({case.id() for case in ordered}) != len(ordered):
         raise ValueError("Incomplete or duplicate preparation selection")
     # Interleave neighboring tests so a group of expensive cases does not
     # consume one job's entire budget. Keep each class together within a job.

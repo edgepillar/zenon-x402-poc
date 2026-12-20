@@ -396,6 +396,11 @@ def _require_request_id(value):
 
 def read_fresh_inputs(stream, *, inputs_sha256, selection_sha256, mark_stage=lambda _stage: None):
     """Check two private inputs before acquiring a host. Return fresh generator arguments only."""
+    options, _ = _fresh_inputs_and_cutoff(stream, inputs_sha256, selection_sha256, mark_stage)
+    return options
+
+
+def _fresh_inputs_and_cutoff(stream, inputs_sha256, selection_sha256, mark_stage):
     mark_stage("FRESH_INPUTS")
     require(type(inputs_sha256) is str and re.fullmatch(r"[0-9a-f]{64}", inputs_sha256))
     line = stream.readline(LIMIT + 1)
@@ -421,20 +426,32 @@ def read_fresh_inputs(stream, *, inputs_sha256, selection_sha256, mark_stage=lam
     policy = dict(expectedDevice="1", reservedBytes=spec["reservedBytes"], maxDatabaseBytes=spec["maxDatabaseBytes"])
     mark_stage("SPENDING_POLICY")
     RUNNER["spending_required_bytes"](policy)
-    _, templates, _ = _profile_window(selected["scenario"], originals, limits, spec["totalMs"],
-                                      spec["issuedAt"], timing.get("valid_until", _UNSET), mark_stage,
-                                      start_range_ms=timing.get("start_range_ms", _UNSET))
+    window, templates, _ = _profile_window(
+        selected["scenario"], originals, limits, spec["totalMs"], spec["issuedAt"],
+        timing.get("valid_until", _UNSET), mark_stage, start_range_ms=timing.get("start_range_ms", _UNSET))
     # Exercise the decoders with simulated paths. Never export those paths,
     # the device, projection or derived inclusion in the owner's arguments.
     CANDIDATE["check_fresh_profiles"](templates, Path("/simulated/new-task"), policy, mark_stage)
     mark_stage("UNSIGNED_BLOCK")
     unsigned = decode(CANDIDATE["prepare_unsigned_block"](selected))["originalUnsignedBlock"]
     _check_observations(selected, unsigned, observed, bind_position, mark_stage)
-    return dict(selection=selection, selection_sha256=selection_sha256, request_id=spec["requestId"],
-                observations=spec["observations"], workload=workload, batch_size=spec["batchSize"],
-                profile_limits=limits, bootstrap_ms=spec["bootstrapMs"], total_ms=spec["totalMs"],
-                issued_at=spec["issuedAt"], reserved_bytes=spec["reservedBytes"],
-                max_database_bytes=spec["maxDatabaseBytes"], **timing)
+    options = dict(selection=selection, selection_sha256=selection_sha256, request_id=spec["requestId"],
+                   observations=spec["observations"], workload=workload, batch_size=spec["batchSize"],
+                   profile_limits=limits, bootstrap_ms=spec["bootstrapMs"], total_ms=spec["totalMs"],
+                   issued_at=spec["issuedAt"], reserved_bytes=spec["reservedBytes"],
+                   max_database_bytes=spec["maxDatabaseBytes"], **timing)
+    return options, int(window["closesBefore"])
+
+
+def _guarded_reader(reader, name, check_pending, mark_stage):
+    def read(message):
+        check_pending()
+        mark_stage(name)
+        result = reader(message)
+        check_pending()
+        mark_stage(name)
+        return result
+    return read
 
 
 def prepare_clean_from_fresh_inputs(stream, *, inputs_sha256, selection_sha256, source_pins_sha256,
@@ -449,23 +466,36 @@ def prepare_clean_from_fresh_inputs(stream, *, inputs_sha256, selection_sha256, 
         review_commit_plan, review_lookup, review_observations, review_messages, review_observer)))
     source = dict(sourcePinsSha256=source_pins_sha256)
     CANDIDATE["check_source"](source, mark_stage)
-    options = read_fresh_inputs(stream, inputs_sha256=inputs_sha256, selection_sha256=selection_sha256,
-                                mark_stage=mark_stage)
+    options, closes = _fresh_inputs_and_cutoff(stream, inputs_sha256, selection_sha256, mark_stage)
+
+    def check_window():
+        # Future starts allow preparation. Never spend a response on a
+        # purchase that can no longer fit the full funding budget.
+        mark_stage("FUNDING_WINDOW")
+        require(time.time_ns() // 1_000_000 < closes)
+
+    check_window()
     purchase, pins = _reviewed_purchase(
         options.pop("selection"), selection_sha256, options.pop("request_id"), options.pop("observations"),
-        read_block=read_block, read_lookup=read_lookup, review_unsigned=review_unsigned,
+        read_block=_guarded_reader(read_block, "BLOCK_RESPONSE", check_window, mark_stage),
+        read_lookup=_guarded_reader(read_lookup, "LOOKUP_RESPONSE", check_window, mark_stage),
+        review_unsigned=review_unsigned,
         review_block_return=review_block_return, review_commit_plan=review_commit_plan,
         review_lookup=review_lookup, review_observations=review_observations, allow_position=True,
         mark_stage=mark_stage)
+    check_window()
     options.update(pins, source_pins_sha256=source_pins_sha256, mark_stage=mark_stage)
 
     def responses(batches, message):
         CANDIDATE["check_source"](source, mark_stage)
-        services, observer = _read_batches(batches, message, read_service_batch, read_observer, mark_stage)
+        services, observer = _read_batches(batches, message, read_service_batch, read_observer, mark_stage,
+                                          check_owner=check_window)
         # Review the full observer export only once the installed channel exists.
         return _snapshot_messages(services, observer, review_observer)
 
-    return _planned_stage(purchase, options, review_messages, responses)
+    stage = _planned_stage(purchase, options, review_messages, responses)
+    check_window()
+    return stage
 
 
 def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, observations,
@@ -505,20 +535,11 @@ def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, o
         mark_stage("FUNDING_WINDOW")
         require(time.time_ns() // 1_000_000 < closes)
 
-    def guarded(reader, name):
-        def read(message):
-            check_pending()
-            mark_stage(name)
-            result = reader(message)
-            check_pending()
-            mark_stage(name)
-            return result
-        return read
-
     check_pending()
     stage = _prepare_fixture_flow(
         selection, selection_sha256=selection_sha256, request_id=request_id, observations=observations,
-        read_block=guarded(read_block, "BLOCK_RESPONSE"), read_lookup=guarded(read_lookup, "LOOKUP_RESPONSE"),
+        read_block=_guarded_reader(read_block, "BLOCK_RESPONSE", check_pending, mark_stage),
+        read_lookup=_guarded_reader(read_lookup, "LOOKUP_RESPONSE", check_pending, mark_stage),
         read_messages=read_messages, read_service_batch=read_service_batch, read_observer=read_observer,
         review_unsigned=review_unsigned, review_block_return=review_block_return,
         review_commit_plan=review_commit_plan, review_lookup=review_lookup, review_observations=review_observations,
