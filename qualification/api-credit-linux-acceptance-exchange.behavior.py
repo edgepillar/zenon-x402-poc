@@ -3337,6 +3337,56 @@ class ExchangeTests(unittest.TestCase):
     def test_managed_stores_link_payer_and_ordered_provider_requests_through_recovery(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-ok")
 
+    def test_managed_capacity_reports_the_selected_revision_size_and_preserves_the_floor(self):
+        scope = self.harness.__globals__
+        policy = dict(maxDatabaseBytes=65536, reservedBytes="8192")
+        capacity = scope["_StoreCapacity"]({"filePolicy": policy})
+        base = 10 * 1024**3 + 8192 + 2 * 65536 + 65536
+        with patch.dict(scope, spending_available_bytes=Mock(side_effect=[base + 32, base + 31, base])):
+            capacity.check("REVISION_RESERVE", 32)
+            with self.assertRaises(scope["CapacityError"]) as caught:
+                capacity.check("REVISION_RESERVE", 32)
+            error = caught.exception
+            self.assertEqual((error.stage, error.required_bytes, error.available_bytes, error.shortfall_bytes),
+                             ("REVISION_RESERVE", base + 32, base + 31, 1))
+            self.assertEqual(str(error), "API_CREDIT_LINUX_ACCEPTANCE_REFUSED")
+            capacity.check("REVISION_EXCHANGE")
+            self.assertEqual(capacity.summary(), dict(samples=2, baseRequiredBytes=str(base),
+                             minimumAvailableBytes=str(base), minimumStage="REVISION_EXCHANGE"))
+
+    def test_managed_capacity_holds_a_transient_drop_after_the_last_exchange(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-space-live")
+
+    def test_managed_capacity_does_not_infer_available_bytes_on_a_read_error(self):
+        scope = self.harness.__globals__
+        capacity = scope["_StoreCapacity"]({"filePolicy": dict(maxDatabaseBytes=65536, reservedBytes="0")})
+        done = threading.Event()
+        with patch.dict(scope, spending_available_bytes=Mock(side_effect=OSError("measurement unavailable"))):
+            with self.assertRaises(ValueError):
+                capacity.check("REVISION_RESERVE", -1)
+            with self.assertRaises(OSError):
+                capacity.waiting(done, "STORE_WAIT")
+            done.set()
+            self.assertFalse(capacity.waiting(done, "STORE_WAIT"))
+            with self.assertRaises(ValueError):
+                capacity.summary()
+
+    def test_managed_capacity_refuses_after_exit_before_any_promotion(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-space-exit")
+
+    def test_managed_capacity_stops_before_the_next_capture_or_its_receipt(self):
+        for fault in ("capture", "capture-end"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-space-" + fault)
+
+    def test_managed_capacity_holds_before_the_plan_or_next_store_promotion(self):
+        for fault in ("plan", "image"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-space-" + fault)
+
+    def test_managed_capacity_withholds_completion_after_object_readback(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-space-end")
+
     def test_managed_store_watch_failure_consumes_reservation_before_launch(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-watch-failed")
 
@@ -3551,7 +3601,8 @@ class ExchangeTests(unittest.TestCase):
                                 optional_lstat=lambda p: True if fault == "occupied" and calls else None,
                                 database_identity=observe, spending_required_bytes=lambda _: 1,
                                 spending_available_bytes=lambda _: int(fault != "capacity")):
-                    serve, verify = scope["_store_allocations"](task, files, digest, paths, {"filePolicy": {}})
+                    capacity = scope["_StoreCapacity"]({"filePolicy": {}})
+                    serve, verify = scope["_store_allocations"](task, files, digest, paths, capacity)
                     with self.assertRaises(ValueError):
                         serve(SimpleNamespace(wait=wait, is_set=lambda: False), (7, 42), registered=Mock())
                     with self.assertRaises(ValueError):
@@ -3893,6 +3944,7 @@ class ExchangeTests(unittest.TestCase):
         stop_at, layout = interruptions.get(fault, (0, None))
         attempts = []
         foreground_returned = False
+        live_drop, sampled = threading.Event(), threading.Event()
 
         def swap(live, candidate, *, expected_live, expected_candidate):
             left, right = root / live, root / candidate
@@ -4348,6 +4400,11 @@ class ExchangeTests(unittest.TestCase):
                     system.argv = argv[4:]
                     code = scope["cli"]()
                     if stores:
+                        if fault == "stores-space-live":
+                            self.assertEqual(len(changes), 3)
+                            live_drop.set()
+                            self.assertTrue(sampled.wait(2))
+                            live_drop.clear()
                         queue.close.assert_not_called()
                         if fault == "stores-events-overflow":
                             queue.blocks.append(notification(-1, 0x4000))
@@ -4466,6 +4523,30 @@ class ExchangeTests(unittest.TestCase):
                     self.assertFalse(allocated or retained or calls or credential_reads)
                     return
                 if stores:
+                    measure = ports["spending_available_bytes"]
+                    required = scope["spending_required_bytes"](json.loads(data["runProfile"])["spendingFile"]["filePolicy"])
+                    owner = threading.current_thread()
+
+                    def space(profile):
+                        available = measure(profile)
+                        if live_drop.is_set():
+                            sampled.set()
+                            return required - 17
+                        if foreground_returned and threading.current_thread() is owner:
+                            if fault == "stores-lost-ack":
+                                self.fail("The unconfirmed exchange must be reconciled first")
+                            if fault == "stores-ok" and len(retained) == 23:
+                                return required
+                            if ((fault == "stores-space-exit" and not retained)
+                                    or (fault == "stores-space-capture" and len(retained) == 23)
+                                    or (fault == "stores-space-capture-end" and len(retained) == 57)
+                                    or (fault == "stores-space-plan" and task.record.called)
+                                    or (fault == "stores-space-image" and len(durable) == 2)
+                                    or (fault == "stores-space-end" and task.store.object.call_count == 12)):
+                                return required - 17
+                        return available
+
+                    ports["spending_available_bytes"] = space
                     command, run = scope["prepare_candidate_store_evidence"](task, **options)
                     self.assertEqual(command[5], "--execute-owner-stores")
                     self.assertFalse(allocated or calls)
@@ -4498,6 +4579,11 @@ class ExchangeTests(unittest.TestCase):
                         self.assertEqual(durable[state], encode(dict(revision=versions)))
                         plan = task.record.call_args_list[-2].args[1]
                         complete = result["retainedStores"]
+                        capacity = complete["spendingCapacity"]
+                        self.assertGreater(capacity["samples"], 57 + len(durable))
+                        self.assertEqual(capacity["baseRequiredBytes"], str(required))
+                        self.assertEqual(capacity["minimumAvailableBytes"], str(required + (4096 if versions == 2 else 0)))
+                        self.assertEqual(capacity["minimumStage"], "STORE_START" if versions == 2 else "CAPTURE")
                         self.assertEqual(complete["canonicalPlanSha256"], pin(encode(plan))["sha256"])
                         self.assertEqual(complete["images"], plan["images"])
                         events = complete["sqliteJournalEvents"]
@@ -4524,6 +4610,21 @@ class ExchangeTests(unittest.TestCase):
                         self.assertEqual(retained[observer_reply], b"observer 7:46:201\n")
                         self.assertEqual(retained[spending_reply], b"spending 7:43:201\n")
                         self.assertEqual(retained[store_reply], b"service 7:44:201\nintake 7:45:201\n")
+                    elif fault.startswith("stores-space-"):
+                        with self.assertRaises(scope["CapacityError"]) as caught:
+                            run(timeout=100)
+                        stage, captures, images, records = {
+                            "live": ("FOREGROUND", 0, 0, 0), "exit": ("FOREGROUND_EXIT", 0, 0, 0),
+                            "capture": ("CAPTURE", 23, 0, 0), "capture-end": ("CAPTURE_RECEIPT", 57, 0, 0),
+                            "plan": ("STORE_PLAN", 57, 0, 1), "image": ("STORE_IMAGE", 57, 2, 2),
+                            "end": ("STORE_RECEIPT", 57, 10, 2),
+                        }[fault.removeprefix("stores-space-")]
+                        error = caught.exception
+                        self.assertEqual((error.stage, error.required_bytes, error.available_bytes, error.shortfall_bytes),
+                                         (stage, required, required - 17, 17))
+                        self.assertEqual((len(retained), len(slots), len(durable)), (captures, 57 - captures, images))
+                        self.assertEqual([call.args[0] for call in task.record.call_args_list],
+                                         ["linux-cli-acceptance.json", "linux-store-plan.json"][:records])
                     elif fault.startswith("stores-retain-"):
                         with self.assertRaises(ValueError):
                             run(timeout=100)

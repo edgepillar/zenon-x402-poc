@@ -73,7 +73,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 48 |
-| Simulated exchange | 242 |
+| Simulated exchange | 249 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -7769,6 +7769,32 @@ identity checks and hold policy. A lost owner cannot reconstruct the
 queue from the directory. Keep execution on hold pending independent
 storage accounting and Linux qualification. Tests use simulated event
 records and a substitute for the libc interface.
+
+#### Check free space during managed execution and retention
+
+The managed store owner checks the spending device at both launch
+checks, during the supervisor's existing 10 ms waits and after the
+foreground command returns. Supervision continues after the last
+journal exchange while service and recovery finish. The base requirement
+is 10 GiB plus the selected reservation, twice the database limit and
+65,536 bytes. The owner also requires room for the proposed journal
+bytes before reserving the file and again before releasing the writer.
+
+After the supervisor joins, the owner checks space before preserving
+each capture or stopped image and before recording the capture receipt,
+store plan and final receipt. On a measured shortfall the private callback
+raises `CapacityError` with `stage`, `required_bytes`, `available_bytes`
+and `shortfall_bytes`. An unreadable measurement also stops completion.
+An unconfirmed journal exchange retains its separate layout review.
+The supervisor does not terminate a running command. Preserve the
+command record, remaining files and any objects already promoted.
+
+The private completion receipt includes `spendingCapacity` with the
+sample count, base requirement, lowest observed available bytes and
+the first stage that observed that minimum. Byte counts use decimal
+strings. These samples can miss changes between checks, including
+while a storage operation blocks. They cannot establish peak SQLite
+allocation or replace the storage manager's quota and reservation checks.
 
 #### Retain stopped stores under task ownership
 

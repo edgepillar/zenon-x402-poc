@@ -591,7 +591,7 @@ class ReceiptTests(unittest.TestCase):
                 run.assert_not_called()
 
     def test_exchange_is_separate_from_javascript_data(self):
-        self.assertGreaterEqual(EXCHANGE_CASES, 242)
+        self.assertGreaterEqual(EXCHANGE_CASES, 249)
         self.assertEqual(CHECKS["validate_exchange"](transcript()), EXCHANGE_CASES)
         for change in (dict(cases=EXCHANGE_CASES - 1), dict(passed=1), dict(nativeExecutions=False),
                        dict(nativeExecutions=1), dict(scope="other"), dict(extra="other")):
