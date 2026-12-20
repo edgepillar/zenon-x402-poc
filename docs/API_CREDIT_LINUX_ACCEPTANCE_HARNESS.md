@@ -3771,8 +3771,9 @@ milliseconds. Equality leaves no room for the final lookup and reply.
 - Buyer `fundingDeadlineMs` and `client.requestDeadlineMs`
 - Provider `ingress.requestResponseDeadlineMs` and `ingress.idleSocketDeadlineMs`
 
-The default example expects immediate confirmation. For a two-wait
-rehearsal, feed the [public version 3 example](#try-the-version-3-rehearsal-in-memory)
+The default example expects immediate confirmation. To prepare two
+waits in one pass, use the [version 4 inputs](#choose-disk-limits-and-confirmation-timing-in-version-4).
+For the editable route, feed the [public version 3 example](#try-the-version-3-rehearsal-in-memory)
 to `--public-template-sha256`. Apply these changes only to that example's
 editable `options` and `selection` objects.
 
@@ -5411,11 +5412,12 @@ For a new v11 purchase, use the following command **in place of**
 commitments and observer record digest by hand. Supply a reviewed UTF-8
 JSON object of at most 128 KiB. Version 1 takes exactly the common fields
 below. Version 2 adds `ports`. Version 3 requires the version 2 fields
-plus `workload` and `batchSize`.
+plus `workload` and `batchSize`. Version 4 requires the version 3 fields
+plus `limits` and accepts an optional `confirmation` object.
 
 | Field | Value |
 | --- | --- |
-| `version` | Integer 1, 2 or 3 |
+| `version` | Integer 1 through 4 |
 | `payerAddress` | Zenon user address of the synthetic payer |
 | `payerPublicKey` | 32 public bytes in padded standard Base64 |
 | `capabilityPublicKey` | 32 public bytes in unpadded Base64url for lookup and service requests |
@@ -5429,7 +5431,7 @@ The public input reader checks the size before building a template.
 This check does not validate a certificate or establish TLS trust.
 
 Version 1 uses HTTPS port 4443, buyer RPC port 4444 and provider RPC
-port 35997. For version 2 or 3, add one member
+port 35997. For versions 2 through 4, add one member
 such as `"ports": {"https": 30443, "buyerRpc": 30444, "providerRpc": 30445}`.
 Supply exactly three distinct integers from 1024 through 65535. All
 three addresses stay on IPv4 loopback. Preparation opens no sockets
@@ -5442,7 +5444,7 @@ template and review it before collecting any responses. Editing only
 the HTTPS port in an existing document leaves the previous binding in
 place and fails conversion. Do not reuse earlier proofs or checkpoints.
 
-To choose all 100 requests up front, set `version` to 3 and add
+To choose all 100 requests up front, set `version` to 3 or 4 and add
 `workload` and `batchSize` alongside `ports`. The first request
 also selects exact replay and recovery. To set individual ceilings,
 use the [explicit originals form](#plan-service-requests-from-the-task-templates)
@@ -5477,9 +5479,9 @@ signature verification or Linux acceptance.
 
 #### Rehearse a new public selection and capture the pair in one command
 
-For a new synthetic purchase using the example terms, observations
-and profile limits, pass the same reviewed public input directly to
-the rehearsal. Use version 3 for a custom workload. Use a fresh private
+For a new synthetic purchase using the example terms, pass the same
+reviewed public input directly to the rehearsal. Use version 3 for a
+custom workload or version 4 to also set budgets. Use a fresh private
 capture on descriptor 3 and keep standard error separate.
 
 ```bash
@@ -5503,9 +5505,9 @@ not use it as input.
 Review the terms, identities, ports and timing in the pair. Independently
 pin each line including its LF before using the owner's `read_fresh_inputs`.
 The rehearsal collects no responses and exports no placeholder proofs
-or runnable manifest. For version 3, confirm the workload and batch size
+or runnable manifest. For versions 3 and 4, confirm the workload and batch size
 on the first line and the expected `serviceBatches` count in the summary.
-To change terms, observations or profile limits, use the editable
+For changes beyond the public selection, use the editable
 template and rehearse the reviewed pair separately.
 
 ##### Try the version 3 rehearsal in memory
@@ -5539,6 +5541,82 @@ JSON
 Expect exit zero, a line count of 2 and a summary with 100 originals,
 one replay, ten service batches and 18 planned writes. The last batch
 contains only `batch.99`. The rehearsal leaves G1 open.
+
+##### Choose disk limits and confirmation timing in version 4
+
+Run this example from the checkout with the same prerequisites as above.
+It uses inert public bytes and counts the two output lines in memory.
+After any edit, review and pin the entire JSON again, including its final LF.
+
+```bash
+set -o pipefail
+python3 -I -S -B qualification/prepare-fresh-inputs.py \
+  --rehearse-public-sha256 c1cec7d6aa1489409b2a2dd83ef1248b87b726adbf2ccfbff7c6369cd5850725 <<'JSON' | wc -l
+{
+  "version": 4,
+  "payerAddress": "z1qrg50pxpgvxg63p6npns4ehp63ejpa47e2zuph",
+  "payerPublicKey": "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=",
+  "capabilityPublicKey": "-fn5-fn5-fn5-fn5-fn5-fn5-fn5-fn5-fn5-fn5-fk",
+  "observerPublicKey": "9fX19fX19fX19fX19fX19fX19fX19fX19fX19fX19fU",
+  "publicCaPem": "-----BEGIN CERTIFICATE-----\nREFUQQ==\n-----END CERTIFICATE-----\n",
+  "firstStartMs": 1800000000000,
+  "lastStartMs": 1800000060000,
+  "ports": {"https": 30443, "buyerRpc": 30444, "providerRpc": 30445},
+  "workload": {"firstRequestId": "batch.0", "remainingIdPrefix": "batch.", "maxCostUnits": 3},
+  "batchSize": 11,
+  "limits": {
+    "reservedBytes": "8388608",
+    "maxDatabaseBytes": 2097152,
+    "bootstrapMs": 7500,
+    "totalMs": 60000,
+    "fundingDeadlineMs": 3000,
+    "serviceDeadlineMs": 3000,
+    "recoveryDeadlineMs": 3000,
+    "journalOperationBudgetMs": 1800
+  },
+  "confirmation": {
+    "beforeConfirmation": ["MISSING", "PENDING"],
+    "requestDeadlineMs": 2500,
+    "requestResponseDeadlineMs": 2300,
+    "idleSocketDeadlineMs": 2400,
+    "closeGraceMs": 3000
+  }
+}
+JSON
+```
+
+Supply all eight limits together. Use unsigned decimal text without
+leading zeros for `reservedBytes` and integers for the other limits.
+`maxDatabaseBytes` must be a multiple of 4096 from 65536 through
+4194304. The example requires 10,750,066,688 free bytes **after**
+staging (10 GiB plus the reserve, two database allowances and 65536).
+The sum must fit a signed 64-bit integer. The rehearsal simulates the
+device and available space. The host still checks both on admission.
+
+Set `bootstrapMs` from 1002 through 60000 and each of the four operation
+budgets from 1 through 60000 ms. The minimum `totalMs` is the funding
+deadline plus 2053 ms for the service pause and history startup.
+The ceiling is 120000 ms. The profile and observation checks can
+further constrain these values. The builder schedules the issue second
+using the selected funding deadline and refuses an impossible start
+range without shortening it.
+
+Omit `confirmation` for the example's immediate confirmation and transport
+defaults. Otherwise supply all five fields. Each `MISSING` or `PENDING`
+adds a one-second wait before the final confirmed lookup. The four
+transport limits are integers from 1 through 60000 ms. In this example
+the funding, client request, provider response and idle deadlines must
+all exceed 2000 ms. The client deadline applies to both funding and
+service requests. The provider's close grace must cover the response
+deadline. The existing offer and RPC transcript limits still apply.
+
+Both rehearsals check the rebuilt profiles, disk requirement, manifest
+timing and ordered post-publication replies against the selection
+before returning the private pair. The clean summary reports 100 originals,
+one replay and ten batches. The [refusal rehearsal](#rehearse-a-fresh-payment-mismatch)
+keeps those counts under `reference`. Its own exchange ends after four
+command and reply pairs with zero planned provider activations.
+These checks measure no host latency and do not establish native acceptance.
 
 #### Convert a reviewed template to the private input pair
 

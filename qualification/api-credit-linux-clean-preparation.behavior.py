@@ -42,6 +42,24 @@ def public_template_inputs():
                 firstStartMs=1800000000000, lastStartMs=1800000064499)
 
 
+def public_limits_inputs():
+    limits = dict(reservedBytes="8388608", maxDatabaseBytes=2097152, bootstrapMs=7500, totalMs=60000,
+                  fundingDeadlineMs=2500, serviceDeadlineMs=2000, recoveryDeadlineMs=3000,
+                  journalOperationBudgetMs=1800)
+    return dict(public_template_inputs(), version=4, lastStartMs=1800000062499,
+                ports=dict(https=30443, buyerRpc=30444, providerRpc=30445), batchSize=13,
+                workload=dict(firstRequestId="limits.0", remainingIdPrefix="limits.", maxCostUnits=2),
+                limits=limits)
+
+
+def public_confirmation_inputs():
+    inputs = public_limits_inputs()
+    inputs["limits"].update(fundingDeadlineMs=3000, serviceDeadlineMs=3000)
+    return dict(inputs, lastStartMs=1800000060000, confirmation=dict(
+        beforeConfirmation=["MISSING", "PENDING"], requestDeadlineMs=2500,
+        requestResponseDeadlineMs=2300, idleSocketDeadlineMs=2400, closeGraceMs=3000))
+
+
 def public_template_cli(raw, *, rehearse=False):
     example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
     cmd = (sys.executable, "-I", "-S", "-B", "qualification/prepare-fresh-inputs.py",
@@ -315,6 +333,127 @@ class WorkloadExample(unittest.TestCase):
         self.assertEqual(status, 0)
         options = json.loads(template)["options"]
         self.assertEqual((options["workload"], options["batchSize"]), (workload, 100))
+
+    def test_public_limits_rehearse_both_modes_and_preserve_the_reviewed_pair(self):
+        inputs = public_limits_inputs()
+        raw = encode(inputs)
+        status, document = public_template_cli(raw)
+        self.assertEqual(status, 0)
+        status, pair = prepare_fresh_cli(document)
+        self.assertEqual(status, 0)
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        for mode, version in (("--rehearse-public-sha256", 11), ("--rehearse-public-refusal-sha256", 12)):
+            output, errors = io.BytesIO(), io.StringIO()
+            with self.subTest(mode=mode), redirect_stderr(errors):
+                self.assertEqual(main([mode, pin(raw)["sha256"]], io.BytesIO(raw), output), 0)
+                self.assertEqual(output.getvalue(), pair)
+                report = json.loads(errors.getvalue())
+                self.assertEqual((report["manifestVersion"], report["nativeExecutions"]), (version, 0))
+                for key in inputs["limits"]:
+                    self.assertNotIn(key, report)
+
+    def test_public_limits_refuse_incomplete_mixed_or_out_of_range_inputs_before_projection(self):
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        inputs = public_limits_inputs()
+        limits = inputs["limits"]
+        invalid = [dict(inputs, version=3), dict(inputs, limits=None), dict(inputs, limits=dict(limits, device=1))]
+        plan = public_confirmation_inputs()["confirmation"]
+        invalid.extend([dict(inputs, confirmation=None), dict(inputs, confirmation=dict(plan, extra=1)),
+                        dict(inputs, confirmation=dict(plan, beforeConfirmation="PENDING")),
+                        dict(inputs, confirmation=dict(plan, beforeConfirmation=["CONFIRMED"])),
+                        dict(inputs, confirmation=dict(plan, requestDeadlineMs=True)),
+                        dict(inputs, confirmation=dict(plan, idleSocketDeadlineMs=60001))])
+        invalid.extend(dict(inputs, confirmation={k: v for k, v in plan.items() if k != field}) for field in plan)
+        invalid.extend(dict(inputs, limits={k: n for k, n in limits.items() if k != field}) for field in limits)
+        for field, values in (
+                ("reservedBytes", (8192, "01", "-1", str(2**63 - 1))),
+                ("maxDatabaseBytes", (True, 65535, 65537, 4194305)),
+                ("bootstrapMs", (1001, 60001)), ("totalMs", (4552, 120001)),
+                ("fundingDeadlineMs", (False, 0, 60001)), ("serviceDeadlineMs", ("500", 0, 60001)),
+                ("recoveryDeadlineMs", (False, 60001)), ("journalOperationBudgetMs", (-1, 60001))):
+            invalid.extend(dict(inputs, limits=dict(limits, **{field: value})) for value in values)
+        with patch.object(runpy, "run_path", side_effect=AssertionError) as build:
+            for record in invalid:
+                raw, output, errors = encode(record), io.BytesIO(), io.StringIO()
+                with self.subTest(limits=record["limits"]), redirect_stderr(errors):
+                    self.assertEqual(main(["--public-template-sha256", pin(raw)["sha256"]], io.BytesIO(raw), output), 1)
+                    self.assertEqual((output.getvalue(), errors.getvalue()),
+                                     (b"", "FRESH_INPUT_PREPARATION_UNKNOWN stage=PUBLIC_INPUTS\n"))
+            build.assert_not_called()
+
+    def test_public_limits_rehearse_two_waits_and_refuse_a_reply_at_the_deadline(self):
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        inputs = public_confirmation_inputs()
+        for mode in ("--rehearse-public-sha256", "--rehearse-public-refusal-sha256"):
+            raw, output, errors = encode(inputs), io.BytesIO(), io.StringIO()
+            with self.subTest(mode=mode), redirect_stderr(errors):
+                self.assertEqual(main([mode, pin(raw)["sha256"]], io.BytesIO(raw), output), 0, errors.getvalue())
+                options, selected = map(json.loads, output.getvalue().splitlines())
+                plan = options["observations"]["provider"]["pollPlan"]
+                self.assertEqual(plan["beforeConfirmation"], ["MISSING", "PENDING"])
+                self.assertEqual(selected["scenario"]["timing"]["client"]["requestDeadlineMs"], 2500)
+                self.assertEqual(json.loads(errors.getvalue())["nativeExecutions"], 0)
+        inputs["confirmation"]["requestResponseDeadlineMs"] = 2000
+        raw, output, errors = encode(inputs), io.BytesIO(), io.StringIO()
+        with redirect_stderr(errors):
+            self.assertEqual(main(["--public-template-sha256", pin(raw)["sha256"]], io.BytesIO(raw), output), 1)
+        self.assertEqual(output.getvalue(), b"")
+        self.assertEqual(errors.getvalue(), "FRESH_INPUT_PREPARATION_UNKNOWN stage=PROVIDER_OBSERVATIONS\n")
+
+    def test_public_limits_withhold_the_pair_when_a_rebuilt_recovery_deadline_drifts(self):
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        candidate = main.__globals__["GENERATOR"]["CANDIDATE"]
+        assemble = candidate["assemble_task_channel"]
+
+        def changed(stream, channel_sha256, material_sha256, mark_stage):
+            channel, material = stream.readline(), stream.readline()
+            values = json.loads(material)
+            values["profileLimits"]["recoveryDeadlineMs"] += 1
+            revised = encode(values)
+            return assemble(io.BytesIO(channel + revised + stream.read()), channel_sha256,
+                            pin(revised)["sha256"], mark_stage)
+
+        raw, output, errors = encode(public_limits_inputs()), io.BytesIO(), io.StringIO()
+        with patch.dict(candidate, assemble_task_channel=changed), redirect_stderr(errors):
+            self.assertEqual(main(["--rehearse-public-sha256", pin(raw)["sha256"]], io.BytesIO(raw), output), 1)
+        self.assertEqual(output.getvalue(), b"")
+        self.assertEqual(errors.getvalue(), "FRESH_INPUT_PREPARATION_UNKNOWN stage=REHEARSAL_READBACK\n")
+
+    def test_public_limits_refuse_reordered_polls_even_with_the_same_count_and_confirmation(self):
+        inputs = public_confirmation_inputs()
+        status, document = public_template_cli(encode(inputs))
+        self.assertEqual(status, 0)
+        spec = json.loads(document)
+        line, selected = encode(spec["options"]), encode(spec["selection"])
+        options = GENERATOR["read_fresh_inputs"](io.BytesIO(line + selected), inputs_sha256=pin(line)["sha256"],
+                                                 selection_sha256=pin(selected)["sha256"])
+        rehearse = self.example["rehearse_fresh"]
+        inspect = self.example["_inspect_candidate"]
+
+        def swapped(*args):
+            summary, files = inspect(*args)
+            fixture = json.loads(files["rpc-fixture.json"])
+            rows = fixture["transcript"]["/"]
+            rows[-3], rows[-2] = rows[-2], rows[-3]
+            files["rpc-fixture.json"] = encode(fixture)
+            return summary, files
+
+        stages = []
+        with patch.dict(rehearse.__globals__, _inspect_candidate=swapped), self.assertRaises(ValueError):
+            rehearse(GENERATOR, options, urlsafe_b64decode(inputs["capabilityPublicKey"] + "="), stages.append)
+        self.assertEqual(stages[-1], "REHEARSAL_READBACK")
+
+    def test_public_limits_schedule_uses_the_selected_funding_deadline_without_clipping(self):
+        inputs = public_limits_inputs()
+        # At 63,500 ms the new budget would require six seconds of skew. Only five are allowed.
+        for offset, expected in ((63499, 0), (63500, 1)):
+            status, output = public_template_cli(encode(dict(inputs, lastStartMs=inputs["firstStartMs"] + offset)))
+            self.assertEqual(status, expected)
+            if expected:
+                self.assertEqual(output, b"")
+            else:
+                options = json.loads(output)["options"]
+                self.assertEqual((options["issuedAt"], options["lastStartMs"]), (1800000005, 1800000063499))
 
     def test_public_workload_refuses_mixed_versions_or_invalid_batches_before_projection(self):
         main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
@@ -3416,6 +3555,39 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         self.assertEqual([c["input"]["serviceResourceUrl"] for c in commands
                           if c["operation"] in ("submitService", "replayService")], [service] * 101)
 
+    def test_public_limits_reach_all_managed_profiles_manifest_and_readback(self):
+        report = self.stage_public_template(public_limits_inputs())
+        buyer = json.loads(self.files["run-profile.json"])
+        signer = json.loads(self.files["signer-profile.json"])
+        policy = dict(expectedDevice="123", reservedBytes="8388608", maxDatabaseBytes=2097152)
+        for profile in (buyer, signer):
+            self.assertEqual(profile["spendingFile"]["filePolicy"], policy)
+        config = buyer["configuration"]
+        self.assertEqual((config["fundingOptions"]["deadlineMs"], config["serviceOptions"]["deadlineMs"]),
+                         (2500, 2000))
+        recovery = json.loads(self.files["recovery-profile.json"])
+        journal = json.loads(self.files["provider-journal-profile.json"])
+        self.assertEqual((recovery["payerOptions"]["deadlineMs"], journal["operationBudgetMs"]), (3000, 1800))
+        manifest = json.loads(self.files["manifest.private.json"])
+        self.assertEqual((manifest["bootstrapMs"], manifest["totalMs"]), (7500, 60000))
+        self.assertEqual(report["spendingRequiredFreeBytes"], str(10 * 1024**3 + 8388608 + 2 * 2097152 + 65536))
+        self.assertEqual(report["startupDeadlineAllowanceMs"], 60000 - 2500 - 1050 - 1002)
+        self.assertEqual(report["fundingStartWindowMs"]["closesIn"], "62500")
+        self.assertEqual((report["buyerCommandFrames"], report["buyerReplyFrames"]), (106, 105))
+
+    def test_public_limits_preserve_the_confirmation_sequence_in_the_rpc_transcript(self):
+        self.stage_public_template(public_confirmation_inputs())
+        rows = json.loads(self.files["rpc-fixture.json"])["transcript"]["/"]
+        self.assertEqual(rows[-4]["method"], "ledger.publishRawTransaction")
+        self.assertEqual([r["method"] for r in rows[-3:]], ["ledger.getAccountBlockByHash"] * 3)
+        missing, pending, confirmed = [r["result"] for r in rows[-3:]]
+        self.assertIsNone(missing)
+        self.assertIsNotNone(confirmed["confirmationDetail"])
+        self.assertEqual(pending, dict(confirmed, confirmationDetail=None))
+        limits = json.loads(self.files["provider-profile.json"])["transport"]["limits"]
+        self.assertEqual((limits["requestResponseDeadlineMs"], limits["idleSocketDeadlineMs"],
+                          limits["closeGraceMs"]), (2300, 2400, 3000))
+
     def stage_public_template(self, inputs):
         status, document = public_template_cli(encode(inputs))
         self.assertEqual(status, 0)
@@ -3474,6 +3646,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         original = [row["input"] for row in commands if row["operation"] == "submitService"]
         self.assertEqual(len(original), 100)
         self.assertEqual([row["input"] for row in commands if row["operation"] == "replayService"], original[:1])
+        return report
 
     def test_before_task_pair_collects_scheduled_batches_and_reproduces_v11_without_an_earlier_task(self):
         with self.installed_task() as obs:
