@@ -332,7 +332,8 @@ function smokeExample() {
   const modules = {
     'znn-typescript-sdk': {
       Address, TokenStandard, Hash, HashHeight: api('getBytes'), AccountInfo: api(), BalanceInfoListItem: api(), Token: api(),
-      Zenon: Object.assign(api(), { getInstance: unused, setNetworkID: unused, setChainID: unused }),
+      Zenon: Object.assign(api(), { getInstance: unused, setNetworkID: unused, setChainID: unused,
+        getChainIdentifier: unused, getNetworkID: unused }),
       KeyPair: Object.assign(api('getPublicKey', 'getAddress', 'sign', 'clear'), { fromPrivateKey: unused }),
       AccountBlockTemplate: Object.assign(api('toJson'), { send: unused, fromJson: unused }),
       EMPTY_ADDRESS: Object.create(Address.prototype), EMPTY_HASH: Object.create(Hash.prototype),
@@ -484,6 +485,8 @@ test('the buyer requires its SDK methods on the selected classes and their own p
     ['HashHeight-getBytes', sdk => { delete sdk.HashHeight.prototype.getBytes; }],
     ['AccountBlockTemplate-toJson', sdk => { delete sdk.AccountBlockTemplate.prototype.toJson; }],
     ['Zenon-setChainID', sdk => { delete sdk.Zenon.setChainID; }],
+    ['Zenon-getChainIdentifier', sdk => { delete sdk.Zenon.getChainIdentifier; }],
+    ['Zenon-getNetworkID', sdk => { sdk.Zenon.getNetworkID = 1; }],
     ['BalanceInfoListItem', sdk => { sdk.BalanceInfoListItem = () => {}; }],
   ]) await missingInterface(change, 'exports-sdk-' + field);
 });

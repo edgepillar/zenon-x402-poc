@@ -18,11 +18,19 @@ ISSUED_PROJECT = "test/issued-x402-project.test.mjs"
 PACKAGE_LINK = "qualification/full-package-link.behavior.mjs"
 LINK_OPTIONS = ("--experimental-vm-modules", "--allow-fs-read=scripts/x402-runtime-dependency-contract.mjs",
                 "--allow-fs-read=package.json", "--allow-fs-read=package-lock.json")
+# Only the VM linker reads these eight files. None is a test entry for this runner.
+SUITE_SOURCES = (
+    *(f"--allow-fs-read=test/official-x402-{name}-interop.test.js"
+      for name in ("client", "client-resource-server", "http", "resource-server")),
+    *(f"--allow-fs-read=test/service-credit-zenon-{name}.test.js"
+      for name in ("funding-intake-http-post-v1", "funding-post-v1-payer-recovery",
+                   "intake-to-credit-offline", "https-funding-to-service-offline")),
+)
 SOURCE_OPTIONS = LINK_OPTIONS + ("--allow-fs-read=test/helpers/service-credit-source-boundaries.js",)
 DEMO_REFERENCES = ("--allow-fs-read=PROJECT_REFERENCE.md", "--allow-fs-read=SECURITY_REFERENCE.md",
                    "--allow-fs-read=docs/IMPLEMENTATION_PLAN.md")
 READ_OPTIONS = {DEMO_SOURCE: SOURCE_OPTIONS + DEMO_REFERENCES, ISSUED_PROJECT: SOURCE_OPTIONS,
-                PACKAGE_LINK: LINK_OPTIONS}
+                PACKAGE_LINK: LINK_OPTIONS + SUITE_SOURCES}
 # Separate processes keep the in-memory database and file hooks local to each suite.
 REPORTER = "scripts/recovery-data-reporter.mjs"
 RECOVERY = {
@@ -45,7 +53,7 @@ RECOVERY = {
     "test/service-credit-ledger-writes.test.mjs": 65,
     DEMO_SOURCE: 9,
     ISSUED_PROJECT: 31,
-    PACKAGE_LINK: 33,
+    PACKAGE_LINK: 38,
     "test/issued-x402-bridge.test.mjs": 7,
     "test/issued-provider-ledger-admission.test.mjs": 27,
     "qualification/service-credit-execution-contract.cases.mjs": 38,

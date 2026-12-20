@@ -138,7 +138,7 @@ const sdkClasses = {
   HashHeight: { methods: ['getBytes'] },
   KeyPair: { statics: ['fromPrivateKey'], methods: ['getPublicKey', 'getAddress', 'sign', 'clear'] },
   AccountBlockTemplate: { statics: ['send', 'fromJson'], methods: ['toJson'] },
-  Zenon: { statics: ['getInstance', 'setNetworkID', 'setChainID'] },
+  Zenon: { statics: ['getInstance', 'setNetworkID', 'setChainID', 'getChainIdentifier', 'getNetworkID'] },
   AccountInfo: {}, BalanceInfoListItem: {}, Token: {},
 };
 const sdkInstances = { EMPTY_ADDRESS: 'Address', EMPTY_HASH: 'Hash', ZNN_ZTS: 'TokenStandard', QSR_ZTS: 'TokenStandard' };
@@ -248,12 +248,13 @@ async function linkBootstrap({ entry, admission, guard }, context, boundary) {
   return gate;
 }
 
-async function linkRole(role, { modules, edges, bootstrap, roots }, mark, packages) {
+async function linkRole(role, { modules, edges, bootstrap, roots, suite }, mark, packages) {
   const local = new Map(), external = new Map();
   const sites = [];
   const counts = { modules: 0, relativeImports: 0, builtinImports: 0, packageImports: 0 };
   const unused = new Set(edges);
-  if (role !== 'rpc') counts.deferredPackageImports = 0;
+  const inspectDeferred = role !== 'rpc' && !suite;
+  if (inspectDeferred) counts.deferredPackageImports = 0;
   if (role === 'probes') counts.deferredBuiltinImports = 0;
   const context = packages?.context ?? vm.createContext();
   function parse(identifier) {
@@ -300,13 +301,21 @@ async function linkRole(role, { modules, edges, bootstrap, roots }, mark, packag
     }
     if (specifier.startsWith('node:')) {
       counts.builtinImports++;
-      if (specifier === 'node:sqlite') return boundary(specifier, ['DatabaseSync']);
-      assert.ok(sourceBuiltins.has(specifier) && isBuiltin(specifier));
+      if (specifier === 'node:sqlite') {
+        assert.notEqual(role, 'official');
+        return boundary(specifier, ['DatabaseSync']);
+      }
+      if (suite && specifier === 'node:test') return boundary(specifier, ['default']);
+      if (role === 'funding' && specifier === 'node:child_process') {
+        return boundary(specifier, ['default', 'spawn', 'spawnSync']);
+      }
+      assert.ok((sourceBuiltins.has(specifier) || suite?.builtins.includes(specifier)) && isBuiltin(specifier));
       return external.get(specifier) ?? boundary(specifier, Object.keys(await import(specifier)));
     }
     const edge = edges.find(item => item.parent === parent.identifier && item.specifier === specifier);
     assert.ok(edge && unused.delete(edge));
-    assert.ok(packageNames.has(specifier));
+    const names = suite ? suiteNames : packageNames;
+    assert.ok(names.has(specifier));
     if (deferred) counts.deferredPackageImports++;
     else counts.packageImports++;
     if (packages) {
@@ -314,7 +323,7 @@ async function linkRole(role, { modules, edges, bootstrap, roots }, mark, packag
       assert.ok(target);
       return target;
     }
-    return boundary(specifier, packageNames.get(specifier));
+    return boundary(specifier, names.get(specifier));
   }
   // Include modules reached only after bootstrap, without executing the
   // dynamic import sites. V8 checks named imports and re-exports in cycles.
@@ -330,7 +339,7 @@ async function linkRole(role, { modules, edges, bootstrap, roots }, mark, packag
       if (roots) mark(stage);
     }
     mod.linkRequests(imports);
-    if (role !== 'rpc') {
+    if (inspectDeferred) {
       mark(role + '-deferred-' + counts.modules);
       const start = sites.length;
       const probe = scanDeferredImports(mod.identifier, modules.get(mod.identifier), context, sites);
@@ -359,7 +368,8 @@ async function linkRole(role, { modules, edges, bootstrap, roots }, mark, packag
   } else {
     mark(role + '-coverage');
     assert.equal(unused.size, 0);
-    assert.equal(counts.deferredPackageImports, role === 'buyer' ? 4 : 3);
+    if (inspectDeferred) assert.equal(counts.deferredPackageImports, role === 'buyer' ? 4 : 3);
+    if (suite) for (const path of suite.extra) assert.ok(local.has(path));
     if (role === 'probes') {
       for (const path of probeSources) assert.ok(local.has(path));
     }
@@ -369,7 +379,7 @@ async function linkRole(role, { modules, edges, bootstrap, roots }, mark, packag
     if (mod.status === 'unlinked') mod.instantiate();
     assert.equal(mod.status, 'linked');
   }
-  if (role !== 'rpc') {
+  if (inspectDeferred) {
     await checkLocalImports(role, { bootstrap, local, sites, context, boundary }, mark, counts);
   }
   return counts;
@@ -456,18 +466,23 @@ export function linkProbeSources(selected, source, mark, packages) {
   return linkRole('probes', { modules, edges, roots: probeEntries }, mark, packages);
 }
 
-async function linkGraphs(selected, source, mark, packages) {
+async function linkGraphs(selected, source, mark, packages, withSuites) {
   const buyer = await linkRole('buyer', selected.buyer, mark, packages);
   const provider = await linkRole('provider', selected.provider, mark, packages);
   // Link in separate module maps using the same fixture bytes.
-  let fixture;
-  const shared = path => path === RPC_FIXTURE ? (fixture ??= source(path)) : source(path);
+  const inputs = new Map();
+  const shared = path => {
+    if (!inputs.has(path)) inputs.set(path, source(path));
+    return inputs.get(path);
+  };
   const rpc = await linkRpcSources(selected, shared, mark, packages);
   const probes = await linkProbeSources(selected, shared, mark, packages);
-  return { buyer, provider, rpc, probes };
+  const result = { buyer, provider, rpc, probes };
+  if (withSuites) result.suites = await linkSuiteSources(selected, shared, mark, packages);
+  return result;
 }
 
-export async function linkApplicationSources(source = read, mark = () => {}) {
+export async function linkApplicationSources(source = read, mark = () => {}, withSuites = false) {
   mark('source-inputs');
   const { buyer, provider } = planInputs(source, true);
   mark('source-vm');
@@ -475,7 +490,7 @@ export async function linkApplicationSources(source = read, mark = () => {}) {
   assert.equal(typeof vm.SourceTextModule?.prototype.instantiate, 'function');
   return {
     status: 'APPLICATION_SOURCES_LINKED',
-    ...await linkGraphs({ buyer, provider }, source, mark),
+    ...await linkGraphs({ buyer, provider }, source, mark, undefined, withSuites),
     installedFilesChecked: 0, applicationsExecuted: 0,
   };
 }
@@ -834,7 +849,7 @@ function resolvePackageTargets({ buyer, provider }, root, resolve, mark) {
   return targets;
 }
 
-export async function linkSelectedSources(ports, mark = () => {}) {
+export async function linkSelectedSources(ports, mark = () => {}, withSuites = false) {
   mark('source-inputs');
   const selected = planInputs(read, true);
   const targets = resolvePackageTargets(selected, ports.root, ports.resolve, mark);
@@ -851,7 +866,7 @@ export async function linkSelectedSources(ports, mark = () => {}) {
   return {
     status: 'SELECTED_PACKAGE_SOURCES_LINKED', packageRowsSha256: PACKAGES, packages: packages.counts,
     requires: packages.requires,
-    ...await linkGraphs(selected, read, mark, packages),
+    ...await linkGraphs(selected, read, mark, { ...packages, targets, root: ports.root, resolve: ports.resolve }, withSuites),
     applicationsExecuted: 0, packagesEvaluated: 0, moduleAdmission: 'NOT_ESTABLISHED',
   };
 }
@@ -979,6 +994,73 @@ const fundingSuites = [
   ['test/service-credit-zenon-https-funding-to-service-offline.test.js', 4],
 ];
 
+// The suite callers use additional named exports beyond the two application
+// adapters. These stand-ins are only for the pre-install source pass.
+const suiteNames = new Map([
+  [smokeImports.client, [...packageNames.get(smokeImports.client), 'DEFAULT_MAX_AMOUNT_PER_PAYMENT']],
+  [smokeImports.server, packageNames.get(smokeImports.server)],
+  [smokeImports.http, ['decodePaymentRequiredHeader', 'decodePaymentResponseHeader',
+    'decodePaymentSignatureHeader', 'encodePaymentRequiredHeader', 'encodePaymentSignatureHeader']],
+  [smokeImports.schemas, ['PaymentPayloadV2Schema', 'PaymentRequiredV2Schema']],
+  [smokeImports.sdk, [...entryNames.get(smokeImports.sdk)]],
+]);
+
+// Use the same file order as the receipt checks. Keep these extra sources
+// out of both CLI catalogs and the resolver for each of the other graphs.
+const suiteGraphs = {
+  official: {
+    roots: [...suites.keys()],
+    requests: [['client', 'schemas'], ['client', 'server', 'http', 'schemas'], ['http'], ['server', 'http', 'schemas']],
+    builtins: ['node:assert/strict', 'node:stream/web'],
+    extra: ['config', 'mock-payment', 'resource-server', 'buyer', 'env', 'buyer-challenge-body']
+      .map(name => 'src/' + name + '.js'),
+  },
+  funding: {
+    roots: fundingSuites.map(([file]) => file),
+    requests: fundingSuites.map(() => ['sdk']),
+    builtins: ['node:assert/strict', 'node:os'],
+    extra: ['activation', 'zenon-funding-intake-http-post-v1', 'client', 'zenon-funding-intake-http',
+      'external-holder-grant-descriptor-handoff', 'external-holder-grant-descriptor-handoff-http',
+      'zenon-funding-intake-https-owner-v1', 'zenon-funding-observation-producer',
+      'zenon-funding-publication-bridge', 'zenon-https-operator-pilot', 'zenon-funding-observation-producer-core',
+      'external-holder-grant-descriptor-handoff-http-ingress', 'zenon-durable-http-composition',
+      'zenon-durable-https-router'].map(name => 'src/service-credit-' + name + '.js'),
+  },
+};
+
+export async function linkSuiteSources(selected, source, mark, packages) {
+  const result = {};
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  for (const [role, suite] of Object.entries(suiteGraphs)) {
+    mark(role + '-inputs');
+    const modules = combinedModules(selected);
+    const { roots, requests } = suite;
+    assert.equal(roots.length, requests.length);
+    for (const path of [...roots, ...suite.extra]) {
+      assert.ok(!modules.has(path));
+      modules.set(path, decoder.decode(source(path)));
+    }
+    const edges = [];
+    for (const [index, parent] of roots.entries()) {
+      for (const label of requests[index]) {
+        const specifier = smokeImports[label];
+        const edge = { parent, specifier };
+        if (packages) {
+          // Lookup from test/ may see a different copy than a caller in src/.
+          mark(role + '-import-' + (index + 1) + '-' + label);
+          edge.path = packages.targets.get(specifier);
+          assert.ok(edge.path);
+          const url = packages.resolve(specifier, new URL(parent, packages.root).href);
+          assert.equal(url, new URL(edge.path, packages.root).href);
+        }
+        edges.push(edge);
+      }
+    }
+    result[role] = await linkRole(role, { roots, edges, modules, suite }, mark, packages);
+  }
+  return result;
+}
+
 function checkSuite(file, total, line) {
   assert.ok(total);
   const expected = { file, success: true, counts: { tests: total, failed: 0, passed: total,
@@ -1018,11 +1100,12 @@ if (import.meta.main) {
   let stage = 'plan';
   try {
     const [mode, file] = process.argv.slice(2);
-    assert.equal(process.argv.length, mode === 'receipt' ? 4 : 3);
+    const withSuites = (mode === '--link-sources' || mode === 'link-installed') && file === '--suites';
+    assert.equal(process.argv.length, mode === 'receipt' || withSuites ? 4 : 3);
     if (mode === '--plan') {
       process.stdout.write(JSON.stringify(fullPackagePlan()) + '\n');
     } else if (mode === '--link-sources') {
-      const result = await linkApplicationSources(read, name => { stage = name; });
+      const result = await linkApplicationSources(read, name => { stage = name; }, withSuites);
       process.stdout.write(JSON.stringify(result) + '\n');
     } else {
       assert.equal(process.env.X402_PACKAGE_SMOKE, 'hosted');
@@ -1049,7 +1132,7 @@ if (import.meta.main) {
         const report = await linkSelectedSources({
           root: new URL('../', import.meta.url), resolve: import.meta.resolve, readPackage: readInstalled,
           resolveRequire: (name, parent) => createRequire(parent).resolve(name),
-        }, name => { stage = name; });
+        }, name => { stage = name; }, withSuites);
         process.stdout.write(JSON.stringify(report) + '\n');
       } else {
         if (mode === 'receipt') {
