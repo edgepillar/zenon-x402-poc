@@ -745,7 +745,7 @@ class ExchangeTests(unittest.TestCase):
             mkdir.assert_not_called()
 
     def host_example(self, *, error=None, change=None, platform="linux", device=7, replacement=False,
-                     occupied=False, mode=0o700, room=10737618944, machine=62, wrong_digest=False):
+                     occupied=False, mode=0o700, room=10737618944, machine=62, wrong_digest=False, space_error=None):
         scope = runpy.run_path(str(HARNESS))
         cli = scope["cli"]
         selection = dict(version=1, nodePath="/runtime/node", spendingRoot="/task/spending",
@@ -763,7 +763,8 @@ class ExchangeTests(unittest.TestCase):
         stream.fileno = lambda: 99
         space = SimpleNamespace(f_bavail=room, f_frsize=1, f_bsize=2)
         port = SimpleNamespace(environ={"SPV_TASK_SCRATCH": "/task"}, getuid=lambda: 12,
-                               uname=lambda: SimpleNamespace(machine="x86_64"), statvfs=Mock(return_value=space),
+                               uname=lambda: SimpleNamespace(machine="x86_64"),
+                               statvfs=Mock(return_value=space, side_effect=space_error),
                                open=Mock(return_value=99), fdopen=lambda *_: stream, fstat=lambda _: runtime,
                                O_RDONLY=0, O_NOFOLLOW=1, O_NONBLOCK=2)
 
@@ -783,7 +784,13 @@ class ExchangeTests(unittest.TestCase):
         if error:
             self.assertEqual(code, 1)
             self.assertEqual(output.getvalue(), b"")
-            self.assertEqual(diagnostic.getvalue(), "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage=" + error + "\n")
+            expected = "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage=" + error + "\n"
+            if error == "SPENDING_CAPACITY":
+                expected += (f"spending-available-bytes={room} spending-required-bytes=10737618944 "
+                             f"spending-shortfall-bytes={10737618944 - room}\n")
+            self.assertEqual(diagnostic.getvalue(), expected)
+            if error in ("SPENDING_CAPACITY", "SPENDING_SPACE_READ", "HOST_IDENTITY"):
+                port.statvfs.assert_called_once_with(Path("/task/spending"))
             if error in ("HOST_SELECTION", "HOST_DIRECTORIES", "HOST_DEVICE"):
                 port.open.assert_not_called()
             return
@@ -818,6 +825,14 @@ class ExchangeTests(unittest.TestCase):
     def test_host_preparation_requires_the_entire_spending_floor_and_reservation(self):
         self.host_example(room=10737618943, error="SPENDING_CAPACITY")
         self.host_example(room=10737618945)
+
+    def test_host_shortfalls_require_a_valid_measurement_and_stable_directories(self):
+        self.host_example(room=0, error="SPENDING_CAPACITY")
+        self.host_example(room=0, replacement=True, error="HOST_IDENTITY")
+        for room in (-1, False, 1.5):
+            with self.subTest(room=room):
+                self.host_example(room=room, error="SPENDING_SPACE_READ")
+        self.host_example(space_error=OSError("private measurement details"), error="SPENDING_SPACE_READ")
 
     def test_spending_capacity_accounts_for_the_selected_reservation_and_database_limit(self):
         scope = runpy.run_path(str(HARNESS))
@@ -1042,8 +1057,12 @@ class ExchangeTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         main(stages.append)
                     self.assertEqual(stages[-1], "FUNDING_WINDOW")
-            with patch.object(volume, "f_bavail", volume.f_bavail - 1), self.assertRaises(ValueError):
-                main()
+            with patch.object(volume, "f_bavail", volume.f_bavail - 1), \
+                    patch.object(selected_sys, "stderr", io.StringIO(), create=True) as diagnostic:
+                self.assertEqual(scope["cli"](), 1)
+                self.assertEqual(diagnostic.getvalue(), "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage=SPENDING_CAPACITY\n"
+                                 "spending-available-bytes=10737618944 spending-required-bytes=10737623040 "
+                                 "spending-shortfall-bytes=4096\n")
             for operation in (mkdir, save, launch):
                 operation.assert_not_called()
             mkdir.side_effect = FileExistsError
@@ -2590,6 +2609,9 @@ class ExchangeTests(unittest.TestCase):
                           (1010000, 4, "FUNDING_WINDOW", event)])
         self.exercise_candidate(cases)
 
+    def test_invalid_space_read_refuses_every_startup_without_reporting_a_shortfall(self):
+        self.exercise_candidate([(1010000, 0, "SPENDING_SPACE_READ", event) for event in self.STARTUP_EVENTS])
+
     def test_service_files_must_match_at_each_batch_and_after_provider_close(self):
         self.exercise_candidate([(1010000, 0, "BUYER_EXCHANGE", "live-payer"),
                                  (1010000, 0, "BUYER_EXCHANGE", "live-service"),
@@ -2891,7 +2913,9 @@ class ExchangeTests(unittest.TestCase):
                     nonlocal current_wall_ms
                     if drift != event:
                         return
-                    if expected_stage == "SPENDING_CAPACITY":
+                    if expected_stage == "SPENDING_SPACE_READ":
+                        volume.f_bavail = -1
+                    elif expected_stage == "SPENDING_CAPACITY":
                         volume.f_bavail -= 1
                     elif pin_seconds:
                         clock.now += pin_seconds
@@ -3142,6 +3166,12 @@ class ExchangeTests(unittest.TestCase):
                     elif drift in ("run", "retained"):
                         with self.assertRaisesRegex(RuntimeError, "declared buyer boundary"):
                             main(stages.append)
+                    elif expected_stage == "SPENDING_CAPACITY":
+                        with self.assertRaises(scope["CapacityError"]) as failure:
+                            main(stages.append)
+                        error = failure.exception
+                        self.assertEqual((error.required_bytes, error.available_bytes, error.shortfall_bytes),
+                                         (10737623040, 10737618944, 4096))
                     else:
                         with self.assertRaises(ValueError):
                             main(stages.append)

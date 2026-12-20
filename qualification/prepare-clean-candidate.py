@@ -19,6 +19,7 @@ RUNNER = runpy.run_path(str(HERE / "api-credit-linux-acceptance.py"))
 BUILDER = runpy.run_path(str(HERE / "prepare-clean-manifest.py"))
 node_line = runpy.run_path(str(HERE / "check-clean-preparation.py"))["node_line"]
 require, pin, encode = RUNNER["require"], RUNNER["pin"], RUNNER["canonical_line"]
+CapacityError, require_capacity = RUNNER["CapacityError"], RUNNER["require_capacity"]
 LIMIT = RUNNER["PREFLIGHT_INPUT_CAP"]
 OBSERVER_LIMIT = RUNNER["CAPS"]["observerPreparation"]
 REQUEST_COUNT = RUNNER["DISTINCT_SERVICE_REQUESTS"]
@@ -1377,23 +1378,8 @@ def bind_fresh_task(task, *, node_path, runtime_pin, source_pins_sha256, reserve
     return report, recheck
 
 
-class CapacityError(ValueError):
-    """A valid space observation fell short of the selected byte requirement."""
-
-    def __init__(self, required, available):
-        super().__init__("API_CREDIT_LINUX_ACCEPTANCE_REFUSED")
-        self.required_bytes = required
-        self.available_bytes = available
-        self.shortfall_bytes = required - available
-
-
 class LayoutCapacityError(CapacityError):
     """Preserve the distinct failure for the initial task layout."""
-
-
-def require_capacity(required, available):
-    if available < required:
-        raise CapacityError(required, available)
 
 
 def _check_layout_capacity(scratch, policy, mark_stage):
@@ -2226,11 +2212,7 @@ def _stage_installed(task, scratch, inputs, parts, mark_stage):
         require(task.scratch == scratch and os.environ.get("SPV_TASK_SCRATCH", str(scratch)) == str(scratch))
         current = RUNNER["private_store_directory"](scratch)
         require((current.st_dev, current.st_ino) == (original.st_dev, original.st_ino))
-        mark_stage("STAGING_SPACE_READ")
-        available = RUNNER["spending_available_bytes"](spending)
-        mark_stage("STAGING_CAPACITY")
-        require_capacity(required + remaining, available)
-        mark_stage("STAGING")
+        RUNNER["check_staging_capacity"](spending, required + remaining, mark_stage)
         if time.time_ns() // 1_000_000 >= closes:
             mark_stage("FUNDING_WINDOW")
             require(False)
@@ -2241,7 +2223,7 @@ def _stage_installed(task, scratch, inputs, parts, mark_stage):
     require(time.time_ns() // 1000000 < closes)
     mark_stage("STAGING")
     writer = "stage_handoff_refusal_fixtures" if "handoff_refusal" in inputs else "stage_clean_fixtures"
-    return RUNNER[writer](task, synthetic_parts=parts, before_write=before_write, **inputs)
+    return RUNNER[writer](task, synthetic_parts=parts, before_write=before_write, mark_stage=mark_stage, **inputs)
 
 
 def main():
