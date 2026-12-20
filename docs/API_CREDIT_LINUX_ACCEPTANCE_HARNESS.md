@@ -395,7 +395,9 @@ python3 -I -S -B scripts/test-linux-data.py --recovery-contracts
 The [provider CLI tests](../test/issued-provider-cli-admission.test.mjs)
 run the entry and argument parsers in a VM with an in-memory process.
 Synthetic modules stand in for admission and both launchers. The tests
-check the diagnostics and call order across opening, import and entry.
+check the diagnostics and call order across opening, import, entry and
+return. A lost final package readback must withhold the completion marker
+even if the simulated launcher returned success.
 They do not install hooks, adopt descriptors or open a journal.
 
 The ledger DATA suite uses Node's async-hooks implementation of async local storage

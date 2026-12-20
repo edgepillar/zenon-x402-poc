@@ -13,7 +13,7 @@ const journal = ['--initialize-journal-fd', '3', '--output-fd', '6', '--bootstra
 const held = 'ISSUED_PROVIDER_HELD\n';
 const unknown = 'ISSUED_PROVIDER_PACKAGES_UNKNOWN\n' + held;
 
-async function invoke(argv, { opening = 'READY', states = ['READY', 'READY'], fault, result = { exitCode: 0 },
+async function invoke(argv, { opening = 'READY', states = ['READY', 'READY', 'READY'], fault, result = { exitCode: 0 },
   platform = 'linux', enter } = {}) {
   const context = vm.createContext();
   const events = [];
@@ -38,10 +38,12 @@ async function invoke(argv, { opening = 'READY', states = ['READY', 'READY'], fa
     observe('state-' + (reads + 1));
     return states[reads++];
   }
-  const launcher = (args, state) => {
+  const launcher = async (args, state) => {
     observe('enter-' + args.mode);
     assert.equal(state, readState);
     enter?.(args);
+    await Promise.resolve();
+    observe('return-' + args.mode);
     return result;
   };
   const dynamic = new Map([
@@ -462,6 +464,7 @@ for (const [argv, mode, target, success] of [
   const checked = [...opened, 'state-1'];
   const loaded = [...checked, target, 'state-2'];
   const entered = [...loaded, 'enter-' + mode];
+  const returned = [...entered, 'return-' + mode, 'state-3'];
   const stop = (stderr, events) => ({ status: 4, stderr, stdout: '', events });
 
   test(mode + ' reserves package refusal for an explicit refusal', async () => {
@@ -482,14 +485,30 @@ for (const [argv, mode, target, success] of [
     assert.deepEqual(await invoke(argv, { fault: 'state-2' }), stop(unknown, loaded));
   });
 
+  test(mode + ' withholds the result if admission is lost after entry', async () => {
+    const outcomes = [{ exitCode: 0 }];
+    if (mode === 'RUN') {
+      outcomes.push({ exitCode: 1 }, { exitCode: 4, status: 'HELD', publicProfileDecodeFailed: true });
+    }
+    for (const result of outcomes) {
+      for (const state of ['UNKNOWN', 'REFUSED', undefined]) {
+        assert.deepEqual(await invoke(argv, { result, states: ['READY', 'READY', state] }), stop(held, returned));
+      }
+      assert.deepEqual(await invoke(argv, { result, fault: 'state-3' }), stop(held, returned));
+    }
+  });
+
   test(mode + ' passes the state reader once and preserves launcher outcomes', async () => {
-    assert.deepEqual(await invoke(argv), { status: 0, stderr: success, stdout: '', events: entered });
+    assert.deepEqual(await invoke(argv), { status: 0, stderr: success, stdout: '', events: returned });
     assert.deepEqual(await invoke(argv, { fault: target }), stop(held, [...checked, target]));
     assert.deepEqual(await invoke(argv, { fault: 'enter-' + mode }), stop(held, entered));
-    assert.deepEqual(await invoke(argv, { result: { exitCode: 4, status: 'HELD' } }), stop(held, entered));
+    assert.deepEqual(await invoke(argv, { fault: 'return-' + mode }), stop(held, [...entered, 'return-' + mode]));
+    assert.deepEqual(await invoke(argv, { result: { exitCode: 4, status: 'HELD' } }), stop(held, returned));
     if (mode === 'RUN') {
+      assert.deepEqual(await invoke(argv, { result: { exitCode: 1 } }),
+        { status: 1, stderr: 'ISSUED_PROVIDER_INPUT_REFUSED\n', stdout: '', events: returned });
       const result = { exitCode: 4, status: 'HELD', publicProfileDecodeFailed: true };
-      assert.deepEqual(await invoke(argv, { result }), stop('ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED\n' + held, entered));
+      assert.deepEqual(await invoke(argv, { result }), stop('ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED\n' + held, returned));
     }
   });
 }
