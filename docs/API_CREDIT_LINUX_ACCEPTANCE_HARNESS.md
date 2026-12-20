@@ -606,7 +606,7 @@ for shard in 1 2 3 4; do
 done
 ```
 
-Each job discovers the complete suite, checks for at least 267 unique
+Each job discovers the complete suite, checks for at least 270 unique
 test IDs, sorts them and runs every fourth case starting at its own
 one-based position. New cases enter the same partition automatically.
 Skips, expected failures, unexpected successes and incomplete runs fail
@@ -5547,14 +5547,15 @@ import runpy
 from base64 import b64decode
 
 generator = runpy.run_path(str(repo / "qualification/generate-clean-fixtures.py"))
-line = generator["prepare_fixture_messages"](
-    io.BytesIO(observations_line + purchase_material_line + unsigned_selection),
+purchase_bytes = observations_line + purchase_material_line + unsigned_selection
+options = dict(
     selection_sha256=reviewed_unsigned_sha256, material_sha256=reviewed_material_sha256,
     observations_sha256=reviewed_observations_sha256, source_pins_sha256=reviewed_source_pins_sha256,
     reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes,
     workload=workload, batch_size=25, profile_limits=profile_limits,
     bootstrap_ms=bootstrap_ms, total_ms=total_ms, issued_at=issued_at, valid_until=valid_until,
 )
+line = generator["prepare_fixture_messages"](io.BytesIO(purchase_bytes), **options)
 plan = json.loads(line)
 groups = [tuple(b64decode(item["messageBase64"], validate=True) for item in batch)
           for batch in plan["serviceBatches"]]
@@ -5580,6 +5581,41 @@ It supplies no host receipt, channel digest or approval. With
 `provision_layout=True`, the retained owner compares the message keys
 again before the first layout write. Review the actual channel, the
 complete host-bound observer export and the staging plan separately.
+
+### Bind the reviewed messages to a fresh v11 task
+
+Keep the original three inputs and options in memory. After an independent
+review, supply the SHA-256 of the complete private message line, including
+LF. Keep the earlier block, commit plan, lookup and observation reviews.
+Use the existing synthetic responses indexed by raw message bytes.
+
+```python
+stage = generator["prepare_planned_clean_fixtures"](
+    purchase_bytes, **options, messages_sha256=reviewed_messages_sha256,
+    service_responses=service_responses, observer_responses=observer_responses,
+    review_observer=review_observer,
+)
+
+# Only after this succeeds, acquire an empty managed task.
+receipt, file_check = stage(
+    task, node_path=node_path, runtime_pin=runtime_pin, parts=parts,
+    review_channel=review_channel, review_staging=review_staging,
+)
+```
+
+The first call rebuilds the plan from the pinned purchase, compares the
+digest and matches all 100 service keys and the observer key before any
+host reads. A change to request order, replay selection or batch boundaries
+requires a new review. Response table insertion order is immaterial.
+The digest covers the exported messages and their context. The later
+host and staging reviews still cover machine policy and the final files.
+
+The second call consumes the prepared inputs even on refusal. It checks
+the installed channel's keys before registering the layout and checks
+the ordered batches again before using the responses. Review the actual
+channel, its complete observer export and the staging plan. Successful
+readback covers the 17 inputs and v11 manifest. It does not verify
+signatures or establish native acceptance.
 
 ### Generate the complete fixture set in one managed task
 

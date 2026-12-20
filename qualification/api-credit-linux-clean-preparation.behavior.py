@@ -2715,6 +2715,105 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertFalse(obs.packages)
             self.task.write.assert_not_called()
 
+    def planned_clean_case(self):
+        raw, args, request = self.message_inputs()
+        options = self.message_plan_options(args)
+        line = GENERATOR["prepare_fixture_messages"](io.BytesIO(raw), **options)
+        channel, _, observer, services, responses, _, expected, _ = self.retained_channel_case(request)
+        options.update(messages_sha256=pin(line)["sha256"], service_responses=services, observer_responses=responses,
+                       review_observer=Mock(return_value=pin(observer)["sha256"]))
+        host = {key: args[key] for key in ("node_path", "runtime_pin", "parts")}
+        return raw, options, host, request, channel, observer, expected
+
+    def test_planned_clean_purchase_stages_the_same_v11_manifest_once(self):
+        with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
+            raw, options, host, request, channel, observer, expected = self.planned_clean_case()
+            del options["valid_until"]
+            options["workload"] = json.loads(encode(options["workload"]))
+            stage = GENERATOR["prepare_planned_clean_fixtures"](raw, **options, start_range_ms=(10000, 74499))
+            for name in ("workload", "profile_limits", "service_responses", "observer_responses"):
+                options[name].clear()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+            layout = registration.enter_context(self.fresh_layout())
+
+            def review_channel(actual, line):
+                self.assertEqual((actual, line), (request, channel))
+                self.assertEqual(len(layout.objects), 1)
+                self.assertLess(obs.stages.index("RETAINED_OBSERVER"), obs.stages.index("LAYOUT_WRITE"))
+                options["review_observer"].assert_not_called()
+                registration.close()
+                return pin(channel)["sha256"]
+
+            def review_staging(selection, line):
+                options["review_observer"].assert_called_once_with(observer)
+                self.assertEqual((selection, line), tuple(expected[:2]))
+                obs.now = int(json.loads(line)["fundingStartWindowMs"]["opensAt"])
+                reads.enter_context(self.staged_files(obs))
+                return pin(expected[1])["sha256"]
+
+            receipt, report = stage(self.task, **host, review_channel=review_channel, review_staging=review_staging)
+            self.assertEqual(self.files["manifest.private.json"], expected[2])
+            self.assertEqual((len(self.files), receipt["files"], report["manifestVersion"],
+                              report["applicationProgramsExecuted"]), (18, 18, 11, 0))
+            with self.assertRaises(ValueError):
+                stage(None, **host, review_channel=review_channel, review_staging=review_staging)
+
+    def test_planned_clean_purchase_refuses_drift_before_task_acquisition(self):
+        no_host = Mock(side_effect=AssertionError("host access during message review"))
+        with self.installed_task() as obs, patch.dict(
+                CANDIDATE["RUNNER"], prepare_host_inputs=no_host, private_store_directory=no_host,
+                binary_pin=no_host, check_installed_packages=no_host, spending_available_bytes=no_host):
+            raw, options, *_ = self.planned_clean_case()
+            reordered = CANDIDATE["service_workload"](options["workload"])
+            reordered[0], reordered[1] = reordered[1], reordered[0]
+            services = options["service_responses"].copy()
+            services[b"different"] = services.pop(next(iter(services)))
+            for change, failure in (
+                (dict(workload=dict(originals=reordered)), "MESSAGES_REVIEW"),
+                (dict(batch_size=34), "MESSAGES_REVIEW"),
+                (dict(valid_until=74), "MESSAGES_REVIEW"),
+                (dict(service_responses=services), "PLANNED_SERVICES"),
+                (dict(observer_responses={b"different": bytes(64)}), "PLANNED_OBSERVER"),
+            ):
+                with self.subTest(change=list(change)), self.assertRaises(ValueError):
+                    GENERATOR["prepare_planned_clean_fixtures"](raw, **dict(options, **change))
+                self.assertEqual(obs.stages[-1], failure)
+            options["review_observer"].assert_not_called()
+            self.assertFalse(obs.packages)
+            self.assertNotIn("FIXTURE_TASK", obs.stages)
+            self.task.write.assert_not_called()
+            no_host.assert_not_called()
+
+    def test_planned_clean_purchase_refuses_reordered_channel_before_releasing_responses(self):
+        with self.installed_task(), ExitStack() as registration:
+            raw, options, host, _, channel, *_ = self.planned_clean_case()
+            stage = GENERATOR["prepare_planned_clean_fixtures"](raw, **options)
+            registration.enter_context(self.fresh_layout())
+            export = CANDIDATE["prepare_channel_messages"]
+
+            def reordered(*args, **kwargs):
+                services, observer = export(*args, **kwargs)
+                first = json.loads(services[0])
+                rows = first["messages"]
+                rows[0], rows[1] = rows[1], rows[0]
+                return (encode(first), *services[1:]), observer
+
+            def review_channel(actual, line):
+                self.assertEqual(line, channel)
+                registration.close()
+                return pin(channel)["sha256"]
+
+            host.update(review_channel=review_channel, review_staging=Mock(side_effect=AssertionError))
+            with patch.dict(CANDIDATE, prepare_channel_messages=reordered), self.assertRaises(ValueError):
+                stage(self.task, **host)
+            self.assertEqual(self.observed.stages[-1], "PLANNED_SERVICES")
+            options["review_observer"].assert_not_called()
+            host["review_staging"].assert_not_called()
+            self.task.write.assert_not_called()
+            with self.assertRaises(ValueError):
+                stage(None, **host)
+
     def test_fixture_generator_matches_reordered_message_responses_to_every_staged_original(self):
         with self.installed_task() as obs, ExitStack() as reads:
             reference_input, args, request = self.message_inputs()
@@ -6298,7 +6397,7 @@ def preparation_shards(suite):
                 yield item
 
     ordered = sorted(cases(suite), key=lambda case: case.id())
-    if len(ordered) < 267 or len({case.id() for case in ordered}) != len(ordered):
+    if len(ordered) < 270 or len({case.id() for case in ordered}) != len(ordered):
         raise ValueError("Incomplete or duplicate preparation selection")
     # Interleave neighboring tests so a group of expensive cases does not
     # consume one job's entire budget. Keep each class together within a job.
