@@ -41,10 +41,10 @@ def public_template_inputs():
                 firstStartMs=1800000000000, lastStartMs=1800000064499)
 
 
-def public_template_cli(raw):
+def public_template_cli(raw, *, rehearse=False):
     example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
     cmd = (sys.executable, "-I", "-S", "-B", "qualification/prepare-fresh-inputs.py",
-           "--public-template-sha256", pin(raw)["sha256"])
+           "--rehearse-public-sha256" if rehearse else "--public-template-sha256", pin(raw)["sha256"])
     return example["_capture"](cmd, raw, 2 * GENERATOR["LIMIT"])
 
 
@@ -188,6 +188,77 @@ class WorkloadExample(unittest.TestCase):
         self.assertEqual(status, 0)
         ports = dict(https=4443, buyerRpc=4444, providerRpc=35997)
         self.assertEqual(public_template_cli(encode(dict(inputs, version=2, ports=ports))), (0, original))
+
+    def test_public_rehearsal_returns_only_the_original_pair_and_a_separate_counts_report(self):
+        inputs = public_template_inputs()
+        inputs["capabilityPublicKey"] = urlsafe_b64encode(bytes([96]) * 32).rstrip(b"=").decode()
+        raw = encode(inputs)
+        status, document = public_template_cli(raw)
+        self.assertEqual(status, 0)
+        status, expected = prepare_fresh_cli(document)
+        self.assertEqual(status, 0)
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        output, errors = io.BytesIO(), io.StringIO()
+        with redirect_stderr(errors):
+            self.assertEqual(main(["--rehearse-public-sha256", pin(raw)["sha256"]], io.BytesIO(raw), output), 0)
+        self.assertEqual(output.getvalue(), expected)
+        report = json.loads(errors.getvalue())
+        self.assertEqual((report["status"], report["example"]), ("FRESH_REHEARSAL_DATA_MATCHED", False))
+        self.assertEqual((report["manifestVersion"], report["plannedWrites"], report["textFiles"],
+                          report["placeholderPrivatePins"]), (11, 18, 14, 3))
+        self.assertEqual((report["originals"], report["exactReplays"], report["commands"], report["replies"]),
+                         (100, 1, 106, 105))
+        self.assertEqual((report["host"], report["authority"], report["G1"]), ("SIMULATED", "NONE", "OPEN"))
+        for name in ("stagedFiles", "responsesCollected", "signaturesVerified", "installedPackagesChecked",
+                     "nativeExecutions"):
+            self.assertEqual(report[name], 0)
+        for value in (inputs["payerAddress"], inputs["payerPublicKey"], inputs["observerPublicKey"],
+                      inputs["capabilityPublicKey"], "CERTIFICATE", "sha256", "ServiceCredit", "/"):
+            self.assertNotIn(value, errors.getvalue())
+
+    def test_public_rehearsal_rejects_terminal_drift_and_extra_fields_before_building(self):
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        raw = encode(public_template_inputs())
+        extra = encode(dict(public_template_inputs(), response="private.example"))
+        with patch.object(runpy, "run_path", side_effect=AssertionError) as build:
+            for data, digest, tty, flags, stage in (
+                    (raw, pin(raw)["sha256"], True, [], "PRIVATE_OUTPUT"),
+                    (raw + b" ", pin(raw)["sha256"], False, [], "PUBLIC_INPUTS"),
+                    (extra, pin(extra)["sha256"], False, [], "PUBLIC_INPUTS"),
+                    (raw, pin(raw)["sha256"], False, ["--template"], "ARGUMENTS")):
+                output, errors = io.BytesIO(), io.StringIO()
+                with patch.object(output, "isatty", return_value=tty), redirect_stderr(errors):
+                    self.assertEqual(main(["--rehearse-public-sha256", digest, *flags], io.BytesIO(data), output), 1)
+                self.assertEqual(output.getvalue(), b"")
+                self.assertEqual(errors.getvalue(), "FRESH_INPUT_PREPARATION_UNKNOWN stage=" + stage + "\n")
+            build.assert_not_called()
+
+    def test_public_rehearsal_does_not_release_a_pair_if_the_staging_window_changes(self):
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        candidate = main.__globals__["GENERATOR"]["CANDIDATE"]
+        assemble = candidate["assemble_task_channel"]
+
+        def changed(*args):
+            raw, staging, manifest = assemble(*args)
+            review = json.loads(staging)
+            review["fundingStartWindowMs"]["opensAt"] = "0"
+            return raw, encode(review), manifest
+
+        raw = encode(public_template_inputs())
+        output, errors = io.BytesIO(), io.StringIO()
+        with patch.dict(candidate, assemble_task_channel=changed), redirect_stderr(errors):
+            self.assertEqual(main(["--rehearse-public-sha256", pin(raw)["sha256"]], io.BytesIO(raw), output), 1)
+        self.assertEqual(output.getvalue(), b"")
+        self.assertEqual(errors.getvalue(), "FRESH_INPUT_PREPARATION_UNKNOWN stage=REHEARSAL_READBACK\n")
+
+    def test_public_rehearsal_withholds_success_if_the_private_pair_cannot_be_flushed(self):
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        raw = encode(public_template_inputs())
+        output, errors = io.BytesIO(), io.StringIO()
+        with patch.object(output, "flush", side_effect=OSError("private.example")), redirect_stderr(errors):
+            self.assertEqual(main(["--rehearse-public-sha256", pin(raw)["sha256"]], io.BytesIO(raw), output), 1)
+        self.assertEqual(output.getvalue().count(b"\n"), 2)
+        self.assertEqual(errors.getvalue(), "FRESH_INPUT_PREPARATION_UNKNOWN stage=PRIVATE_OUTPUT\n")
 
     def test_public_template_checks_the_entire_port_selection_before_projection(self):
         inputs = public_template_inputs()
@@ -478,7 +549,7 @@ class WorkloadExample(unittest.TestCase):
             options = GENERATOR["read_fresh_inputs"](io.BytesIO(line + selection), inputs_sha256=pin(line)["sha256"],
                                                      selection_sha256=pin(selection)["sha256"])
             with self.assertRaises(ValueError):
-                self.example["_rehearse_fresh"](GENERATOR, options, public_key, stages.append)
+                self.example["rehearse_fresh"](GENERATOR, options, public_key, stages.append)
         unavailable.assert_not_called()
         self.assertEqual(stages[-1], "REHEARSAL_READBACK")
 
@@ -3179,6 +3250,10 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         self.assertEqual(status, 0)
         status, pair = prepare_fresh_cli(document)
         self.assertEqual(status, 0)
+        if inputs["version"] == 2:
+            status, rehearsed = public_template_cli(encode(inputs), rehearse=True)
+            self.assertEqual((status, rehearsed), (0, pair))
+            pair = rehearsed
         line, selection = pair.split(b"\n", 1)
         source = self.template["sourcePinsSha256"]
         capability = urlsafe_b64decode(inputs["capabilityPublicKey"] + "=")

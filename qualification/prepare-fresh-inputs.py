@@ -125,7 +125,8 @@ def main(args, stream, output):
         stage = name
 
     try:
-        public_template = len(args) == 2 and args[0] == "--public-template-sha256"
+        rehearse = len(args) == 2 and args[0] == "--rehearse-public-sha256"
+        public_template = rehearse or (len(args) == 2 and args[0] == "--public-template-sha256")
         template = args == ["--template"] or public_template
         require(template or (len(args) == 2 and args[0] in ("--document-sha256", "--schedule-sha256")))
         mark_stage("PRIVATE_OUTPUT")
@@ -154,18 +155,27 @@ def main(args, stream, output):
         # including purchase lifetime and the service pause. These internal
         # digests bind only the projection. Both outputs still need review.
         pair = line + selection
-        GENERATOR["read_fresh_inputs"](io.BytesIO(pair), inputs_sha256=pin(line)["sha256"],
-                                      selection_sha256=pin(selection)["sha256"], mark_stage=mark_stage)
-        mark_stage("PRIVATE_OUTPUT")
-        if template:
+        checked = GENERATOR["read_fresh_inputs"](
+            io.BytesIO(pair), inputs_sha256=pin(line)["sha256"],
+            selection_sha256=pin(selection)["sha256"], mark_stage=mark_stage)
+        payload = pair
+        if rehearse:
+            # Rehearse the exact pair that will be returned. No placeholder
+            # responses, staging frames or private pins belong in this output.
+            public_key = GENERATOR["_public_bytes"](inputs["capabilityPublicKey"], 32)
+            summary = example["rehearse_fresh"](GENERATOR, checked, public_key, mark_stage)
+            report = json.dumps(dict(summary, example=False))
+        elif template:
+            mark_stage("DOCUMENT")
             document = dict(options=json.loads(line), selection=json.loads(selection))
             payload = (json.dumps(document, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False)
                        + "\n").encode()
             require(len(payload) <= DOCUMENT_LIMIT)
-        else:
-            payload = pair
+        mark_stage("PRIVATE_OUTPUT")
         require(output.write(payload) == len(payload))
         output.flush()
+        if rehearse:
+            print(report, file=sys.stderr, flush=True)
         return 0
     except Exception:
         print("FRESH_INPUT_PREPARATION_UNKNOWN stage=" + stage, file=sys.stderr)
