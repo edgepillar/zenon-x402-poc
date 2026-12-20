@@ -2697,8 +2697,8 @@
     },
     {
       "path": "src/original-funding-chain-observer.js",
-      "bytes": 11206,
-      "sha256": "0e612f9ab03a544f261479ee41ba1b3975c801af2d4166298d0d88027dd4369b",
+      "bytes": 14284,
+      "sha256": "85692684e3d6bbf448e53bf1d5a9c4108888f346a74ea62d0253d3a0e3de23e9",
       "format": "module"
     },
     {
