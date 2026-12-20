@@ -6886,6 +6886,64 @@ A matching receipt has `authority: "NONE"`. Provider activation, grant
 accounting and recovery checks remain required. The combined profile has
 no native acceptance evidence.
 
+## Check staged proofs before starting the applications
+
+The optional Linux preflight uses the same Node entry and validation
+as the opening phase of the full runner. It stops before the changed
+offer is sent to the buyer. Use a separately approved task with a
+staged clean v11 or changed-payment v12 manifest and its 17 inputs.
+Retained funding SPV is outside this mode. This path has only been
+tested with simulated storage and a simulated Node process.
+
+The file-only check remains available without this step. The preflight
+requires a pinned installation and Linux Node 24.19.0. It executes the
+selected helper and verifies supplied proofs. It receives the fourteen
+text inputs on stdin. The runner checks only the metadata of the three
+private binaries. Neither application CLI, the payer setup, the RPC
+server nor a database probe is started.
+
+Keep the owner task open after staging. Review the manifest digest
+independently. Use the same physical task and installation throughout.
+Allow for the supervisor's stream limits, five registered files of up
+to 64 KiB each, the spending floor and all other reservations. Include
+time for file checks and capture in the outer timeout.
+
+```python
+import runpy
+
+runner = runpy.run_path(str(repo / "qualification/api-credit-linux-acceptance.py"))
+command, finish = runner["prepare_candidate_preflight"](
+    task, python=reviewed_python, manifest_sha256=reviewed_manifest_sha256,
+)
+# Only after separate approval for this command and its task limits
+receipt = task.run(command, timeout=approved_timeout, stdout_limit=65536, retain_argv=True)
+result = finish(receipt)
+```
+
+Preparation registers a selection, start marker, process record and two
+streams under `linux-candidate-preflight`. It launches nothing. Pass
+the returned command unchanged. The `--preflight-candidate` entry
+requires both digests from that reservation. It claims the start marker
+before reading the manifest again. The normal `linux-cli-acceptance`
+output directory must remain absent.
+
+For both versions the helper checks the reference purchase, attestation,
+RPC transcript, grant lookup and all 100 original service proofs. The
+exact replay uses its original proof. For v12 the runner also checks
+the selected alternative and the four-frame handoff transcript. No
+actual payment rejection is observed here. The runner checks the
+changed-offer profile, rechecks sources, runtime, manifest and fixtures,
+compares the retained output with the bytes received from the child,
+and checks capacity and funding time again before reporting success.
+
+Require `CANDIDATE_PREFLIGHT_MATCHED` and a successful task closure.
+The single-use completion call retains the five files and records
+`linux-candidate-preflight.json` using the same [owner checks](#reserve-package-evidence-before-foreground-capture).
+Keep all results private. Propagate failures and preserve partial
+evidence. Never reuse a reservation. The result grants no execution
+authority. A separately selected full run repeats its own preflight.
+Runtime acceptance, replay, recovery and physical release remain open.
+
 ## Future managed invocation
 
 The runner can check the selected manifest, runtime binary, source tree and

@@ -2210,7 +2210,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(stderr.getvalue(), f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={expected}\n")
 
     def check_probe_exits(self, cases, *, preflight_refusal=None, handoff=False, exit_at=2.125,
-                          reserved=None):
+                          reserved=None, staged_input=None):
         scope = runpy.run_path(str(HARNESS))
         stage = scope["bounded_stage"]
         for name, diagnostics, accepted, exit_code, result, window_refused in cases:
@@ -2263,6 +2263,9 @@ class ExchangeTests(unittest.TestCase):
                 }), contextlib.nullcontext() if accepted else self.assertRaises(ValueError) as error:
                     role = scope["ADMISSION_ROLES"].get(name)
                     payload = (role + "\n").encode() if role else b"{}"
+                    if staged_input is not None:
+                        self.assertEqual(name, "preflight")
+                        payload = staged_input
                     if name == "package-links":
                         payload = b"link\n"
                     if name in scope["PROBE_INPUT_CAPS"]:
@@ -2270,8 +2273,9 @@ class ExchangeTests(unittest.TestCase):
                     observer = name == "observer-preparation"
                     slots = None if reserved is None else reserved[0]
                     folder = Path("/out") if slots is None else slots.folder
-                    stage("node", Path("/repo"), folder, payload, 4.5 if observer else 3.5, {}, name, peer,
-                          observer_window=FUNDING_WINDOW if observer else None, refusal=handoff, package_files=slots)
+                    captured = stage("node", Path("/repo"), folder, payload, 4.5 if observer else 3.5, {}, name, peer,
+                                     observer_window=FUNDING_WINDOW if observer else None, refusal=handoff,
+                                     package_files=slots)
                 report = json.loads(files[name + ".process.private.json"])
                 if not accepted:
                     self.assertEqual(isinstance(error.exception, scope["ProbePurchaseWindowRefused"]), window_refused)
@@ -2290,6 +2294,9 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(files[name + ".stderr.private.bin"], diagnostics)
                 self.assertEqual(files[name + ".stdout.private.json"], result)
                 child.wait.assert_called_once()
+                if name == "preflight":
+                    self.assertEqual(launch.call_args.args[0],
+                                     ["node", scope["PREFLIGHT"], *(["--handoff-refusal"] if handoff else [])])
                 if role:
                     self.assertEqual(launch.call_args.args[0], ["node", "--no-addons", "--no-experimental-sqlite",
                                                                scope["PACKAGE_ADMISSION"]])
@@ -2307,6 +2314,8 @@ class ExchangeTests(unittest.TestCase):
                 if name == scope["SPV_STAGE"]:
                     self.assertEqual(launch.call_args.args[0], ["node", scope["SPV_ENTRY"], "--observe"])
                     self.assertIs(launch.call_args.kwargs["shell"], False)
+                if staged_input is not None:
+                    return captured
 
     def test_provider_close_accepts_only_its_marker_and_one_matching_sqlite_warning(self):
         scope = runpy.run_path(str(HARNESS))
@@ -2897,7 +2906,160 @@ class ExchangeTests(unittest.TestCase):
                                  (1010000, 0, "SERVICE_REFUSALS_WINDOW", "unavailable-probe-clock"),
                                  (1010000, 0, "RESULT", "last-live-ms")])
 
-    def exercise_candidate(self, cases):
+    def staged_preflight(self, scope, manifest, data, receipt, fault, expected_stage):
+        # Run the owner, foreground entry and the bounded pipe loop with
+        # simulated files and one declared Node reply. No real proof is supplied.
+        pin, encode = scope["pin"], scope["canonical_line"]
+        root = Path("/owned")
+        folder = root / "linux-candidate-preflight"
+        private = scope["PRIVATE_FIXTURE_SIZES"]
+        manifest["fixturePins"] = {**{k: pin(v) for k, v in data.items()},
+                                   **{k: pin(bytes(low)) for k, (low, _) in private.items()}}
+        inputs = {scope["FILES"][k]: v for k, v in data.items() if k in scope["FILES"]}
+        initial = encode(manifest)
+        inputs["manifest.private.json"] = initial
+        slots, ids, calls = {}, {}, []
+        system = SimpleNamespace(platform="linux", stdout=SimpleNamespace(buffer=io.BytesIO()), stderr=io.StringIO())
+        ports = scope["main"].__globals__
+
+        def write(relative, raw, *, disposable):
+            path = root / relative
+            self.assertFalse(disposable)
+            self.assertEqual(path.parent, folder)
+            self.assertNotIn(path.name, slots)
+            slots[path.name] = raw
+            ids[path.name] = len(ids) + 10
+            return path
+
+        def stat_file(path, cap, private_file):
+            self.assertTrue(private_file)
+            if path.parent == folder:
+                size, inode = len(slots[path.name]), ids[path.name]
+            else:
+                role = next(k for k, name in scope["FILES"].items() if name == path.name)
+                size, inode = manifest["fixturePins"][role]["bytes"], 5
+            self.assertLessEqual(size, cap)
+            return SimpleNamespace(st_dev=7, st_ino=inode, st_uid=12, st_nlink=1, st_mode=stat.S_IFREG | 0o600,
+                                   st_size=size, st_mtime_ns=10, st_ctime_ns=11)
+
+        def read(path, cap, private_file):
+            self.assertTrue(private_file)
+            self.assertIn(path.parent, (folder, root))
+            raw = (slots if path.parent == folder else inputs)[path.name]
+            self.assertLessEqual(len(raw), cap)
+            return raw
+
+        def probe(node, repo, outdir, payload, deadline, env, name, *, refusal, package_files):
+            self.assertEqual((name, outdir), ("preflight", folder))
+            self.assertEqual(refusal, manifest["version"] == 12)
+            self.assertEqual(payload, scope["encode_preflight_payload"](data))
+            self.assertEqual(set(json.loads(payload)), set(scope["CAPS"]))
+            self.assertEqual(calls, [])
+            calls.append(name)
+            if fault == "proofs":
+                receipt["serviceProofsVerified"] = 99
+            if fault == "offer":
+                receipt["offerRefusalProfilePin"] = pin(b"changed")
+            case = (name, b"", True, 0, encode(receipt), False)
+            captured = self.check_probe_exits([case], handoff=refusal, reserved=(package_files, slots), staged_input=payload)
+            if fault == "fixture":
+                inputs[scope["FILES"]["runProfile"]] += b" "
+            if fault == "manifest":
+                inputs["manifest.private.json"] += b" "
+            if fault == "changed-id":
+                ids["preflight.process.private.json"] += 1
+            if fault == "changed-report":
+                slots["preflight.process.private.json"] += b" "
+            if fault == "changed-stream":
+                slots["preflight.stdout.private.json"] += b" "
+            if fault == "expired":
+                ports["time"].time_ns = lambda: 1010000 * 1000000
+            return captured
+
+        kept = {}
+
+        def preserve(path, *, expected_sha, expected_bytes):
+            self.assertEqual(path.parent, folder)
+            kept[path.name] = slots.pop(path.name)
+            self.assertEqual(pin(kept[path.name]), dict(bytes=expected_bytes, sha256=expected_sha))
+            return pin(kept[path.name])
+
+        task = SimpleNamespace(scratch=root, write=write, store=SimpleNamespace(object=Mock()),
+                               preserve=preserve, record=Mock())
+        files = SimpleNamespace(**vars(ports["os"]), O_WRONLY=1, O_APPEND=2, O_NOFOLLOW=4, O_NONBLOCK=8,
+                                open=lambda path, flags: path, fstat=lambda path: stat_file(path, 0, True),
+                                fdopen=lambda path, _: capture_file(slots, path.name), close=Mock(),
+                                lockf=Mock(), F_TLOCK=2)
+        directory = SimpleNamespace(st_dev=7, st_ino=1, st_uid=12, st_mode=stat.S_IFDIR | 0o700)
+        with patch.dict(ports, sys=system, os=files, read_manifest=scope["read_manifest"],
+                        read_fixture_inputs=scope["read_fixture_inputs"], checked_stat=stat_file, checked=read,
+                        fixture_paths=Mock(return_value=()), bounded_stage=probe, exchange=Mock(side_effect=AssertionError),
+                        private_store_directory=lambda path: SimpleNamespace(st_dev=7, st_ino=1 if path == root else 2)), \
+                patch.object(Path, "stat", return_value=directory), \
+                patch.object(Path, "iterdir", lambda path: (path / name for name in slots)):
+            options = dict(python="/runtime/python", manifest_sha256=pin(initial)["sha256"])
+            if fault == "retained":
+                with self.assertRaises(ValueError):
+                    scope["prepare_candidate_preflight"](task, **options)
+                self.assertFalse(slots or calls)
+                return
+            command, finish = scope["prepare_candidate_preflight"](task, **options)
+            self.assertEqual(len(slots), 5)
+            self.assertFalse(calls)
+            self.assertEqual(command[5], "--preflight-candidate")
+            system.argv = command[4:]
+            if fault == "digest":
+                system.argv[-1] = "0" * 64
+            if fault == "no-reservation":
+                system.argv = system.argv[:-2]
+            if fault == "before":
+                inputs["manifest.private.json"] += b" "
+            code = scope["cli"]()
+            output = system.stdout.buffer.getvalue()
+            if expected_stage != "PREFLIGHT_RESULT":
+                self.assertEqual(system.stderr.getvalue(), "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage=" + expected_stage + "\n")
+                self.assertEqual((code, output), (1, b""))
+                self.assertEqual(len(calls), int(expected_stage not in ("PREFLIGHT_RESERVATION", "MANIFEST")))
+                if fault == "before":
+                    inputs["manifest.private.json"] = initial
+                    self.assertEqual(scope["cli"](), 1)
+                    self.assertFalse(calls)
+                self.assertFalse(kept)
+                task.record.assert_not_called()
+                return
+            self.assertEqual((code, system.stderr.getvalue(), calls), (0, "", ["preflight"]))
+            result = json.loads(output)
+            self.assertEqual(result["status"], "CANDIDATE_PREFLIGHT_MATCHED")
+            self.assertEqual(result["manifestPin"], pin(initial))
+            self.assertEqual(result["manifestVersion"], manifest["version"])
+            self.assertEqual(result["registeredFiles"], {k: pin(v) for k, v in slots.items()})
+            self.assertEqual(result["productAcceptance"], "NOT_ESTABLISHED")
+            self.assertEqual(result["applicationProgramsExecuted"], 0)
+            self.assertFalse(result["privateFixtureContentsChecked"])
+            self.assertEqual(scope["cli"](), 1)
+            self.assertEqual(calls, ["preflight"])
+            self.assertEqual(finish(dict(state="COMPLETE", actual_exit=0, output_complete=True, reason=None,
+                                         argv=command, stdout=pin(output), stderr=pin(b""))), result)
+            self.assertEqual(task.record.call_args.args[0], "linux-candidate-preflight.json")
+            self.assertEqual((len(kept), len(slots)), (5, 0))
+
+    def test_staged_preflight_stops_before_both_applications_and_retains_one_result(self):
+        self.exercise_candidate([(1010000, 0, "PREFLIGHT_RESULT", case) for case in ("clean", "refusal-ok")],
+                                preflight_only=True)
+
+    def test_staged_preflight_requires_its_own_reservation_and_excludes_spv(self):
+        self.exercise_candidate([(1010000, 0, "PREFLIGHT_RESERVATION", case)
+                                 for case in ("retained", "digest", "no-reservation")], preflight_only=True)
+
+    def test_staged_preflight_rejects_partial_results_and_changed_inputs(self):
+        cases = [("before", "MANIFEST"), ("proofs", "PREFLIGHT"), ("offer", "OFFER_REFUSAL_INPUTS"),
+                 ("refusal-changed-pin", "HANDOFF_REFUSAL_INPUTS"), ("expired", "FUNDING_WINDOW"),
+                 ("fixture", "PREFLIGHT_READBACK"), ("manifest", "PREFLIGHT_READBACK"),
+                 ("changed-id", "PREFLIGHT_READBACK"), ("changed-report", "PREFLIGHT_READBACK"),
+                 ("changed-stream", "PREFLIGHT_READBACK")]
+        self.exercise_candidate([(1010000, 0, stage, case) for case, stage in cases], preflight_only=True)
+
+    def exercise_candidate(self, cases, *, preflight_only=False):
         events = self.STARTUP_EVENTS
         scope = runpy.run_path(str(HARNESS))
         main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
@@ -3331,6 +3493,12 @@ class ExchangeTests(unittest.TestCase):
                         "exchange": exchange,
                 }), patch.object(Path, "mkdir"), patch.object(Path, "lstat", return_value=SimpleNamespace(
                         st_dev=7, st_uid=12, st_mode=stat.S_IFDIR | 0o700)):
+                    if preflight_only:
+                        self.staged_preflight(scope, manifest, data, receipt, drift, expected_stage)
+                        self.assertFalse(trace or buyer_credentials or saved or live_reads)
+                        construct_provider.assert_not_called()
+                        rpc.start.assert_not_called()
+                        continue
                     if expected_stage == "RESULT":
                         with contextlib.redirect_stdout(io.StringIO()):
                             main(stages.append)
@@ -5485,7 +5653,7 @@ class ExchangeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 reserve()
             siblings.append(root / "foreground-capture")
-            first = next(scope["_package_slots"](mode))
+            first = next(scope["_reserved_slots"](mode))
             if fault == "occupied-slot":
                 content[first] = b"retain"
             if fault == "replaced":
