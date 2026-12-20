@@ -949,7 +949,7 @@ The runtime probe checks the interfaces used by the
 | `exports-sdk-model` | Address and token core sizes are 20 and 10, the address user byte is zero and the selected SDK encodes both `UserSend` and `SyncDone` as 2. The empty address and hash and the two token constants have the expected prototypes. |
 | `exports-noble` | Verification, concatenation and SHA-512 functions exist. The callback slot assigned by the payment module is a writable data property. The probe leaves it unchanged. |
 | `exports-x402` | The four client and server classes expose the 18 methods used by the adapters and official suites. Five header codecs and both V2 schema parsers are functions. The default spending limit is present and non-null. |
-| `exports-ws` | The wrapper exports `WebSocketServer` with callable `handleUpgrade` and `close` methods on its own prototype. The probe never constructs a server or invokes either method. |
+| `exports-ws` | The wrapper exports `WebSocketServer` and `WebSocket`. The server must declare `handleUpgrade` and `close`. Both prototypes must provide `on`. The peer must also provide `send` and declare a `bufferedAmount` getter. The exports probe constructs neither class and leaves the getter untouched. |
 
 An SDK stage ends with the selected class or field, such as
 `exports-sdk-KeyPair-sign` or `exports-sdk-model-Address-coreSize`.
@@ -977,6 +977,21 @@ readiness or the target was unobserved. An `exports-` stage identifies an
 incomplete interface. `guard-final` checks readiness again after inspecting
 exports. The offline project tests use captured callbacks, a repository
 fixture and synthetic package bytes. They install no hook or package.
+
+The optional `rpc_server` input defaults to false. It would start a fresh
+process with the same resolution checks and a single permitted package
+entry, `ws`. After verifying the wrapper load and its exports, the probe
+constructs one idle server with the G1 settings. At `rpc-options` it
+checks that `noServer` is true, the payload limit is 64 KiB, compression
+is off, the configured peer class is the checked `WebSocket` and the
+client set is empty. Even a settings mismatch triggers a close attempt.
+
+At `rpc-close` the probe waits through the next immediate for exactly
+one successful close callback and no server error. It checks the source
+guard again before reporting success. The probe supplies no listener,
+upgrade request, TLS material or peer. A pass would cover idle startup
+and close only. The RPC transcript and delivery over a connection still
+require separate G1 execution.
 
 The independent `application_imports` input defaults to false. It proposes
 two fresh processes with separate source guards. The buyer process imports

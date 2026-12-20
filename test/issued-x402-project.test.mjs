@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { checkApplicationImports, checkAssetResolution, checkFundingReceipts, checkInstalledExports, checkInteropReceipt,
-  checkIssuedExchange,
+  checkIssuedExchange, checkRpcServer,
   fullPackagePlan, installApplicationGuard, installSmokeGuard, requireReady } from '../qualification/full-package-smoke.mjs';
 import { staticImportSpecifiers } from './helpers/service-credit-source-boundaries.js';
 import recoverySummary from '../scripts/recovery-data-reporter.mjs';
@@ -303,7 +303,7 @@ test('incorrect asset aliases or token round trips stop before the next lookup',
   }
 });
 
-function smokeExample() {
+function smokeExample({ rpcOnly = false } = {}) {
   const url = path => new URL('../' + path, import.meta.url).href;
   const smoke = url('qualification/full-package-smoke.mjs');
   const targets = new Map();
@@ -329,6 +329,12 @@ function smokeExample() {
   const Address = Object.assign(api('getBytes', 'toString'), { parse: unused, fromPublicKey: unused, coreSize: 20, userByte: 0 });
   const TokenStandard = Object.assign(api('getBytes', 'toString'), { parse: unused, coreSize: 10 });
   const Hash = Object.assign(api('getBytes', 'toString'), { parse: unused, digest: unused });
+  const events = { on: unused };
+  const WebSocketServer = api('handleUpgrade', 'close');
+  const WebSocket = api('send');
+  Object.setPrototypeOf(WebSocketServer.prototype, events);
+  Object.setPrototypeOf(WebSocket.prototype, events);
+  Object.defineProperty(WebSocket.prototype, 'bufferedAmount', { get: unused, configurable: true });
   const modules = {
     'znn-typescript-sdk': {
       Address, TokenStandard, Hash, HashHeight: api('getBytes'), AccountInfo: api(), BalanceInfoListItem: api(), Token: api(),
@@ -352,7 +358,7 @@ function smokeExample() {
     '@x402/core/http': { decodePaymentRequiredHeader: unused, decodePaymentResponseHeader: unused,
       decodePaymentSignatureHeader: unused, encodePaymentRequiredHeader: unused, encodePaymentSignatureHeader: unused },
     '@x402/core/schemas': { PaymentRequiredV2Schema: { parse: unused }, PaymentPayloadV2Schema: { parse: unused } },
-    ws: { WebSocketServer: api('handleUpgrade', 'close') },
+    ws: { WebSocketServer, WebSocket },
   };
   for (const name of Object.keys(modules)) requests.push([name, smoke, targets.get(name)]);
 
@@ -364,7 +370,8 @@ function smokeExample() {
   const entries = new Map();
   function install(packages, paths) {
     assert.equal(packages.length, 404);
-    assert.equal(paths.size, 8);
+    if (rpcOnly) assert.deepEqual([...paths], [['ws', 'node_modules/ws/wrapper.mjs']]);
+    else assert.equal(paths.size, 8);
     const rows = Array.from(paths, ([name, path]) => {
       assert.equal(url(path), targets.get(name));
       const { format } = packages.find(row => row.path === path);
@@ -428,7 +435,7 @@ test('ignored parent, wrong target or failed lookup stops before any package loa
   }
 });
 
-test('the RPC wrapper must load through the guard and expose server methods without running them', async () => {
+test('the RPC wrapper must expose the server and peer interfaces without running them', async () => {
   let calls = 0;
   for (const [expected, change] of [
     ['guard-ws', () => {}],
@@ -436,6 +443,16 @@ test('the RPC wrapper must load through the guard and expose server methods with
     ['exports-ws-handleUpgrade', ws => { delete ws.WebSocketServer.prototype.handleUpgrade; }],
     ['exports-ws-close', ws => Object.defineProperty(ws.WebSocketServer.prototype, 'close',
       { get() { calls++; throw Error(); } })],
+    ['exports-ws-on', ws => { ws.WebSocketServer.prototype.on = null; }],
+    ['exports-ws-WebSocket', ws => { delete ws.WebSocket; }],
+    ['exports-ws-peer-on', ws => { Object.setPrototypeOf(ws.WebSocket.prototype, null); }],
+    ['exports-ws-peer-send', ws => Object.defineProperty(ws.WebSocket.prototype, 'send',
+      { get() { calls++; throw Error(); } })],
+    ['exports-ws-peer-bufferedAmount', ws => { delete ws.WebSocket.prototype.bufferedAmount; }],
+    ['exports-ws-peer-bufferedAmount', ws => Object.defineProperty(ws.WebSocket.prototype, 'bufferedAmount',
+      { value: 0 })],
+    ['exports-ws-peer-bufferedAmount', ws => Object.defineProperty(ws.WebSocket.prototype, 'bufferedAmount',
+      { get: new Proxy(() => 0, { apply() { calls++; throw Error(); } }) })],
   ]) {
     const s = smokeExample();
     change(s.modules.ws);
@@ -446,6 +463,80 @@ test('the RPC wrapper must load through the guard and expose server methods with
     assert.equal(stage, expected);
   }
   assert.equal(calls, 0);
+});
+
+function rpcExample({ configure = () => {}, close = done => done() } = {}) {
+  const s = smokeExample({ rpcOnly: true });
+  const log = [];
+  const ws = s.modules.ws;
+  ws.WebSocketServer = class {
+    constructor(options) {
+      log.push(options);
+      this.options = { ...options, WebSocket: ws.WebSocket };
+      this.clients = new Set();
+      configure(this);
+    }
+    on(name, handler) {
+      assert.equal(name, 'error');
+      this.fail = handler;
+    }
+    handleUpgrade() { assert.fail('unexpected upgrade'); }
+    close(done) {
+      log.push('close');
+      process.nextTick(() => close(done, this, s));
+    }
+  };
+  const run = () => checkRpcServer(() => s.requests.shift()[2], name => {
+    log.push(name);
+    return s.load(name);
+  }, s.install, stage => { s.stage = stage; });
+  return { s, run, log };
+}
+
+test('the idle probe uses the G1 RPC options and closes without loading other package roots', async () => {
+  const read = file => readFileSync(new URL('../qualification/api-credit-linux-rpc-' + file + '.mjs',
+    import.meta.url), 'utf8');
+  assert.ok(read('fixture').includes('export const RPC_REQUEST_MAX_BYTES = 64 * 1024;'));
+  assert.ok(read('server').includes(
+    'new WebSocketServer({ noServer: true, maxPayload: RPC_REQUEST_MAX_BYTES, perMessageDeflate: false })'));
+  const { s, run, log } = rpcExample();
+  await run();
+  assert.deepEqual(log, ['ws', { noServer: true, maxPayload: 65536, perMessageDeflate: false }, 'close']);
+  assert.equal(s.stage, 'guard-final');
+});
+
+test('the idle probe closes mismatched servers and rejects incomplete or failed close callbacks', async () => {
+  for (const configure of [
+    server => { server.options.noServer = false; },
+    server => { server.options.maxPayload++; },
+    server => { server.options.perMessageDeflate = {}; },
+    server => { server.options.WebSocket = class {}; },
+    server => { server.clients.add({}); },
+  ]) {
+    const { s, run, log } = rpcExample({ configure });
+    await assert.rejects(run(), { code: 'ERR_ASSERTION' });
+    assert.equal(s.stage, 'rpc-options');
+    assert.equal(log.at(-1), 'close');
+  }
+  for (const close of [
+    () => {},
+    done => done(Error()),
+    done => { done(); done(); },
+    (done, server) => { server.fail(Error()); done(); },
+  ]) {
+    const { s, run } = rpcExample({ close });
+    await assert.rejects(run(), { code: 'ERR_ASSERTION' });
+    assert.equal(s.stage, 'rpc-close');
+  }
+});
+
+test('a caught source refusal during idle close cannot produce a successful result', async () => {
+  const { s, run } = rpcExample({ close(done, server, fixture) {
+    assert.throws(() => fixture.emit(fixture.child + '?other', fixture.result), /API_CREDIT_MODULE_SOURCE_REFUSED/);
+    done();
+  } });
+  await assert.rejects(run(), { code: 'ERR_ASSERTION' });
+  assert.equal(s.stage, 'guard-final');
 });
 
 test('failed import or incomplete SDK, Noble or x402 surface cannot satisfy the smoke check', async () => {

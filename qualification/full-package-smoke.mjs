@@ -172,7 +172,7 @@ const entryNames = new Map([
   [smokeImports.client, [...packageNames.get(smokeImports.client), x402Limit]],
   [smokeImports.http, x402Codecs],
   [smokeImports.schemas, x402Schemas],
-  [smokeImports.ws, ['WebSocketServer']],
+  [smokeImports.ws, ['WebSocketServer', 'WebSocket']],
 ]);
 const sourceBuiltins = new Set([
   'node:async_hooks', 'node:buffer', 'node:crypto', 'node:events', 'node:fs', 'node:fs/promises', 'node:http',
@@ -298,7 +298,7 @@ async function linkRole(role, { modules, edges, bootstrap, roots, suite }, mark,
     assert.equal(Object.keys(attributes).length, 0);
     if (role === 'rpc' && parent.identifier === RPC_SERVER && specifier === RPC_WS_IMPORT) {
       counts.packageImports++;
-      if (!packages) return boundary(specifier, entryNames.get(smokeImports.ws));
+      if (!packages) return boundary(specifier, ['WebSocketServer']);
       const target = packages.modules.get(WS_ENTRY);
       assert.ok(target);
       return target;
@@ -996,17 +996,80 @@ function checkExportSurface(modules, mark) {
   mark('exports-noble-sha512Sync');
   assert.equal(Object.getOwnPropertyDescriptor(etc, 'sha512Sync')?.writable, true);
   checkX402Surface(modules, mark);
+  checkRpcExports(ws, mark);
+}
+
+function checkRpcExports(ws, mark) {
   mark('exports-ws-WebSocketServer');
-  const ServerType = ownValue(ws, 'WebSocketServer');
-  assert.equal(typeof ServerType, 'function');
-  const prototype = ownValue(ServerType, 'prototype');
+  const WebSocketServer = ownValue(ws, 'WebSocketServer');
+  assert.equal(typeof WebSocketServer, 'function');
+  const prototype = ownValue(WebSocketServer, 'prototype');
   for (const method of ['handleUpgrade', 'close']) {
     mark('exports-ws-' + method);
     assert.equal(typeof ownValue(prototype, method), 'function');
   }
+  mark('exports-ws-on');
+  checkMethod(prototype, 'on');
+  mark('exports-ws-WebSocket');
+  const WebSocket = ownValue(ws, 'WebSocket');
+  assert.equal(typeof WebSocket, 'function');
+  const peer = ownValue(WebSocket, 'prototype');
+  for (const method of ['on', 'send']) {
+    mark('exports-ws-peer-' + method);
+    checkMethod(peer, method);
+  }
+  mark('exports-ws-peer-bufferedAmount');
+  const getter = Object.getOwnPropertyDescriptor(peer, 'bufferedAmount')?.get;
+  assert.ok(typeof getter === 'function' && !types.isProxy(getter));
+  return { WebSocketServer, WebSocket };
+}
+
+// Separate opt-in process. Exercise only the idle server used before the
+// provider's first upgrade. No HTTP server, peer or socket is supplied.
+export async function checkRpcServer(resolve, load, install, mark = () => {}) {
+  const selected = planInputs(read);
+  const targets = resolvePackageTargets(selected, new URL('../', import.meta.url), resolve, mark);
+  const name = smokeImports.ws;
+  mark('guard-install');
+  const check = install(selected.buyer.packages, new Map([[name, targets.get(name)]]));
+  mark('load-ws');
+  const ws = await load(name);
+  mark('guard-ws');
+  check(name);
+  const { WebSocketServer, WebSocket } = checkRpcExports(ws, mark);
+  mark('rpc-construct');
+  const maxPayload = 64 * 1024;
+  const server = new WebSocketServer({ noServer: true, maxPayload, perMessageDeflate: false });
+  let failed = false;
+  let callbacks = 0;
+  try {
+    server.on('error', () => { failed = true; });
+    mark('rpc-options');
+    assert.equal(server.options.noServer, true);
+    assert.equal(server.options.maxPayload, maxPayload);
+    assert.equal(server.options.perMessageDeflate, false);
+    assert.equal(server.options.WebSocket, WebSocket);
+    assert.equal(server.clients.size, 0);
+    mark('rpc-close');
+  } finally {
+    server.close(error => { callbacks++; failed ||= error != null; });
+  }
+  // Allow next-tick completion without waiting on a missing callback.
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(callbacks, 1);
+  assert.equal(failed, false);
+  mark('guard-final');
+  check();
 }
 
 async function installed(mode, mark) {
+  if (mode === 'rpc-server') {
+    assert.equal(process.env.X402_RPC_SERVER, 'true');
+    assert.equal(process.permission.has('child'), false);
+    assert.equal(process.permission.has('fs.write'), false);
+    return checkRpcServer(import.meta.resolve, name => import(name),
+      (packages, targets) => installSmokeGuard(packages, targets, registerHooks), mark);
+  }
   if (mode === 'buyer-assets' || mode === 'provider-assets') {
     assert.equal(process.env.X402_ASSET_RESOLUTION, 'true');
     return checkAssetResolution(mode === 'buyer-assets' ? 'buyer' : 'provider', name => import(name),
@@ -1160,7 +1223,7 @@ if (import.meta.main) {
       assert.equal(process.versions.node, '24.19.0');
       assert.ok(['buyer', 'provider', 'exports', 'buyer-callers', 'provider-callers',
         'buyer-assets', 'provider-assets', 'buyer-issued', 'provider-issued',
-        'receipt', 'funding-receipts', 'link-installed'].includes(mode));
+        'receipt', 'funding-receipts', 'link-installed', 'rpc-server'].includes(mode));
       stage = mode;
       if (mode === 'buyer-issued' || mode === 'provider-issued') {
         assert.equal(process.env.X402_ISSUED_EXCHANGE, 'true');
