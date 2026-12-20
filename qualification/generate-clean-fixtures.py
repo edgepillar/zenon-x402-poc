@@ -767,6 +767,7 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
     mark_stage("FIXTURE_TASK")
     root = task.scratch
     initial = RUNNER["private_store_directory"](root)
+    layout = None
     required_bytes = None
 
     def check_owner():
@@ -774,6 +775,8 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         require(task.scratch == root and os.environ.get("SPV_TASK_SCRATCH", str(root)) == str(root))
         current = RUNNER["private_store_directory"](root)
         require((current.st_dev, current.st_ino) == (initial.st_dev, initial.st_ino))
+        if layout is not None:
+            CANDIDATE["task_layout"](task, root, layout)
         mark_stage("PRIVATE_PINS")
         require(RUNNER["synthetic_fixture_pins"](parts) == private_pins)
         if required_bytes is not None:
@@ -786,10 +789,10 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
 
     check_owner()
     private_bytes = sum(row["bytes"] for row in private_pins.values())
-    request, channel = CANDIDATE["plan_installed_channel"](
+    request, channel, layout = CANDIDATE["plan_installed_channel"](
         task, node_path=node_path, runtime_pin=runtime_pin, source_pins_sha256=source_pins_sha256,
         reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes, workload=workload,
-        purchase_input=purchase, provision_layout=provision_layout, mark_stage=mark_stage,
+        purchase_input=purchase, provision_layout=provision_layout, mark_stage=mark_stage, include_layout=True,
         layout_closes_before_ms=closes_before_ms if provision_layout else None, layout_messages=layout_messages,
         before_layout=before_layout, layout_private_bytes=private_bytes if provision_layout else 0)
     mark_stage("CHANNEL_CAPACITY")
@@ -858,6 +861,7 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         check_owner()
         return CANDIDATE["stage_and_check_handoff_refusal"](
             task, selection, staging, staging_sha256=staging_digest, handoff_refusal_sha256=selector_digest,
-            parts=parts, mark_stage=mark_stage)
+            parts=parts, mark_stage=mark_stage, expected_layout=layout)
     return CANDIDATE["stage_and_check_installation"](
-        task, selection, staging, staging_sha256=staging_digest, parts=parts, mark_stage=mark_stage)
+        task, selection, staging, staging_sha256=staging_digest, parts=parts, mark_stage=mark_stage,
+        expected_layout=layout)

@@ -6432,9 +6432,10 @@ owner process and share its trust boundary.
 Both reviews require lowercase hex digests including the final LF in the
 hashed bytes. Never approve by echoing a digest computed from the incoming
 line. Raise on refusal and let the task owner preserve partial results
-without retry. The generator rechecks the task directory, private pins
-and closing time between steps. Only after both approvals does it stage
-17 fixtures and the version-11 manifest.
+without retry. Between reviews and response reads the generator rechecks
+the task directory and its four store directories, private pins and closing
+time. Only after both approvals does it stage 17 fixtures and the version-11
+manifest.
 
 Inspect both results as in the [separate calls](#prepare-a-candidate-on-the-selected-installation).
 The file check reads the manifest and fourteen text fixtures and checks
@@ -6582,13 +6583,19 @@ is used as a command.
 import runpy
 
 candidate = runpy.run_path(str(repo / "qualification/prepare-clean-candidate.py"))
-request_bytes, channel_line = candidate["plan_installed_channel"](
+request_bytes, channel_line, layout = candidate["plan_installed_channel"](
     task, node_path=str(target_node), runtime_pin=reviewed_node_pin,
     source_pins_sha256=reviewed_source_pins_sha256, reserved_bytes=reserved_bytes,
     max_database_bytes=max_database_bytes, bundle_input=templates,
     channel_input=funding_and_cycle, workload=workload, provision_layout=True,
+    include_layout=True,
 )
 ```
+
+Keep `layout` in the same process through the last call. It binds the
+task root, `budget`, `funding`, `provider` and `provider/observers` to their
+original device and inode pairs. It stays out of the review bytes and
+manifest. Omitting `include_layout` returns the original two byte strings.
 
 For [one synthetic purchase](#plan-the-channel-from-one-synthetic-purchase),
 replace both `bundle_input=templates` and `channel_input=funding_and_cycle`
@@ -6728,6 +6735,7 @@ write time would discard the independent review.
 ```python
 receipt, file_check = candidate["stage_and_check_installation"](
     task, selection_bytes, staging_line, parts=parts, staging_sha256=reviewed_staging_sha256,
+    expected_layout=layout,
 )
 ```
 
@@ -6739,8 +6747,12 @@ requirements. The owner checks expiry before and after the installation
 checks. Staging for a future window is allowed.
 
 For both the installed clean and handoff refusal candidates, the owner
-rechecks the task directory's device and inode before each of the 18
-writes. Available space must cover `requiredAfterStagingBytes` plus the
+checks all five directory identities before rebuilding the candidate,
+before each of the 18 writes, after staging and on both sides of the file
+check. Without `expected_layout` the comparison starts at staging. A mismatch
+stops the operation and leaves any completed writes in the task. These
+checks cannot detect changes that occur and reverse between observations.
+Available space must cover `requiredAfterStagingBytes` plus the
 logical bytes of the current file and all later files. The owner samples
 the clock again after the space check. At or after `closesBefore`, the
 next write is refused, even if only the credential remains.
