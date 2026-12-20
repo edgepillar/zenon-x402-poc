@@ -3561,6 +3561,43 @@ one confirmed result, including when `beforeConfirmation` is empty. The
 The compact input is limited to 1 MiB and the expanded transcript to 4 MiB.
 Only the expanded version 1 transcript reaches the fixture reader.
 
+**Budget for each wait before choosing a delayed confirmation.** The
+fixture declines the subscription, so the
+[inclusion loop](../src/zenon-payment.js) has no notification to wake it.
+Each missing or pending lookup after publication needs a nominal 1,000 ms
+before the next lookup. The two misses before publication and the final
+confirmation add no waits. The example above reserves 2,000 ms.
+
+The selected requirement's `maxTimeoutSeconds` must exceed the number
+of waits. Each of the following limits must exceed the total wait in
+milliseconds. Equality leaves no room for the final lookup and reply.
+
+- Buyer `fundingDeadlineMs` and `client.requestDeadlineMs`
+- Provider `ingress.requestResponseDeadlineMs` and `ingress.idleSocketDeadlineMs`
+
+The default example expects immediate confirmation. For a two-wait
+rehearsal, feed the [public version 3 example](#try-the-version-3-rehearsal-in-memory)
+to `--public-template-sha256`. Apply these changes only to that example's
+editable `options` and `selection` objects.
+
+```python
+options["observations"]["provider"]["pollPlan"]["beforeConfirmation"] = ["MISSING", "PENDING"]
+options["lastStartMs"] = options["firstStartMs"] + 60000
+del options["issuedAt"]
+timing = selection["scenario"]["timing"]
+timing.update(fundingDeadlineMs=3000, serviceDeadlineMs=3000)
+timing["client"]["requestDeadlineMs"] = 2500
+timing["ingress"].update(requestResponseDeadlineMs=2300, idleSocketDeadlineMs=2400, closeGraceMs=3000)
+```
+
+The client shares its request deadline with service calls. The provider
+close grace must cover its response deadline. Pin the edited document,
+[recalculate the funding window](#convert-a-reviewed-template-to-the-private-input-pair)
+with `--schedule-sha256` and [rehearse the pair](#rehearse-all-17-inputs-from-a-fresh-purchase)
+with the example's public capability bytes.
+These checks reserve the requested delays only. They cannot predict
+transport, storage or processing time.
+
 ## Prepare buyer and RPC files together
 
 Use this option for a stable read cycle when all public selections are
@@ -5698,6 +5735,8 @@ If preparation stops here, check the following inputs.
   The 128-row limit includes both initial misses, the subscription refusal,
   publication and final confirmation. For ZNN or QSR this leaves at most
   108 entries before confirmation. Other assets need two token reads.
+  The [wait budget](#generate-provider-lookups-from-the-retained-transaction)
+  can reduce that limit. Check it even for a single unconfirmed lookup.
 
 This check stops before publication. The later channel assembly still
 checks the full transcript against the returned transaction, including

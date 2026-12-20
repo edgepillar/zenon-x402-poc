@@ -244,7 +244,13 @@ def check_provider_observations(selected, unsigned, observed, mark_stage):
     mark_stage("PROVIDER_OBSERVATIONS")
     scenario, frontiers = selected["scenario"], selected["observations"]
     provider, ports = scenario["provider"], scenario["ports"]
-    raw = encode(dict(block=unsigned, accepted=provider["terms"]["requirement"], inclusion=observed["inclusion"],
+    timing = scenario["timing"]
+    budget = dict(fundingDeadlineMs=timing["fundingDeadlineMs"],
+                  requestDeadlineMs=timing["client"]["requestDeadlineMs"],
+                  requestResponseDeadlineMs=timing["ingress"]["requestResponseDeadlineMs"],
+                  idleSocketDeadlineMs=timing["ingress"]["idleSocketDeadlineMs"])
+    raw = encode(dict(block=unsigned, accepted=provider["terms"]["requirement"], pollBudget=budget,
+                      inclusion=observed["inclusion"],
                       chain=provider_chain(scenario), buyerPort=ports["buyerRpc"], providerPort=ports["providerRpc"],
                       frontierMomentum=frontiers["frontierMomentum"], frontierAccountBlock=frontiers["frontierAccountBlock"],
                       provider=observed["provider"]))

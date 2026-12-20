@@ -8,6 +8,7 @@ import { canonicalJson } from '../src/canonical.js';
 import { decodeApiCreditRecoveryInspectionProfile } from '../src/api-credit-recovery-inspection-profile.js';
 import { captureOriginalFundingSpendingFileProfile } from '../src/original-funding-spending-file-profile.js';
 import { decodeB64Json, effectiveMinimumMomentumConfirmations } from '../src/x402-wire.js';
+import { waitForMomentumInclusion } from '../src/zenon-payment.js';
 import { createZenonUserSendObservationInput } from '../src/zenon/transaction-planner.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { buyerTranscriptSelection } from './api-credit-linux-acceptance.behavior.mjs';
@@ -16,7 +17,7 @@ import { preflightCapabilityChecks, summarizeLinuxAcceptancePreflight,
   prepareLinuxHandoffRefusal, linuxCleanPurchaseWindowFits, planLinuxCleanGrant, planLinuxCleanRequests,
   planLinuxCleanChannel, prepareLinuxCleanFixtures, prepareLinuxFundingFrames,
   prepareLinuxCleanBundle, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
-import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
+import { captureLinuxRpcCycle, checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
 import { readApiCreditOperatorByteFloors, decodeNonDpApiCreditOperatorBootstrap } from '../src/api-credit-operator-bootstrap.js';
 import { API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR as marker } from '../src/api-credit-operator-result.js';
 import { closeApiCreditOperatorDataFixtures } from './api-credit-operator.behavior.mjs';
@@ -380,17 +381,19 @@ check('linux-rpc-planned-polls-reproduce-the-original-lookup-without-copying-the
 });
 
 check('linux-rpc-planned-polls-preserve-order-and-count-the-last-confirmation-in-the-route-limit', async () => {
- const { compact, selected } = await rpcPreparationFixture();
+ const data = await rpcPreparationFixture();
+ const { compact, selected } = data;
  const rows = selected.transcript['/'];
  const last = rows.pop();
  const before = ['MISSING', 'PENDING', 'MISSING', ...Array(124 - rows.length).fill('PENDING')];
  const pending = { ...last.result, confirmationDetail: null };
  for (const state of before) rows.push({ ...last, result: state === 'MISSING' ? null : pending });
  rows.push(last);
- const result = await prepareLinuxRpcFixture(plannedRpcExample(compact, before));
- assert.equal(result.rpcFixture, canonicalJson(selected));
- assert.equal(result.expectedRpcCalls['/'], 128);
- await assert.rejects(prepareLinuxRpcFixture(plannedRpcExample(compact, [...before, 'MISSING'])));
+ const capture = states => captureLinuxRpcCycle({ ...data, rpcCycle: plannedRpcExample(compact, states).rpcCycle });
+ assert.equal(rows.length, 128);
+ assert.deepEqual(capture(before).cycle.transcript['/'], rows);
+ assert.throws(() => capture([...before, 'MISSING']));
+ await assert.rejects(prepareLinuxRpcFixture(plannedRpcExample(compact, before)), /FIXTURE_PROVIDER_POLL_BUDGET/);
 });
 
 check('linux-rpc-planned-polls-refuse-mixed-results-and-inconsistent-confirmation', async () => {
@@ -416,7 +419,8 @@ check('linux-rpc-planned-polls-refuse-mixed-results-and-inconsistent-confirmatio
 });
 
 check('linux-rpc-observations-preserve-pending-polls-up-to-the-route-limit', async () => {
- const { compact, selected } = await rpcPreparationFixture();
+ const data = await rpcPreparationFixture();
+ const { compact, selected } = data;
  const input = { ...compact, rpcCycle: rpcObservationsExample(compact.rpcCycle) };
  const rows = selected.transcript['/'];
  const included = rows.pop();
@@ -424,11 +428,12 @@ check('linux-rpc-observations-preserve-pending-polls-up-to-the-route-limit', asy
  const replies = [...Array(126 - rows.length).fill(null), pending, included.result];
  rows.push(...replies.map(result => ({ ...included, result })));
  edit(input, 'rpcCycle', plan => { plan.provider.polls = replies; });
- const result = await prepareLinuxRpcFixture(input);
- assert.equal(result.rpcFixture, canonicalJson(selected));
- assert.equal(result.expectedRpcCalls['/'], 128);
+ const capture = () => captureLinuxRpcCycle({ ...data, rpcCycle: input.rpcCycle });
+ assert.equal(rows.length, 128);
+ assert.deepEqual(capture().cycle.transcript['/'], rows);
+ await assert.rejects(prepareLinuxRpcFixture(input), /FIXTURE_PROVIDER_POLL_BUDGET/);
  edit(input, 'rpcCycle', plan => { plan.provider.polls.unshift(null); });
- await assert.rejects(prepareLinuxRpcFixture(input));
+ assert.throws(capture);
 });
 
 check('linux-rpc-observations-require-matching-frontiers-balances-and-inclusion', async () => {
@@ -1343,15 +1348,53 @@ check('linux-clean-provider-keeps-polling-the-selected-hash-until-inclusion', as
  const rows = selected.transcript['/'];
  const last = rows.at(-1);
  rows.splice(rows.length - 1, 0, { ...last, result: null }, { ...last, result: { ...last.result, confirmationDetail: null } });
+ const funding = buyer.configuration.fundingOptions;
+ funding.deadlineMs = 3000;
+ funding.fundingTransportOptions.requestDeadlineMs = 2500;
+ Object.assign(provider.transport.limits, { requestResponseDeadlineMs: 2300, idleSocketDeadlineMs: 2300, closeGraceMs: 3000 });
  const observation = await checkCleanFundingRpcSelection(canonicalJson(selected), buyer, provider, commands, inclusion);
  assert.equal(observation.providerLookupCalls, 5);
  assert.equal(observation.providerConfirmedLookups, 1);
  assert.equal(observation.expectedRpcCalls['/'], 22);
  const cycle = JSON.parse(compact.rpcCycle);
  cycle.transcript['/'] = rows;
- const built = await prepareLinuxRpcFixture({ ...compact, rpcCycle: canonicalJson(cycle) });
+ const built = await prepareLinuxRpcFixture({ ...compact, rpcCycle: canonicalJson(cycle),
+  runProfile: canonicalJson(buyer), providerProfile: canonicalJson(provider) });
  assert.equal(built.rpcFixture, canonicalJson(selected));
  assert.equal(built.expectedRpcCalls['/'], 22);
+});
+
+check('linux-clean-poll-delays-must-fit-every-funding-deadline', async () => {
+ const { selected, provider, buyer, commands, inclusion } = await rpcPreparationFixture();
+ const rows = selected.transcript['/'];
+ const last = rows.at(-1);
+ rows.splice(-1, 0, { ...last, result: null }, { ...last, result: { ...last.result, confirmationDetail: null } });
+ const text = canonicalJson(selected);
+ const check = () => checkCleanFundingRpcSelection(text, buyer, provider, commands, inclusion);
+ await assert.rejects(check(), /FIXTURE_PROVIDER_POLL_BUDGET/);
+
+ // Exercise the application loop with in-memory lookups and no real timers.
+ const polls = rows.slice(-3), delays = [];
+ const confirmed = await waitForMomentumInclusion({
+  lookup: async () => polls.shift().result, initialObserved: null,
+  timeoutSeconds: provider.funding.terms.requirement.maxTimeoutSeconds,
+  wake: { wait: async ms => { delays.push(ms); } },
+ });
+ assert.equal(confirmed, last.result);
+ assert.deepEqual(delays, [1000, 1000]);
+ const delay = delays[0] + delays[1];
+ const funding = buyer.configuration.fundingOptions;
+ const ingress = provider.transport.limits;
+ const limits = [[funding, 'deadlineMs'], [funding.fundingTransportOptions, 'requestDeadlineMs'],
+                 [ingress, 'requestResponseDeadlineMs'], [ingress, 'idleSocketDeadlineMs']];
+ for (const [owner, key] of limits) owner[key] = delay + 1;
+ ingress.closeGraceMs = 3000;
+ assert.equal((await check()).providerLookupCalls, 5);
+ for (const [owner, key] of limits) {
+  owner[key] = delay;
+  await assert.rejects(check(), /FIXTURE_PROVIDER_POLL_BUDGET/);
+  owner[key] = delay + 1;
+ }
 });
 
 check('linux-owned-rpc-keeps-the-transcript-closed-after-its-last-declared-reply', async () => {
