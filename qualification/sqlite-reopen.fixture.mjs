@@ -21,10 +21,10 @@ export function checkSpendingStorage(profile, { device, statfs, mark, warn }) {
   return requireOriginalFundingSpendingFileCapacity(profile, String(available));
 }
 
-export function spendingOptions(spending, device) {
+export function spendingOptions(spending, device, maxTotal = '10') {
   const policy = { version: 1, policyId: 'synthetic.policy', accountId: 'synthetic.account',
     network: 'synthetic.network', asset: 'synthetic.asset', recipients: ['synthetic.provider'],
-    maxPayment: '1', maxTotal: '10', maxDaily: '2', maxRecords: 4 };
+    maxPayment: '1', maxTotal, maxDaily: '2', maxRecords: 4 };
   const ownerToken = { version: 1, storeId: 'synthetic.store', ownerId: 'synthetic.owner',
     accountId: policy.accountId, epoch: 1, minimumRevision: 0 };
   const filePolicy = { expectedDevice: String(device), reservedBytes: '0', maxDatabaseBytes: 65536 };
