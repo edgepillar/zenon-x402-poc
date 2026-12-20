@@ -100,6 +100,32 @@ test('only an explicit Linux run can pass both owner descriptors through package
   assert.ok(!Object.hasOwn(args, 'storeRequestFd') && !Object.hasOwn(args, 'storeReplyFd'));
 });
 
+const managedJournal = [...journal, '--journal-request-fd', '7', '--journal-reply-fd', '8'];
+test('only explicit Linux journal setup can request the task-owned journal', async () => {
+  let selected;
+  const enter = args => { selected = args; };
+  assert.equal((await invoke(managedJournal, { enter })).status, 0);
+  assert.ok(Object.isFrozen(selected));
+  assert.deepEqual({ ...selected }, { mode: 'INITIALIZE_JOURNAL', profileFd: 3, outputFd: 6, bootstrapMs: 1000,
+    journalRequestFd: 7, journalReplyFd: 8 });
+  selected = null;
+  assert.equal((await invoke(managedJournal, { enter, opening: 'REFUSED' })).status, 4);
+  assert.deepEqual((await invoke(managedJournal, { enter, platform: 'darwin' })).events, []);
+  assert.equal(selected, null);
+  assert.equal((await invoke(journal, { enter })).status, 0);
+  assert.ok(!Object.hasOwn(selected, 'journalRequestFd') && !Object.hasOwn(selected, 'journalReplyFd'));
+});
+
+test('reject malformed, mixed and aliased journal descriptors before loading any adapter', async () => {
+  for (const value of ['2', '3', '6', '7', '08', '8\n', '1024']) {
+    await assert.rejects(invoke(managedJournal.with(9, value)), /ISSUED_PROVIDER_CLI_ARGUMENTS/);
+  }
+  for (const argv of [managedJournal.slice(0, 8), managedJournal.with(6, '--store-request-fd'),
+    [...run, ...managedJournal.slice(6)], [...managedJournal, ...owned.slice(10)]]) {
+    await assert.rejects(invoke(argv), /ISSUED_PROVIDER_CLI_ARGUMENTS/);
+  }
+});
+
 test('provider refuses partial, aliased, noncanonical or journal owner options', async () => {
   for (const value of ['2', '3', '4', '5', '6', '7', '08', '8\n', '1024']) {
     await assert.rejects(invoke(owned.with(13, value)), /ISSUED_PROVIDER_CLI_ARGUMENTS/);

@@ -16,8 +16,8 @@ export function issuedProviderRunDiagnostic(result) {
   return 'ISSUED_PROVIDER_HELD\n';
 }
 
-/** The optional pair belongs only to Linux RUN. Keep the same plain process
- * and four-pipe admission as ordinary startup. Never select it from a profile. */
+/** Only explicit Linux invocations can pass private task owner descriptors.
+ * Keep journal setup and provider startup options separate. */
 export function captureIssuedProviderCliInvocation(argv, version, release, platform, architecture, execution) {
   if (arguments.length !== 6 || !Array.isArray(argv) || types.isProxy(argv)
       || Object.getPrototypeOf(argv) !== Array.prototype) fail();
@@ -29,13 +29,22 @@ export function captureIssuedProviderCliInvocation(argv, version, release, platf
     if (!d?.enumerable || !Object.hasOwn(d, 'value') || typeof d.value !== 'string') fail();
     values.push(d.value);
   }
+  const journal = values[0] === '--initialize-journal-fd';
+  let journalChannel;
   if (n === 1) {
     if (values[0] !== '--help') fail();
-  } else if (n === 6) {
-    if (values[0] !== '--initialize-journal-fd') fail();
+  } else if (journal) {
+    if (n !== 6 && n !== 10) fail();
+    if (n === 10) {
+      const [request, out, reply, input] = values.splice(6);
+      if (request !== '--journal-request-fd' || reply !== '--journal-reply-fd'
+          || ![out, input].every(s => /^[1-9][0-9]{0,3}$/u.test(s) && Number(s) >= 3 && Number(s) <= 1023)
+          || new Set([values[1], values[3], out, input]).size !== 4) fail();
+      journalChannel = { journalRequestFd: Number(out), journalReplyFd: Number(input) };
+    }
     values[0] = '--inspect-fd';
   } else {
-    if (values[2] !== '--tls-fd') fail();
+    if (n === 6 || values[2] !== '--tls-fd') fail();
     values[2] = '--key-fd';
   }
   let stores;
@@ -50,9 +59,9 @@ export function captureIssuedProviderCliInvocation(argv, version, release, platf
     if (n === 18) Object.assign(stores, { observerRequestFd: Number(obsOut), observerReplyFd: Number(obsIn) });
   }
   const selected = captureApiCreditCliExecutionContext(values, version, release, platform, architecture, execution);
-  if (n === 6 && selected.mode === 'INSPECT') {
+  if (journal && selected.mode === 'INSPECT') {
     return platform === 'linux' ? F({ mode: 'INITIALIZE_JOURNAL', profileFd: selected.inspectionFd,
-      outputFd: selected.outputFd, bootstrapMs: selected.bootstrapMs }) : F({ mode: 'RUNTIME_REFUSED' });
+      outputFd: selected.outputFd, bootstrapMs: selected.bootstrapMs, ...journalChannel }) : F({ mode: 'RUNTIME_REFUSED' });
   }
   if (selected.mode !== 'RUN') return selected;
   if (stores && platform !== 'linux') return F({ mode: 'RUNTIME_REFUSED' });

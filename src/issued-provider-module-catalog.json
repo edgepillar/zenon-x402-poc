@@ -2523,14 +2523,14 @@
     },
     {
       "path": "src/issued-provider-cli-invocation.js",
-      "bytes": 3321,
-      "sha256": "eb8fab9c7f15ca4a6502790c3b6c54ac61f346d1218893be8fbc0e371e597946",
+      "bytes": 3832,
+      "sha256": "4592c589d79a3488577ecef4f1b1ee169a2c9f589ca33ba6dacbd098f06fcd99",
       "format": "module"
     },
     {
       "path": "src/issued-provider-cli.js",
-      "bytes": 3784,
-      "sha256": "9fbc0217f96d63f9a246202eb1a1e51bc62320ef36ba23be2d56bed4ce9dedd7",
+      "bytes": 3898,
+      "sha256": "fa41deecfc162243f645c43bd7c2da7af66e0dfb27d0ed7f83ce071b44303990",
       "format": "module"
     },
     {
@@ -2571,8 +2571,8 @@
     },
     {
       "path": "src/issued-provider-native-journal-setup.js",
-      "bytes": 15073,
-      "sha256": "1deba76b5f90e717b0d4c03770ff1e81ad3cc6a611ef4bd880adb97c14ab5419",
+      "bytes": 16610,
+      "sha256": "a34ab5bef543a543c3c3daed241c29e41686117aa3324d15f3912095d19aa7e9",
       "format": "module"
     },
     {
@@ -2913,8 +2913,8 @@
     },
     {
       "path": "src/sqlite-store-owner-channel.js",
-      "bytes": 6833,
-      "sha256": "f020ba3823742d411e66d2f85dd77c0e70fcda194aa48a8653acc609f3d180c9",
+      "bytes": 7854,
+      "sha256": "024158ff19136c4a521d9ff52d74d9608ff3ca0b80bee91303761437d3a06c24",
       "format": "module"
     },
     {

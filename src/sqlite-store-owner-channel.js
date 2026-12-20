@@ -59,14 +59,38 @@ export function captureSpendingStoreChannel(args) {
   return F({ ...channel, bind });
 }
 
+// The journal owner replies with three inode numbers on the independently
+// selected device, in directory, state, marker order.
+export function captureJournalChannel(args) {
+  if (args.mode !== 'INITIALIZE_JOURNAL') fail();
+  const channel = capture({ ...args, storeRequestFd: args.journalRequestFd, storeReplyFd: args.journalReplyFd },
+    null, ['journal'], 71);
+  return F({
+    close: channel.close,
+    bind(directory, digest, guard) {
+      const request = channel.bind([directory], digest, guard);
+      return F(() => {
+        const receipt = request('journal', directory);
+        const ids = receipt.split(':').map(BigInt);
+        if (ids.join(':') !== receipt) fail();
+        if (!channel.completed() || ids.some(id => id <= 0n) || new Set(ids).size !== 3) fail();
+        return F({ directory: ids[0], state: ids[1], marker: ids[2] });
+      });
+    },
+  });
+}
+
 // The task owner supplies a private append-only request file and a private
 // read-only reply file. Only role names, the public profile hash and file
 // identities cross this channel. Neither side accepts a path from its peer.
 function capture(args, credentialFd, roles, maxBytes, reserved = []) {
   const { storeRequestFd: request, storeReplyFd: reply, bootstrapMs } = args;
-  const descriptors = [args.profileFd, credentialFd, args.inputFd, args.outputFd, request, reply];
-  if (process.platform !== 'linux' || args.mode !== 'RUN' || !Number.isInteger(bootstrapMs)
-      || bootstrapMs < 1 || bootstrapMs > 60000 || new Set(descriptors).size !== 6
+  const journal = roles[0] === 'journal';
+  const descriptors = [args.profileFd, args.outputFd, request, reply];
+  if (!journal) descriptors.push(credentialFd, args.inputFd);
+  if (process.platform !== 'linux' || args.mode !== (journal ? 'INITIALIZE_JOURNAL' : 'RUN')
+      || !Number.isInteger(bootstrapMs) || bootstrapMs < 1 || bootstrapMs > 60000
+      || new Set(descriptors).size !== descriptors.length
       || !descriptors.every(fd => Number.isInteger(fd) && fd >= 3 && fd <= 1023)) fail();
   const uid = BigInt(Reflect.apply(GETUID, process, []));
   const inspect = (fd, expected) => {
@@ -128,7 +152,7 @@ function capture(args, credentialFd, roles, maxBytes, reserved = []) {
         if (inspect(request, out).size !== BigInt(written)) fail();
         const text = read(), answer = text.slice(received.length);
         if (answer.includes('\n')) {
-          const match = /^(service|intake|spending|observer) ([0-9]{1,20}:[0-9]{1,20}:[0-9]{1,20})\n$/u.exec(answer);
+          const match = /^(service|intake|spending|observer|journal) ([0-9]{1,20}:[0-9]{1,20}:[0-9]{1,20})\n$/u.exec(answer);
           if (!match || match[1] !== role || match[0] !== answer) fail();
           received = text;
           check();

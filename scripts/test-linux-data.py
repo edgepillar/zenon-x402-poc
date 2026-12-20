@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_RECEIPT = 64 * 1024
-MIN_EXCHANGE_CASES = 200
+MIN_EXCHANGE_CASES = 205
 NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
         "--allow-fs-read=src", "--allow-fs-read=qualification")
 # The source suites never evaluate the selected application modules.
@@ -20,6 +20,7 @@ PACKAGE_LINK = "qualification/full-package-link.behavior.mjs"
 PROVIDER_CLI = "test/issued-provider-cli-admission.test.mjs"
 SPENDING_OWNER = "test/managed-spending-owner.test.mjs"
 OBSERVER_OWNER = "test/managed-observer-owner.test.mjs"
+JOURNAL_OWNER = "test/managed-journal-owner.test.mjs"
 LINK_OPTIONS = ("--experimental-vm-modules", "--allow-fs-read=scripts/x402-runtime-dependency-contract.mjs",
                 "--allow-fs-read=package.json", "--allow-fs-read=package-lock.json")
 # Only the VM linker reads these eight files. None is a test entry for this runner.
@@ -36,7 +37,7 @@ DEMO_REFERENCES = ("--allow-fs-read=PROJECT_REFERENCE.md", "--allow-fs-read=SECU
 READ_OPTIONS = {DEMO_SOURCE: SOURCE_OPTIONS + DEMO_REFERENCES, ISSUED_PROJECT: SOURCE_OPTIONS,
                 PACKAGE_LINK: LINK_OPTIONS + SUITE_SOURCES,
                 PROVIDER_CLI: ("--experimental-vm-modules",), SPENDING_OWNER: ("--experimental-vm-modules",),
-                OBSERVER_OWNER: ("--experimental-vm-modules",)}
+                OBSERVER_OWNER: ("--experimental-vm-modules",), JOURNAL_OWNER: ("--experimental-vm-modules",)}
 # Separate processes keep the in-memory database and file hooks local to each suite.
 REPORTER = "scripts/recovery-data-reporter.mjs"
 RECOVERY = {
@@ -60,7 +61,8 @@ RECOVERY = {
     DEMO_SOURCE: 9,
     ISSUED_PROJECT: 44,
     PACKAGE_LINK: 50,
-    PROVIDER_CLI: 20,
+    PROVIDER_CLI: 22,
+    JOURNAL_OWNER: 4,
     OBSERVER_OWNER: 5,
     SPENDING_OWNER: 5,
     "test/issued-x402-bridge.test.mjs": 7,

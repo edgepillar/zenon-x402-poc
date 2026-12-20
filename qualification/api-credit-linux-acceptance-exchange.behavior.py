@@ -226,6 +226,9 @@ class Transcript:
         bootstrap = descriptors.pop("--bootstrap-ms")
         assert bootstrap == str(self.expected_bootstrap_ms)
         assert set(map(int, descriptors.values())) == set(options["pass_fds"])
+        if getattr(self, "journal", False):
+            assert descriptors.pop("--journal-request-fd") == "12"
+            assert descriptors.pop("--journal-reply-fd") == "13"
         if getattr(self, "spending", False):
             assert descriptors.pop("--spending-request-fd") == "12"
             assert descriptors.pop("--spending-reply-fd") == "13"
@@ -3164,6 +3167,37 @@ class ExchangeTests(unittest.TestCase):
     def test_managed_stores_link_payer_and_ordered_provider_requests_through_recovery(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-ok")
 
+    def test_managed_journal_channels_belong_only_to_the_journal_child(self):
+        ports = Transcript([("profile", PROFILE), ("output", b"ready\n"),
+                            *closed_streams(b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n")])
+        ports.journal = True
+        files = SimpleNamespace(mode="owner-stores", folder=Path("/memory"), open=ports.open_file)
+        outdir = ports.outdir = self.harness.__globals__["_ExecutionOutputs"](files)
+        closed = []
+
+        def channel(stack):
+            stack.callback(closed.append, "journal")
+            return 12, 13
+
+        outdir.journal_descriptors = channel
+        result = ports.exchange(self.harness, [], [b"ready\n"], phase="provider-journal", credential=None)
+        self.assertEqual((result["status"], closed), ("PROCESS_PROTOCOL_PASS", ["journal"]))
+        self.assertFalse(ports.open_fds)
+
+    def test_managed_journal_requires_the_selected_initial_state_before_payer_start(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-journal-state")
+
+    def test_managed_journal_holds_a_changed_pair_before_provider_start(self):
+        for fault in ("reply", "file", "extra", "content"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-journal-" + fault)
+
+    def test_managed_journal_refuses_a_replacement_at_provider_exit_before_recovery(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-closed-journal")
+
+    def test_managed_journal_refuses_an_unregistered_replacement_at_retention(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-journal-replaced")
+
     def test_managed_observer_receipt_is_required_before_preparation_and_activation(self):
         for fault in ("stores-observer-reply", "stores-observer-empty", "stores-observer-probe"):
             with self.subTest(fault=fault):
@@ -3276,7 +3310,7 @@ class ExchangeTests(unittest.TestCase):
                 self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault=fault)
 
     def test_managed_stores_check_the_spending_receipt_before_the_first_submit_fragment(self):
-        for fault in ("ok", "refuse"):
+        for fault in ("ok", "refuse", "journal"):
             with self.subTest(fault=fault):
                 ports, commands, expected = dialogue(5, activate=True)
                 ports.spending = True
@@ -3295,16 +3329,21 @@ class ExchangeTests(unittest.TestCase):
                         raise ValueError("spending receipt")
 
                 outdir.spending_descriptors = channel
+                outdir.check_journal = Mock(side_effect=ValueError("journal receipt") if fault == "journal" else None)
                 outdir.check_spending = Mock(side_effect=verify)
                 if fault == "ok":
                     result = ports.exchange(self.harness, commands, expected, activate=True)
                     self.assertEqual(result["status"], "PROCESS_PROTOCOL_PASS")
                 else:
-                    with self.assertRaisesRegex(ValueError, "spending receipt"):
+                    with self.assertRaisesRegex(ValueError, "journal receipt" if fault == "journal" else "spending receipt"):
                         ports.exchange(self.harness, commands, expected, activate=True)
                     self.assertEqual(ports.report["fundingSubmitBytesWritten"], 0)
                     self.assertEqual(ports.activations, 0)
-                outdir.check_spending.assert_called_once_with()
+                outdir.check_journal.assert_called_once_with()
+                if fault == "journal":
+                    outdir.check_spending.assert_not_called()
+                else:
+                    outdir.check_spending.assert_called_once_with()
                 self.assertFalse(ports.open_fds)
 
     def test_managed_stores_refuse_changed_reply_before_buyer_and_changed_file_at_finish(self):
@@ -3512,6 +3551,12 @@ class ExchangeTests(unittest.TestCase):
         provider_ctor, rpc_ctor = ports["ProviderProcess"], ports["RpcFixtureProcess"]
         provider, rpc = provider_ctor.return_value, rpc_ctor.return_value
         stores = fault.startswith("stores-")
+        journal_stop = fault.startswith("stores-journal-") and fault != "stores-journal-replaced"
+        journal_request, journal_reply = scope["JOURNAL_REQUEST"], scope["JOURNAL_REPLY"]
+        journal = root / "ledger/journal"
+        state, marker = journal / "settlement-journal.json", journal / ".settlement-journal.initialized"
+        journal_files = {}
+        journal_ready = threading.Event()
         managed = stores or fault.startswith("allocation-")
         request, reply = scope["PAYER_REQUEST"], scope["PAYER_REPLY"]
         store_request, store_reply = scope["STORE_REQUEST"], scope["STORE_REPLY"]
@@ -3532,6 +3577,14 @@ class ExchangeTests(unittest.TestCase):
         def write(relative, value, *, disposable):
             path = root / relative
             self.assertFalse(disposable)
+            if stores and path in (state, marker):
+                self.assertEqual(allocated, [payer])
+                self.assertIn("rpc-fixture", calls)
+                self.assertFalse(provider.start.called or credential_reads)
+                self.assertEqual((path, value), (marker, b"") if journal_files else (state, INITIAL_JOURNAL.encode()))
+                self.assertNotIn(path, journal_files)
+                journal_files[path] = value
+                return path
             if stores and path == observer:
                 self.assertEqual(allocated, [payer, *store_paths, spending])
                 self.assertIn(spending, initialized)
@@ -3579,6 +3632,12 @@ class ExchangeTests(unittest.TestCase):
             return pin(retained[path.name])
 
         def checked(path, cap, private):
+            if stores and path in journal_files:
+                self.assertTrue(private)
+                self.assertEqual(len(journal_files[path]), cap)
+                if path == state and fault == "stores-journal-content" and journal_ready.is_set():
+                    return b" " * cap
+                return journal_files[path]
             if path == Path("/objects/preflight"):
                 self.assertEqual((cap, private), (8192, True))
                 return retained["preflight.stdout.private.json"]
@@ -3655,6 +3714,16 @@ class ExchangeTests(unittest.TestCase):
                 slots[observer_reply] = b"observer 7:46:202\n"
 
         def buyer(*args, **kwargs):
+            if stores and args[3] == "provider-journal":
+                with contextlib.ExitStack() as stack:
+                    self.assertEqual(args[2].journal_descriptors(stack), (11, 17))
+                slots[journal_request] = f"journal {pin(args[4])['sha256']}\n".encode()
+                self.assertTrue(journal_ready.wait(2))
+                self.assertEqual(slots[journal_reply], b"journal 81:82:83\n")
+                if fault == "stores-journal-reply":
+                    slots[journal_reply] = b"journal 81:82:84\n"
+                if fault == "stores-journal-extra":
+                    journal_files[journal / "extra"] = b""
             if stores and args[3] == "run":
                 outdir = args[2]
                 with contextlib.ExitStack() as stack:
@@ -3699,7 +3768,15 @@ class ExchangeTests(unittest.TestCase):
                         slots[store_reply] = self.getvalue()
                         messages[slots[store_reply].count(b"\n") - 1].set()
                 return Replies()
-            if managed and path.name in (request, store_request, spending_request, observer_request):
+            if stores and path.name == journal_reply:
+                class JournalReply(io.BytesIO):
+                    def close(self):
+                        if not self.closed:
+                            slots[journal_reply] = self.getvalue()
+                            journal_ready.set()
+                        super().close()
+                return JournalReply()
+            if managed and path.name in (request, journal_request, store_request, spending_request, observer_request):
                 return contextlib.nullcontext(SimpleNamespace(fileno=lambda: 16 if path.name == observer_request else 11))
             if managed and path.name == reply:
                 class Answer(io.BytesIO):
@@ -3715,23 +3792,31 @@ class ExchangeTests(unittest.TestCase):
         task = SimpleNamespace(scratch=root, write=write, preserve=preserve, record=Mock(),
                                store=SimpleNamespace(object=Mock()))
         files = SimpleNamespace(**vars(ports["os"]), O_WRONLY=1, O_APPEND=2, O_NONBLOCK=4, O_NOFOLLOW=8, O_RDONLY=0,
-                                open=lambda path, flags: {reply: 12, store_reply: 13, spending_reply: 14, observer_reply: 15}.get(path.name, path)
+                                open=lambda path, flags: {reply: 12, store_reply: 13, spending_reply: 14, observer_reply: 15, journal_reply: 17}.get(path.name, path)
                                 if not flags & 1 else path,
                                 fstat=lambda path: info({12: folder / reply, 13: folder / store_reply,
-                                                        14: folder / spending_reply, 15: folder / observer_reply}.get(path, path), 0, True),
+                                                        14: folder / spending_reply, 15: folder / observer_reply, 17: folder / journal_reply}.get(path, path), 0, True),
                                 fdopen=stream, close=Mock(), lockf=Mock(), F_TLOCK=2)
         directory = SimpleNamespace(st_dev=7, st_ino=1, st_uid=12, st_mode=stat.S_IFDIR | 0o700)
         with patch.dict(ports, sys=system, os=files, read_manifest=scope["read_manifest"], checked=checked,
                         checked_stat=info, bounded_stage=stage, exchange=buyer, ledger_stage=stopped,
                         fresh_file=Mock(side_effect=AssertionError), save=Mock(side_effect=AssertionError),
-                        private_store_directory=lambda p: SimpleNamespace(st_dev=7, st_ino=1 if p == root else 2)), \
+                        _sync_owner_entry=Mock(),
+                        private_store_directory=lambda p: SimpleNamespace(st_dev=7, st_ino={root: 1, journal: 81}.get(p, 2))), \
                 patch.object(Path, "stat", return_value=directory), \
-                patch.object(Path, "iterdir", lambda path: (path / name for name in slots)):
+                patch.object(Path, "iterdir", lambda path: iter(journal_files) if path == journal else (path / name for name in slots)):
             options = dict(python="/runtime/python", manifest_sha256=pin(raw)["sha256"], mode=mode)
             if managed:
                 original = ports["database_identity"]
 
                 def observe(path):
+                    if stores and path in journal_files:
+                        inode = 82 if path == state else 83
+                        if ((fault == "stores-journal-file" and journal_ready.is_set() and path == marker)
+                                or (fault == "stores-closed-journal" and provider.close.called and path == state)
+                                or (fault == "stores-journal-replaced" and slots["result.private.json"] and path == state)):
+                            inode = 84
+                        return (7, inode, 12, 0o600, len(journal_files[path]), 100, 201)
                     if stores and path == observer:
                         self.assertIn(observer, allocated)
                         inode = 47 if fault == "stores-observer-replaced" and slots.get("result.private.json") else 46
@@ -3761,11 +3846,20 @@ class ExchangeTests(unittest.TestCase):
                 def foreground(argv, **kwargs):
                     self.assertEqual(kwargs, dict(stdout_limit=65536, timeout=100, retain_argv=True))
                     self.assertEqual(argv, command)
-                    self.assertEqual(len(slots), 53 if stores else 16)
+                    self.assertEqual(len(slots), 55 if stores else 16)
                     system.argv = argv[4:]
                     code = scope["cli"]()
                     if stores:
-                        if fault in ("stores-observer-reply", "stores-observer-empty", "stores-observer-probe"):
+                        if journal_stop:
+                            self.assertEqual(code, 1)
+                            provider.start.assert_not_called()
+                            self.assertFalse(credential_reads)
+                        elif fault == "stores-closed-journal":
+                            self.assertEqual(code, 1)
+                            self.assertTrue(provider.close.called)
+                            self.assertNotIn("recovery", calls)
+                            self.assertFalse(slots["result.private.json"])
+                        elif fault in ("stores-observer-reply", "stores-observer-empty", "stores-observer-probe"):
                             self.assertEqual(code, 1)
                             self.assertEqual("observer-preparation" in calls, fault == "stores-observer-probe")
                             self.assertNotIn("recovery", calls)
@@ -3828,7 +3922,9 @@ class ExchangeTests(unittest.TestCase):
                         result = run(timeout=100)
                         self.assertEqual(result["status"], "RUNNER_EVIDENCE_MATCHED")
                         self.assertEqual(result["productAcceptance"], "NOT_ESTABLISHED")
-                        self.assertEqual(len(retained), 53)
+                        self.assertEqual(len(retained), 55)
+                        self.assertEqual(retained[journal_reply], b"journal 81:82:83\n")
+                        self.assertEqual(journal_files, {state: INITIAL_JOURNAL.encode(), marker: b""})
                         self.assertEqual(retained[observer_reply], b"observer 7:46:201\n")
                         self.assertEqual(retained[spending_reply], b"spending 7:43:201\n")
                         self.assertEqual(retained[store_reply], b"service 7:44:201\nintake 7:45:201\n")
@@ -3837,7 +3933,10 @@ class ExchangeTests(unittest.TestCase):
                             run(timeout=100)
                         self.assertFalse(retained)
                         task.record.assert_not_called()
-                    self.assertEqual(allocated, [payer, *store_paths] + ([] if fault == "stores-reply" else [spending, observer]))
+                    if journal_stop:
+                        self.assertEqual(allocated, [] if fault == "stores-journal-state" else [payer])
+                    else:
+                        self.assertEqual(allocated, [payer, *store_paths] + ([] if fault == "stores-reply" else [spending, observer]))
                     with self.assertRaises(ValueError):
                         run(timeout=100)
                     task.run.assert_called_once()
@@ -4013,7 +4112,8 @@ class ExchangeTests(unittest.TestCase):
                 data = {key: b"{}" for key in scope["CAPS"]}
                 data.update(history)
                 data.update(timing_fixture_data(encode, 100, fixture_window))
-                if capture_fault == "allocation-journal":
+                managed_journal = capture_fault == "allocation-journal" or (capture_fault or "").startswith("stores-")
+                if managed_journal:
                     data["providerJournalProfile"] = encode(dict(journal=dict(directory="/owned/ledger/journal"),
                                                                 expectedDevice="7", operationBudgetMs=1000))
                 if offer_only:
@@ -4067,8 +4167,10 @@ class ExchangeTests(unittest.TestCase):
                     "offerRefusalProfilePin": pin(rejected),
                     "offerRefusalMarkerPin": pin(b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"),
                 }
-                if capture_fault == "allocation-journal":
+                if managed_journal:
                     receipt["initialJournalState"] = INITIAL_JOURNAL
+                    if capture_fault == "stores-journal-state":
+                        receipt["initialJournalState"] = INITIAL_JOURNAL.rstrip()
                 negative = service_refusal_fixture(scope, receipt)
                 if drift == "bad-refusal-order":
                     receipt["negativeRequestKinds"].reverse()

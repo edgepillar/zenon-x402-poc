@@ -7,6 +7,7 @@ const HELP = 'Issued API-credit provider source candidate; native/Linux acceptan
   + 'Linux fresh stores only, append --store-request-fd 7 --store-reply-fd 8 for two task-owned regular files.\n'
   + 'For one managed observer, append --observer-request-fd 9 --observer-reply-fd 10 after the store pair.\n'
   + 'Linux-only explicit new journal: node src/issued-provider-cli.js --initialize-journal-fd 3 --output-fd 6 --bootstrap-ms 1000\n'
+  + 'For task-owned initialization, append --journal-request-fd 7 --journal-reply-fd 8 to the journal command.\n'
   + 'Stable Node.js 24.x; plain Linux/macOS x64 or arm64 process, without Node flags or loader environment.\n'
   + 'Four distinct exclusive operator-owned FIFO ends. Public canonical profile then EOF; binary existing TLS frame then EOF.\n'
   + 'Control/output use bounded canonical JSON lines. No stdin, generated key, wallet, secret path or default profile.\n';
