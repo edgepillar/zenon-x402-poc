@@ -2648,6 +2648,73 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         expected = self.channel_cli(channel, material, request)
         return channel, messages, observer, retained, {observer_message: response}, reference, expected, material
 
+    @staticmethod
+    def message_plan_options(options):
+        return {k: v for k, v in options.items() if k not in ("parts", "node_path", "runtime_pin")}
+
+    def test_purchase_messages_match_the_independent_channel_without_an_installation(self):
+        with self.installed_task() as obs:
+            raw, args, request = self.message_inputs()
+            plan = GENERATOR["prepare_fixture_messages"]
+            options = self.message_plan_options(args)
+            no_host = Mock(side_effect=AssertionError)
+            with patch.dict(CANDIDATE["RUNNER"], prepare_host_inputs=no_host, private_store_directory=no_host,
+                            binary_pin=no_host, check_installed_packages=no_host, spending_available_bytes=no_host):
+                line = plan(io.BytesIO(raw), **options)
+                del options["valid_until"]
+                self.assertEqual(plan(io.BytesIO(raw), **options, start_range_ms=(10000, 74499)), line)
+            no_host.assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+            channel = encode(self.plan_cli(request, "--plan-task-channel"))
+            observer = self.observer_message_cli(channel, request)
+            self.assertEqual(observer.pop("version"), 1)
+            self.assertEqual(observer.pop("channelSha256"), pin(channel)["sha256"])
+            grant = json.loads(channel)["predictedGrantId"]
+            selection = json.loads(request)["purchaseInput"]["scenario"]["provider"]["selection"]
+            batches = list(map(json.loads, self.service_batch_cli(channel, request, 33, messages=True)))
+            self.assertEqual([len(batch["messages"]) for batch in batches], [33, 33, 33, 1])
+            self.assertEqual(line, encode(dict(
+                version=1, status="PURCHASE_MESSAGES_PLANNED", authority="NONE", nativeExecutions=0,
+                selectionSha256=args["selection_sha256"], materialSha256=args["material_sha256"],
+                observationsSha256=args["observations_sha256"], sourcePinsSha256=args["source_pins_sha256"],
+                predictedGrantId=grant, capabilityCommitment=selection["capabilityCommitment"], batchSize=33,
+                serviceBatches=[batch["messages"] for batch in batches], observer=observer)))
+
+    def test_purchase_messages_require_reviewed_inputs_and_both_application_codecs(self):
+        with self.installed_task() as obs:
+            raw, args, _ = self.message_inputs()
+            plan = GENERATOR["prepare_fixture_messages"]
+            options = self.message_plan_options(args)
+            stream = io.BytesIO(raw)
+            with self.assertRaises(ValueError):
+                plan(stream, **dict(options, source_pins_sha256="f" * 64))
+            self.assertEqual((stream.tell(), obs.stages[-1]), (0, "SOURCE_PLAN"))
+            for name in ("observations_sha256", "material_sha256", "selection_sha256"):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    plan(io.BytesIO(raw), **dict(options, **{name: "f" * 64}))
+            lines = raw.split(b"\n", 1)
+            observed = json.loads(lines[0])
+            observed["proof"]["publicKey"] = "B" + "A" * 42
+            changed = encode(observed)
+            with self.assertRaises(ValueError):
+                plan(io.BytesIO(changed + lines[1]), **dict(options, observations_sha256=pin(changed)["sha256"]))
+            self.assertEqual(obs.stages[-1], "LOOKUP_CAPABILITY")
+            call = CANDIDATE["node_line"]
+            for flag, stage in (("--capability-messages", "CAPABILITY_MESSAGES"),
+                                ("--observer-message", "OBSERVER_MESSAGE")):
+                def disagree(args, payload, limit):
+                    if args[-1] == flag:
+                        return encode([] if flag == "--capability-messages" else "mismatch")
+                    return call(args, payload, limit)
+
+                with patch.dict(CANDIDATE["project_purchase_messages"].__globals__, node_line=disagree), \
+                        self.assertRaises(ValueError):
+                    plan(io.BytesIO(raw), **options)
+                self.assertEqual(obs.stages[-1], stage)
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+
     def test_fixture_generator_matches_reordered_message_responses_to_every_staged_original(self):
         with self.installed_task() as obs, ExitStack() as reads:
             reference_input, args, request = self.message_inputs()
@@ -2680,8 +2747,15 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertEqual(raw, reference_input)
             args["workload"] = dict(originals=[
                 dict(requestId=f"job.{i:02d}", maxCostUnits=i + 1) for i in reversed(range(100))])
+            projection = json.loads(GENERATOR["prepare_fixture_messages"](
+                io.BytesIO(raw), **self.message_plan_options(args)))
+            keys = [b64decode(item["messageBase64"]) for batch in projection["serviceBatches"] for item in batch]
+            retained = {keys[i]: bytes([i]) * 64 for i in reversed(range(100))}
+            responses = {b64decode(projection["observer"]["messageBase64"]): bytes(range(192, 256))}
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
             request = encode(dict(json.loads(request), workload=args["workload"]))
-            channel, messages, observer, retained, responses, reference, expected, _ = self.retained_channel_case(request)
+            channel, messages, observer, _, _, reference, expected, _ = self.retained_channel_case(request)
             review_observer = Mock(return_value=pin(observer)["sha256"])
             reader = Mock(wraps=GENERATOR["retained_message_reader"](service_responses=retained,
                 observer_responses=responses, review_observer=review_observer))
@@ -6224,7 +6298,7 @@ def preparation_shards(suite):
                 yield item
 
     ordered = sorted(cases(suite), key=lambda case: case.id())
-    if len(ordered) < 265 or len({case.id() for case in ordered}) != len(ordered):
+    if len(ordered) < 267 or len({case.id() for case in ordered}) != len(ordered):
         raise ValueError("Incomplete or duplicate preparation selection")
     # Interleave neighboring tests so a group of expensive cases does not
     # consume one job's entire budget. Keep each class together within a job.

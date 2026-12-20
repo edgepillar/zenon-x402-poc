@@ -218,6 +218,39 @@ def prepare_fixture_purchase(selection, block_return, *, selection_sha256, block
     return line, material
 
 
+def prepare_fixture_messages(stream, *, selection_sha256, material_sha256, observations_sha256,
+                             source_pins_sha256, reserved_bytes, max_database_bytes, workload, batch_size,
+                             profile_limits, bootstrap_ms, total_ms, issued_at, valid_until=_UNSET,
+                             start_range_ms=_UNSET, mark_stage=lambda _stage: None):
+    """Return one private line for collecting synthetic responses before task acquisition."""
+    CANDIDATE["check_source"](dict(sourcePinsSha256=source_pins_sha256), mark_stage)
+    mark_stage("FIXTURE_INPUTS")
+    _, originals, limits = _workload_inputs(workload, batch_size, profile_limits, bootstrap_ms)
+    mark_stage("SPENDING_POLICY")
+    policy = dict(expectedDevice="1", reservedBytes=reserved_bytes, maxDatabaseBytes=max_database_bytes)
+    RUNNER["spending_required_bytes"](policy)
+    purchase = decode(CANDIDATE["assemble_purchase_input"](
+        stream, selection_sha256, material_sha256, observations_sha256, mark_stage))
+    mark_stage("LOOKUP_CAPABILITY")
+    commitment = purchase["scenario"]["provider"]["selection"]["capabilityCommitment"]
+    _lookup_key(purchase["query"]["proof"], commitment)
+    _, templates, until = _profile_window(purchase["scenario"], originals, limits, total_ms,
+                                          issued_at, valid_until, mark_stage, start_range_ms=start_range_ms)
+    grant, messages, observer = CANDIDATE["project_purchase_messages"](
+        purchase, templates, originals, policy, source_pins_sha256, issued_at, until, mark_stage)
+    mark_stage("FIXTURE_MESSAGES")
+    keys = {row["messageBase64"] for row in messages}
+    require(len(keys) == len(messages) == CANDIDATE["REQUEST_COUNT"] and observer["messageBase64"] not in keys)
+    batches = [messages[i:i + batch_size] for i in range(0, len(messages), batch_size)]
+    line = encode(dict(version=1, status="PURCHASE_MESSAGES_PLANNED", authority="NONE", nativeExecutions=0,
+                       selectionSha256=selection_sha256, materialSha256=material_sha256,
+                       observationsSha256=observations_sha256, sourcePinsSha256=source_pins_sha256,
+                       predictedGrantId=grant, capabilityCommitment=commitment,
+                       batchSize=batch_size, serviceBatches=batches, observer=observer))
+    require(len(line) <= LIMIT)
+    return line
+
+
 def prepare_retained_clean_fixtures(selection, *, selection_sha256, request_id, observations,
                                     block_responses, lookup_public_key, lookup_responses,
                                     service_responses, observer_responses, review_unsigned, review_block_return,
