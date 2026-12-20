@@ -606,7 +606,7 @@ for shard in 1 2 3 4; do
 done
 ```
 
-Each job discovers the complete suite, checks for at least 261 unique
+Each job discovers the complete suite, checks for at least 265 unique
 test IDs, sorts them and runs every fourth case starting at its own
 one-based position. New cases enter the same partition automatically.
 Skips, expected failures, unexpected successes and incomplete runs fail
@@ -5099,7 +5099,7 @@ responses, stages no files and leaves G1 open.
 When the approved Linux task is available from the start, use
 `generate_fresh_clean_fixtures` inside its owner process. It combines
 the [empty task check](#check-a-fresh-task-before-collecting-responses),
-the [three response readers](#prepare-a-first-clean-fixture-set-from-the-unsigned-selection)
+the [response readers](#prepare-a-first-clean-fixture-set-from-the-unsigned-selection)
 and v11 staging with file readback. Supply the unsigned selection and
 independent review callbacks described below. No transaction hash or
 previous response table is required when using `inclusionPosition`.
@@ -5280,10 +5280,11 @@ Each must check the complete private input against the approved selection.
 import runpy
 
 generator = runpy.run_path(str(repo / "qualification/generate-clean-fixtures.py"))
+message_readers = dict(read_messages=read_messages)
 stage = generator["prepare_clean_fixture_flow"](
     unsigned_selection, selection_sha256=reviewed_unsigned_sha256,
     request_id=chosen_grant_read_id, observations=observations,
-    read_block=read_block, read_lookup=read_lookup, read_messages=read_messages,
+    read_block=read_block, read_lookup=read_lookup, **message_readers,
     review_unsigned=review_unsigned, review_block_return=review_block_return,
     review_commit_plan=review_commit_plan, review_lookup=review_lookup,
     review_observations=review_observations, review_observer=review_observer,
@@ -5291,8 +5292,9 @@ stage = generator["prepare_clean_fixture_flow"](
 ```
 
 All response tables are dictionaries keyed by the exact input bytes.
-Each value must be 64 raw bytes. Keep the three readers private and
-return only synthetic data. Each reader is called at most once.
+Each value must be 64 raw bytes. Keep the readers private and return
+only synthetic data. With the combined reader below, each reader is
+called at most once.
 
 | Reader | When it runs | Required result |
 | --- | --- | --- |
@@ -5322,6 +5324,34 @@ task identity, private input pins and the funding deadline. Only then does
 `read_messages` receive the ordered tuple of 100 original messages and
 the observer message, including their domain prefixes and zero bytes.
 Replay and recovery reuse the first response. Table order is immaterial.
+
+#### Collect service batches separately from the observer
+
+For a fresh v11 or v12 purchase, or the two-step v11 flow above, set
+`message_readers` to **both** callbacks below. Keep `review_observer`
+and the other reviews unchanged. Select exactly one reading method before
+the first funding review.
+
+```python
+message_readers = dict(
+    read_service_batch=service_responses_for,
+    read_observer=observer_response_for,
+)
+```
+
+The owner supplies both response sources. Each service call receives
+one tuple of original message bytes in request order. With a batch size
+of 33, the calls contain 33, 33, 33 and 1 messages. Return a dictionary
+for that group alone. An entry from another group fails even when the
+count matches. The generator copies each table before requesting the
+next. Replay and recovery require no further calls.
+
+Only after all 100 originals match does the observer reader receive
+its single message. Return a one-entry dictionary. The owner rechecks
+task identity, private pins, available space and expiry before every
+group and the observer call. A failure stops subsequent reads and
+staging. `SERVICE_RESPONSES_002` identifies the second service group.
+`OBSERVER_RESPONSE` identifies the separate observer call.
 
 Any missing, extra or mismatched entry stops assembly before staging
 review. Preserve task records on refusal. No automatic retry occurs.
