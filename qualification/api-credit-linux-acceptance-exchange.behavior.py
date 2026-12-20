@@ -199,6 +199,12 @@ def capture_file(files, name, *, incomplete=None):
     return EvidenceFile()
 
 
+def live_file_sample(count=0):
+    return dict(payer=(7, 42, 12, 0o600, 4096 + count, 100, 200),
+                service=(7, 44, 12, 0o600, 8192 + count, 100, 200),
+                intake=(7, 45, 12, 0o600, 8192 + count, 100, 200))
+
+
 class Transcript:
     def __init__(self, steps, exit_code=0):
         self.steps = deque(steps)
@@ -365,7 +371,7 @@ class Transcript:
             if prepare_observer is None:
                 prepare_observer = self.prepare_observer
         if receipts is not None and observe_service_files is None:
-            observe_service_files = Mock(return_value={"payer": "4096", "service": "8192"})
+            observe_service_files = live_file_sample
         with self.patched_ports(harness):
             return harness("node", Path("."), getattr(self, "outdir", Path(".")), phase, profile, credential,
                            commands, expected, 2000 if phase == "recovery" else 100, 5, {}, peer, receipts, prepare_observer,
@@ -4559,8 +4565,7 @@ class ExchangeTests(unittest.TestCase):
                         buyer_credentials.append(credential)
                         if complete or drift in ("live-payer", "live-service", "live-intake", "aliased-service"):
                             for n in range(3):
-                                self.assertEqual(_kwargs["observe_service_files"](),
-                                                 dict(payer=str(4096 + n), service=str(8192 + n)))
+                                self.assertEqual(_kwargs["observe_service_files"](), live_file_sample(n))
                         if not complete:
                             raise RuntimeError("declared buyer boundary")
                         clock.now += 1.25
@@ -5886,19 +5891,19 @@ class ExchangeTests(unittest.TestCase):
 
     def test_database_lengths_follow_matched_replies_before_the_next_command(self):
         commands, expected, replies, _, exchange_with = self.receipt_dialogue()
-        for stop in (None, 0, 50, 100):
+        checkpoints = (("handoff", 0), ("firstBatch", 50), ("secondBatch", 100), ("exactReplay", 100))
+        for stop in (None, 0, 1, 2, 3):
             with self.subTest(stop=stop):
                 ports, received = exchange_with(replies)
                 observed = {}
 
                 def sample():
-                    count = len(received)
-                    self.assertEqual(count, (0, 50, 100)[len(observed)])
-                    if count == stop:
+                    label, count = checkpoints[len(observed)]
+                    self.assertEqual(len(received), count)
+                    if len(observed) == stop:
                         raise OSError("observation unavailable")
-                    sizes = dict(payer=str(4096 + count), service=str(8192 + 2 * count))
-                    observed[{0: "handoff", 50: "firstBatch", 100: "secondBatch"}[count]] = sizes
-                    return sizes
+                    observed[label] = dict(payer=str(4096 + count), service=str(8192 + count))
+                    return live_file_sample(count)
 
                 def run():
                     return ports.exchange(self.harness, commands, expected, activate=True, receipts=received,
@@ -5906,13 +5911,16 @@ class ExchangeTests(unittest.TestCase):
 
                 if stop is None:
                     self.assertEqual(run()["status"], "PROCESS_PROTOCOL_PASS")
-                    self.assertEqual(len(observed), 3)
+                    self.assertEqual(len(observed), 4)
+                    self.assertEqual(ports.report["replayFileMetadataChanges"], [])
                 else:
                     with self.assertRaises(OSError):
                         run()
                     self.assertEqual(ports.report["status"], "UNKNOWN")
-                    self.assertEqual(ports.report["commandsWritten"], 4 + stop)
-                    self.assertEqual(next(data for role, data in ports.steps if role == "command"), commands[4 + stop])
+                    written = (4, 54, 104, 105)[stop]
+                    self.assertEqual(ports.report["commandsWritten"], written)
+                    self.assertEqual(next(data for role, data in ports.steps if role == "command"), commands[written])
+                    self.assertNotIn("replayFileMetadataChanges", ports.report)
                 self.assertEqual(ports.report["serviceDatabaseBytes"], observed)
 
         # A delayed sample cannot extend the deadline or allow a replay.
@@ -5921,7 +5929,7 @@ class ExchangeTests(unittest.TestCase):
         def delayed_sample():
             if len(received) == 100:
                 ports.now = 5
-            return dict(payer="4096", service="8192")
+            return live_file_sample()
 
         with self.assertRaises(ValueError):
             ports.exchange(self.harness, commands, expected, activate=True, receipts=received,
@@ -5929,6 +5937,30 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(ports.report["status"], "UNKNOWN")
         self.assertEqual(ports.report["commandsWritten"], 104)
         self.assertNotIn("exactReplay", ports.report["commandTimingUs"])
+
+    def test_exact_replay_requires_unchanged_live_metadata_before_close(self):
+        commands, expected, replies, codes, exchange_with = self.receipt_dialogue()
+        for roles, field in ((("payer",), 5), (("service",), 6), (("intake",), 5),
+                             (("payer", "service"), 4)):
+            with self.subTest(roles=roles, field=field):
+                ports, received = exchange_with(replies)
+                after = live_file_sample(100)
+                for role in roles:
+                    row = list(after[role])
+                    row[field] += 1
+                    after[role] = tuple(row)
+                sample = Mock(side_effect=[live_file_sample(n) for n in (0, 50, 100)] + [after])
+                with self.assertRaises(ValueError):
+                    ports.exchange(self.harness, commands, expected, activate=True, receipts=received,
+                                   observe_service_files=sample)
+                self.assertEqual(received, codes)
+                self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertEqual(ports.report["repliesMatched"], 105)
+                self.assertEqual(ports.report["commandsWritten"], 105)
+                self.assertEqual(ports.steps[0], ("command", CLOSE_COMMAND))
+                self.assertEqual(ports.report["replayFileMetadataChanges"], list(roles))
+                sizes = ports.report["serviceDatabaseBytes"]
+                self.assertEqual(sizes["secondBatch"] == sizes["exactReplay"], field != 4)
 
     def test_unfinished_service_intervals_stay_absent(self):
         commands, expected, replies, _, exchange_with = self.receipt_dialogue()
@@ -5945,6 +5977,7 @@ class ExchangeTests(unittest.TestCase):
                     ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
                 self.assertEqual(ports.report["status"], "UNKNOWN")
                 self.assertEqual(ports.report["repliesMatched"], index)
+                self.assertNotIn("replayFileMetadataChanges", ports.report)
                 self.assertEqual(ports.report["serviceTimingUs"], intervals)
                 self.assertEqual(set(ports.report["serviceDatabaseBytes"]), {
                     key for boundary, key in ((4, "handoff"), (54, "firstBatch"), (104, "secondBatch"))

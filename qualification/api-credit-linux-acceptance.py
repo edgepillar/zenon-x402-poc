@@ -143,6 +143,7 @@ SERVICE_FILE_CHECKPOINTS = {
     FIRST_SERVICE_REPLY: "handoff",
     FIRST_SERVICE_REPLY + BUYER_SERVICE_BATCH_SIZE: "firstBatch",
     FIRST_SERVICE_REPLY + DISTINCT_SERVICE_REQUESTS: "secondBatch",
+    BUYER_REPLY_FRAMES: "exactReplay",
 }
 BUYER_SERVICE_PAUSE_MS = 1050
 # The read-only history owner waits one window plus one millisecond after
@@ -2236,6 +2237,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         resume_service_at = None
         service_start = None
         command_start = None
+        before_replay = None
 
         def finish_interval(label, now):
             # These observations never grant time or advance the command stream.
@@ -2399,11 +2401,24 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                 # Sample only after a complete match, before the next command can write.
                                 if receipts is not None and command_index in SERVICE_FILE_CHECKPOINTS:
                                     checkpoint = SERVICE_FILE_CHECKPOINTS[command_index]
-                                    report["serviceDatabaseBytes"][checkpoint] = observe_service_files()
+                                    files = observe_service_files()
+                                    report["serviceDatabaseBytes"][checkpoint] = {
+                                        role: str(files[role][4]) for role in ("payer", "service")}
+                                    if checkpoint == "secondBatch":
+                                        before_replay = files
+                                    elif checkpoint == "exactReplay":
+                                        # The buyer reads local history. Compare before close can
+                                        # change the files and keep raw identities out of evidence.
+                                        require(before_replay is not None)
+                                        changed = [role for role in ("payer", "service", "intake")
+                                                   if before_replay[role] != files[role]]
+                                        report["replayFileMetadataChanges"] = changed
+                                        require(not changed)
         require(not reply_buffer and report["repliesMatched"] == len(expected))
         if pause_before is not None:
             require(report["serviceAdmissionPauseMatched"]
-                    and set(report["serviceDatabaseBytes"]) == {"handoff", "firstBatch", "secondBatch"})
+                    and set(report["serviceDatabaseBytes"]) == set(SERVICE_FILE_CHECKPOINTS.values())
+                    and report.get("replayFileMetadataChanges") == [])
         require(credential is None or report["commandsWritten"] == len(commands))
         # On this path every earlier buyer poll required a live child. The
         # observer has already been waited for. Only this process is reaped
@@ -5021,13 +5036,13 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
     def require_provider_files():
         service, intake = live_provider_files()
         require((service[:2], intake[:2]) == provider_ids)
-        return service
+        return service, intake
 
     def observe_service_files():
         payer = database_identity(payer_path)
-        service = require_provider_files()
+        service, intake = require_provider_files()
         require(payer[:2] == prepared_payer[0][:2])
-        return {"payer": str(payer[4]), "service": str(service[4])}
+        return {"payer": payer, "service": service, "intake": intake}
 
     def observe_funding():
         rpc.observe_funding()
