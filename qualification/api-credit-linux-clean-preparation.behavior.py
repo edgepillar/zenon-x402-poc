@@ -3359,6 +3359,89 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             refused.assert_called_once()
             port.assert_not_called()
 
+    def test_fixture_space_loss_after_channel_review_stops_before_collecting_responses(self):
+        with self.installed_task() as obs, self.fresh_layout() as layout:
+            raw, args, _ = self.generator_inputs()
+            stopped = Mock(side_effect=AssertionError("response reader entered"))
+
+            def review(request, line):
+                nonlocal required
+                host = json.loads(json.loads(request)["hostReceipt"])
+                planned = json.loads(line)
+                # The full reply transcript includes its funding prefix. Only the
+                # command prefix is fixed before service authorizations arrive.
+                required = (int(host["requiredFreeBytes"]) + planned["buyerChannelBytes"]["output"]
+                            + planned["fundingCommandsPin"]["bytes"] + planned["rpcFixturePin"]["bytes"]
+                            + sum(item["bytes"] for item in planned["taskProfilePins"].values())
+                            + sum(item["bytes"] for item in RUNNER["synthetic_fixture_pins"](args["parts"]).values()))
+                obs.available = required - 1
+                return pin(line)["sha256"]
+
+            required = None
+            with self.assertRaises(ValueError) as refusal:
+                GENERATOR["generate_clean_fixtures"](self.task, io.BytesIO(raw), **args, provision_layout=True,
+                    review_channel=review, read_responses=stopped, review_staging=stopped)
+            stopped.assert_not_called()
+            self.assertEqual(obs.stages[-1], "FIXTURE_CAPACITY")
+            self.assertEqual((len(layout.objects), len(layout.files), self.task.write.call_count), (1, 0, 3))
+            error = refusal.exception
+            self.assertIsInstance(error, GENERATOR["CapacityError"])
+            self.assertEqual((error.required_bytes, error.available_bytes, error.shortfall_bytes),
+                             (required, required - 1, 1))
+
+    def test_fixture_capacity_uses_the_known_bytes_then_the_complete_handoff_plan(self):
+        with self.installed_task() as obs:
+            raw, args, request = self.generator_inputs()
+            channel = encode(self.plan_cli(request, "--plan-task-channel"))
+            selection, staging, manifest = self.channel_cli(channel, self.response_line(channel), request, refusal=True)
+            plan, pins = json.loads(staging), json.loads(manifest)["fixturePins"]
+            full = int(plan["requiredBeforeStagingBytes"])
+            known = ("runProfile", "providerProfile", "rpcFixture", "runReplies", "credential", "providerTls", "rpcTls")
+            minimum = (int(plan["requiredAfterStagingBytes"]) + sum(pins[k]["bytes"] for k in known)
+                       + json.loads(channel)["fundingCommandsPin"]["bytes"])
+            self.assertLess(minimum, full - 1)
+            stopped = Mock(side_effect=AssertionError)
+            reader = Mock(return_value=(dict(batchSize=33), dict(messageSha256=pin(b"observer")["sha256"])))
+            args.update(review_channel=Mock(return_value=pin(channel)["sha256"]), read_responses=reader,
+                        review_handoff_refusal=stopped, review_staging=stopped)
+            generate = GENERATOR["generate_handoff_refusal_fixtures"]
+            with patch.dict(CANDIDATE, plan_installed_channel=Mock(return_value=(request, channel)),
+                            prepare_channel_messages=Mock(return_value=((), b"observer")),
+                            plan_installed_from_channel=Mock(return_value=(selection, staging))):
+                # A rise in live capacity cannot change the reviewed host receipt.
+                old = json.loads(request)
+                old["hostReceipt"] = encode(dict(json.loads(old["hostReceipt"]),
+                                                 availableBytes=str(minimum - 1))).decode()
+                with patch.dict(CANDIDATE, plan_installed_channel=Mock(return_value=(encode(old), channel))), \
+                        self.assertRaises(GENERATOR["CapacityError"]) as stale:
+                    generate(self.task, io.BytesIO(raw), **args)
+                self.assertEqual((obs.stages[-1], stale.exception.shortfall_bytes), ("CHANNEL_CAPACITY", 1))
+                with patch.dict(CANDIDATE["RUNNER"], spending_available_bytes=Mock(side_effect=OSError)), \
+                        self.assertRaises(OSError):
+                    generate(self.task, io.BytesIO(raw), **args)
+                self.assertEqual(obs.stages[-1], "FIXTURE_SPACE_READ")
+                args["review_channel"].assert_not_called()
+                reader.assert_not_called()
+
+                def lose_space(*_):
+                    obs.available -= 1
+                    return pin(staging)["sha256"]
+
+                for available in (minimum, full - 1, full):
+                    with self.subTest(available=available):
+                        obs.available = available
+                        reader.reset_mock()
+                        review = Mock(side_effect=lose_space)
+                        with self.assertRaises(GENERATOR["CapacityError"]) as refusal:
+                            generate(self.task, io.BytesIO(raw), **dict(args, review_staging=review))
+                        reader.assert_called_once()
+                        self.assertEqual(obs.stages[-1], "FIXTURE_CAPACITY")
+                        self.assertEqual(refusal.exception.required_bytes, full)
+                        self.assertEqual(refusal.exception.shortfall_bytes, full - obs.available)
+                        self.assertEqual(review.call_count, int(available == full))
+            stopped.assert_not_called()
+            self.task.write.assert_not_called()
+
     def test_fixture_generator_rechecks_owner_across_reviews_and_never_retries(self):
         with self.installed_task() as obs:
             raw, args, request = self.generator_inputs()
@@ -4144,11 +4227,13 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 return self.write(name, data, disposable=disposable)
 
             self.task.write.side_effect = write
-            with self.assertRaises(ValueError):
+            with self.assertRaises(CANDIDATE["CapacityError"]) as failure:
                 CANDIDATE["stage_assembled_handoff_refusal"](
                     self.task, raw + staging + manifest, assembly_exit=0, staging_sha256=pin(staging)["sha256"],
                     handoff_refusal_sha256=plan["handoffRefusalSha256"], parts=self.parts, mark_stage=obs.stages.append)
             self.assertEqual(obs.stages[-1], "STAGING_CAPACITY")
+            self.assertEqual(failure.exception.shortfall_bytes, 1)
+            self.assertEqual(failure.exception.required_bytes, int(plan["requiredAfterStagingBytes"]) + 32)
             self.assertEqual(self.task.write.call_count, 17)
             self.assertEqual(list(self.files), [row["name"] for row in plan["writes"][:-1]])
             self.assertNotIn("credential.bin", self.files)

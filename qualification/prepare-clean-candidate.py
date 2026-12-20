@@ -1335,14 +1335,23 @@ def bind_fresh_task(task, *, node_path, runtime_pin, source_pins_sha256, reserve
     return report, recheck
 
 
-class LayoutCapacityError(ValueError):
-    """A successful measurement fell short of the layout floor."""
+class CapacityError(ValueError):
+    """A valid space observation fell short of the selected byte requirement."""
 
     def __init__(self, required, available):
         super().__init__("API_CREDIT_LINUX_ACCEPTANCE_REFUSED")
         self.required_bytes = required
         self.available_bytes = available
         self.shortfall_bytes = required - available
+
+
+class LayoutCapacityError(CapacityError):
+    """Preserve the distinct failure for the initial task layout."""
+
+
+def require_capacity(required, available):
+    if available < required:
+        raise CapacityError(required, available)
 
 
 def _check_layout_capacity(scratch, policy, mark_stage):
@@ -2103,7 +2112,7 @@ def _stage_installed(task, scratch, inputs, parts, mark_stage):
     mark_stage("STAGING_CAPACITY")
     total = len(inputs["new_manifest"]) + sum(row["bytes"] for row in manifest["fixturePins"].values())
     required = int(observed["requiredFreeBytes"])
-    require(int(observed["availableBytes"]) >= required + total)
+    require_capacity(required + total, int(observed["availableBytes"]))
 
     def before_write(remaining):
         # Source checks, readback and earlier registered writes can consume
@@ -2112,8 +2121,10 @@ def _stage_installed(task, scratch, inputs, parts, mark_stage):
         require(task.scratch == scratch and os.environ.get("SPV_TASK_SCRATCH", str(scratch)) == str(scratch))
         current = RUNNER["private_store_directory"](scratch)
         require((current.st_dev, current.st_ino) == (original.st_dev, original.st_ino))
+        mark_stage("STAGING_SPACE_READ")
+        available = RUNNER["spending_available_bytes"](spending)
         mark_stage("STAGING_CAPACITY")
-        require(RUNNER["spending_available_bytes"](spending) >= required + remaining)
+        require_capacity(required + remaining, available)
         mark_stage("STAGING")
         if time.time_ns() // 1_000_000 >= closes:
             mark_stage("FUNDING_WINDOW")
