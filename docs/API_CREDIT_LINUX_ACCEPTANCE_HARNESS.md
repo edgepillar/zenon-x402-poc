@@ -423,7 +423,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 152 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 66 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 71 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -715,6 +715,7 @@ Modules shared by both roles count once per role.
 | Buyer | 181 | 485 | 336 | 5 | 4 | 25 |
 | Provider | 107 | 321 | 215 | 1 | 3 | 3 |
 | RPC server | 72 | 178 | 127 | 1 | Out of scope | Out of scope |
+| Clean G1 helper programs (combined) | 135 | 423 | 278 | 0 | 3 | 8 |
 
 V8 links the checked source bytes in separate module maps without
 evaluating application code. Static relative requests from each role stay
@@ -760,6 +761,30 @@ supplies the name `WebSocketServer`. No listener starts and no TLS input
 is needed. For `rpc-parse-N`, `rpc-resolve-N` and `rpc-link-N`, count in
 discovery order, starting with the server at one. `rpc-inputs` covers the
 shared sources, fixture and required wrapper request.
+
+The `probes` result covers the five helper entries in the order below.
+They share one link map, separate from the applications and RPC server.
+The eight deferred local imports cover the payer, observer and ledger
+owners. Payer setup also checks one deferred builtin, `node:fs`, for
+`lstatSync`. It never calls the function.
+
+| Entry | Deferred calls in source order |
+| --- | --- |
+| 1. Acceptance preflight | None directly |
+| 2. Payer setup | Filesystem lookup and the V6 store factory under its local alias |
+| 3. Observer preparation | Observer store and observation producer |
+| 4. Service negatives | None directly |
+| 5. Ledger probe | Spending reader, service ledger, two intake reads and V6 history reader |
+
+For `probes-parse-N`, `probes-resolve-N`, `probes-deferred-N` and
+`probes-link-N`, count the five entries first, then dependencies in
+discovery order. For `probes-local-N`, count the nine calls in the table,
+including the builtin. A missing dependency can also stop at
+`probes-coverage`. At `probes-local-coverage`, compare both the target
+and binding of each call, including repeated reads. The three deferred
+package imports come from the payment module shared by both catalogs.
+This check excludes the separate retained-funding SPV entry and does
+not open stores, construct fixtures or run the helpers.
 
 A `source-vm` failure indicates missing VM APIs or flags. For each role,
 `parse-N` and `resolve-N` identify the source being parsed or its imports.
@@ -811,8 +836,10 @@ to ES modules, 13 to CommonJS and 25 to builtins. Each request resolves
 from its own parent. The linker checks namespace keys at eight package
 entry points and binds the six static package imports and seven deferred
 probes across both catalogs to the selected ES modules. It repeats the
-28 local call checks and links the RPC
-server against the selected `ws` wrapper in place of the stand-in.
+28 local call checks and links the RPC server against the selected
+`ws` wrapper in place of the stand-in. It also links the five clean G1
+helpers against the selected SDK and Noble modules. SQLite remains a
+stand-in in both link modes.
 The SDK entry requires
 16 export names shared with the runtime probe. A missing name stops at
 `package-exports-sdk` before any package evaluation.
