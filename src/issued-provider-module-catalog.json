@@ -2523,14 +2523,14 @@
     },
     {
       "path": "src/issued-provider-cli-invocation.js",
-      "bytes": 2294,
-      "sha256": "40e5f48d8f273f2467479d61dcbf2052afafe4a180609c96ecdcf449228b111e",
+      "bytes": 2974,
+      "sha256": "a77012c04227d309c5cfb105b7e99bdf67e709912dc51e9c9ca3dec11e36b5d9",
       "format": "module"
     },
     {
       "path": "src/issued-provider-cli.js",
-      "bytes": 3560,
-      "sha256": "8ecfc03bf8e61dd6198319910e9a21e40e8cebefffb5461aee64d96aa1c396f4",
+      "bytes": 3674,
+      "sha256": "c380d72ef9598fe058df0fe48960c7bc5b918683bf7c2ebc9d040c9d00486c1e",
       "format": "module"
     },
     {
@@ -2577,14 +2577,14 @@
     },
     {
       "path": "src/issued-provider-native-operator.js",
-      "bytes": 19755,
-      "sha256": "a980af2bb75fac100fa2b0cef36a13e7347e1d1682cf7c85786f9b2ff35e78cb",
+      "bytes": 20551,
+      "sha256": "0c56e393bdd0aec43e48b04494edc6f002d8aefaa4bf05ab13fa216b3e6bf8b5",
       "format": "module"
     },
     {
       "path": "src/issued-provider-native-pipes.js",
-      "bytes": 9378,
-      "sha256": "0b707e89f6fa61abd2da2a40e83cf774459befd2e7a57609dd993d4a333afe9e",
+      "bytes": 13402,
+      "sha256": "7983a989a011dbe5ced3c9b19d92978c97eef456e1895b1010d22c8c3b748368",
       "format": "module"
     },
     {

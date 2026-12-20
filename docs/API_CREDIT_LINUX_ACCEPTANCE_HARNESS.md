@@ -7135,10 +7135,50 @@ first statement. The intake also reserves all siblings starting with its
 basename and a hyphen. A failed startup holds the attempt. Preserve partial
 state for review and do not retry, adopt or remove the files.
 
-Memory tests substitute the captured configuration, filesystem, database
-and provider transport. They stop at the provider factory. The operator
-still needs a task-owner channel for these calls. Linux registration,
-SQLite durability, interprocess fencing and G1 acceptance remain open.
+### Reserve the managed store channels
+
+For a clean v11 fixture without retained SPV, the task owner can prepare
+a single-use command with managed payer, service and intake creation.
+Preparation reserves 49 capture files and starts no processes.
+
+```python
+command, run_once = runner["prepare_candidate_store_evidence"](
+    task, python=reviewed_python, manifest_sha256=reviewed_manifest_sha256,
+)
+```
+
+**Keep execution on hold** until the supervisor can also account for
+spending and observer files, SQLite sidecars, journal initialization
+and atomic journal replacements. The journal-only check above retains
+its own evidence and cannot supply the live journal for this command.
+
+After separate approval and with that support, the owner would call
+`run_once(timeout=reviewed_seconds)` once. The owner handles the payer
+request after preflight and offer refusal. Only the fresh provider gets
+the extra pair of descriptors via `--store-request-fd` and
+`--store-reply-fd`. Both files start empty, private and distinct. The
+provider appends the service request followed by the intake request.
+Each line contains the role, one space, the public provider profile's
+SHA-256 in lowercase hex and a newline. The owner chooses both paths
+from its pinned fixture and registers each file on demand. It checks
+that the service file is nonempty before creating the intake file.
+
+The provider reads each reply as the role, one space, the decimal file
+identity and a newline. The two requests total 145 bytes and the two
+replies are capped at 144 bytes. Both synchronous calls share one
+`bootstrapMs` allowance from the first request, with 5 ms polling waits.
+This check cannot interrupt a blocking filesystem call.
+
+Before reading the buyer credential, the runner compares both records
+with the selected profile and observed database identities. The owner
+rechecks the transcripts and file identities before retaining results.
+Hold partial state on failure. A `RUNNER_EVIDENCE_MATCHED` result still
+reports `durableFilesRegisteredByRunner=false`. The owner creates these
+three databases separately from the runner's captures.
+
+The channel and owner exchange have been tested with simulated files,
+processes and storage. Linux registration, SQLite durability,
+interprocess fencing and G1 acceptance remain open.
 
 ## Reserve process evidence for a full candidate
 

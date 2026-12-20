@@ -4,6 +4,7 @@ import { captureIssuedProviderCliInvocation, issuedProviderRunDiagnostic } from 
 
 const HELP = 'Issued API-credit provider source candidate; native/Linux acceptance is OPEN.\n'
   + 'node src/issued-provider-cli.js --profile-fd 3 --tls-fd 4 --input-fd 5 --output-fd 6 --bootstrap-ms 1000\n'
+  + 'Linux fresh stores only, append --store-request-fd 7 --store-reply-fd 8 for two task-owned regular files.\n'
   + 'Linux-only explicit new journal: node src/issued-provider-cli.js --initialize-journal-fd 3 --output-fd 6 --bootstrap-ms 1000\n'
   + 'Stable Node.js 24.x; plain Linux/macOS x64 or arm64 process, without Node flags or loader environment.\n'
   + 'Four distinct exclusive operator-owned FIFO ends. Public canonical profile then EOF; binary existing TLS frame then EOF.\n'
