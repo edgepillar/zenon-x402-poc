@@ -100,6 +100,8 @@ STORE_MODE = "--execute-owner-stores"
 STORE_REQUEST = "provider-create.request.private.bin"
 STORE_REPLY = "provider-create.reply.private.bin"
 STORE_ROLES = ("service", "intake")
+OBSERVER_REQUEST = "observer-create.request.private.bin"
+OBSERVER_REPLY = "observer-create.reply.private.bin"
 SPENDING_REQUEST = "spending-create.request.private.bin"
 SPENDING_REPLY = "spending-create.reply.private.bin"
 EMPTY_PAYER_CAP = 1024 * 1024
@@ -1581,8 +1583,9 @@ class ProviderProcess:
             options = []
             if isinstance(self.outdir, _ExecutionOutputs) and self.outdir.files.mode == "owner-stores":
                 channel = self.outdir.provider_descriptors(owned)
-                require(not self.fds.intersection(channel))
-                options = ["--store-request-fd", str(channel[0]), "--store-reply-fd", str(channel[1])]
+                require(len(set(channel)) == 4 and not self.fds.intersection(channel))
+                options = ["--store-request-fd", str(channel[0]), "--store-reply-fd", str(channel[1]),
+                           "--observer-request-fd", str(channel[2]), "--observer-reply-fd", str(channel[3])]
             launch_start, remaining = begin_launch(self.report, self.deadline, minimum_ms=1)
             bootstrap_ms = min(self.bootstrap_ms, remaining)
             self.child = subprocess.Popen([str(self.node), PROVIDER_ENTRY, "--profile-fd", str(profile_fd), "--tls-fd", str(tls_fd),
@@ -3137,6 +3140,8 @@ def _reserved_slots(mode):
         if mode == "owner-stores":
             yield STORE_REQUEST
             yield STORE_REPLY
+            yield OBSERVER_REQUEST
+            yield OBSERVER_REPLY
             yield SPENDING_REQUEST
             yield SPENDING_REPLY
         if mode != "payer-only":
@@ -3181,9 +3186,9 @@ def _check_folder(root, mode):
 
 
 def _slot_cap(name):
-    if name == SPENDING_REQUEST:
+    if name in (SPENDING_REQUEST, OBSERVER_REQUEST):
         return 74
-    if name == SPENDING_REPLY:
+    if name in (SPENDING_REPLY, OBSERVER_REPLY):
         return 72
     if name == STORE_REQUEST:
         return 145
@@ -3319,7 +3324,8 @@ class _ExecutionOutputs:
 
     def provider_descriptors(self, stack):
         require(self.files.mode == "owner-stores" and PAYER_REPLY in self.captured)
-        return self._channel(stack, STORE_REQUEST, STORE_REPLY)
+        return (*self._channel(stack, STORE_REQUEST, STORE_REPLY),
+                *self._channel(stack, OBSERVER_REQUEST, OBSERVER_REPLY))
 
     def spending_descriptors(self, stack):
         require(self.files.mode == "owner-stores" and STORE_REPLY in self.captured)
@@ -3336,7 +3342,7 @@ class _ExecutionOutputs:
         stack.callback(os.close, fd)
         require(_slot_identity(os.fstat(fd)) == files.slots[reply] == files.snapshot(reply, 0))
         require(min(fd, request.fileno()) >= 3 and fd != request.fileno())
-        if output in (STORE_REQUEST, SPENDING_REQUEST):
+        if output in (STORE_REQUEST, SPENDING_REQUEST, OBSERVER_REQUEST):
             require(max(fd, request.fileno()) <= 1023)
         files.pending.remove(reply)
         files.writing.add(reply)
@@ -3355,6 +3361,12 @@ class _ExecutionOutputs:
 
     def check_provider(self, profile_digest, identities):
         self._check_stores(profile_digest, identities, STORE_ROLES, STORE_REQUEST, STORE_REPLY)
+
+    def check_observer(self, profile_digest, path):
+        row = database_identity(path)
+        require(row[4] > 0)
+        self._check_stores(_observer_digest(profile_digest, path), (row[:2],), ("observer",),
+                           OBSERVER_REQUEST, OBSERVER_REPLY)
 
     def check_spending(self):
         digest, path = self.spending_selection
@@ -3841,12 +3853,21 @@ def _store_requests(profile_digest, roles=STORE_ROLES):
     return b"".join(f"{role} {profile_digest}\n".encode("ascii") for role in roles)
 
 
-def _store_allocations(task, files, profile_digest, paths, spending, *, buyer=False):
+def _observer_digest(profile_digest, path):
+    require(re.fullmatch("[a-f0-9]{64}", profile_digest)
+            and re.fullmatch(r"funding-observer-[a-f0-9]{64}\.sqlite", path.name))
+    return hashlib.sha256((profile_digest + "\n" + path.name).encode("ascii")).hexdigest()
+
+
+def _store_allocations(task, files, profile_digest, paths, spending, *, channel="provider", before_write=None):
     """Keep the destination selection in the task owner, outside the runner."""
     root, folder = files.root, files.folder
     parents = tuple(_directory_id(path.parent) for path in paths)
-    roles = ("spending",) if buyer else STORE_ROLES
-    output, response = (SPENDING_REQUEST, SPENDING_REPLY) if buyer else (STORE_REQUEST, STORE_REPLY)
+    roles, output, response = {
+        "provider": (STORE_ROLES, STORE_REQUEST, STORE_REPLY),
+        "spending": (("spending",), SPENDING_REQUEST, SPENDING_REPLY),
+        "observer": (("observer",), OBSERVER_REQUEST, OBSERVER_REPLY),
+    }[channel]
     require(len(paths) == len(set(paths)) == len(roles) and all(row[0] == files.owner[0] for row in parents))
     required = spending_required_bytes(spending["filePolicy"])
     messages = _store_requests(profile_digest, roles)
@@ -3891,6 +3912,8 @@ def _store_allocations(task, files, profile_digest, paths, spending, *, buyer=Fa
                 evidence("started.private.json", marker)
                 evidence(output, prefix)
                 evidence(response, replies)
+                if before_write is not None:
+                    before_write()
                 if not identities:
                     writer = stack.enter_context(files.open(folder / response))
                 require_capacity(required, spending_available_bytes(spending))
@@ -3930,7 +3953,10 @@ def _payer_operation(task, files, manifest, command, finish):
         serve_provider, verify_provider = _store_allocations(
             task, files, manifest["fixturePins"]["providerProfile"]["sha256"], paths[2:4], spending)
         serve_spending, verify_spending = _store_allocations(
-            task, files, manifest["fixturePins"]["runProfile"]["sha256"], paths[1:2], spending, buyer=True)
+            task, files, manifest["fixturePins"]["runProfile"]["sha256"], paths[1:2], spending, channel="spending")
+        observer_digest = _observer_digest(manifest["fixturePins"]["providerProfile"]["sha256"], paths[4])
+        serve_observer, verify_observer = _store_allocations(
+            task, files, observer_digest, paths[4:5], spending, channel="observer", before_write=verify_spending)
     payer = paths[0]
     parent = _directory_id(payer.parent)
     require(parent[0] == files.owner[0])
@@ -3979,7 +4005,9 @@ def _payer_operation(task, files, manifest, command, finish):
                     if stores:
                         provider_ids = serve_provider(done, row[:2])
                         if not done.is_set():
-                            serve_spending(done, row[:2], *provider_ids)
+                            spending_ids = serve_spending(done, row[:2], *provider_ids)
+                            if not done.is_set():
+                                serve_observer(done, row[:2], *provider_ids, *spending_ids)
                     return
             except Exception as error:
                 errors.append(error)
@@ -4003,6 +4031,7 @@ def _payer_operation(task, files, manifest, command, finish):
             require(final[:2] == created and final[4] > 0)
             verify_provider()
             verify_spending()
+            verify_observer()
             return finish(receipt)
         require(final[:2] == created and 0 < final[4] <= EMPTY_PAYER_CAP)
         payer_pin = pin(checked(payer, EMPTY_PAYER_CAP, True))
@@ -4518,13 +4547,19 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
         rpc.observe_funding()
         require_provider_files()
 
+    def check_observer_store():
+        if execution_mode == STORE_MODE:
+            outdir.check_observer(manifest["fixturePins"]["providerProfile"]["sha256"], recovery_files[4])
+
     def prepare_observer():
         mark_stage("OBSERVER_PREPARATION")
         observe_funding()
+        check_observer_store()
         verify_sources(repo, manifest["sourcePins"])
         require(binary_pin(node) == expected_node)
         prepare_provider_observer(node, repo, outdir, probes["observer-preparation"], deadline, environment, provider,
                                   funding_window)
+        check_observer_store()
         rpc.require_running()
         mark_stage("BUYER_EXCHANGE")
 
@@ -4631,6 +4666,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
             before_provider_wait = waited_child_usage()
             provider.close(receipts)
             provider_usage = usage_delta(before_provider_wait, waited_child_usage())
+            check_observer_store()
         rpc_observation = rpc.finish()
     finally:
         credential[:] = b"\0" * len(credential)

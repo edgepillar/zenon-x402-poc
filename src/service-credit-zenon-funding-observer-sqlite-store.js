@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { allocateFreshSqliteFile, sqliteFileAllocationPending } from './sqlite-database-open-state.js';
 import { types as utilTypes } from 'node:util';
 import {
   applyZenonFundingMomentumVersionLineage,
@@ -942,10 +943,11 @@ function configureConnection(database, configuration, creating) {
   }
 }
 
-function openDatabase(configuration, before, creating, boundary) {
+function openDatabase(configuration, before, creating, boundary, allocation = null) {
   let database;
   try {
     inspectSidecars(configuration, boundary.uid, creating);
+    allocation?.recheck();
     database = new DatabaseSync(configuration.databasePath, {
       allowExtension: false,
       enableDoubleQuotedStringLiterals: false,
@@ -960,6 +962,10 @@ function openDatabase(configuration, before, creating, boundary) {
       || (creating ? !sameGeneration(before, after) : !sameIdentity(before, after))
     ) {
       fail('ZENON_FUNDING_OBSERVER_STORE_UNSAFE_FILE');
+    }
+    if (allocation) {
+      allocation.recheck();
+      inspectSidecars(configuration, boundary.uid, true);
     }
     configureConnection(database, configuration, creating);
     return database;
@@ -1351,7 +1357,44 @@ export class ZenonFundingObserverSqliteStore {
     this.#authority = authority;
   }
 
+  // One clean, task-owned binding. The first use cannot adopt a file,
+  // even when it contains a matching record. Replays can only open that
+  // same initialized file. Any uncertain attempt consumes the opener.
+  static managedOpener(allocate) {
+    if (typeof allocate !== 'function' || utilTypes.isProxy(allocate)
+        || utilTypes.isAsyncFunction(allocate) || utilTypes.isGeneratorFunction(allocate)) {
+      fail('ZENON_FUNDING_OBSERVER_STORE_INVALID_CONFIGURATION');
+    }
+    let original = null, previous = null, held = false;
+    return OBJECT_FREEZE((selection, initialState, expectedRecordKey) => {
+      if (held || (previous && (!previous.#closed || previous.#quarantined))) {
+        fail('ZENON_FUNDING_OBSERVER_STORE_UNSAFE_FILE');
+      }
+      held = true;
+      const { databasePath, allowedRoot, authorityRecord } = selection;
+      const common = { databasePath, allowedRoot, authorityRecord };
+      let store;
+      if (original === null) {
+        store = ZenonFundingObserverSqliteStore.#create({ ...common, initialState }, { allocate, expectedRecordKey });
+        original = { ...common, expectedRecordKey, identity: store.#identity };
+      } else {
+        if (databasePath !== original.databasePath || allowedRoot !== original.allowedRoot
+            || authorityRecord !== original.authorityRecord || expectedRecordKey !== original.expectedRecordKey) {
+          fail('ZENON_FUNDING_OBSERVER_STORE_RECORD_KEY_MISMATCH');
+        }
+        store = ZenonFundingObserverSqliteStore.#openExisting({ ...common, expectedRecordKey }, original.identity);
+      }
+      previous = store;
+      held = false;
+      return store;
+    });
+  }
+
   static create(options) {
+    return ZenonFundingObserverSqliteStore.#create(options, null);
+  }
+
+  static #create(options, managed) {
     const configuration = captureCreateConfiguration(options);
     const recordKey = deriveZenonFundingObserverSqliteRecordKey(
       configuration.initialState,
@@ -1359,8 +1402,22 @@ export class ZenonFundingObserverSqliteStore {
     );
     const boundary = validatePathBoundary(configuration);
     inspectSidecars(configuration, boundary.uid, true);
-    const before = createExclusiveDatabaseFile(configuration, boundary);
-    const database = openDatabase(configuration, before, true, boundary);
+    if (sqliteFileAllocationPending(configuration.databasePath)) fail('ZENON_FUNDING_OBSERVER_STORE_UNSAFE_FILE');
+    let allocation = null;
+    if (managed) {
+      if (managed.expectedRecordKey !== recordKey || dirname(configuration.databasePath) !== configuration.allowedRoot) {
+        fail('ZENON_FUNDING_OBSERVER_STORE_INVALID_CONFIGURATION');
+      }
+      try {
+        allocation = allocateFreshSqliteFile(configuration, managed.allocate, {
+          constants: fsConstants, lstatSync, realpathSync, openSync, fstatSync, fsyncSync, closeSync,
+        });
+      } catch {
+        fail('ZENON_FUNDING_OBSERVER_STORE_CREATE_FAILED');
+      }
+    }
+    const before = allocation ? allocation.identity : createExclusiveDatabaseFile(configuration, boundary);
+    const database = openDatabase(configuration, before, true, boundary, allocation);
     const store = new ZenonFundingObserverSqliteStore(
       CONSTRUCTOR_TOKEN,
       configuration,
@@ -1371,6 +1428,9 @@ export class ZenonFundingObserverSqliteStore {
     );
     try {
       store.#initialize();
+      if (allocation && !sameIdentity(before, store.#identity)) {
+        fail('ZENON_FUNDING_OBSERVER_STORE_UNSAFE_FILE');
+      }
       return store;
     } catch (error) {
       store.#closeAfterFailure();
@@ -1380,9 +1440,17 @@ export class ZenonFundingObserverSqliteStore {
   }
 
   static openExisting(options) {
+    return ZenonFundingObserverSqliteStore.#openExisting(options, null);
+  }
+
+  static #openExisting(options, identity) {
     const configuration = captureOpenConfiguration(options);
+    if (sqliteFileAllocationPending(configuration.databasePath)) fail('ZENON_FUNDING_OBSERVER_STORE_UNSAFE_FILE');
     const boundary = validatePathBoundary(configuration);
     const before = inspectExistingDatabaseFile(configuration, boundary);
+    if (identity && (!sameIdentity(identity, before) || before.size === 0n)) {
+      fail('ZENON_FUNDING_OBSERVER_STORE_UNSAFE_FILE');
+    }
     const database = openDatabase(configuration, before, false, boundary);
     const store = new ZenonFundingObserverSqliteStore(
       CONSTRUCTOR_TOKEN,

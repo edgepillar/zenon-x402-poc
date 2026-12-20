@@ -7,6 +7,7 @@ import { types } from 'node:util';
 import { canonicalJson } from './canonical.js';
 import { captureIssuedProviderOwnedConfiguration } from './issued-provider-owned-configuration.js';
 import { admitRecordedIssuedProviderStore, createIssuedProviderStoreOwner } from './issued-provider-store-owner.js';
+import { createIntakeStoreWithManagedObserver } from './service-credit-zenon-funding-intake.js';
 import { ServiceCreditSqliteStore } from './service-credit-sqlite-store.js';
 import {
   ZenonFundingIntakeSqliteStore,
@@ -40,13 +41,15 @@ export function createOwnedIssuedFundingGrantNativeApplication(configuration){
 
 // Only the explicit new-store owner can supply the synchronous allocation
 // capability. It never comes from a profile or a recorded recovery request.
-export function createOwnedIssuedFundingGrantNativeApplicationWithAllocator(configuration, allocate) {
- if (arguments.length !== 2 || typeof allocate !== 'function' || types.isProxy(allocate)
-     || types.isAsyncFunction(allocate) || types.isGeneratorFunction(allocate)) fail();
- return createOwner(configuration, allocate);
+export function createOwnedIssuedFundingGrantNativeApplicationWithAllocator(configuration, allocate, observer = null) {
+ if (arguments.length !== 2 && arguments.length !== 3) fail();
+ for (const fn of observer === null ? [allocate] : [allocate, observer]) {
+   if (typeof fn !== 'function' || types.isProxy(fn) || types.isAsyncFunction(fn) || types.isGeneratorFunction(fn)) fail();
+ }
+ return createOwner(configuration, allocate, observer);
 }
 
-function createOwner(configuration, allocate) {
+function createOwner(configuration, allocate, observer = null) {
  const lease=captureIssuedProviderOwnedConfiguration(configuration),c=lease.configuration;
  if (c.executionSetup === null || (allocate !== null && (c.applicationMode !== 'FRESH' || c.storageMode !== 'CREATE_NEW'))) {
    lease.release();
@@ -95,7 +98,9 @@ function createOwner(configuration, allocate) {
    return frame.service;
   }),
   openIntakeStore:F(()=>{if(!frame.claimed||frame.released||frame.service===null||frame.intake!==null)fail();
-   if (allocate) {
+   if (observer) {
+     frame.intake = createIntakeStoreWithManagedObserver(c.intakeStore, path => allocate('intake', path), observer);
+   } else if (allocate) {
      frame.intake = createZenonFundingIntakeOfficialCustodySqliteStoreWithAllocator(
        c.intakeStore, path => allocate('intake', path),
      );

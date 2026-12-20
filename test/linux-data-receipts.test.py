@@ -365,7 +365,9 @@ class ReceiptTests(unittest.TestCase):
         main, suites = CHECKS["main"], CHECKS["RECOVERY"]
         link_suite = "qualification/full-package-link.behavior.mjs"
         cli_suite = "test/issued-provider-cli-admission.test.mjs"
-        for suite, before, current in ((cli_suite, 14, 17), (CHECKS["SPENDING_OWNER"], 4, 5), (link_suite, 49, 50), ("test/issued-x402-project.test.mjs", 41, 44),
+        for suite, before, current in ((cli_suite, 17, 20), (CHECKS["SPENDING_OWNER"], 4, 5),
+                                       (CHECKS["OBSERVER_OWNER"], 4, 5), (link_suite, 49, 50),
+                                       ("test/issued-x402-project.test.mjs", 41, 44),
                                        ("test/issued-x402-bridge.test.mjs", 4, 7)):
             self.assertEqual(suites[suite], current)
             previous = next(item for item in recovery_receipts() if item["file"] == suite)
@@ -393,7 +395,8 @@ class ReceiptTests(unittest.TestCase):
                 for flag in CHECKS["SOURCE_OPTIONS"]:
                     self.assertEqual(flag in cmd, source or cmd[-1] == "test/issued-x402-project.test.mjs"
                                      or (linker and flag in CHECKS["LINK_OPTIONS"])
-                                     or (cmd[-1] in (cli_suite, CHECKS["SPENDING_OWNER"]) and flag == "--experimental-vm-modules"))
+                                     or (cmd[-1] in (cli_suite, CHECKS["SPENDING_OWNER"], CHECKS["OBSERVER_OWNER"])
+                                         and flag == "--experimental-vm-modules"))
                 if linker:
                     self.assertIn("--experimental-vm-modules", cmd)
                     self.assertNotIn("--allow-fs-read=test/helpers/service-credit-source-boundaries.js", cmd)
@@ -549,7 +552,7 @@ class ReceiptTests(unittest.TestCase):
                 run.assert_not_called()
 
     def test_exchange_is_separate_from_javascript_data(self):
-        self.assertGreaterEqual(EXCHANGE_CASES, 198)
+        self.assertGreaterEqual(EXCHANGE_CASES, 200)
         self.assertEqual(CHECKS["validate_exchange"](transcript()), EXCHANGE_CASES)
         for change in (dict(cases=EXCHANGE_CASES - 1), dict(passed=1), dict(nativeExecutions=False),
                        dict(nativeExecutions=1), dict(scope="other"), dict(extra="other")):

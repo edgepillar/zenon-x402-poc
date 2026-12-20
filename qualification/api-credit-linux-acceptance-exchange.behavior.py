@@ -3,6 +3,7 @@
 from base64 import urlsafe_b64encode
 from collections import deque
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -3163,7 +3164,15 @@ class ExchangeTests(unittest.TestCase):
     def test_managed_stores_link_payer_and_ordered_provider_requests_through_recovery(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-ok")
 
-    def test_managed_stores_pass_only_the_selected_pair_to_the_provider_and_release_parent_ends(self):
+    def test_managed_observer_receipt_is_required_before_preparation_and_activation(self):
+        for fault in ("stores-observer-reply", "stores-observer-empty", "stores-observer-probe"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault=fault)
+
+    def test_managed_observer_must_still_be_the_registered_file_after_recovery(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-observer-replaced")
+
+    def test_managed_stores_pass_only_the_selected_pairs_to_the_provider_and_release_parent_ends(self):
         scope = self.harness.__globals__
         for mode in ("clean", "owner-stores"):
             files = SimpleNamespace(mode=mode, folder=Path("/memory"), open=lambda _: io.BytesIO())
@@ -3172,7 +3181,7 @@ class ExchangeTests(unittest.TestCase):
 
             def channel(stack):
                 stack.callback(closed.append, "channel")
-                return 12, 13
+                return 12, 13, 14, 15
 
             outdir.provider_descriptors = channel
             ports = Transcript([])
@@ -3187,7 +3196,8 @@ class ExchangeTests(unittest.TestCase):
                     provider.dispose()
             self.assertFalse(ports.open_fds)
             args = launch.call_args.args[0]
-            expected = ["--store-request-fd", "12", "--store-reply-fd", "13"] if mode == "owner-stores" else []
+            expected = ["--store-request-fd", "12", "--store-reply-fd", "13",
+                        "--observer-request-fd", "14", "--observer-reply-fd", "15"] if mode == "owner-stores" else []
             self.assertEqual(args[12:], expected)
             self.assertEqual(launch.call_args.kwargs["pass_fds"], (3, 5, 7, 10, *map(int, expected[1::2])))
             self.assertEqual(closed, ["channel"] if expected else [])
@@ -3508,6 +3518,9 @@ class ExchangeTests(unittest.TestCase):
         spending_request, spending_reply = scope["SPENDING_REQUEST"], scope["SPENDING_REPLY"]
         spending = root / "spending.sqlite"
         spent = threading.Event()
+        observer_request, observer_reply = scope["OBSERVER_REQUEST"], scope["OBSERVER_REPLY"]
+        observer = root / ("funding-observer-" + "a" * 64 + ".sqlite")
+        observed = threading.Event()
         store_paths = (root / "service.sqlite", root / "intake.sqlite")
         credential_reads = []
         messages = [threading.Event(), threading.Event()]
@@ -3519,6 +3532,13 @@ class ExchangeTests(unittest.TestCase):
         def write(relative, value, *, disposable):
             path = root / relative
             self.assertFalse(disposable)
+            if stores and path == observer:
+                self.assertEqual(allocated, [payer, *store_paths, spending])
+                self.assertIn(spending, initialized)
+                self.assertNotIn("observer-preparation", calls)
+                self.assertEqual(value, b"")
+                allocated.append(path)
+                return path
             if stores and path == spending:
                 self.assertEqual(allocated, [payer, *store_paths])
                 self.assertIn("provider", calls)
@@ -3631,6 +3651,8 @@ class ExchangeTests(unittest.TestCase):
             if args[6] != "observer-preparation":
                 probe(*args, **kwargs)
             record(args[2], args[6], bounded=True)
+            if args[6] == "observer-preparation" and fault == "stores-observer-probe":
+                slots[observer_reply] = b"observer 7:46:202\n"
 
         def buyer(*args, **kwargs):
             if stores and args[3] == "run":
@@ -3642,6 +3664,15 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(slots[spending_reply], b"spending 7:43:201\n")
                 initialized.add(spending)
                 outdir.check_spending()
+                digest = pin(data["providerProfile"])["sha256"]
+                selected = hashlib.sha256((digest + "\n" + observer.name).encode("ascii")).hexdigest()
+                slots[observer_request] = f"observer {selected}\n".encode()
+                self.assertTrue(observed.wait(2))
+                self.assertEqual(slots[observer_reply], b"observer 7:46:201\n")
+                if fault != "stores-observer-empty":
+                    initialized.add(observer)
+                if fault == "stores-observer-reply":
+                    slots[observer_reply] = b"observer 7:47:201\n"
                 if fault == "stores-spending-reply":
                     slots[spending_reply] = b"spending 7:43:202\n"
             result = exchange(*args, **kwargs)
@@ -3656,20 +3687,20 @@ class ExchangeTests(unittest.TestCase):
             return result
 
         def stream(path, flags):
-            if stores and path.name == spending_reply:
-                class Spending(io.BytesIO):
+            if stores and path.name in (spending_reply, observer_reply):
+                class SingleReply(io.BytesIO):
                     def flush(self):
-                        slots[spending_reply] = self.getvalue()
-                        spent.set()
-                return Spending()
+                        slots[path.name] = self.getvalue()
+                        (spent if path.name == spending_reply else observed).set()
+                return SingleReply()
             if stores and path.name == store_reply:
                 class Replies(io.BytesIO):
                     def flush(self):
                         slots[store_reply] = self.getvalue()
                         messages[slots[store_reply].count(b"\n") - 1].set()
                 return Replies()
-            if managed and path.name in (request, store_request, spending_request):
-                return contextlib.nullcontext(SimpleNamespace(fileno=lambda: 11))
+            if managed and path.name in (request, store_request, spending_request, observer_request):
+                return contextlib.nullcontext(SimpleNamespace(fileno=lambda: 16 if path.name == observer_request else 11))
             if managed and path.name == reply:
                 class Answer(io.BytesIO):
                     def close(self):
@@ -3684,10 +3715,10 @@ class ExchangeTests(unittest.TestCase):
         task = SimpleNamespace(scratch=root, write=write, preserve=preserve, record=Mock(),
                                store=SimpleNamespace(object=Mock()))
         files = SimpleNamespace(**vars(ports["os"]), O_WRONLY=1, O_APPEND=2, O_NONBLOCK=4, O_NOFOLLOW=8, O_RDONLY=0,
-                                open=lambda path, flags: {reply: 12, store_reply: 13, spending_reply: 14}.get(path.name, path)
+                                open=lambda path, flags: {reply: 12, store_reply: 13, spending_reply: 14, observer_reply: 15}.get(path.name, path)
                                 if not flags & 1 else path,
                                 fstat=lambda path: info({12: folder / reply, 13: folder / store_reply,
-                                                        14: folder / spending_reply}.get(path, path), 0, True),
+                                                        14: folder / spending_reply, 15: folder / observer_reply}.get(path, path), 0, True),
                                 fdopen=stream, close=Mock(), lockf=Mock(), F_TLOCK=2)
         directory = SimpleNamespace(st_dev=7, st_ino=1, st_uid=12, st_mode=stat.S_IFDIR | 0o700)
         with patch.dict(ports, sys=system, os=files, read_manifest=scope["read_manifest"], checked=checked,
@@ -3701,6 +3732,10 @@ class ExchangeTests(unittest.TestCase):
                 original = ports["database_identity"]
 
                 def observe(path):
+                    if stores and path == observer:
+                        self.assertIn(observer, allocated)
+                        inode = 47 if fault == "stores-observer-replaced" and slots.get("result.private.json") else 46
+                        return (7, inode, 12, 0o600, 8192 if path in initialized else 0, 100, 201)
                     if stores and path == spending:
                         self.assertIn(spending, allocated)
                         inode = 47 if fault == "stores-spending-replaced" and slots.get("result.private.json") else 43
@@ -3726,11 +3761,16 @@ class ExchangeTests(unittest.TestCase):
                 def foreground(argv, **kwargs):
                     self.assertEqual(kwargs, dict(stdout_limit=65536, timeout=100, retain_argv=True))
                     self.assertEqual(argv, command)
-                    self.assertEqual(len(slots), 51 if stores else 16)
+                    self.assertEqual(len(slots), 53 if stores else 16)
                     system.argv = argv[4:]
                     code = scope["cli"]()
                     if stores:
-                        if fault == "stores-spending-reply":
+                        if fault in ("stores-observer-reply", "stores-observer-empty", "stores-observer-probe"):
+                            self.assertEqual(code, 1)
+                            self.assertEqual("observer-preparation" in calls, fault == "stores-observer-probe")
+                            self.assertNotIn("recovery", calls)
+                            provider.activate.assert_not_called()
+                        elif fault == "stores-spending-reply":
                             self.assertEqual(code, 1)
                             self.assertNotIn("recovery", calls)
                         elif fault == "stores-reply":
@@ -3765,7 +3805,7 @@ class ExchangeTests(unittest.TestCase):
                     outdir = provider_ctor.call_args.args[2]
                     if stores:
                         with contextlib.ExitStack() as stack:
-                            self.assertEqual(outdir.provider_descriptors(stack), (11, 13))
+                            self.assertEqual(outdir.provider_descriptors(stack), (11, 13, 16, 15))
                         digest = pin(data["providerProfile"])["sha256"]
                         expected = b""
                         for index, role in enumerate(("service", "intake")):
@@ -3788,7 +3828,8 @@ class ExchangeTests(unittest.TestCase):
                         result = run(timeout=100)
                         self.assertEqual(result["status"], "RUNNER_EVIDENCE_MATCHED")
                         self.assertEqual(result["productAcceptance"], "NOT_ESTABLISHED")
-                        self.assertEqual(len(retained), 51)
+                        self.assertEqual(len(retained), 53)
+                        self.assertEqual(retained[observer_reply], b"observer 7:46:201\n")
                         self.assertEqual(retained[spending_reply], b"spending 7:43:201\n")
                         self.assertEqual(retained[store_reply], b"service 7:44:201\nintake 7:45:201\n")
                     else:
@@ -3796,7 +3837,7 @@ class ExchangeTests(unittest.TestCase):
                             run(timeout=100)
                         self.assertFalse(retained)
                         task.record.assert_not_called()
-                    self.assertEqual(allocated, [payer, *store_paths] + ([] if fault == "stores-reply" else [spending]))
+                    self.assertEqual(allocated, [payer, *store_paths] + ([] if fault == "stores-reply" else [spending, observer]))
                     with self.assertRaises(ValueError):
                         run(timeout=100)
                     task.run.assert_called_once()
@@ -4255,6 +4296,8 @@ class ExchangeTests(unittest.TestCase):
                 saved = {}
 
                 databases = tuple(scratch / (name + ".sqlite") for name in ("payer", "spending", "service", "intake", "observer"))
+                if capture_fault and capture_fault.startswith("stores-"):
+                    databases = (*databases[:4], scratch / ("funding-observer-" + "a" * 64 + ".sqlite"))
                 if alternative:
                     provider.report = dict(status="PROVIDER_PROCESS_PROTOCOL_PASS", childObservedLive=False,
                                            activationEntered=False, closeMatched=True, commandsWritten=1, repliesMatched=2,

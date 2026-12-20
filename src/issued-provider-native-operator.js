@@ -384,7 +384,8 @@ export async function runNativeIssuedProviderOperator(args, readPackageState) {
     frame.appEntered = true;
     frame.app = frame.stores
       ? createOwnedIssuedFundingGrantNativeApplicationWithAllocator(configuration,
-        frame.stores.bind(configuration, profileDigest, guard))
+        frame.stores.bind(configuration, profileDigest, guard),
+        frame.stores.bindObserver?.(configuration, profileDigest, guard) ?? null)
       : createOwnedIssuedFundingGrantNativeApplication(configuration);
     frame.tls.release();
     guard();

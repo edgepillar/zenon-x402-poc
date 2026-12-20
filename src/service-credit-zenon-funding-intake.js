@@ -8,6 +8,7 @@ import {
   prepareZenonFundingResource,
 } from './service-credit-zenon-funding-evidence.js';
 import {
+  createZenonFundingIntakeOfficialCustodySqliteStoreWithAllocator,
   deriveZenonFundingIntakeSelectionKey,
   snapshotZenonFundingIntakeJson,
   ZenonFundingIntakeSqliteStore,
@@ -17,6 +18,7 @@ import {
   createZenonFundingObserverSqliteStore,
   deriveZenonFundingObserverSqliteRecordKey,
   openZenonFundingObserverSqliteStore,
+  ZenonFundingObserverSqliteStore,
   ZenonFundingObserverSqliteStoreError,
 } from './service-credit-zenon-funding-observer-sqlite-store.js';
 import { captureZenonFundingObserverCatchUp, createZenonFundingObserverState } from './service-credit-zenon-funding-observer-state.js';
@@ -204,6 +206,34 @@ function rootIdentity(path) {
   }
 }
 
+// Keep allocation authority on the newly constructed store, outside the
+// serializable intake profile. Rebuilding the HTTP owner for the same
+// store must never grant another fresh observer creation.
+const managedObservers = new WeakMap();
+export function createIntakeStoreWithManagedObserver(options, allocateIntake, allocateObserver) {
+  const managed = ZenonFundingObserverSqliteStore.managedOpener(allocateObserver);
+  const store = createZenonFundingIntakeOfficialCustodySqliteStoreWithAllocator(options, allocateIntake);
+  managedObservers.set(store, managed);
+  return store;
+}
+
+function openOrCreateObserver(selection, binding) {
+  const open = () => openZenonFundingObserverSqliteStore({
+    ...selection, expectedRecordKey: binding.observerRecordKey,
+  });
+  try {
+    return open();
+  } catch (error) {
+    if (observerErrorCode(error) !== 'ZENON_FUNDING_OBSERVER_STORE_MISSING') throw error;
+  }
+  try {
+    return createZenonFundingObserverSqliteStore({ ...selection, initialState: binding.observerInitialState });
+  } catch (error) {
+    if (observerErrorCode(error) !== 'ZENON_FUNDING_OBSERVER_STORE_ALREADY_EXISTS') throw error;
+    return open();
+  }
+}
+
 /**
  * Default-off, offline owner for one durable 402 issuance per exact selection.
  * BOUND means a locally verified signed block, not publication or settlement.
@@ -349,34 +379,11 @@ export function createZenonFundingIntake(options) {
     const databasePath = join(observerRoot, binding.observerFileName);
     let observer;
     try {
-      try {
-        observer = openZenonFundingObserverSqliteStore({
-          databasePath,
-          allowedRoot: observerRoot,
-          expectedRecordKey: binding.observerRecordKey,
-          authorityRecord: issued.authorityRecord,
-        });
-      } catch (error) {
-        if (observerErrorCode(error) !== 'ZENON_FUNDING_OBSERVER_STORE_MISSING') throw error;
-        try {
-          observer = createZenonFundingObserverSqliteStore({
-            databasePath,
-            allowedRoot: observerRoot,
-            initialState: binding.observerInitialState,
-            authorityRecord: issued.authorityRecord,
-          });
-        } catch (createdError) {
-          if (observerErrorCode(createdError) !== 'ZENON_FUNDING_OBSERVER_STORE_ALREADY_EXISTS') {
-            throw createdError;
-          }
-          observer = openZenonFundingObserverSqliteStore({
-            databasePath,
-            allowedRoot: observerRoot,
-            expectedRecordKey: binding.observerRecordKey,
-            authorityRecord: issued.authorityRecord,
-          });
-        }
-      }
+      const managed = managedObservers.get(store);
+      const selection = { databasePath, allowedRoot: observerRoot, authorityRecord: issued.authorityRecord };
+      observer = managed
+        ? managed(selection, binding.observerInitialState, binding.observerRecordKey)
+        : openOrCreateObserver(selection, binding);
       const loaded = observer.load();
       if (
         loaded.recordKey !== binding.observerRecordKey
