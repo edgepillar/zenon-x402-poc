@@ -2,7 +2,7 @@ diff --git a/.github/workflows/package-smoke.yml b/.github/workflows/package-smo
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/package-smoke.yml
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,312 @@
 +name: Installed package smoke
 +
 +on:
@@ -109,6 +109,7 @@ new file mode 100644
 +          pins=$(python3 -I -S -B qualification/api-credit-linux-acceptance.py --source-pin-plan |
 +            python3 -I -S -B -c 'import json, sys; print(json.load(sys.stdin)["sourcePinsSha256"])')
 +          [[ $pins =~ ^[0-9a-f]{64}$ ]]
++          python3 -I -S -B qualification/compare-package-tree.py --source-pins-sha256 "$pins" --source-lock
 +          printf 'pins=%s\n' "$pins" >> "$GITHUB_OUTPUT"
 +
 +      - name: Check all selected package files before importing installed code

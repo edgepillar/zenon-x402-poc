@@ -38,6 +38,9 @@ test('the default installation reaches both admissions without selecting install
   assert.match(link, /full-package-smoke\.mjs link-installed --suites/);
   assert.ok(steps[plan].includes('bash qualification/check-fresh-admission.behavior.sh'));
   assert.ok(steps[plan].includes('python3 -I -S -B qualification/compare-package-tree.behavior.py'));
+  const lockCheck = steps[plan].indexOf('\n+          python3 -I -S -B qualification/compare-package-tree.py --source-pins-sha256 "$pins" --source-lock\n');
+  assert.ok(steps[plan].includes('pins=$(python3') && steps[plan].indexOf('pins=$(python3') < lockCheck);
+  assert.ok(lockCheck < steps[plan].indexOf("printf 'pins="));
   assert.match(steps[plan], /digest=\$\(sha256sum < "\$binary"\)/);
   assert.doesNotMatch(steps[plan], /if \[\[.*STARTUP/);
   for (const [admission, role] of [[buyer, 'buyer'], [provider, 'provider']]) {

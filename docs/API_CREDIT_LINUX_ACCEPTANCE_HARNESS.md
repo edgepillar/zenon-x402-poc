@@ -917,6 +917,35 @@ file checks and size differences. For `BUYER_SCOPE_NNN` or
 `package.json` paths absent from that role's catalog, including local
 scopes. The check stops at the first error and emits no partial receipt.
 
+#### Check runtime dependencies before installing packages
+
+Use the reviewed plan digest for this checkout. Append `--retained-funding`
+when checking the retained plan.
+
+```sh
+python3 -I -S -B qualification/compare-package-tree.py \
+  --source-pins-sha256 "${REVIEWED_SOURCE_PINS_SHA256:?}" --source-lock
+```
+
+The check compares the project's dependency declarations with the source
+lock and follows mandatory dependencies from its root. Each lookup uses
+the nearest locked copy, including nested packages. A development-only,
+optional or linked copy stops the check. Peer declarations and optional
+edges alone cannot establish coverage.
+
+For the current plans, `SOURCE_PACKAGE_LOCK_MATCHED` covers 110 locked
+dependencies and 212 required edges. All 74 package roots selected by
+both catalogs are reachable, including five nested copies. The 404 files
+are planned. The command reads no installed files, performs no version
+range resolution and leaves module admission `NOT_ESTABLISHED`.
+
+For `SOURCE_LOCK_NNN_EDGE_MMM`, find the parent in sorted source lock
+locations (project zero) and the dependency in its sorted mandatory
+names (first is one). For `PACKAGE_NNN_RUNTIME`, inspect the one-based
+package file position in the reviewed plan. Its root must be reachable
+and have a selected manifest. Both installation comparisons repeat the
+source check before reading the installation.
+
 #### Compare a pre-existing npm tree from another checkout
 
 Use this optional read-only diagnostic to investigate package drift before
@@ -937,6 +966,9 @@ tree. That npm v3 lock must be present. Its entries never select paths.
 The comparison checks 404 files, 66 absent scopes and the nearest module
 types. Of the 77 manifests, 74 describe package roots (including nested
 copies) and three describe inner module scopes.
+The 74 root manifests must agree with the source lock on dependencies,
+optional dependencies, peer dependencies and peer metadata. The diagnostic
+excludes development dependencies from this manifest comparison.
 
 On exit zero, `PACKAGE_TREE_COMPARED` reports differences in the boolean
 `dev` flag as one-based package manifest positions in the 404 rows.
@@ -1294,8 +1326,9 @@ execution, operational profiles, installed interop and G1 remain unverified.
 The [separate manual proposal](../qualification/full-package-smoke.workflow.diff)
 is inactive. It does not change the three integration patches. It would
 check both applications, the RPC server, G1 helpers and the static imports
-of the eight [optional test files](#optional-package-test-suites) before a full
-`npm ci --ignore-scripts`.
+of the eight [optional test files](#optional-package-test-suites). It would
+also [check runtime dependencies](#check-runtime-dependencies-before-installing-packages)
+against the source plan before a full `npm ci --ignore-scripts`.
 It carries the pre-install digest across steps and compares the installed
 files and [fresh lock](#check-the-lock-produced-by-a-fresh-npm-installation)
 before linking. After a successful installation check the job repeats both
