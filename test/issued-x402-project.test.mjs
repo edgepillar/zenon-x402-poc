@@ -34,7 +34,15 @@ test('the default installation reaches both admissions without selecting install
   assert.equal(checks.length, 4);
   assert.match(checks[0], /full-package-smoke\.mjs link-installed --suites/);
   assert.match(checks[1], /for mode in buyer provider; do/);
-  assert.match(checks[2], /--check-installed-packages/);
+  for (const step of [steps[install], checks[2]]) {
+    assert.match(step, /--check-installed-packages --source-pins-sha256 "\$PINS"/);
+    assert.match(step, /compare-package-tree\.py --source-pins-sha256 "\$PINS" --fresh-install\)/);
+  }
+  assert.match(steps[install], /id: installation\n/);
+  assert.ok(steps[install].includes('\'report=%s\\n\' "$report" >> "$GITHUB_OUTPUT"'));
+  assert.match(checks[2], /!cancelled\(\) && steps\.installation\.outcome == 'success'/);
+  assert.match(checks[2], /EXPECTED_REPORT: .*steps\.installation\.outputs\.report/);
+  assert.ok(checks[2].includes('-z "$EXPECTED_REPORT" || "$report" != "$EXPECTED_REPORT"'));
   assert.match(checks[3], /git diff --exit-code/);
   const runtime = steps.filter(step => step.includes("+        if: inputs.scope == 'runtime'"));
   assert.match(runtime[0], /full-package-smoke\.mjs exports/);

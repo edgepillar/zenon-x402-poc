@@ -45,16 +45,16 @@ class PackageTree(unittest.TestCase):
             raise FileNotFoundError(str(path))
         return self.files[key]
 
-    def compare(self):
+    def compare(self, *, fresh=False):
         check = tool["compare_tree"]
         with patch.dict(check.__globals__, installation_identity=lambda _: self.identities.pop(0)), \
                 patch.dict(harness, checked=self.read, optional_lstat=self.scopes.get), \
                 patch.dict(harness["read_pinned_source"].__globals__, checked=self.read):
-            return check(TREE, self.pins, self.formats, self.expected, self.stages.append)
+            return check(TREE, self.pins, self.formats, self.expected, self.stages.append, fresh=fresh)
 
-    def refused(self, stage):
+    def refused(self, stage, *, fresh=False):
         with self.assertRaises((ValueError, OSError)):
-            self.compare()
+            self.compare(fresh=fresh)
         self.assertEqual(self.stages[-1], stage)
 
     def test_nested_copy_and_inner_scope(self):
@@ -70,6 +70,105 @@ class PackageTree(unittest.TestCase):
     def test_unselected_hidden_records_never_choose_files(self):
         self.observed["node_modules/unselected"] = dict(version="1")
         self.assertEqual(self.compare()["packageFilesChecked"], len(self.pins))
+
+    def test_fresh_install_reports_the_exact_hidden_bytes_across_checks(self):
+        self.expected[""] = {}
+        first = self.compare(fresh=True)
+        self.identities = [1, 1]
+        self.hidden = encode(dict(lockfileVersion=3, packages=self.observed)) + b" "
+        second = self.compare(fresh=True)
+        self.assertEqual(second["installedLockSha256"], harness["pin"](self.hidden)["sha256"])
+        self.assertNotEqual(first.pop("installedLockSha256"), second.pop("installedLockSha256"))
+        self.assertEqual(first, second)
+
+    def test_fresh_install_rejects_extra_locations_before_file_reads(self):
+        self.expected[""] = {}
+        self.observed["node_modules/other"] = self.observed[INNER]
+        self.files.clear()
+        self.refused("INSTALLATION_LOCK_LAYOUT", fresh=True)
+
+    def test_fresh_install_cannot_omit_a_selected_optional_package(self):
+        self.expected[""] = {}
+        self.expected[INNER]["optional"] = True
+        del self.observed[INNER]
+        self.refused("INSTALLATION_LOCK_002", fresh=True)
+
+    def test_fresh_install_rejects_dev_drift_even_for_matching_bytes(self):
+        self.expected[""] = {}
+        self.observed[OUTER]["dev"] = True
+        self.refused("INSTALLATION_LOCK_001", fresh=True)
+
+    def test_fresh_install_checks_dependencies_outside_both_catalogs(self):
+        self.expected[""] = {}
+        name = "node_modules/other"
+        row = self.expected[name] = dict(version="3", resolved="registry/3", integrity="digest-3")
+        for change in (None, dict(version="4"), dict(resolved="other"), dict(integrity="other"),
+                       dict(dev=0), dict(devOptional=True), dict(optional=True), dict(link=True)):
+            with self.subTest(change=change):
+                self.identities = [1]
+                if change is not None:
+                    self.observed[name] = dict(row, **change)
+                self.refused("INSTALLATION_LOCK_003", fresh=True)
+
+    def test_fresh_install_still_checks_manifests_and_file_bytes(self):
+        self.expected[""] = {}
+        self.observed[OUTER]["version"] = self.expected[OUTER]["version"] = "3"
+        self.refused("PACKAGE_003_LOCK", fresh=True)
+        self.identities = [1]
+        self.files[OUTER + "/esm/index.js"] = b"export default 2"
+        self.refused("PACKAGE_001_DIGEST", fresh=True)
+
+    def test_current_catalog_layout_with_and_without_optional_entries(self):
+        # Use the current paths, types and lock. All installed bytes and
+        # their comparison pins are synthetic, including the hidden lock.
+        repo = tool["HERE"].parent
+        self.expected = tool["lock_rows"]((repo / "package-lock.json").read_bytes())
+        self.observed = {key: row for key, row in self.expected.items() if key}
+        optional = {key for key, row in self.observed.items() if row.get("optional")}
+        self.assertEqual(optional, {"node_modules/bufferutil", "node_modules/utf-8-validate"})
+        positions = [i for i, name in enumerate(sorted(self.observed), 1) if name in optional]
+        fixture = runpy.run_path(str(tool["HERE"] / "package-scope.fixture.py"))
+        self.files = {}
+        for path, (entry, _) in harness["CATALOG_PROFILES"].items():
+            selected, formats = harness["catalog_selection"]((repo / path).read_bytes(), entry)
+            if self.files:
+                self.assertEqual(self.formats, formats)
+                continue
+            self.formats = formats
+            for name in formats:
+                raw = fixture["package_bytes"](name, selected[name]["bytes"])
+                root = tool["package_root"](name)
+                if name == root + "/package.json":
+                    record = tool["decode"](raw)
+                    record.update(name=root.rsplit("node_modules/", 1)[1], version=self.expected[root]["version"])
+                    raw = encode(record).ljust(len(raw))
+                self.files[name] = raw
+        self.pins = {name: harness["pin"](raw) for name, raw in self.files.items()}
+        result = self.compare(fresh=True)
+        self.assertEqual((result["packageFilesChecked"], result["manifestsChecked"], result["packageRootsCompared"],
+                          result["absentScopesChecked"], result["lockEntriesCompared"]), (404, 77, 74, 66, 112))
+        self.assertEqual(result["omittedOptionalEntries"], [])
+        for key in optional:
+            del self.observed[key]
+        self.identities = [1, 1]
+        result = self.compare(fresh=True)
+        self.assertEqual((result["lockEntriesCompared"], result["omittedOptionalEntries"]), (110, positions))
+
+    def test_fresh_cli_uses_only_the_source_checkout_and_refuses_mixed_arguments(self):
+        out, err = io.StringIO(), io.StringIO()
+        digest = harness["pin"](encode(harness["source_pin_plan"](tool["HERE"].parent)))["sha256"]
+        inspect = Mock(side_effect=FileNotFoundError(str(TREE)))
+        args = ["--source-pins-sha256", digest, "--fresh-install"]
+        with redirect_stdout(out), redirect_stderr(err), \
+                patch.dict(tool["compare"].__globals__, installation_identity=inspect):
+            self.assertEqual(tool["cli"](args + ["--installation-root", str(TREE)]), 1)
+            self.assertEqual(tool["cli"]([*args[:2], "--installation-root", str(TREE), "--fresh-install"]), 1)
+            inspect.assert_not_called()
+            self.assertEqual(tool["cli"](args), 1)
+        inspect.assert_called_once_with(tool["HERE"].parent)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(err.getvalue(), "PACKAGE_TREE_COMPARISON_UNKNOWN\nstage=ARGUMENTS\n" * 2
+                         + "PACKAGE_TREE_COMPARISON_UNKNOWN\nstage=INSTALLATION\n")
 
     def test_selected_versions_and_artifacts_must_match(self):
         for field in ("version", "resolved", "integrity", "link", "dev"):

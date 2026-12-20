@@ -1,8 +1,7 @@
-"""Compare a pre-existing npm tree to a reviewed plan without loading packages.
+"""Compare an npm tree to a reviewed plan without loading packages.
 
-The installation may belong to another checkout. Never use its source files,
-its top-level lock or its hidden lock to choose paths. This diagnostic has no
-role in selecting the installation used for Linux acceptance.
+The diagnostic can inspect another checkout. The fresh-install check only
+accepts this checkout. Neither uses the installed lock to choose file paths.
 """
 import json
 from pathlib import Path, PurePosixPath
@@ -63,7 +62,32 @@ def installation_identity(tree):
     return HARNESS["identity"](info), info.st_ctime_ns
 
 
-def compare_tree(tree, files, formats, expected_lock, mark):
+def check_fresh_lock(expected, installed, roots, mark):
+    # An npm v3 hidden lock omits the project itself. Reject unreviewed
+    # locations before looking at their values. Never walk the installed tree.
+    mark("INSTALLATION_LOCK_LAYOUT")
+    dependencies = sorted(expected.keys() - {""})
+    require("" in expected and roots <= expected.keys() and installed.keys() <= set(dependencies))
+    omitted = []
+    for index, name in enumerate(dependencies, 1):
+        mark(f"INSTALLATION_LOCK_{index:03d}")
+        source = expected[name]
+        require(type(source) is dict)
+        if name not in installed:
+            require(name not in roots and source.get("optional") is True)
+            omitted.append(index)
+            continue
+        row = installed[name]
+        require(type(row) is dict)
+        for field in ("version", "resolved", "integrity"):
+            require(type(source.get(field)) is str and source[field] and row.get(field) == source[field])
+        for flag in ("dev", "devOptional", "optional", "link"):
+            value = source.get(flag, False)
+            require(type(value) is bool and row.get(flag, False) is value)
+    return dict(lockEntriesCompared=len(installed), omittedOptionalEntries=omitted)
+
+
+def compare_tree(tree, files, formats, expected_lock, mark, *, fresh=False):
     mark("INSTALLATION")
     before = installation_identity(tree)
     mark("INSTALLATION_LOCK")
@@ -72,6 +96,10 @@ def compare_tree(tree, files, formats, expected_lock, mark):
     positions = {name: i for i, name in enumerate(files, 1)}
     roots = {package_root(name) for name in files}
     require(all(root + "/package.json" in files for root in roots))
+    extra = {}
+    if fresh:
+        extra = check_fresh_lock(expected_lock, installed, roots, mark)
+        extra["installedLockSha256"] = HARNESS["pin"](hidden)["sha256"]
     types, changed = {}, []
     for name, details in files.items():
         index = positions[name]
@@ -94,10 +122,10 @@ def compare_tree(tree, files, formats, expected_lock, mark):
     require(installation_identity(tree) == before and HARNESS["checked"](tree / HIDDEN, 2097152) == hidden)
     return dict(packageFilesChecked=len(files), packageBytesChecked=sum(row["bytes"] for row in files.values()),
                 manifestsChecked=len(types), packageRootsCompared=len(roots), devFlagDifferences=changed,
-                absentScopesChecked=len(absent))
+                absentScopesChecked=len(absent), **extra)
 
 
-def compare(tree, digest, retained, mark):
+def compare(tree, digest, retained, mark, *, fresh=False):
     mark("SOURCE_PLAN")
     repo = HERE.parent
     rows = HARNESS["source_pin_plan"](repo, retained_funding=retained)
@@ -114,8 +142,9 @@ def compare(tree, digest, retained, mark):
         formats = declared
     mark("SOURCE_LOCK")
     lock = HARNESS["read_pinned_source"](repo, "package-lock.json", pins["package-lock.json"], None, mark)
-    result = compare_tree(tree, files, formats, lock_rows(lock), mark)
-    return dict(status="PACKAGE_TREE_COMPARED", sourcePinsSha256=digest, retainedFunding=retained,
+    result = compare_tree(repo if fresh else tree, files, formats, lock_rows(lock), mark, fresh=fresh)
+    status = "FRESH_PACKAGE_TREE_COMPARED" if fresh else "PACKAGE_TREE_COMPARED"
+    return dict(status=status, sourcePinsSha256=digest, retainedFunding=retained,
                 moduleAdmission="NOT_ESTABLISHED", applicationProgramsExecuted=0, **result)
 
 
@@ -127,11 +156,15 @@ def cli(args):
         stage = value
 
     try:
-        require(len(args) in (4, 5) and args[0] == "--source-pins-sha256" and args[2] == "--installation-root")
-        require(len(args) == 4 or args[4] == "--retained-funding")
-        tree = HARNESS["absolute_host_path"](args[3])
-        require(tree != tree.parent)
-        result = compare(tree, args[1], len(args) == 5, mark)
+        require(len(args) >= 3 and args[0] == "--source-pins-sha256")
+        if args[2:] == ["--fresh-install"]:
+            result = compare(None, args[1], False, mark, fresh=True)
+        else:
+            require(len(args) in (4, 5) and args[2] == "--installation-root")
+            require(len(args) == 4 or args[4] == "--retained-funding")
+            tree = HARNESS["absolute_host_path"](args[3])
+            require(tree != tree.parent)
+            result = compare(tree, args[1], len(args) == 5, mark)
         print(encode(result).decode(), end="")
     except Exception:
         print(f"PACKAGE_TREE_COMPARISON_UNKNOWN\nstage={stage}", file=sys.stderr)
