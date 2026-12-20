@@ -59,7 +59,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 134 |
+| Simulated exchange | 136 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -1789,14 +1789,15 @@ commands. This includes each remaining fragment after a partial write.
 Through the first batch and at the start of the pause, the purchase must
 remain valid for more than 1,050 ms. The second batch and replay need
 an unexpired purchase. The monotonic deadline also has to cover the
-history reader's minimum bootstrap allowance. This leaves two thresholds
-for a run with recovery.
+history reader's minimum bootstrap allowance. The probes before recovery
+each need at least one additional whole millisecond to start.
 
 | Write or transition | Minimum whole milliseconds left on the monotonic clock |
 | --- | ---: |
 | Each funding submission fragment | Funding allowance + 2,052 |
 | Activation, handoff, first batch and start of the pause | 2,052 |
 | Second batch and exact replay | 1,002 |
+| Service-negative probe and first stopped ledger probe | 1,003 |
 
 The reader can request a 1,001 ms delay and its bootstrap limit must be
 strictly larger. A remaining 1,001.5 ms gives it only 1,001 whole milliseconds.
@@ -6634,8 +6635,20 @@ the single RUN profile. Observer preparation permits 2 MiB.
 Each ledger probe and the service-negative probe permit 9 MiB.
 
 The parent computes the remaining opening allowance after reserving
-the evidence files and checking any live peer. It adds the allowance
-to the pre-encoded selection and checks the final byte count before launch.
+the evidence files and checking any live peer. For the service-negative
+probe and the first stopped ledger probe on a recovery run, it subtracts
+1,002 ms for the history reader. It checks that at least 1 ms remains
+for the probe both before framing the selection and again before launch.
+The handoff refusal run and the ledger check after recovery use the full
+remaining allowance.
+
+If the probe cannot start with this reserve, its private process report
+records `historyBudgetRefused`, `remainingWholeMs` and
+`minimumRecoveryBootstrapMs`. The parent attempts the normal provider
+and RPC close sequence if the service-negative probe could not start.
+The run stays UNKNOWN even if close succeeds. The original deadline still
+applies to child exit and peer shutdown.
+
 The service-negative probe counts input reading and selection processing
 against the same local opening allowance.
 The fixed ledger probe
