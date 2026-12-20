@@ -2726,13 +2726,17 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         return raw, options, host, request, channel, observer, expected
 
     def test_planned_clean_purchase_stages_the_same_v11_manifest_once(self):
-        with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
+        with self.installed_task() as obs:
             raw, options, host, request, channel, observer, expected = self.planned_clean_case()
             del options["valid_until"]
             options["workload"] = json.loads(encode(options["workload"]))
             stage = GENERATOR["prepare_planned_clean_fixtures"](raw, **options, start_range_ms=(10000, 74499))
             for name in ("workload", "profile_limits", "service_responses", "observer_responses"):
                 options[name].clear()
+            self.check_planned_stage(obs, stage, host, request, channel, observer, options["review_observer"], expected)
+
+    def check_planned_stage(self, obs, stage, host, request, channel, observer, review_observer, expected):
+        with ExitStack() as registration, ExitStack() as reads:
             self.assertFalse(obs.packages)
             self.task.write.assert_not_called()
             layout = registration.enter_context(self.fresh_layout())
@@ -2741,12 +2745,12 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 self.assertEqual((actual, line), (request, channel))
                 self.assertEqual(len(layout.objects), 1)
                 self.assertLess(obs.stages.index("RETAINED_OBSERVER"), obs.stages.index("LAYOUT_WRITE"))
-                options["review_observer"].assert_not_called()
+                review_observer.assert_not_called()
                 registration.close()
                 return pin(channel)["sha256"]
 
             def review_staging(selection, line):
-                options["review_observer"].assert_called_once_with(observer)
+                review_observer.assert_called_once_with(observer)
                 self.assertEqual((selection, line), tuple(expected[:2]))
                 obs.now = int(json.loads(line)["fundingStartWindowMs"]["opensAt"])
                 reads.enter_context(self.staged_files(obs))
@@ -2878,8 +2882,8 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertEqual([c["authorizationHeader"] for c in calls], reference)
             self.assertEqual([c["input"] for c in commands if c["operation"] == "replayService"], calls[:1])
 
-    def retained_owner_inputs(self):
-        raw, stage, request = self.message_inputs()
+    def retained_owner_inputs(self, case=None):
+        raw, stage, request = case or self.message_inputs()
         original, returned, purchase, lookup, message = self.fixture_purchase_inputs(raw)
         fields = json.loads(returned)
         block = fields["accountBlock"]
@@ -2895,8 +2899,8 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             review_observations=Mock(return_value=stage.pop("observations_sha256")))
         return original, prepare, stage, request
 
-    def flow_inputs(self):
-        original, inputs, options, request = self.retained_owner_inputs()
+    def flow_inputs(self, case=None):
+        original, inputs, options, request = self.retained_owner_inputs(case)
         block = inputs.pop("block_responses")
         lookup = inputs.pop("lookup_responses")
         key = inputs.pop("lookup_public_key")
@@ -2910,6 +2914,100 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         inputs.update(read_block=Mock(return_value=block), read_lookup=Mock(return_value=(key, lookup)),
                       read_messages=Mock(side_effect=messages), review_observer=Mock())
         return original, inputs, options, request
+
+    def before_task_pair(self, *, schedule=False):
+        raw, args, request = self.message_inputs()
+        plan = GENERATOR["prepare_fixture_messages"](io.BytesIO(raw), **self.message_plan_options(args))
+        original, inputs, options, _ = self.flow_inputs((raw, args, request))
+        observations = inputs.pop("observations")
+        spec = dict(version=1, observations=observations, requestId=inputs.pop("request_id"),
+                    workload=options["workload"], batchSize=options["batch_size"], profileLimits=options["profile_limits"],
+                    bootstrapMs=options["bootstrap_ms"], totalMs=options["total_ms"],
+                    reservedBytes=options["reserved_bytes"], maxDatabaseBytes=options["max_database_bytes"])
+        if schedule:
+            position = observations.pop("inclusion")
+            del position["transactionHash"]
+            observations["inclusionPosition"] = position
+            spec.update(firstStartMs=15000, lastStartMs=74499)
+        else:
+            spec.update(issuedAt=options["issued_at"], validUntil=options["valid_until"])
+        status, pair = prepare_fresh_cli(encode(dict(options=spec, selection=json.loads(original))), schedule=schedule)
+        self.assertEqual(status, 0)
+        line, selection = pair.split(b"\n", 1)
+        self.assertEqual(selection, original)
+        del inputs["read_messages"]
+        inputs.update(inputs_sha256=pin(line + b"\n")["sha256"], source_pins_sha256=options["source_pins_sha256"],
+                      review_messages=Mock(return_value=pin(plan)["sha256"]), read_service_batch=Mock(),
+                      read_observer=Mock())
+        host = {key: options[key] for key in ("node_path", "runtime_pin", "parts")}
+        return pair, inputs, host, request, plan
+
+    def test_before_task_pair_collects_scheduled_batches_and_reproduces_v11_without_an_earlier_task(self):
+        with self.installed_task() as obs:
+            pair, inputs, host, request, plan = self.before_task_pair(schedule=True)
+            channel, messages, observer, table, response, _, expected, _ = self.retained_channel_case(request)
+            buffer = {}
+
+            def read_batch(group):
+                inputs["review_messages"].assert_called_once_with(plan)
+                buffer.clear()
+                buffer.update((message, table[message]) for message in reversed(group))
+                return buffer
+
+            inputs["read_service_batch"].side_effect = read_batch
+            inputs["read_observer"].return_value = response
+            inputs["review_observer"].return_value = pin(observer)["sha256"]
+            no_host = Mock(side_effect=AssertionError("host read before task acquisition"))
+            with patch.dict(CANDIDATE["RUNNER"], private_store_directory=no_host, binary_pin=no_host,
+                            check_installed_packages=no_host, spending_available_bytes=no_host):
+                stage = GENERATOR["prepare_clean_from_fresh_inputs"](io.BytesIO(pair), **inputs)
+            no_host.assert_not_called()
+            self.assertNotIn("FIXTURE_TASK", obs.stages)
+            self.assertEqual([call.args[0] for call in inputs["read_service_batch"].call_args_list],
+                             [messages[i:i+33] for i in range(0, 100, 33)])
+            inputs["read_observer"].assert_called_once_with(*response)
+            inputs["review_observer"].assert_not_called()
+            buffer.clear()
+            response.clear()
+            self.check_planned_stage(obs, stage, host, request, channel, observer, inputs["review_observer"], expected)
+            for name, callback in inputs.items():
+                if name.startswith(("read_", "review_")):
+                    self.assertEqual(callback.call_count, 4 if name == "read_service_batch" else 1, name)
+
+    def test_before_task_pair_requires_both_pins_source_and_readers_before_collecting_a_block(self):
+        with self.installed_task() as obs:
+            pair, inputs, *_ = self.before_task_pair()
+            for change in (dict(selection_sha256="f" * 64), dict(inputs_sha256="f" * 64),
+                           dict(source_pins_sha256="f" * 64), dict(read_observer=None), dict(review_messages=None)):
+                with self.subTest(change=list(change)), self.assertRaises(ValueError):
+                    GENERATOR["prepare_clean_from_fresh_inputs"](io.BytesIO(pair), **dict(inputs, **change))
+            inputs["review_unsigned"].assert_not_called()
+            inputs["read_block"].assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+
+    def test_before_task_pair_stops_at_refused_review_partial_batch_or_different_observer(self):
+        with self.installed_task() as obs:
+            pair, inputs, _, _, plan = self.before_task_pair()
+            prepare = GENERATOR["prepare_clean_from_fresh_inputs"]
+            with self.assertRaises(ValueError):
+                prepare(io.BytesIO(pair), **dict(inputs, review_messages=lambda _: pin(plan[:-1])["sha256"]))
+            self.assertEqual(obs.stages[-1], "MESSAGES_REVIEW")
+            inputs["read_service_batch"].assert_not_called()
+            batches = inputs["read_service_batch"]
+            batches.side_effect = lambda group: dict.fromkeys(group if batches.call_count == 1 else group[:-1], bytes(64))
+            with self.assertRaises(ValueError):
+                prepare(io.BytesIO(pair), **inputs)
+            self.assertEqual((obs.stages[-1], batches.call_count), ("SERVICE_RESPONSES_002", 2))
+            inputs["read_observer"].assert_not_called()
+            batches.side_effect = lambda group: dict.fromkeys(group, bytes(64))
+            inputs["read_observer"].return_value = {b"other": bytes(64)}
+            with self.assertRaises(ValueError):
+                prepare(io.BytesIO(pair), **inputs)
+            self.assertEqual(obs.stages[-1], "OBSERVER_RESPONSE")
+            inputs["review_observer"].assert_not_called()
+            self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
 
     def test_fixture_flow_collects_each_response_once_after_review_and_reproduces_the_independent_v11_set(self):
         self.check_fixture_flow(position_only=False)
@@ -6397,7 +6495,7 @@ def preparation_shards(suite):
                 yield item
 
     ordered = sorted(cases(suite), key=lambda case: case.id())
-    if len(ordered) < 270 or len({case.id() for case in ordered}) != len(ordered):
+    if len(ordered) < 273 or len({case.id() for case in ordered}) != len(ordered):
         raise ValueError("Incomplete or duplicate preparation selection")
     # Interleave neighboring tests so a group of expensive cases does not
     # consume one job's entire budget. Keep each class together within a job.

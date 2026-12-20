@@ -261,17 +261,26 @@ def prepare_planned_clean_fixtures(purchase_bytes, *, messages_sha256, service_r
     workload, _, limits = _workload_inputs(workload, batch_size, profile_limits, bootstrap_ms)
     options.update(workload=workload, batch_size=batch_size, profile_limits=limits, bootstrap_ms=bootstrap_ms,
                    mark_stage=mark_stage)
+    return _planned_stage(purchase_bytes, options, lambda _: messages_sha256, lambda *_: (reader, keys))
+
+
+def _planned_stage(purchase_bytes, options, review_messages, responses):
+    """Project once. Match either retained or newly collected responses to that exact projection."""
+    mark_stage = options["mark_stage"]
     with io.BytesIO(purchase_bytes) as stream:
         line = prepare_fixture_messages(stream, **options)
     mark_stage("MESSAGES_REVIEW")
-    require(pin(line)["sha256"] == messages_sha256)
+    approved = review_messages(line)
+    require(type(approved) is str and pin(line)["sha256"] == approved)
     plan = decode(line)
-    mark_stage("PLANNED_SERVICES")
     batches = [tuple(base64.b64decode(item["messageBase64"], validate=True) for item in batch)
                for batch in plan["serviceBatches"]]
+    message = base64.b64decode(plan["observer"]["messageBase64"], validate=True)
+    reader, keys = responses(batches, message)
+    mark_stage("PLANNED_SERVICES")
     require(keys[0] == frozenset(_originals(batches)))
     mark_stage("PLANNED_OBSERVER")
-    require(keys[1] == base64.b64decode(plan["observer"]["messageBase64"], validate=True))
+    require(keys[1] == message)
     options.pop("start_range_ms", None)
     options["valid_until"] = plan["observer"]["envelopeFields"]["validUntil"]
 
@@ -321,6 +330,21 @@ def prepare_clean_fixture_flow(selection, **options):
     return _prepare_fixture_flow(selection, review_reference=None, review_refusal=None, **options)
 
 
+def _read_batches(groups, message, read_service_batch, read_observer, mark_stage, *, check_owner=None):
+    # Copy and match each table before requesting another batch or the observer.
+    require(all(message not in group for group in groups))
+    services = {}
+    for index, group in enumerate(groups, 1):
+        if check_owner is not None:
+            check_owner()
+        mark_stage(f"SERVICE_RESPONSES_{index:03d}")
+        services.update(_retained_signatures(read_service_batch(group), set(group)))
+    if check_owner is not None:
+        check_owner()
+    mark_stage("OBSERVER_RESPONSE")
+    return services, _retained_signatures(read_observer(message), {message})
+
+
 def _prepare_fixture_flow(selection, *, selection_sha256, request_id, observations,
                           read_block, read_lookup, read_messages=None, read_service_batch=None, read_observer=None,
                           review_unsigned, review_block_return,
@@ -340,20 +364,11 @@ def _prepare_fixture_flow(selection, *, selection_sha256, request_id, observatio
             result = read_messages(_originals(groups), message)
             require(type(result) is tuple and len(result) == 2)
             services, observer = result
+            observer = _retained_signatures(observer, {message})
         else:
-            # Never request the next group or the observer response after a
-            # failed read, a partial table or a change in task conditions.
-            require(all(message not in group for group in groups))
-            services = {}
-            for index, group in enumerate(groups, 1):
-                check_owner()
-                mark_stage(f"SERVICE_RESPONSES_{index:03d}")
-                services.update(_retained_signatures(read_service_batch(group), set(group)))
-            check_owner()
-            mark_stage("OBSERVER_RESPONSE")
-            observer = read_observer(message)
-        signature = _retained_signatures(observer, {message})[message]
-        return services, _observer_response(exported, pin(observer_line)["sha256"], signature)
+            services, observer = _read_batches(groups, message, read_service_batch, read_observer, mark_stage,
+                                               check_owner=check_owner)
+        return services, _observer_response(exported, pin(observer_line)["sha256"], observer[message])
 
     return _prepare_clean_stage(
         selection, selection_sha256, request_id, observations, read_block=read_block,
@@ -422,6 +437,37 @@ def read_fresh_inputs(stream, *, inputs_sha256, selection_sha256, mark_stage=lam
                 max_database_bytes=spec["maxDatabaseBytes"], **timing)
 
 
+def prepare_clean_from_fresh_inputs(stream, *, inputs_sha256, selection_sha256, source_pins_sha256,
+                                    read_block, read_lookup, read_service_batch, read_observer,
+                                    review_unsigned, review_block_return, review_commit_plan, review_lookup,
+                                    review_observations, review_messages, review_observer,
+                                    mark_stage=lambda _stage: None):
+    """Collect the full synthetic purchase from two reviewed lines before opening a v11 task."""
+    mark_stage("FIXTURE_READERS")
+    require(all(callable(callback) for callback in (
+        read_block, read_lookup, read_service_batch, read_observer, review_unsigned, review_block_return,
+        review_commit_plan, review_lookup, review_observations, review_messages, review_observer)))
+    source = dict(sourcePinsSha256=source_pins_sha256)
+    CANDIDATE["check_source"](source, mark_stage)
+    options = read_fresh_inputs(stream, inputs_sha256=inputs_sha256, selection_sha256=selection_sha256,
+                                mark_stage=mark_stage)
+    purchase, pins = _reviewed_purchase(
+        options.pop("selection"), selection_sha256, options.pop("request_id"), options.pop("observations"),
+        read_block=read_block, read_lookup=read_lookup, review_unsigned=review_unsigned,
+        review_block_return=review_block_return, review_commit_plan=review_commit_plan,
+        review_lookup=review_lookup, review_observations=review_observations, allow_position=True,
+        mark_stage=mark_stage)
+    options.update(pins, source_pins_sha256=source_pins_sha256, mark_stage=mark_stage)
+
+    def responses(batches, message):
+        CANDIDATE["check_source"](source, mark_stage)
+        services, observer = _read_batches(batches, message, read_service_batch, read_observer, mark_stage)
+        # Review the full observer export only once the installed channel exists.
+        return _snapshot_messages(services, observer, review_observer)
+
+    return _planned_stage(purchase, options, review_messages, responses)
+
+
 def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, observations,
                              node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
                              workload, batch_size, issued_at, valid_until=_UNSET, start_range_ms=_UNSET,
@@ -487,10 +533,9 @@ def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, o
                  before_layout=check_pending)
 
 
-def _prepare_clean_stage(selection, selection_sha256, request_id, observations, *, read_block, read_lookup,
-                         read_groups, retained_keys, review_unsigned, review_block_return, review_commit_plan,
-                         review_lookup, review_observations, review_before_read, mark_stage, allow_position=False,
-                         review_reference=None, review_refusal=None):
+def _reviewed_purchase(selection, selection_sha256, request_id, observations, *, read_block, read_lookup,
+                       review_unsigned, review_block_return, review_commit_plan, review_lookup,
+                       review_observations, mark_stage, allow_position=False):
     observed, bind_position = _observation_plan(observations, allow_position, mark_stage)
     mark_stage("FIXTURE_FUNDING")
     selected, unsigned, projection_pin = _review_unsigned(selection, selection_sha256, review_unsigned, mark_stage)
@@ -510,8 +555,15 @@ def _prepare_clean_stage(selection, selection_sha256, request_id, observations, 
     mark_stage("OBSERVATIONS_REVIEW")
     observations_digest = review_observations(line)
     require(type(observations_digest) is str and observations_digest == pin(line)["sha256"])
-    material_digest = pin(material)["sha256"]
-    pending = [(line + material + selection, read_groups, retained_keys, review_before_read)]
+    return line + material + selection, dict(material_sha256=pin(material)["sha256"],
+                                             observations_sha256=observations_digest)
+
+
+def _prepare_clean_stage(selection, selection_sha256, request_id, observations, *, read_groups, retained_keys,
+                         review_before_read, mark_stage, review_reference=None, review_refusal=None, **purchase):
+    raw, pins = _reviewed_purchase(selection, selection_sha256, request_id, observations,
+                                   mark_stage=mark_stage, **purchase)
+    pending = [(raw, read_groups, retained_keys, review_before_read)]
 
     def stage(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
               workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
@@ -521,8 +573,7 @@ def _prepare_clean_stage(selection, selection_sha256, request_id, observations, 
         raw, read_groups, retained_keys, review_before_read = pending.pop()
         with io.BytesIO(raw) as stream:
             return _generate_fixtures(
-                task, stream, selection_sha256=selection_sha256, material_sha256=material_digest,
-                observations_sha256=observations_digest, read_groups=read_groups,
+                task, stream, selection_sha256=selection_sha256, **pins, read_groups=read_groups,
                 retained_keys=retained_keys, review_refusal=review_refusal, review_reference=review_reference,
                 review_before_read=review_before_read,
                 node_path=node_path, runtime_pin=runtime_pin, source_pins_sha256=source_pins_sha256,

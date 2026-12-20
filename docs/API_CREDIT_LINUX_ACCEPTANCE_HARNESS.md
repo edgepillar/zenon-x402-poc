@@ -606,7 +606,7 @@ for shard in 1 2 3 4; do
 done
 ```
 
-Each job discovers the complete suite, checks for at least 270 unique
+Each job discovers the complete suite, checks for at least 273 unique
 test IDs, sorts them and runs every fourth case starting at its own
 one-based position. New cases enter the same partition automatically.
 Skips, expected failures, unexpected successes and incomplete runs fail
@@ -5072,10 +5072,15 @@ At `LOOKUP_TRANSPORT`, check that the handshake fits the request and
 that the request plus close grace fits the buyer's service deadline.
 No input, transaction hash or path appears in the summary.
 
+If the response sources work independently of the installation, the
+owner can [collect every response before opening a task](#prepare-a-complete-purchase-before-opening-a-task).
+For responses that require an already checked Linux host, use the
+following route instead.
+
 Inside the trusted owner, read the same two inputs from a fresh stream
 with the same pins. Pass the returned keyword arguments directly to
 either fresh generator. For example, with the host inputs, readers and
-review functions from the [next section](#prepare-all-17-inputs-in-one-fresh-task),
+review functions from the [managed example](#prepare-all-17-inputs-in-one-fresh-task),
 use the following call for v11.
 
 ```python
@@ -5093,6 +5098,55 @@ The result carries the original position and timing choices. The owner
 checks them again with the actual installation, paths, device, capacity
 and clock. No review is granted by the input check. It collects no
 responses, stages no files and leaves G1 open.
+
+### Prepare a complete purchase before opening a task
+
+Use this path for a new synthetic non-DP v11 purchase. Give the trusted
+owner the same private stream checked above, starting at the options
+line. It accepts either a fixed expiry or a requested start range. The
+owner builds the three compact purchase inputs in memory, so there is
+no intermediate file to assemble or transfer.
+
+```python
+import runpy
+
+generator = runpy.run_path(str(repo / "qualification/generate-clean-fixtures.py"))
+stage = generator["prepare_clean_from_fresh_inputs"](
+    stream, inputs_sha256=reviewed_options_sha256, selection_sha256=reviewed_unsigned_sha256,
+    source_pins_sha256=reviewed_source_pins_sha256,
+    read_block=read_block, read_lookup=read_lookup,
+    read_service_batch=service_responses_for, read_observer=observer_response_for,
+    review_unsigned=review_unsigned, review_block_return=review_block_return,
+    review_commit_plan=review_commit_plan, review_lookup=review_lookup,
+    review_observations=review_observations, review_messages=review_messages,
+    review_observer=review_observer, mark_stage=record_stage,
+)
+
+# Acquire a fresh managed task only after the first call succeeds.
+receipt, file_check = stage(
+    task, node_path=str(target_node), runtime_pin=reviewed_node_pin, parts=parts,
+    review_channel=review_channel, review_staging=review_staging,
+)
+```
+
+1. Check the pinned source plan and both input digests before the first
+   response. Use the [block and lookup readers](#prepare-a-first-clean-fixture-set-from-the-unsigned-selection)
+   and independent reviews. For an inclusion position, inspect the derived
+   transaction hash in the complete observation line.
+2. In `review_messages`, check the [private message plan](#plan-the-remaining-messages-before-acquiring-a-task)
+   against the reviewed purchase, ordered workload and observer window.
+   Return its independently approved lowercase SHA-256 including the LF,
+   or raise. The generator checks this digest before requesting any service
+   responses. It copies and matches [each batch](#collect-service-batches-separately-from-the-observer)
+   before requesting the next, then collects the single observer response.
+3. The returned [single-use staging call](#bind-the-reviewed-messages-to-a-fresh-v11-task)
+   checks the installation and clock. It calls `review_observer` on the
+   full export only after the actual channel review. It never calls the
+   response sources again. Preserve partial work on refusal.
+
+The first call reads no installed packages, private frames or task
+directories. Allow time for collection and staging when choosing the start
+range. Neither call generates keys, signs requests or runs the applications.
 
 ### Prepare all 17 inputs in one fresh task
 
@@ -5232,8 +5286,8 @@ observations = dict(
 )
 ```
 
-Only this fresh flow accepts `inclusionPosition`. After unsigned review,
-it binds the approved block hash to the selected position. The provider
+The fresh flows accept `inclusionPosition`. After unsigned review,
+the generator binds the approved block hash to the selected position. The provider
 poll, observer pages and confirmation depth must agree with that position
 before `read_block` receives the first request. Check the complete
 `inclusion` including `transactionHash` in `review_observations`.
