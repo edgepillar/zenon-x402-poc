@@ -136,73 +136,205 @@ test('the file and parent are still checked after connection construction and be
   }
 });
 
-// Drive only the launcher's handoff. No real process, signal, pipe,
-// command session, credential, SDK or timer is available to this VM.
-async function handoff(mode) {
+// Exercise the CLI and launcher with a memory process. No real admission
+// hooks, signals, pipes, command session, credential, SDK or timer are available.
+async function handoff(mode, fault) {
   const context = vm.createContext();
   const events = [], plain = { mode: 'RUN', profileFd: 3, keyFd: 4, inputFd: 5, outputFd: 6, bootstrapMs: 100 };
   const args = mode === 'ordinary' ? plain : { ...plain, storeRequestFd: 7, storeReplyFd: 8 };
   const bytes = Buffer.from('{"fixture":true}\n');
   const digest = createHash('sha256').update(bytes).digest('hex');
-  const guard = Object.freeze(() => {});
+  let stage = 'admission', lost = false, expired = false, stderr = '', checks = 0;
+  const guard = Object.freeze(() => {
+    checks++;
+    if (expired) throw Error('expired stage');
+  });
+  function readState() {
+    if (stage === 'expire') {
+      expired = true;
+      return 'READY';
+    }
+    if (!lost && stage === fault) {
+      lost = true;
+      if (stage === 'key') throw Error('private detail');
+      return 'UNKNOWN';
+    }
+    if (stage === 'launcher') stage = 'before-signals';
+    // A subsequent READY must not erase an earlier loss.
+    return 'READY';
+  }
   const rejected = () => assert.fail('unselected port');
-  const process = { on() {}, off() {} };
-  const pipes = { readProfile: async () => bytes, adoptCommands: () => ({ input: {}, output: {} }) };
+  const process = {
+    argv: [], env: {}, stderr: { write(value) { stderr += value; } },
+    on(name) { events.push('on-' + name); },
+    off(name) { events.push('off-' + name); stage = 'cleanup'; },
+  };
+  class Stream {
+    constructor(name) { this.name = name; }
+    on(event, listener) { if (event === 'close') this.end = listener; }
+    destroy() { events.push('destroy-' + this.name); this.end(); }
+  }
+  const pipes = {
+    async readProfile(current) { stage = 'profile'; current(); events.push('profile'); return bytes; },
+    async readCredential(current) { stage = 'credential'; current(); events.push('credential'); },
+    adoptCommands() {
+      events.push('adopt');
+      stage = 'adopted';
+      return { input: new Stream('input'), output: new Stream('output') };
+    },
+    close() { events.push('inputs-closed'); },
+  };
+  let sessionGuard;
+  async function openSession(config, current, bind) {
+    sessionGuard = current;
+    events.push(bind ? 'managed' : 'ordinary');
+    try {
+      current();
+      await Promise.resolve();
+      stage = 'deferred';
+      current();
+      if (bind && mode !== 'partial') bind('selected', current);
+    } finally { config.selection.release(); }
+  }
   const coordinator = input => {
     assert.deepEqual({ ...input.arguments }, plain);
+    const p = input.ports;
     return { async run() {
-      const profile = await input.ports.readProfile(guard);
-      assert.equal(profile, bytes);
-      profile.fill(0);
-      await input.ports.openSession({}, guard, {});
-      return { exitCode: mode === 'partial' ? 1 : 0 };
+      try {
+        const profile = await p.readProfile(guard);
+        assert.equal(profile, bytes);
+        profile.fill(0);
+        await p.readCredential(guard);
+        await p.createKeyLease(null, null, guard);
+        stage = fault === 'expire' ? 'expire' : 'session';
+        await p.openSession({ release() { events.push('release'); } }, guard, {});
+        stage = 'host';
+        const receipt = p.runHost({});
+        events.push(types.isPromise(receipt) ? 'receipt' : 'invalid');
+        await receipt;
+        return { exitCode: mode === 'partial' ? 1 : 0 };
+      } catch {
+        events.push('stopped');
+        return { exitCode: 1 };
+      } finally { await p.closeInputs(); }
     } };
   };
   const modules = new Map([
-    ['node:stream', { Readable: class {}, Writable: class {} }],
+    ['node:stream', { Readable: Stream, Writable: Stream }],
     ['node:timers', { setTimeout: rejected, clearTimeout: rejected }],
     ['node:process', { default: process, hrtime: { bigint: rejected } }],
     ['node:crypto', { createHash }],
     ['../api-credit-operator-coordinator.js', { createNonDpApiCreditOperatorCoordinator: coordinator }],
     ['../api-credit-operator-clock.js', { captureApiCreditOperatorUtcDay: rejected }],
-    ['../buyer-original-command-host.js', { runBuyerOriginalCommandHost: rejected }],
+    ['../buyer-original-command-host.js', { async runBuyerOriginalCommandHost() { events.push('host'); } }],
     ['./native-api-credit-operator-pipes.js', { createNativeApiCreditOperatorPipes: () => pipes }],
-    ['./native-api-credit-operator-key.js', { createNativeApiCreditOperatorKeyLease: rejected }],
+    ['./native-api-credit-operator-key.js', { async createNativeApiCreditOperatorKeyLease(_bytes, _identity, current) {
+      current();
+      await Promise.resolve();
+      stage = 'key';
+      current();
+      events.push('lease');
+    } }],
     ['../sqlite-store-owner-channel.js', { captureSpendingStoreChannel(selected) {
       assert.equal(selected, args);
       return { completed: () => mode !== 'partial', close() { events.push('close'); },
         bind(file, actual, check) {
-          assert.equal(check, guard);
+          assert.equal(check, sessionGuard);
+          assert.ok(Object.isFrozen(check));
+          const before = checks;
+          check();
+          assert.equal(checks, before + 2);
           assert.equal(actual, digest);
           assert.equal(file, 'selected');
           events.push('bind');
         } };
     } }],
     ['./sdk105-native-api-credit-command-session.js', {
-      async openManagedNonDpApiCreditProductSession(_config, current, bind) {
-        events.push('managed');
-        if (mode !== 'partial') bind('selected', current);
-      },
-      async openSdk105NativeNonDpApiCreditProductSelectionCommandSession() { events.push('ordinary'); },
+      openManagedNonDpApiCreditProductSession: openSession,
+      openSdk105NativeNonDpApiCreditProductSelectionCommandSession: openSession,
     }],
+    ['node:url', { pathToFileURL: rejected }],
+    ['./api-credit-cli-execution-context.js', { captureApiCreditCliExecutionContext: () => args }],
+    ['./api-credit-operator-result.js', { isApiCreditPublicProfileRefusal: () => false,
+      API_CREDIT_PUBLIC_PROFILE_REFUSAL_STDERR: 'unexpected' }],
+    ['./api-credit-native-package-admission.js', {
+      admitNativeApiCreditPackages: () => fault === 'refused' ? 'REFUSED' : 'READY',
+      readNativeApiCreditPackageAdmissionState: readState,
+    }],
+    ['./api-credit-native-package-entries.js', {}],
   ]);
-  const entry = new vm.SourceTextModule(readFileSync(
-    new URL('../src/zenon/native-api-credit-operator-launcher.js', import.meta.url), 'utf8'), { context });
-  await entry.link(name => {
+  function mock(name) {
     const values = modules.get(name);
     return new vm.SyntheticModule(Object.keys(values), function () {
       for (const [key, value] of Object.entries(values)) this.setExport(key, value);
     }, { context });
-  });
+  }
+  const source = name => readFileSync(new URL('../src/' + name, import.meta.url), 'utf8');
+  const launcher = './zenon/native-api-credit-operator-launcher.js';
+  async function importModuleDynamically(name) {
+    if (name === './api-credit-native-package-entries.js') stage = 'entries';
+    if (name === launcher) stage = 'launcher';
+    events.push(stage);
+    const module = name === launcher ? new vm.SourceTextModule(source(name), { context }) : mock(name);
+    await module.link(mock);
+    await module.evaluate();
+    return module;
+  }
+  const entry = new vm.SourceTextModule(source('api-credit-cli.js'), { context, importModuleDynamically });
+  await entry.link(mock);
   await entry.evaluate();
-  const pending = entry.namespace.runNativeApiCreditOperator(args);
-  if (mode === 'partial') await assert.rejects(pending, /API_CREDIT_NATIVE_OPERATOR_UNKNOWN/);
-  else assert.equal((await pending).exitCode, 0);
+  const code = await entry.namespace.runApiCreditCli([]);
+  const beforeEntry = ['admission', 'entries', 'launcher'].includes(fault);
+  const status = fault === 'refused' ? 'PACKAGES_REFUSED' : beforeEntry ? 'PACKAGES_UNKNOWN'
+    : fault === 'expire' ? 'BOOTSTRAP_REFUSED' : fault || mode === 'partial' ? 'CLOSE_UNKNOWN' : 'CLOSED';
+  assert.equal(stderr, 'API_CREDIT_OPERATOR_' + status + '\n');
+  assert.equal(code, status === 'CLOSED' ? 0 : status.endsWith('REFUSED') ? 1 : 4);
+  assert.equal(lost, Boolean(fault && fault !== 'refused' && fault !== 'expire'));
   return events;
 }
 
+const imports = ['admission', 'entries', 'launcher'];
+const start = [...imports, 'on-SIGINT', 'on-SIGTERM'];
+const opened = [...start, 'profile', 'credential', 'lease', 'adopt'];
+const finish = ['inputs-closed', 'off-SIGINT', 'off-SIGTERM'];
+const managedFinish = ['inputs-closed', 'close', 'off-SIGINT', 'off-SIGTERM'];
+
 test('launcher passes the digest of the original profile only to the selected spending owner', async () => {
-  assert.deepEqual(await handoff('ordinary'), ['ordinary']);
-  assert.deepEqual(await handoff('managed'), ['managed', 'bind', 'close']);
-  assert.deepEqual(await handoff('partial'), ['managed', 'close']);
+  assert.deepEqual(await handoff('ordinary'), [...opened, 'ordinary', 'release', 'host', 'receipt', ...finish]);
+  assert.deepEqual(await handoff('managed'), [...opened, 'managed', 'bind', 'release', 'host', 'receipt', ...managedFinish]);
+  assert.deepEqual(await handoff('partial'), [...opened, 'managed', 'release', 'host', 'receipt', ...managedFinish]);
+});
+
+test('buyer requires current admission before each import and before entering the launcher', async () => {
+  assert.deepEqual(await handoff('ordinary', 'refused'), ['admission']);
+  for (const [i, stage] of imports.entries())
+    assert.deepEqual(await handoff('ordinary', stage), imports.slice(0, i + 1));
+  assert.deepEqual(await handoff('ordinary', 'before-signals'), imports);
+});
+
+test('a lost or throwing package reader stops the next bootstrap operation and keeps cleanup available', async () => {
+  for (const [i, stage] of ['profile', 'credential', 'key'].entries())
+    assert.deepEqual(await handoff('managed', stage), [...opened.slice(0, start.length + i), 'stopped', ...managedFinish]);
+});
+
+test('the launcher releases a selection exactly once if package or stage admission ends before adoption', async () => {
+  for (const fault of ['session', 'expire'])
+    assert.deepEqual(await handoff('ordinary', fault), [...opened.slice(0, -1), 'release', 'stopped', ...finish]);
+});
+
+test('loss between command adoption and session entry closes both orphan streams exactly once', async () => {
+  assert.deepEqual(await handoff('managed', 'adopted'),
+    [...opened, 'release', 'destroy-input', 'destroy-output', 'stopped', ...managedFinish]);
+});
+
+test('a deferred session import can prevent binding and hosting without duplicating a transferred release', async () => {
+  for (const mode of ['ordinary', 'managed'])
+    assert.deepEqual(await handoff(mode, 'deferred'),
+      [...opened, mode, 'release', 'stopped', ...(mode === 'ordinary' ? finish : managedFinish)]);
+});
+
+test('the buyer rechecks packages before host entry and after cleanup before reporting success', async () => {
+  const session = [...opened, 'managed', 'bind', 'release'];
+  assert.deepEqual(await handoff('managed', 'host'), [...session, 'receipt', 'stopped', ...managedFinish]);
+  assert.deepEqual(await handoff('managed', 'cleanup'), [...session, 'host', 'receipt', ...managedFinish]);
 });

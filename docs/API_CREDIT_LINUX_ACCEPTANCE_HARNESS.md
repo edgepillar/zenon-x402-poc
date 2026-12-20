@@ -451,7 +451,7 @@ needed for the offline checks.
 | Demo, client and loopback source boundaries | 1 | 9 |
 | Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 101 |
 | Provider CLI package outcomes with synthetic launchers | 1 | 25 |
-| Managed journal ownership and revision, observer and spending owners | 4 | 20 |
+| Managed journal ownership and revision, observer and spending owners including buyer startup | 4 | 26 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 96 |
@@ -465,6 +465,15 @@ tests prevent a success report. The `RECOVERY_CONTRACTS_DATA` total
 excludes the JavaScript DATA suites and the simulated exchange above. The
 selection does not run a verifier binary, open a database or establish
 restart behavior.
+
+The [buyer startup cases](../test/managed-spending-owner.test.mjs) load the
+CLI and launcher with synthetic imports and a memory process. RUN checks
+package state before and after loading the package entries and before the
+launcher takes ownership. The launcher checks again at opening checkpoints,
+including after deferred imports, before starting the command host and after
+cleanup. Once a check loses readiness, a later ready response cannot restore
+success. Cleanup still runs. These checks do not load installed packages or
+establish readiness for a native session.
 
 The model suites restore stored requests, check exact replay with pricing
 and clock callbacks armed, and keep ambiguous outcomes on hold after an

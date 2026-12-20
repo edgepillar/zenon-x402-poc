@@ -43,12 +43,14 @@ export async function runApiCreditCli(argv) {
       const admission = await import('./api-credit-native-package-admission.js');
       const state = admission.admitNativeApiCreditPackages();
       if (state === 'REFUSED') { process.stderr.write('API_CREDIT_OPERATOR_PACKAGES_REFUSED\n'); return 1; }
-      if (state !== 'READY') { process.stderr.write('API_CREDIT_OPERATOR_PACKAGES_UNKNOWN\n'); return 4; }
-      await import('./api-credit-native-package-entries.js');
-      if (admission.readNativeApiCreditPackageAdmissionState() !== 'READY') {
+      if (state !== 'READY' || admission.readNativeApiCreditPackageAdmissionState() !== 'READY') {
         process.stderr.write('API_CREDIT_OPERATOR_PACKAGES_UNKNOWN\n'); return 4;
       }
+      await import('./api-credit-native-package-entries.js');
       packageState = admission.readNativeApiCreditPackageAdmissionState;
+      if (packageState() !== 'READY') {
+        process.stderr.write('API_CREDIT_OPERATOR_PACKAGES_UNKNOWN\n'); return 4;
+      }
     } catch { process.stderr.write('API_CREDIT_OPERATOR_PACKAGES_UNKNOWN\n'); return 4; }
   }
   let result;
@@ -78,7 +80,7 @@ export async function runApiCreditCli(argv) {
       if (packageState === null || packageState() !== 'READY') {
         process.stderr.write('API_CREDIT_OPERATOR_PACKAGES_UNKNOWN\n'); return 4;
       }
-      result = await runNativeApiCreditOperator(args);
+      result = await runNativeApiCreditOperator(args, packageState);
     }
   } catch {
     process.stderr.write('API_CREDIT_OPERATOR_CLOSE_UNKNOWN\n'); return 4;
