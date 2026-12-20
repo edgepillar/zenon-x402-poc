@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { checkApplicationImports, checkAssetResolution, checkFundingReceipts, checkInstalledExports, checkInteropReceipt,
   checkIssuedExchange, checkRpcServer, packageDispatch,
-  fullPackagePlan, installApplicationGuard, installSmokeGuard, requireReady } from '../qualification/full-package-smoke.mjs';
+  fullPackagePlan, installApplicationGuard, installSmokeGuard } from '../qualification/full-package-smoke.mjs';
+import { admissionLine, requireReady } from '../qualification/api-credit-linux-package-admission.mjs';
 import { staticImportSpecifiers } from './helpers/service-credit-source-boundaries.js';
 import recoverySummary from '../scripts/recovery-data-reporter.mjs';
 import { applicationSources, checkBytes, packageRows, projectFiles, projectInputs }
@@ -113,6 +114,39 @@ test('each admission needs one opening and a separate ready observation', () => 
     else assert.throws(run, { message: opening === 'REFUSED' ? 'ADMISSION_REFUSED' : 'ADMISSION_UNKNOWN' });
     assert.deepEqual(calls, opening === 'READY' ? ['admit', 'state'] : ['admit']);
   }
+});
+
+test('the Linux probe opens only the selected role after its complete line and EOF', async () => {
+  for (const [role, name, prefix] of [['buyer', 'api-credit', 'ApiCredit'], ['provider', 'issued-provider', 'IssuedProvider']]) {
+    const calls = [];
+    async function* input() {
+      yield Buffer.from(role);
+      yield Buffer.from('\n');
+      calls.push('eof');
+    }
+    const result = await admissionLine(input(), async path => {
+      calls.push(path);
+      return {
+        ['admitNative' + prefix + 'Packages']: () => { calls.push('open'); return 'READY'; },
+        ['readNative' + prefix + 'PackageAdmissionState']: () => { calls.push('state'); return 'READY'; },
+      };
+    }, '24.19.0');
+    assert.deepEqual(calls, ['eof', '../src/' + name + '-native-package-admission.js', 'open', 'state']);
+    assert.equal(result, text({ nodeVersion: '24.19.0', role, status: 'READY' }));
+  }
+});
+
+test('an incomplete or additional role never opens an admission and a lost READY yields no line', async () => {
+  let calls = 0;
+  for (const raw of ['', 'buyer', 'other\n', 'provider\r\n', 'buyer\nx', 'buyer\nprovider\n', 'BUYER\n']) {
+    await assert.rejects(admissionLine([Buffer.from(raw)], () => { calls++; }, '24.19.0'));
+  }
+  await assert.rejects(admissionLine([Buffer.from('buyer\n')], () => { calls++; }, '24.18.0'));
+  assert.equal(calls, 0);
+  await assert.rejects(admissionLine([Buffer.from('provider\n')], () => ({
+    admitNativeIssuedProviderPackages: () => 'READY',
+    readNativeIssuedProviderPackageAdmissionState: () => 'UNKNOWN',
+  }), '24.19.0'), { message: 'ADMISSION_UNKNOWN' });
 });
 
 // Parse the actual callers without linking or evaluating them. Substitute

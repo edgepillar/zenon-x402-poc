@@ -2114,6 +2114,9 @@ class ExchangeTests(unittest.TestCase):
         stage = scope["bounded_stage"]
         warning = scope["sqlite_warning"](41)
         for name, diagnostics, accepted in (
+            ("buyer-admission", b"", True),
+            ("provider-admission", b"", True),
+            ("buyer-admission", warning, False),
             (scope["SPV_STAGE"], b"", True),
             (scope["SPV_STAGE"], warning, False),
             ("payer-setup", warning, True),
@@ -2158,7 +2161,9 @@ class ExchangeTests(unittest.TestCase):
                     "time": SimpleNamespace(monotonic=lambda: 2.125 if child.wait.called else 2),
                     "fresh_file": lambda path: capture_file(files, path.name),
                 }), contextlib.nullcontext() if accepted else self.assertRaises(ValueError):
-                    stage("node", Path("/repo"), Path("/out"), b"{}", 5, {}, name, peer)
+                    role = scope["ADMISSION_ROLES"].get(name)
+                    payload = (role + "\n").encode() if role else b"{}"
+                    stage("node", Path("/repo"), Path("/out"), payload, 5, {}, name, peer)
                 report = json.loads(files[name + ".process.private.json"])
                 self.assertEqual(report["status"], "BOUNDED_STAGE_PROCESS_PASS" if accepted else "UNKNOWN")
                 self.assertEqual(report["launchToExitUs"], 125000)
@@ -2167,6 +2172,10 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(files[name + ".stderr.private.bin"], diagnostics)
                 self.assertEqual(files[name + ".stdout.private.json"], result)
                 child.wait.assert_called_once()
+                if role:
+                    self.assertEqual(launch.call_args.args[0], ["node", "--no-addons", "--no-experimental-sqlite",
+                                                               scope["PACKAGE_ADMISSION"]])
+                    self.assertIs(launch.call_args.kwargs["shell"], False)
                 if name == scope["SPV_STAGE"]:
                     self.assertEqual(launch.call_args.args[0], ["node", scope["SPV_ENTRY"], "--observe"])
                     self.assertIs(launch.call_args.kwargs["shell"], False)
@@ -4808,7 +4817,7 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(ports.files_created, 0)
                 self.assertFalse(ports.pipe_writers)
 
-    def installation(self, *, omit_provider_entry=False):
+    def installation_inputs(self, *, omit_provider_entry=False):
         # Keep the real package names, lengths and directory layout. Replace
         # every installed byte string and its pins in memory, in both catalogs.
         scope = runpy.run_path(str(HARNESS))
@@ -4863,6 +4872,10 @@ class ExchangeTests(unittest.TestCase):
                 pins[retained] = scope["pin"](scope["canonical_line"](plan))["sha256"]
         self.assertEqual((reads, scopes), ([], []))
         self.assertNotEqual(pins[True], pins[False])
+        return scope, ports, pins, files, reads, scopes
+
+    def installation(self, *, omit_provider_entry=False):
+        scope, ports, pins, files, reads, scopes = self.installation_inputs(omit_provider_entry=omit_provider_entry)
 
         def run(*options, failure=None):
             reads.clear()
@@ -4890,9 +4903,107 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(len(set(scopes)), 66)
             self.assertEqual(scopes, sorted(set(scopes)) * 2)
             self.assertEqual(result, dict(version=1, status="INSTALLED_PACKAGE_FILES_MATCHED",
-                sourcePinsSha256=pins[retained], retainedFunding=retained, sourceFilesChecked=278 if retained else 275,
+                sourcePinsSha256=pins[retained], retainedFunding=retained, sourceFilesChecked=279 if retained else 276,
                 packageFilesChecked=404, packageManifestsChecked=77, packageBytesChecked=2032787,
                 catalogsChecked=2, applicationProgramsExecuted=0, moduleAdmission="NOT_ESTABLISHED"))
+
+    def admission_example(self, *, retained=False, change=None, fault=None, failure=None, launches=0):
+        scope, ports, pins, files, reads, _ = self.installation_inputs()
+        scratch = Path("/managed")
+        output = scratch / "linux-package-admission"
+        node = Path("/runtime/node")
+        runtime = scope["pin"](bytes(120))
+        inputs = dict(version=1, nodePath=str(node), runtimeBinaryPin=runtime,
+                      retainedFunding=retained, sourcePinsSha256=pins[retained])
+        raw = scope["canonical_line"]({**inputs, **(change or {})})
+        digest = scope["pin"](raw)["sha256"] if fault != "digest" else "0" * 64
+        stdout, stderr = io.BytesIO(), io.StringIO()
+        system = SimpleNamespace(platform="darwin" if fault == "platform" else "linux",
+                                 argv=["runner", "--check-package-admission", "--selection-sha256", digest],
+                                 stdin=SimpleNamespace(buffer=io.BytesIO(raw)), stdout=SimpleNamespace(buffer=stdout),
+                                 stderr=stderr)
+        read, lookup = ports["checked"], ports["optional_lstat"]
+        results, calls = {}, []
+        clock = SimpleNamespace(monotonic=lambda: 5)
+
+        def directory(path):
+            self.assertIn(path, (scratch, output))
+            inode = 3 if fault == "replacement" and calls else 2
+            return SimpleNamespace(st_dev=1, st_ino=1 if path == scratch else inode)
+
+        def stage(binary, repo, outdir, payload, deadline, environment, name):
+            role = ("buyer", "provider")[len(calls)]
+            self.assertEqual((binary, repo, outdir, deadline), (node, HARNESS.resolve().parents[1], output, 65))
+            self.assertEqual((name, payload), (role + "-admission", (role + "\n").encode()))
+            self.assertEqual(environment, scope["acceptance_child_environment"](node, scratch))
+            self.assertEqual(len(reads), (len(calls) + 1) * 404)
+            calls.append(role)
+            if fault == role + "-exit":
+                raise ValueError("unreported detail")
+            if fault == role + "-files":
+                files[reads[-1]] = FileNotFoundError("unreported path")
+            if fault == role + "-runtime":
+                ports["binary_pin"].return_value = scope["pin"](bytes(121))
+            if fault == "timeout":
+                clock.monotonic = lambda: 65
+            result = scope["canonical_line"](dict(nodeVersion="24.19.0", role=role, status="READY"))
+            if fault == "missing":
+                result = b""
+            if fault == "version":
+                result = result.replace(b"24.19.0", b"24.18.0")
+            if fault == "wrong-role" and role == "provider":
+                result = results[output / "buyer-admission.stdout.private.json"]
+            results[output / (name + ".stdout.private.json")] = result * (2 if fault == "extra" else 1)
+
+        ports["binary_pin"].return_value = runtime
+        ports.update(sys=system, time=clock, os=SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+                     private_store_directory=directory, bounded_stage=stage,
+                     optional_lstat=lambda path: (True if fault == "exists" else None) if path == output else lookup(path),
+                     checked=lambda path, cap, private=False: results[path] if private else read(path, cap))
+        with patch.dict(scope["cli"].__globals__, ports), patch.object(Path, "mkdir") as mkdir:
+            code = scope["cli"]()
+        self.assertEqual(calls, ["buyer", "provider"][:launches])
+        if calls:
+            mkdir.assert_called_once_with(mode=0o700)
+        else:
+            mkdir.assert_not_called()
+        if failure:
+            self.assertEqual((code, stdout.getvalue()), (1, b""))
+            self.assertEqual(stderr.getvalue(), f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={failure}\n")
+            return
+        self.assertEqual((code, stderr.getvalue(), len(reads), ports["binary_pin"].call_count), (0, "", 3 * 404, 3))
+        self.assertEqual(json.loads(stdout.getvalue()), dict(version=1, status="PACKAGE_ADMISSIONS_MATCHED",
+            selectionSha256=digest, sourcePinsSha256=pins[retained], retainedFunding=retained,
+            runtimeBinaryPin=runtime, nodeVersion="24.19.0", packageFilesChecked=404,
+            admissions=dict(buyer="READY", provider="READY"), admissionProcesses=2,
+            installedModuleExecution="NOT_TESTED", nativeAcceptance="NOT_ESTABLISHED"))
+
+    def test_admission_reads_both_catalogs_around_two_separate_role_checks(self):
+        for retained in (False, True):
+            self.admission_example(retained=retained, launches=2)
+
+    def test_admission_refuses_unreviewed_inputs_before_reserving_output(self):
+        for change in (dict(version=True), dict(nodePath="node"), dict(runtimeBinaryPin={}),
+                       dict(retainedFunding=1), dict(role="buyer")):
+            self.admission_example(change=change, failure="ADMISSION_SELECTION")
+        for fault in ("digest", "platform"):
+            self.admission_example(fault=fault, failure="ADMISSION_SELECTION")
+        self.admission_example(change=dict(sourcePinsSha256="f" * 64), failure="SOURCE_PLAN")
+        self.admission_example(fault="exists", failure="ADMISSION_TASK")
+
+    def test_admission_never_retries_or_publishes_partial_readiness(self):
+        for fault, launches, stage in (
+                ("buyer-exit", 1, "BUYER_ADMISSION"), ("provider-exit", 2, "PROVIDER_ADMISSION"),
+                ("wrong-role", 2, "PROVIDER_ADMISSION_RESULT"), ("extra", 1, "BUYER_ADMISSION_RESULT"),
+                ("missing", 1, "BUYER_ADMISSION_RESULT"), ("version", 1, "BUYER_ADMISSION_RESULT"),
+                ("replacement", 1, "ADMISSION_TASK"), ("timeout", 1, "ADMISSION_DEADLINE")):
+            with self.subTest(fault=fault):
+                self.admission_example(fault=fault, launches=launches, failure=stage)
+
+    def test_admission_refuses_changes_between_roles_or_after_provider_exit(self):
+        for launches, role in enumerate(("buyer", "provider"), 1):
+            self.admission_example(fault=role + "-files", launches=launches, failure="PACKAGE_404_MISSING")
+            self.admission_example(fault=role + "-runtime", launches=launches, failure="RUNTIME_PIN")
 
     def test_installation_requires_the_reviewed_plan_before_package_access(self):
         run, pins, files, reads, scopes = self.installation()
@@ -4926,7 +5037,7 @@ class ExchangeTests(unittest.TestCase):
     def test_reviewed_sources_include_the_runner_and_dependencies_outside_both_catalogs(self):
         scope = runpy.run_path(str(HARNESS))
         names = [scope[key] for key in (
-            "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PREFLIGHT", "PAYER_SETUP", "CONTRACT", "LEDGER_CONTRACT",
+            "ENTRY", "PROVIDER_ENTRY", "ACCEPTANCE_ENTRY", "PACKAGE_ADMISSION", "PREFLIGHT", "PAYER_SETUP", "CONTRACT", "LEDGER_CONTRACT",
             "BUDGET_CONTRACT", "SIGNER_CONTRACT", "LEDGER_PROBE", "PROVIDER_CONTRACT", "NEGATIVE_CONTRACT",
             "NEGATIVE_REPLY", "NEGATIVE_PROBE", "OFFER_REFUSAL_CONTRACT",
             "OBSERVER_PREPARATION", "RPC_FIXTURE_CONTRACT", "RPC_FIXTURE_SERVER", "OBSERVATION_PRODUCER", "OBSERVATION_PRODUCER_CORE",

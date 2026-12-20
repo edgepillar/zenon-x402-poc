@@ -41,6 +41,8 @@ FILES = {"runProfile": "run-profile.json", "commands": "run-commands.jsonl",
 ENTRY = "src/api-credit-cli.js"
 PROVIDER_ENTRY = "src/issued-provider-cli.js"
 ACCEPTANCE_ENTRY = "qualification/api-credit-linux-acceptance.py"
+PACKAGE_ADMISSION = "qualification/api-credit-linux-package-admission.mjs"
+ADMISSION_ROLES = {"buyer-admission": "buyer", "provider-admission": "provider"}
 PREFLIGHT = "qualification/api-credit-linux-acceptance-preflight.mjs"
 PAYER_SETUP = "qualification/api-credit-linux-payer-setup.mjs"
 CONTRACT = "qualification/api-credit-linux-acceptance-contract.mjs"
@@ -74,7 +76,8 @@ CATALOG_PROFILES = {
 }
 ADMISSION_PATHS = {admission for _, admission in CATALOG_PROFILES.values()}
 REQUIRED_SOURCES = {
-    ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PREFLIGHT, PAYER_SETUP, CONTRACT, LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
+    ENTRY, PROVIDER_ENTRY, ACCEPTANCE_ENTRY, PACKAGE_ADMISSION, PREFLIGHT, PAYER_SETUP, CONTRACT,
+    LEDGER_CONTRACT, BUDGET_CONTRACT, SIGNER_CONTRACT,
     LEDGER_PROBE, PROVIDER_CONTRACT, NEGATIVE_CONTRACT, NEGATIVE_REPLY, NEGATIVE_PROBE, OFFER_REFUSAL_CONTRACT,
     OBSERVER_PREPARATION, RPC_FIXTURE_CONTRACT, RPC_FIXTURE_SERVER, OBSERVATION_PRODUCER, OBSERVATION_PRODUCER_CORE,
     "package-lock.json", "src/api-credit-module-source-guard.js", "src/api-credit-service-command.js",
@@ -691,6 +694,13 @@ def spending_available_bytes(spending):
     return space.f_bavail * min(space.f_frsize, space.f_bsize)
 
 
+def absolute_host_path(text):
+    require(type(text) is str and "\0" not in text)
+    path = Path(text)
+    require(path.anchor == "/" and ".." not in path.parts and str(path) == text)
+    return path
+
+
 def prepare_host_inputs(selection, digest, mark_stage, *, task_scratch=None):
     """Collect the machine-dependent fields before building profiles or a manifest."""
     require(sys.platform == "linux" and type(selection) is dict
@@ -698,22 +708,16 @@ def prepare_host_inputs(selection, digest, mark_stage, *, task_scratch=None):
                                    "reservedBytes", "maxDatabaseBytes"}
             and type(selection["version"]) is int and selection["version"] == 1)
 
-    def absolute(text):
-        require(type(text) is str and "\0" not in text)
-        path = Path(text)
-        require(path.anchor == "/" and ".." not in path.parts and str(path) == text)
-        return path
-
-    node = absolute(selection["nodePath"])
+    node = absolute_host_path(selection["nodePath"])
     # A managed task owner has a scratch path directly. Only a foreground
     # command is guaranteed to receive it in the environment.
     if task_scratch is None:
-        scratch = absolute(os.environ["SPV_TASK_SCRATCH"])
+        scratch = absolute_host_path(os.environ["SPV_TASK_SCRATCH"])
     else:
-        scratch = absolute(str(task_scratch))
+        scratch = absolute_host_path(str(task_scratch))
         require(os.environ.get("SPV_TASK_SCRATCH", str(scratch)) == str(scratch))
-    spending = absolute(selection["spendingRoot"])
-    journal = absolute(selection["journalRoot"])
+    spending = absolute_host_path(selection["spendingRoot"])
+    journal = absolute_host_path(selection["journalRoot"])
     require(scratch in spending.parents and scratch in journal.parents and spending != journal)
     policy = {key: selection[key] for key in ("reservedBytes", "maxDatabaseBytes")}
     required = spending_required_bytes(policy)
@@ -843,6 +847,9 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
     commands = {"preflight": (PREFLIGHT,), "ledger-before": (LEDGER_PROBE,), "ledger-after": (LEDGER_PROBE,),
                 "service-negatives": (NEGATIVE_PROBE,), "observer-preparation": (OBSERVER_PREPARATION,),
                 "payer-setup": (PAYER_SETUP,), SPV_STAGE: (SPV_ENTRY, "--observe")}
+    if stage in ADMISSION_ROLES:
+        require(payload == (ADMISSION_ROLES[stage] + "\n").encode("ascii"))
+        commands[stage] = ("--no-addons", "--no-experimental-sqlite", PACKAGE_ADMISSION)
     require(stage in commands)
     if refusal:
         require(stage in ("preflight", "ledger-before"))
@@ -2851,6 +2858,67 @@ def acceptance_child_environment(node, scratch):
     }
 
 
+def check_package_admission(selection, digest, mark_stage):
+    """Run both admission gates on the selected installation, before G1 provisioning."""
+    require(sys.platform == "linux" and type(selection) is dict
+            and set(selection) == {"version", "nodePath", "runtimeBinaryPin", "sourcePinsSha256", "retainedFunding"}
+            and type(selection["version"]) is int and selection["version"] == 1
+            and type(selection["retainedFunding"]) is bool)
+    runtime = selection["runtimeBinaryPin"]
+    require_pin(runtime, 120, 268435456)
+    node = absolute_host_path(selection["nodePath"])
+    repo = Path(__file__).resolve().parents[1]
+    mark_stage("ADMISSION_TASK")
+    scratch = absolute_host_path(os.environ["SPV_TASK_SCRATCH"])
+    require(scratch != scratch.parent)
+    outdir = scratch / "linux-package-admission"
+
+    def directory(path):
+        info = private_store_directory(path)
+        return info.st_dev, info.st_ino
+
+    original = directory(scratch)
+    require(optional_lstat(outdir) is None)
+    deadline = time.monotonic() + 60
+
+    def verify():
+        files = check_installed_packages(repo, selection["sourcePinsSha256"], selection["retainedFunding"], mark_stage)
+        mark_stage("RUNTIME_PIN")
+        require(binary_pin(node) == runtime)
+        mark_stage("ADMISSION_TASK")
+        require(directory(scratch) == original)
+        mark_stage("ADMISSION_DEADLINE")
+        require(time.monotonic() < deadline)
+        return files
+
+    files = verify()
+    mark_stage("ADMISSION_TASK")
+    outdir.mkdir(mode=0o700)
+    reserved = directory(outdir)
+    environment = acceptance_child_environment(node, scratch)
+    results = {}
+    for stage, role in ADMISSION_ROLES.items():
+        mark_stage(role.upper() + "_ADMISSION")
+        bounded_stage(node, repo, outdir, (role + "\n").encode("ascii"), deadline, environment, stage)
+        mark_stage("ADMISSION_TASK")
+        require(directory(scratch) == original and directory(outdir) == reserved)
+        mark_stage(role.upper() + "_ADMISSION_RESULT")
+        raw = checked(outdir / (stage + ".stdout.private.json"), 4096, True)
+        require(raw == canonical_line(dict(nodeVersion="24.19.0", role=role, status="READY")))
+        results[role] = "READY"
+        # Hooks have process lifetime. Check the installation between the
+        # two processes and once more after the last one exits.
+        require(verify() == files)
+        mark_stage("ADMISSION_TASK")
+        require(directory(outdir) == reserved)
+    mark_stage("ADMISSION_REPORT")
+    return dict(version=1, status="PACKAGE_ADMISSIONS_MATCHED", selectionSha256=digest,
+                sourcePinsSha256=files["sourcePinsSha256"], retainedFunding=files["retainedFunding"],
+                runtimeBinaryPin=runtime, nodeVersion="24.19.0", packageFilesChecked=files["packageFilesChecked"],
+                admissions=results, admissionProcesses=len(results), installedModuleExecution="NOT_TESTED",
+                nativeAcceptance="NOT_ESTABLISHED")
+
+
 def main(mark_stage=lambda _stage: None):
     args = sys.argv[1:]
     if args in (["--source-pin-plan"], ["--source-pin-plan", "--retained-funding"]):
@@ -2867,15 +2935,19 @@ def main(mark_stage=lambda _stage: None):
         report = check_installed_packages(Path(__file__).resolve().parents[1], args[2], len(args) == 4, mark_stage)
         print(canonical_line(report).decode("utf-8"), end="")
         return
-    if (len(args) == 3 and args[0] in ("--prepare-candidate-manifest", "--prepare-host-inputs")
-            and args[1] == "--selection-sha256"):
-        host = args[0] == "--prepare-host-inputs"
-        mark_stage("HOST_SELECTION" if host else "MANIFEST_PREPARATION")
+    selections = {"--prepare-candidate-manifest": "MANIFEST_PREPARATION", "--prepare-host-inputs": "HOST_SELECTION",
+                  "--check-package-admission": "ADMISSION_SELECTION"}
+    if len(args) == 3 and args[0] in selections and args[1] == "--selection-sha256":
+        mark_stage(selections[args[0]])
         require(re.fullmatch(r"[a-f0-9]{64}", args[2]) is not None)
         raw = sys.stdin.buffer.read(MANIFEST_CAP + 1)
         require(0 < len(raw) <= MANIFEST_CAP and pin(raw)["sha256"] == args[2])
         selection = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
-        if host:
+        if args[0] == "--check-package-admission":
+            report = check_package_admission(selection, args[2], mark_stage)
+            write_json(sys.stdout.buffer, report)
+            return
+        if args[0] == "--prepare-host-inputs":
             report = prepare_host_inputs(selection, args[2], mark_stage)
             mark_stage("HOST_REPORT")
             write_json(sys.stdout.buffer, report)

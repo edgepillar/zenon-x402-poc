@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 CHECKS = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts" / "test-linux-data.py"))
 LINUX_CASES = sum(minimum for minimum, _ in CHECKS["SUITES"].values())
-EXCHANGE_CASES = 140
+EXCHANGE_CASES = 144
 GRANT_SCOPES = {
     "original-grant-inspection": dict(operationalPorts="DECLARED_MEMORY_ONLY"),
     "issued-original-grant-admission": dict(
@@ -364,7 +364,7 @@ class ReceiptTests(unittest.TestCase):
     def test_recovery_runs_each_selected_file_once_and_withholds_partial_results(self):
         main, suites = CHECKS["main"], CHECKS["RECOVERY"]
         link_suite = "qualification/full-package-link.behavior.mjs"
-        for suite, before, current in ((link_suite, 41, 46), ("test/issued-x402-project.test.mjs", 36, 39),
+        for suite, before, current in ((link_suite, 41, 46), ("test/issued-x402-project.test.mjs", 39, 41),
                                        ("test/issued-x402-bridge.test.mjs", 4, 7)):
             self.assertEqual(suites[suite], current)
             previous = next(item for item in recovery_receipts() if item["file"] == suite)
