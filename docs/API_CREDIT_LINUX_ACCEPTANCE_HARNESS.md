@@ -655,7 +655,7 @@ for shard in 1 2 3 4; do
 done
 ```
 
-Each job discovers the complete suite, checks for at least 288 unique
+Each job discovers the complete suite, checks for at least 350 unique
 test IDs, sorts them and runs every fourth case starting at its own
 one-based position. New cases enter the same partition automatically.
 Skips, expected failures, unexpected successes and incomplete runs fail
@@ -5956,6 +5956,14 @@ For example, with expiry at 75 seconds, a 500 ms funding budget and no
 earlier constraint, collection can finish at 74,499 ms. At 74,500 ms
 it stops at `FUNDING_WINDOW`.
 
+Recording the response stage can itself take time. The generator samples
+the clock again after the recorder returns and before requesting a block,
+lookup, service batch or observer response. It compares whole milliseconds
+across collection and the transfer to the single-use staging call. Equal
+samples are allowed. A backward step, unavailable clock or invalid sample
+stops the operation at `FUNDING_WINDOW`. The stage name alone does not prove
+that the reader was called.
+
 Allow time for collection and staging when choosing the start range.
 The clock checks cannot cancel an in-flight reader or recover a response
 already requested. A late return stops further collection without an
@@ -6093,7 +6101,10 @@ The generator checks for the reservation callback and the task's
 `exchange_registered` method before the first review. It checks again
 around block and lookup collection and between service batches. After
 recording each response stage, it confirms that the exchange method is
-still available and the window has not closed before calling the reader.
+still available before calling the reader. The final clock check also
+applies without a store reservation, including the combined message reader
+and the separate v12 preparation. The clock history belongs to this
+preparation. Later reservation and process launch have independent checks.
 
 Only a successful file check returns the single-use function. Calling
 it rechecks the original files, capacity and window before asking the
