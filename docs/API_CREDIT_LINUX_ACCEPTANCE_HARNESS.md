@@ -6027,6 +6027,32 @@ receipt, file_check = generator["generate_fresh_clean_fixtures"](
 )
 ```
 
+For a [deferred store reservation](#defer-the-clean-store-reservation-until-the-start-window)
+in this same v11 task, use the following call in place of the example
+above. Put the same keyword arguments in `fresh_options`. Collect the
+responses only once.
+
+```python
+receipt, file_check, reserve_once = generator["generate_fresh_clean_fixtures"](
+    task, unsigned_selection, prepare_stores=owner_prepare_stores, **fresh_options,
+)
+
+# Keep the same task open until the reviewed start window.
+reservation = reserve_once()
+```
+
+The generator checks for the reservation callback and the task's
+`exchange_registered` method before the first review. It checks again
+around block and lookup collection and between service batches. After
+recording each response stage, it confirms that the exchange method is
+still available and the window has not closed before calling the reader.
+
+Only a successful file check returns the single-use function. Calling
+it rechecks the original files, capacity and window before asking the
+owner to reserve stores. It launches no application. The default
+two-result call stays available. Fresh v12 refuses the reservation
+option before collecting responses.
+
 For either fresh v11 or fresh v12, keep `issued_at` in seconds.
 Supply exactly one of `valid_until` in seconds or
 `start_range_ms=(first_start_ms, last_start_ms)` for the
