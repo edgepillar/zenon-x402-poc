@@ -580,10 +580,26 @@ function checkRequires(callers, rows, root, byUrl, resolveRequire, mark) {
   return { ...counts, sha256: hash(JSON.stringify(sites) + '\n') };
 }
 
+// In this selection ESM callers use top-level packages. The nested copies
+// belong to CommonJS callers and are checked by the ordered require map.
+function checkPackageTarget(specifier, parent, url, path, targets) {
+  if (specifier.startsWith('./') || specifier.startsWith('../')) {
+    assert.equal(url, new URL(specifier, parent).href);
+    return;
+  }
+  // An imports alias is local to its package scope, not a bare package name.
+  if (specifier.startsWith('#')) return;
+  const parts = specifier.split('/');
+  const owner = parts.slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
+  assert.ok(path.startsWith('node_modules/' + owner + '/') && !path.includes('/node_modules/'));
+  if (targets.has(specifier)) assert.equal(path, targets.get(specifier));
+  else targets.set(specifier, path);
+}
+
 // Read each row once. Never call the compiled functions or evaluate the
 // modules. A package request must resolve from its own parent to a selected
 // URL. An unselected copy of the same package cannot stand in.
-export async function linkPackageModules(rows, { root, resolve, readPackage, resolveRequire }, mark = () => {}) {
+export async function linkPackageModules(rows, { root, resolve, readPackage, resolveRequire, targets }, mark = () => {}) {
   mark('package-vm');
   assert.equal(typeof vm.SourceTextModule?.prototype.linkRequests, 'function');
   assert.equal(typeof vm.SourceTextModule?.prototype.instantiate, 'function');
@@ -616,6 +632,7 @@ export async function linkPackageModules(rows, { root, resolve, readPackage, res
     }
   }
   const requires = checkRequires(callers, rows, root, byUrl, resolveRequire, mark);
+  const packageTargets = new Map(targets);
   async function target(parent, request) {
     assert.equal(request.phase, 'evaluation');
     assert.deepEqual(Object.keys(request.attributes), []);
@@ -629,6 +646,7 @@ export async function linkPackageModules(rows, { root, resolve, readPackage, res
     } else {
       const row = byUrl.get(url);
       assert.ok(row);
+      checkPackageTarget(request.specifier, parent.identifier, url, row.path, packageTargets);
       if (row.format === 'module') {
         counts.moduleImports++;
         return modules.get(row.path);
@@ -645,10 +663,14 @@ export async function linkPackageModules(rows, { root, resolve, readPackage, res
   }
   for (const [index, row] of rows.entries()) {
     if (row.format !== 'module') continue;
-    mark('package-resolve-' + (index + 1));
+    const stage = 'package-resolve-' + (index + 1);
     const mod = modules.get(row.path);
     const imports = [];
-    for (const request of mod.moduleRequests) imports.push(await target(mod, request));
+    for (const [position, request] of mod.moduleRequests.entries()) {
+      mark(stage + '-' + (position + 1));
+      imports.push(await target(mod, request));
+    }
+    mark(stage);
     mod.linkRequests(imports);
   }
   for (const [index, row] of rows.entries()) {
@@ -873,7 +895,7 @@ export async function linkSelectedSources(ports, mark = () => {}, withSuites = f
   mark('source-inputs');
   const selected = planInputs(read, true);
   const targets = resolvePackageTargets(selected, ports.root, ports.resolve, mark);
-  const packages = await linkPackageModules(selected.buyer.packages, ports, mark);
+  const packages = await linkPackageModules(selected.buyer.packages, { ...ports, targets }, mark);
   mark('package-require-map');
   assert.equal(packages.requires.sha256, REQUIRE_SITES);
   // Inspect namespace keys only. Binding values are uninitialized until evaluation.

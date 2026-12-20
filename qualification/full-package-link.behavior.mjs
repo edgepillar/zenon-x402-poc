@@ -490,11 +490,66 @@ test('a sibling installation, a builtin substitution or a request with attribute
     const original = graph.ports.resolve;
     graph.ports.resolve = (name, parent) => name === './cycle.js' ? resolved : original(name, parent);
     await assert.rejects(graph.run());
-    assert.equal(graph.stages.at(-1), 'package-resolve-1');
+    assert.equal(graph.stages.at(-1), 'package-resolve-1-2');
   }
   const graph = packageGraph({ 'node_modules/example/index.js': "import './package.json' with { type: 'json' };" });
   await assert.rejects(graph.run());
-  assert.equal(graph.stages.at(-1), 'package-resolve-1');
+  assert.equal(graph.stages.at(-1), 'package-resolve-1-1');
+});
+
+test('relative imports must select the declared file even when a sibling exports the same binding', async () => {
+  const sibling = 'node_modules/example/other.js';
+  const graph = packageGraph({}, [[sibling, ['module', 'export const value = 1; throw Error();']]]);
+  const original = graph.ports.resolve;
+  graph.ports.resolve = (name, parent) => name === './cycle.js' ? graph.ports.root + sibling : original(name, parent);
+  await assert.rejects(graph.run());
+  assert.equal(graph.stages.at(-1), 'package-resolve-1-2');
+});
+
+test('transitive imports share the application entry without conflating scoped subpaths', async () => {
+  const client = 'node_modules/@x402/core/dist/esm/client/index.mjs';
+  const server = 'node_modules/@x402/core/dist/esm/server/index.mjs';
+  const body = ['module', "import '#local'; export const value = 1; throw Error();"];
+  const graph = packageGraph({
+    'node_modules/example/index.js': "import { value } from '@x402/core/client'; import '@x402/core/server';",
+    'node_modules/example/cycle.js': "import '#local'; import 'bech32';",
+  }, [[client, body], [server, body]]);
+  graph.ports.targets = new Map([['@x402/core/client', client], ['@x402/core/server', server]]);
+  const original = graph.ports.resolve;
+  graph.ports.resolve = (name, parent) => {
+    if (name === '#local') return parent.includes('/example/') ? parent : graph.ports.root + client;
+    if (graph.ports.targets.has(name)) return graph.ports.root + graph.ports.targets.get(name);
+    return original(name, parent);
+  };
+  await graph.run();
+  assert.equal(graph.ports.targets.size, 2);
+  const resolve = graph.ports.resolve;
+  graph.ports.resolve = (name, parent) => name === '@x402/core/client' ? graph.ports.root + server : resolve(name, parent);
+  await assert.rejects(graph.run());
+  assert.equal(graph.stages.at(-1), 'package-resolve-1-1');
+});
+
+test('other bare imports keep one selected package and file across ESM callers', async () => {
+  const primary = 'node_modules/@scope/lib/index.js';
+  const alternate = 'node_modules/@scope/lib/other.js';
+  const sibling = 'node_modules/@scope/library/index.js';
+  const nested = 'node_modules/example/node_modules/@scope/lib/index.js';
+  const graph = packageGraph({
+    'node_modules/example/index.js': "import '@scope/lib';",
+    'node_modules/example/cycle.js': "import '@scope/lib';",
+  }, [primary, alternate, sibling, nested].map(path => [path, ['module', 'throw Error();']]));
+  graph.ports.resolve = () => graph.ports.root + primary;
+  await graph.run();
+  for (const [firstTarget, secondTarget, stage] of [
+    [primary, alternate, 'package-resolve-2-1'],
+    [sibling, sibling, 'package-resolve-1-1'],
+    [nested, nested, 'package-resolve-1-1'],
+    ['node_modules/bech32/dist/index.js', primary, 'package-resolve-1-1'],
+  ]) {
+    graph.ports.resolve = (_, parent) => graph.ports.root + (parent.endsWith('/index.js') ? firstTarget : secondTarget);
+    await assert.rejects(graph.run());
+    assert.equal(graph.stages.at(-1), stage);
+  }
 });
 
 test('missing named bindings in a real ESM dependency or a declared CommonJS boundary fail instantiation', async () => {

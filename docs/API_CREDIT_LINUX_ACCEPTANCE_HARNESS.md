@@ -429,7 +429,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 152 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 76 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 84 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -860,8 +860,17 @@ After the first comparison, `link-installed` checks each file's length
 and digest again. It links 168 ES modules, compiles 157 CommonJS sources
 without running them and parses 79 JSON files. It checks 414 static ESM requests
 to ES modules, 13 to CommonJS and 25 to builtins. Each request resolves
-from its own parent. The linker checks namespace keys at eight package
-entry points and binds the six static package imports and seven deferred
+from its own parent. A relative import must match the exact file URL
+computed from that parent. In this catalog, ES modules import top-level packages.
+Each bare import must resolve to the requested package and use the same
+file for the same specifier across callers. The eight entry points already
+checked for the applications and smoke probe supply the initial targets.
+Different subpaths such as `@x402/core/client` and `@x402/core/server`
+remain distinct. Package-local `#` aliases still require a selected file
+and do not share targets across packages.
+
+The linker checks namespace keys at the eight package entry points
+and binds the six static package imports and seven deferred
 probes across both catalogs to the selected ES modules. It repeats the
 28 local call checks and links the RPC server against the selected
 `ws` wrapper in place of the stand-in. It also links the five clean G1
@@ -911,6 +920,9 @@ supply a default export and, where needed, assumed names (`bech32`,
 initializers and callable values remain unchecked. For a failure at
 `package-read-N`, `package-parse-N`, `package-resolve-N` or `package-link-N`,
 count from one in the same 404 package rows, including all formats.
+For `package-resolve-N-M`, inspect static request M in row N, counting
+from one in the order exposed by Node's `moduleRequests`. A matching
+export name alone cannot establish that the correct file was selected.
 `package-vm` checks the required VM APIs and `package-exports-<label>`
 identifies an entry in `smokeImports`.
 
