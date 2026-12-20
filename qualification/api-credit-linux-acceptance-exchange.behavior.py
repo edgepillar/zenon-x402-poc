@@ -3178,6 +3178,19 @@ class ExchangeTests(unittest.TestCase):
             with self.subTest(fault=fault):
                 self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-" + fault)
 
+    def test_unconfirmed_exchange_distinguishes_staging_from_a_second_swap(self):
+        for fault in ("before-swap", "second-swap"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-" + fault)
+
+    def test_unconfirmed_exchange_holds_changed_history_or_transcript_as_unknown(self):
+        for fault in ("prior-drift", "mtime-drift", "request-drift", "extra-name", "selection-drift", "reply-drift"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-" + fault)
+
+    def test_unconfirmed_exchange_skips_readback_without_a_complete_exit(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-open-receipt")
+
     def test_managed_journal_channels_belong_only_to_the_journal_child(self):
         ports = Transcript([("profile", PROFILE), ("output", b"ready\n"),
                             *closed_streams(b"ISSUED_PROVIDER_JOURNAL_INITIALIZED\n")])
@@ -3574,19 +3587,43 @@ class ExchangeTests(unittest.TestCase):
         replies = [threading.Event() for _ in range(7)]
         versions = 2 if fault == "stores-direct" else 3
         changes = []
+        # Revision at which the owner stops and the only allowed observation.
+        interruptions = {
+            "stores-before-swap": (1, "STAGED"), "stores-lost-ack": (1, "EXCHANGED"),
+            "stores-second-swap": (2, "EXCHANGED"), "stores-old-image": (1, "UNKNOWN"),
+            "stores-prior-drift": (2, "UNKNOWN"), "stores-mtime-drift": (1, "UNKNOWN"),
+            "stores-request-drift": (1, "UNKNOWN"), "stores-extra-name": (1, "UNKNOWN"),
+            "stores-selection-drift": (1, "UNKNOWN"), "stores-reply-drift": (1, "UNKNOWN"),
+            "stores-open-receipt": (1, "UNKNOWN"),
+        }
+        stop_at, layout = interruptions.get(fault, (0, None))
+        attempts = []
+        foreground_returned = False
 
         def swap(live, candidate, *, expected_live, expected_candidate):
             left, right = root / live, root / candidate
             self.assertEqual(left, state)
             self.assertEqual((observe(left), observe(right)), (expected_live, expected_candidate))
+            attempts.append(candidate)
+            if fault == "stores-before-swap":
+                return False
             changes.append(candidate)
             for mapping in (journal_files, journal_ids):
                 mapping[left], mapping[right] = mapping[right], mapping[left]
-            if fault == "stores-lost-ack":
-                raise ValueError("lost reply")
+            if len(changes) != stop_at:
+                return True
             if fault == "stores-old-image":
                 journal_files[right] = b"x" * len(journal_files[right])
-            return True
+            elif fault == "stores-prior-drift":
+                first = journal / ".settlement-journal.1.pending"
+                journal_files[first] = b"x" * len(journal_files[first])
+            elif fault == "stores-extra-name":
+                journal_files[journal / "unexpected"] = b""
+            elif fault == "stores-request-drift":
+                slots[rev_request] = slots[rev_request].replace(b"reserve 1 ", b"reserve 2 ")
+            if fault in ("stores-old-image", "stores-mtime-drift"):
+                return True  # Even a positive acknowledgement needs independent checks.
+            raise OSError("unconfirmed exchange")
 
         def revision_message(raw, response):
             index = slots[rev_request].count(b"\n")
@@ -3606,7 +3643,7 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(journal_files[path], b"")
                 journal_files[path] = image
                 request = f"exchange {n} {83 + n} 201 201\n".encode()
-                if fault in ("stores-lost-ack", "stores-old-image", "stores-stale-candidate"):
+                if n == stop_at or fault == "stores-stale-candidate":
                     slots[rev_request] += request.replace(b" 201 201", b" 202 201") if fault == "stores-stale-candidate" else request
                     self.assertTrue(rejected.wait(2))
                     raise ValueError("refused exchange")
@@ -3897,12 +3934,17 @@ class ExchangeTests(unittest.TestCase):
 
                 def observe(path):
                     if stores and path in journal_files:
+                        if fault == "stores-open-receipt":
+                            self.assertFalse(foreground_returned)
                         inode = journal_ids[path]
                         if ((fault == "stores-journal-file" and journal_ready.is_set() and path == marker)
                                 or (fault == "stores-closed-journal" and provider.close.called and path == state)
                                 or (fault == "stores-journal-replaced" and slots["result.private.json"] and path == state)):
                             inode = 99
-                        return (7, inode, 12, 0o600, len(journal_files[path]), 100, 201)
+                        mtime = 101 if fault == "stores-mtime-drift" and changes and path == state else 100
+                        # The last exchange may change ctime on either name.
+                        moved = stop_at and len(changes) == stop_at and path in (state, root / changes[-1])
+                        return (7, inode, 12, 0o600, len(journal_files[path]), mtime, 202 if moved else 201)
                     if stores and path == observer:
                         self.assertIn(observer, allocated)
                         inode = 47 if fault == "stores-observer-replaced" and slots.get("result.private.json") else 46
@@ -3930,6 +3972,7 @@ class ExchangeTests(unittest.TestCase):
                     return (7, inode, 12, 0o600, size, 100, 201)
 
                 def foreground(argv, **kwargs):
+                    nonlocal foreground_returned
                     self.assertEqual(kwargs, dict(stdout_limit=65536, timeout=100, retain_argv=True))
                     self.assertEqual(argv, command)
                     self.assertEqual(len(slots), 57 if stores else 16)
@@ -3940,7 +3983,7 @@ class ExchangeTests(unittest.TestCase):
                             self.assertEqual(code, 1)
                             provider.start.assert_not_called()
                             self.assertFalse(credential_reads)
-                        elif fault in ("stores-lost-ack", "stores-old-image", "stores-stale-candidate"):
+                        elif stop_at or fault == "stores-stale-candidate":
                             self.assertEqual(code, 1)
                             self.assertNotIn("recovery", calls)
                         elif fault in ("stores-closed-journal", "stores-edited-history"):
@@ -3964,7 +4007,13 @@ class ExchangeTests(unittest.TestCase):
                             self.assertEqual((code, system.stderr.getvalue()), (0, ""))
                             self.assertTrue(credential_reads)
                             self.assertIn("recovery", calls)
-                        return dict(state="COMPLETE", actual_exit=code, output_complete=True, reason=None, argv=argv,
+                        if fault == "stores-selection-drift":
+                            slots["selection.private.json"] = b"x" * len(slots["selection.private.json"])
+                        if fault == "stores-reply-drift":
+                            slots[rev_reply] = slots[rev_reply].replace(b":201", b":202")
+                        foreground_returned = True
+                        return dict(state="STREAMS_UNKNOWN" if fault == "stores-open-receipt" else "COMPLETE",
+                                    actual_exit=code, output_complete=True, reason=None, argv=argv,
                                     stdout=pin(system.stdout.buffer.getvalue()), stderr=pin(b""))
                     rpc.start.assert_not_called()
                     provider_ctor.assert_not_called()
@@ -4034,12 +4083,18 @@ class ExchangeTests(unittest.TestCase):
                         self.assertEqual(retained[spending_reply], b"spending 7:43:201\n")
                         self.assertEqual(retained[store_reply], b"service 7:44:201\nintake 7:45:201\n")
                     else:
-                        with self.assertRaises(ValueError):
+                        with self.assertRaises(ValueError) as caught:
                             run(timeout=100)
+                        if stop_at:
+                            self.assertEqual(str(caught.exception), "MANAGED_JOURNAL_HELD_LAYOUT_" + layout)
+                            self.assertEqual(len(attempts), stop_at)
+                            self.assertEqual(len(changes), 0 if fault == "stores-before-swap" else stop_at)
+                            self.assertEqual(slots[rev_reply].count(b"\n"), 2 * stop_at)
+                            self.assertIn(journal / f".settlement-journal.{stop_at}.pending", journal_files)
                         self.assertFalse(retained)
                         task.record.assert_not_called()
-                    if fault in ("stores-lost-ack", "stores-old-image", "stores-stale-candidate"):
-                        self.assertEqual(len(changes), int(fault != "stores-stale-candidate"))
+                    if fault == "stores-stale-candidate":
+                        self.assertFalse(attempts)
                         self.assertIn(journal / ".settlement-journal.1.pending", journal_files)
                     if journal_stop:
                         self.assertEqual(allocated, [] if fault == "stores-journal-state" else [payer])

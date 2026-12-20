@@ -59,7 +59,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 46 |
-| Simulated exchange | 160 |
+| Simulated exchange | 211 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -7223,6 +7223,30 @@ does not implement that storage primitive. Without it the prepared
 command fails before launch with `MANAGED_JOURNAL_EXCHANGE_UNAVAILABLE`.
 Keep execution on hold pending supervisor support, crash reconciliation
 and SQLite sidecar accounting. Tests use simulated descriptors and storage.
+
+#### Inspect an unconfirmed journal exchange
+
+If an exchange or its acknowledgement fails, the owner stops the command
+sequence. It can inspect the two names after the supervisor thread has
+joined and the selected command has returned a complete failure receipt
+with exit code 1. The check uses the supervisor's in-memory observations
+from immediately before the exchange. It compares the reservation, request
+and reply bytes, directory membership, marker, file identities and hashes
+of **all** images. Only the two files being exchanged may change their
+change times. Their modification times must stay the same.
+
+| Owner error | Observation |
+| --- | --- |
+| `MANAGED_JOURNAL_HELD_LAYOUT_STAGED` | The previous image remains live and the pending name holds the complete candidate. |
+| `MANAGED_JOURNAL_HELD_LAYOUT_EXCHANGED` | The candidate is live and the pending name holds the previous image. |
+| `MANAGED_JOURNAL_HELD_LAYOUT_UNKNOWN` | The receipt does not allow inspection or the evidence is incomplete or inconsistent. |
+
+All three results keep the attempt on hold. The owner sends no additional
+reply, never retries the operation and leaves all files in place. A visible
+exchange cannot prove durable registration or authorize recovery. Loss of
+the supervisor itself still requires independent reconciliation.
+
+#### Allocate provider stores
 
 Only the fresh provider gets the first pair of store descriptors via
 `--store-request-fd` and

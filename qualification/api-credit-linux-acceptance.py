@@ -4120,16 +4120,21 @@ def _check_journal_images(directory, parent, pair, images, *, staged=False):
         names[-2], names[-1] = names[-1], names[-2]
     marker_path = directory / ".settlement-journal.initialized"
     expected = {marker_path, *names}
-    entries = iter(directory.iterdir())
-    require({next(entries, None) for _ in expected} == expected and next(entries, None) is None)
-    require(database_identity(marker_path) == marker)
+
+    def check_names():
+        entries = iter(directory.iterdir())
+        require({next(entries, None) for _ in expected} == expected and next(entries, None) is None)
+        require(database_identity(marker_path) == marker)
+
+    check_names()
     rows = []
     for path, (inode, size, digest) in zip(names, images, strict=True):
         row = database_identity(path)
         require(row[:2] == (leaf[0], inode) and row[4] == size)
         require(hashlib.sha256(checked(path, size, True)).hexdigest() == digest)
         rows.append(row)
-    require([database_identity(path) for path in names] == rows and database_identity(marker_path) == marker
+    check_names()
+    require([database_identity(path) for path in names] == rows
             and _directory_id(directory) == leaf and _directory_id(directory.parent) == parent)
     return rows
 
@@ -4165,22 +4170,72 @@ def _revision_history(directory, parent, state, pair, digest, limit, requests, r
     return _check_journal_images(directory, parent, pair, images)
 
 
+def _check_exchanged_rows(staged, rows):
+    # In image order the same two files must survive an exchange. Renaming
+    # can change ctime. No image may acquire a new modification time.
+    require(rows[:-2] == staged[:-2] and rows[-2][:-1] == staged[-2][:-1]
+            and rows[-1][:-1] == staged[-1][:-1])
+
+
+def _check_revision_captures(task, files, sent, received):
+    require(task.scratch == files.root and _directory_id(files.root) == files.owner
+            and _directory_id(files.folder) == files.directory)
+    marker = canonical_line(dict(reservationSha256=files.digest))
+    require(_capture_bytes(files, "started.private.json", 256) == marker
+            and _capture_bytes(files, REVISION_REQUEST) == sent and _capture_bytes(files, REVISION_REPLY) == received)
+
+
+class _UnconfirmedExchange(Exception):
+    """Keep the supervisor's last verified inputs only until the foreground exits."""
+
+    def __init__(self, directory, parent, pair, images, staged, sent, received):
+        super().__init__("MANAGED_JOURNAL_EXCHANGE_UNCONFIRMED")
+        self.directory, self.parent, self.pair = directory, parent, pair
+        self.images, self.staged = images, staged
+        self.sent, self.received = sent, received
+
+    def layout(self, task, files, command, receipt):
+        # Never inspect a possibly active writer or retry the exchange. A
+        # matching layout cannot establish durability or manager registration.
+        def verify_captures():
+            _check_revision_captures(task, files, self.sent, self.received)
+            require(_capture_bytes(files, "selection.private.json") == files.raw
+                    and _capture_bytes(files, JOURNAL_REPLY) == _journal_reply(self.pair))
+
+        try:
+            require(type(receipt) is dict and receipt.get("argv") == command
+                    and receipt.get("state") == "COMPLETE" and receipt.get("output_complete") is True
+                    and type(receipt.get("actual_exit")) is int and receipt["actual_exit"] == 1
+                    and "reason" in receipt and receipt["reason"] is None)
+            verify_captures()
+            require(_directory_id(self.directory.parent) == self.parent and _directory_id(self.directory) == self.pair[0])
+            live = database_identity(_journal_name(self.directory, 0))
+            original = live == self.staged[-2]
+            rows = _check_journal_images(self.directory, self.parent, self.pair, self.images, staged=original)
+            if original:
+                require(rows == self.staged)
+            else:
+                require(rows[-1] == live)
+                _check_exchanged_rows(self.staged, rows)
+            verify_captures()
+            return "STAGED" if original else "EXCHANGED"
+        except (OSError, ValueError):
+            return "UNKNOWN"
+
+
 def _serve_revisions(task, files, done, selection, pair, spending, stores):
     """The task owns both registered names. There is no raw rename fallback."""
     directory, parent, state, digest, limit = selection
     require(type(limit) is int and 1024 <= limit <= 4194304)
     required = spending_required_bytes(spending["filePolicy"])
-    marker = canonical_line(dict(reservationSha256=files.digest))
     used = {row[1] for row in pair}
     images = [(pair[1][1], len(state), pin(state)["sha256"])]
     sent = received = b""
 
     def guard():
-        require(not done.is_set() and task.scratch == files.root and _directory_id(files.root) == files.owner
-                and _directory_id(files.folder) == files.directory and _directory_id(directory.parent) == parent
-                and _directory_id(directory) == pair[0])
-        require(_capture_bytes(files, "started.private.json", 256) == marker
-                and _capture_bytes(files, REVISION_REQUEST) == sent and _capture_bytes(files, REVISION_REPLY) == received)
+        require(not done.is_set())
+        _check_revision_captures(task, files, sent, received)
+        require(_directory_id(directory.parent) == parent and _directory_id(directory) == pair[0] and not done.is_set())
 
     def read_line():
         nonlocal sent
@@ -4240,12 +4295,15 @@ def _serve_revisions(task, files, done, selection, pair, spending, stores):
             require(staged[:-1] == rows and times == (staged[-1][6], rows[-1][6]))
             require_capacity(required, spending_available_bytes(spending))
             guard()
-            require(task.exchange_registered(live.relative_to(files.root).as_posix(), candidate,
-                                             expected_live=rows[-1], expected_candidate=staged[-1]) is True)
-            _sync_owner_entry(directory, pair[0], directory=True)
-            rows = _check_journal_images(directory, parent, pair, images)
-            require(rows[:-2] == staged[:-2])
-            respond(f"exchange {n} {sha}\n".encode("ascii"))
+            try:
+                require(task.exchange_registered(live.relative_to(files.root).as_posix(), candidate,
+                                                 expected_live=rows[-1], expected_candidate=staged[-1]) is True)
+                _sync_owner_entry(directory, pair[0], directory=True)
+                rows = _check_journal_images(directory, parent, pair, images)
+                _check_exchanged_rows(staged, rows)
+                respond(f"exchange {n} {sha}\n".encode("ascii"))
+            except Exception as error:
+                raise _UnconfirmedExchange(directory, parent, pair, images, staged, sent, received) from error
     require(len(images) in (3, 4))
     return sent, received, rows
 
@@ -4342,6 +4400,9 @@ def _payer_operation(task, files, manifest, command, finish):
             done.set()
             supervisor.join()
         if errors:
+            if isinstance(errors[0], _UnconfirmedExchange):
+                layout = errors[0].layout(task, files, command, receipt)
+                raise ValueError("MANAGED_JOURNAL_HELD_LAYOUT_" + layout) from None
             raise errors[0]
         require(len(allocation) == 1)
         created, reply = allocation[0]
