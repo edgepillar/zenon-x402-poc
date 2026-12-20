@@ -59,7 +59,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 148 |
+| Simulated exchange | 150 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -1915,6 +1915,7 @@ each need at least one additional whole millisecond to start.
 | Activation, handoff, first batch and start of the pause | 2,052 |
 | Second batch and exact replay | 1,002 |
 | Service-negative probe and first stopped ledger probe | 1,003 |
+| History reader launch | 1,002 |
 
 The reader can request a 1,001 ms delay and its bootstrap limit must be
 strictly larger. A remaining 1,001.5 ms gives it only 1,001 whole milliseconds.
@@ -6777,13 +6778,16 @@ longest possible opening allowance. Payer setup permits 1 MiB including
 the single RUN profile. Observer preparation permits 2 MiB.
 Each ledger probe and the service-negative probe permit 9 MiB.
 
-The parent computes the remaining opening allowance after reserving
+The parent computes an initial opening allowance after reserving
 the evidence files and checking any live peer. For the service-negative
 probe and the first stopped ledger probe on a recovery run, it subtracts
 1,002 ms for the history reader. It checks that at least 1 ms remains
 for the probe both before framing the selection and again before launch.
 The handoff refusal run and the ledger check after recovery use the full
-remaining allowance.
+remaining allowance. Every framed probe needs one whole millisecond at
+launch. If preparing the frame used part of its allowance, the parent
+reduces `maximumOpenMs` in the prefix. The selection bytes stay in place
+even when the new value has fewer digits.
 
 If the probe cannot start with this reserve, its private process report
 records `historyBudgetRefused`, `remainingWholeMs` and
@@ -6798,9 +6802,14 @@ The fixed ledger probe
 captures an observed local monotonic deadline before reading that envelope and
 checks it before acquisition and subsequent admission. Neither allowance is a
 preemptive timeout, a common-clock proof or an OS/process lifetime guarantee. No child
-entry starts after an observed total-deadline expiry. Buyer and provider
-bootstrap use no more than the whole milliseconds remaining immediately
-before launch. Pipe readiness and terminal success are checked against the
+entry starts after an observed total-deadline expiry. The parent uses
+one final clock reading for both launch admission and the bootstrap
+argument. The buyer, provider and history reader receive the smaller of
+the selected bootstrap limit and the remaining whole milliseconds. If
+the final reading falls below the launch minimum, the private process
+report records `remainingWholeMs` and `minimumLaunchMs` and the child
+does not start. The separate pre-recovery probe refusal above still
+records its history reserve. Pipe readiness and terminal success are checked against the
 same deadline. A late event leaves the phase unknown even when the child exit
 code is zero. The original product byte limits
 remain unchanged. The operator must choose an adequate outer task quota for

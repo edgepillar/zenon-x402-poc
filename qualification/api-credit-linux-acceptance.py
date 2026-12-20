@@ -269,12 +269,6 @@ def remaining_whole_ms(deadline):
     return int((deadline - time.monotonic()) * 1000)
 
 
-def remaining_bootstrap_ms(bootstrap_ms, deadline):
-    remaining = remaining_whole_ms(deadline)
-    require(remaining >= 1)
-    return min(bootstrap_ms, remaining)
-
-
 def identity(s):
     return (s.st_dev, s.st_ino, s.st_uid, s.st_mode, s.st_size, s.st_mtime_ns)
 
@@ -762,10 +756,13 @@ def encode_probe_selection(selection):
     return json.dumps(selection, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def probe_payload_parts(stage, selection_bytes, maximum_open_ms):
+def probe_prefix(maximum_open_ms):
     require(type(maximum_open_ms) is int and 1 <= maximum_open_ms <= 120000)
-    prefix = b'{"version":1,"maximumOpenMs":%d,"selection":' % maximum_open_ms
-    parts = (prefix, selection_bytes, b"}")
+    return b'{"version":1,"maximumOpenMs":%d,"selection":' % maximum_open_ms
+
+
+def probe_payload_parts(stage, selection_bytes, maximum_open_ms):
+    parts = (probe_prefix(maximum_open_ms), selection_bytes, b"}")
     require(sum(map(len, parts)) <= PROBE_INPUT_CAPS[stage])
     return parts
 
@@ -801,13 +798,18 @@ def probe_ms_before_history(report, remaining_ms):
     return remaining_ms - MIN_HISTORY_BOOTSTRAP_MS
 
 
-def begin_launch(report, deadline, *, reserve_history=False):
+def begin_launch(report, deadline, *, minimum_ms=0, reserve_history=False):
+    # Use this same observation for admission and the child's allowance.
     started = time.monotonic()
+    remaining = int((deadline - started) * 1000)
     if reserve_history:
-        probe_ms_before_history(report, int((deadline - started) * 1000))
+        remaining = probe_ms_before_history(report, remaining)
+    if remaining < minimum_ms:
+        report.update(remainingWholeMs=max(0, remaining), minimumLaunchMs=minimum_ms)
+        raise ValueError("API_CREDIT_LINUX_ACCEPTANCE_REFUSED")
     require(started < deadline)
     report["launchEntered"] = True
-    return started
+    return started, remaining
 
 
 def waited_child_usage():
@@ -879,9 +881,17 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                 opening_ms = remaining_whole_ms(deadline)
                 if reserve_history:
                     opening_ms = probe_ms_before_history(report, opening_ms)
-                payload = b"".join(probe_payload_parts(stage, payload, opening_ms))
-            # Framing can copy up to 9 MiB. Recheck before entering Popen.
-            launch_start = begin_launch(report, deadline, reserve_history=reserve_history)
+                parts = probe_payload_parts(stage, payload, opening_ms)
+                payload = memoryview(bytearray().join(parts))
+                # Framing can copy up to 9 MiB. Only the decimal allowance
+                # can shrink. Right-align its prefix without moving the selection.
+                launch_start, available = begin_launch(report, deadline, minimum_ms=1, reserve_history=reserve_history)
+                if available < opening_ms:
+                    prefix = probe_prefix(available)
+                    payload = payload[len(parts[0]) - len(prefix):]
+                    payload[:len(prefix)] = prefix
+            else:
+                launch_start, _ = begin_launch(report, deadline)
             child = subprocess.Popen([str(node), *commands[stage]], cwd=repo, env=environment,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      close_fds=True, shell=False)
@@ -1179,7 +1189,7 @@ class RpcFixtureProcess:
             require(time.monotonic() < self.deadline)
             before_launch()
             fixture_fd, tls_fd = descriptors["rpcFixture"], descriptors["rpcTls"]
-            launch_start = begin_launch(self.report, self.deadline)
+            launch_start, _ = begin_launch(self.report, self.deadline)
             self.child = subprocess.Popen([str(node), RPC_FIXTURE_SERVER,
                 "--fixture-fd", str(fixture_fd), "--fixture-sha256", fixtures["rpcFixture"]["sha256"],
                 "--tls-fd", str(tls_fd), "--tls-sha256", fixtures["rpcTls"]["sha256"]],
@@ -1378,8 +1388,8 @@ class ProviderProcess:
             stream = fresh_file(self.outdir / ("provider." + label + ".private.bin")); self.logs.append(stream)
             self.readers[label] = dict(stream=stream, cap=cap, size=0, fd=None)
         self.waiting = self.plan["startupReply"]
-        bootstrap_ms = remaining_bootstrap_ms(self.bootstrap_ms, self.deadline)
-        launch_start = begin_launch(self.report, self.deadline)
+        launch_start, remaining = begin_launch(self.report, self.deadline, minimum_ms=1)
+        bootstrap_ms = min(self.bootstrap_ms, remaining)
         self.child = subprocess.Popen([str(self.node), PROVIDER_ENTRY, "--profile-fd", str(profile_fd), "--tls-fd", str(tls_fd),
             "--input-fd", str(control_read), "--output-fd", str(output_write), "--bootstrap-ms", str(bootstrap_ms)],
             cwd=self.repo, env=self.environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -1953,11 +1963,10 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         else:
             args += ["--profile-fd", str(profile_fd), "--tls-fd" if provider_startup else "--key-fd", str(key_fd),
                      "--input-fd", str(command_read), "--output-fd", str(output_write)]
-        allowance = remaining_bootstrap_ms(bootstrap_ms, deadline)
-        if name == "recovery":
-            require(allowance >= MIN_HISTORY_BOOTSTRAP_MS)
-        args += ["--bootstrap-ms", str(allowance)]
-        launch_start = begin_launch(report, deadline)
+        minimum = MIN_HISTORY_BOOTSTRAP_MS if name == "recovery" else 1
+        require(bootstrap_ms >= minimum)
+        launch_start, remaining = begin_launch(report, deadline, minimum_ms=minimum)
+        args += ["--bootstrap-ms", str(min(bootstrap_ms, remaining))]
         child = subprocess.Popen(args, cwd=repo, env=environment, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
                                  pass_fds=tuple(child_ends), shell=False)

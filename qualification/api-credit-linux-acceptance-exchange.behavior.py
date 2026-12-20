@@ -2109,6 +2109,31 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(provider.report["status"], "UNKNOWN")
         ready.close.assert_called_once()
 
+    def test_probe_launch_needs_a_whole_millisecond_even_without_a_history_reserve(self):
+        scope = runpy.run_path(str(HARNESS))
+        stage = scope["bounded_stage"]
+        now, files = SimpleNamespace(value=0), {}
+        launch = Mock(side_effect=AssertionError("unexpected probe"))
+
+        def delayed_frame(*args):
+            parts = scope["probe_payload_parts"](*args)
+            now.value = 4.9995
+            return parts
+
+        with patch.dict(stage.__globals__, {
+            "time": SimpleNamespace(monotonic=lambda: now.value),
+            "fresh_file": lambda path: capture_file(files, path.name),
+            "selectors": SimpleNamespace(DefaultSelector=Mock()),
+            "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
+            "probe_payload_parts": delayed_frame,
+        }), self.assertRaises(ValueError):
+            stage("node", Path("/repo"), Path("/out"), b"{}", 5, {}, "ledger-after")
+        launch.assert_not_called()
+        report = json.loads(files["ledger-after.process.private.json"])
+        self.assertFalse(report["launchEntered"])
+        self.assertEqual((report["remainingWholeMs"], report["minimumLaunchMs"]), (0, 1))
+        self.assertEqual((report["status"], report["inputBytesWritten"]), ("UNKNOWN", 0))
+
     def test_successful_probes_require_stage_specific_terminal_diagnostics(self):
         scope = runpy.run_path(str(HARNESS))
         stage = scope["bounded_stage"]
@@ -2153,18 +2178,38 @@ class ExchangeTests(unittest.TestCase):
                 peer = None
                 if name in ("observer-preparation", "service-negatives"):
                     peer = SimpleNamespace(require_running=Mock(), watch=Mock(), read_fds=lambda: set())
+                # Charge framing time to the opening allowance. Exercise a
+                # shorter decimal prefix and partial writes of the final frame.
+                written = bytearray()
+                clock = SimpleNamespace(now=0)
+
+                def at_launch(*args, **kwargs):
+                    clock.now = 2
+                    return scope["begin_launch"](*args, **kwargs)
+
+                def write(_fd, remaining):
+                    written.extend(remaining[:7])
+                    return min(7, len(remaining))
+
                 with patch.dict(stage.__globals__, {
+                    "begin_launch": at_launch,
                     "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
                     "selectors": SimpleNamespace(DefaultSelector=lambda: selector, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
-                    "os": SimpleNamespace(set_blocking=lambda *_: None, read=lambda fd, _: next(reads[fd]),
-                                          write=lambda _, remaining: len(remaining)),
-                    "time": SimpleNamespace(monotonic=lambda: 2.125 if child.wait.called else 2),
+                    "os": SimpleNamespace(set_blocking=lambda *_: None, read=lambda fd, _: next(reads[fd]), write=write),
+                    "time": SimpleNamespace(monotonic=lambda: 2.125 if child.wait.called else clock.now),
                     "fresh_file": lambda path: capture_file(files, path.name),
                 }), contextlib.nullcontext() if accepted else self.assertRaises(ValueError):
                     role = scope["ADMISSION_ROLES"].get(name)
                     payload = (role + "\n").encode() if role else b"{}"
-                    stage("node", Path("/repo"), Path("/out"), payload, 5, {}, name, peer)
+                    if name in scope["PROBE_INPUT_CAPS"]:
+                        payload = b'{"id":"selected","marker":"\\u0061","value":"\xc3\xa9"}'
+                    stage("node", Path("/repo"), Path("/out"), payload, 3.5, {}, name, peer)
                 report = json.loads(files[name + ".process.private.json"])
+                if name in scope["PROBE_INPUT_CAPS"]:
+                    budget = 498 if name in ("service-negatives", "ledger-before") else 1500
+                    payload = b"".join(scope["probe_payload_parts"](name, payload, budget))
+                self.assertEqual(bytes(written), payload)
+                self.assertEqual(report["inputBytesWritten"], len(payload))
                 self.assertEqual(report["status"], "BOUNDED_STAGE_PROCESS_PASS" if accepted else "UNKNOWN")
                 self.assertEqual(report["launchToExitUs"], 125000)
                 self.assertEqual(report["childExit"], 0)
@@ -2246,7 +2291,8 @@ class ExchangeTests(unittest.TestCase):
             self.assertFalse(provider.report["activationEntered"])
 
     def test_provider_bootstrap_is_capped_at_the_launch_boundary(self):
-        provider_type = runpy.run_path(str(HARNESS))["ProviderProcess"]
+        scope = runpy.run_path(str(HARNESS))
+        provider_type = scope["ProviderProcess"]
         for now, expected in ((4.96875, "31"), (4.9995, None)):
             with self.subTest(now=now):
                 plan = dict(startupReply=b"start\n", activationReply=b"active\n", closeReply=b"closed\n")
@@ -2254,8 +2300,14 @@ class ExchangeTests(unittest.TestCase):
                 ports = Transcript([])
                 files = {}
                 launch = Mock(side_effect=OSError("declared launch failure"))
+
+                def at_launch(*args, **kwargs):
+                    ports.now = now
+                    return scope["begin_launch"](*args, **kwargs)
+
                 with patch.dict(provider.start.__globals__, {
-                    "fresh_file": lambda path: capture_file(files, path.name), "time": SimpleNamespace(monotonic=lambda: now),
+                    "begin_launch": at_launch,
+                    "fresh_file": lambda path: capture_file(files, path.name), "time": SimpleNamespace(monotonic=lambda: ports.now),
                     "os": SimpleNamespace(pipe=ports.pipe, fstat=lambda fd: SimpleNamespace(st_mode=stat.S_IFIFO),
                                           close=ports.open_fds.remove),
                     "subprocess": SimpleNamespace(Popen=launch, DEVNULL=None, PIPE=None),
@@ -4535,6 +4587,34 @@ class ExchangeTests(unittest.TestCase):
         command["input"]["originalRequestJson"] = scope["service_request_text"]("selected.grant", "call.99", 2)
         with self.assertRaises(ValueError):
             scope["recorded_history_plan"](data, [*frames[:103], encode(command), *frames[104:]])
+
+    def test_bootstrap_uses_the_final_launch_clock_for_buyer_and_history(self):
+        harness = self.harness
+        begin = harness.__globals__["begin_launch"]
+        for phase, now, expected in (("run", 4.96875, "31"), ("recovery", 3.9975, "1002"),
+                                     ("recovery", 3.9985, None)):
+            with self.subTest(phase=phase, now=now):
+                ports, commands, replies = dialogue(1)
+                credential = CREDENTIAL
+                if phase == "recovery":
+                    commands, replies, credential = [], [b"reply\n"], None
+
+                def at_launch(*args, **kwargs):
+                    ports.now = now
+                    return begin(*args, **kwargs)
+
+                ports.spawn = Mock(side_effect=OSError("declared launch failure"))
+                with patch.dict(harness.__globals__, {"begin_launch": at_launch}), \
+                        self.assertRaises(ValueError if expected is None else OSError):
+                    ports.exchange(harness, commands, replies, phase=phase, credential=credential)
+                if expected is None:
+                    ports.spawn.assert_not_called()
+                    self.assertEqual((ports.report["remainingWholeMs"], ports.report["minimumLaunchMs"]), (1001, 1002))
+                else:
+                    self.assertEqual(ports.spawn.call_args.args[0][-2:], ["--bootstrap-ms", expected])
+                self.assertEqual(ports.report["launchEntered"], expected is not None)
+                self.assertFalse(ports.report["launchReturned"])
+                self.assertFalse(ports.open_fds)
 
     def test_history_wait_must_fit_before_starting_the_reader(self):
         ports = Transcript([])
