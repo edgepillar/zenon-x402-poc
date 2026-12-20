@@ -606,7 +606,7 @@ for shard in 1 2 3 4; do
 done
 ```
 
-Each job discovers the complete suite, checks for at least 257 unique
+Each job discovers the complete suite, checks for at least 261 unique
 test IDs, sorts them and runs every fourth case starting at its own
 one-based position. New cases enter the same partition automatically.
 Skips, expected failures, unexpected successes and incomplete runs fail
@@ -4990,7 +4990,35 @@ python3 -I -S -B qualification/prepare-fresh-inputs.py \
   --document-sha256 "$REVIEWED_DOCUMENT_SHA256" < "$FRESH_DOCUMENT" >&3
 ```
 
-The second capture contains canonical options followed by the unsigned
+If the synthetic observer has **no selected issue time**, use the
+following alternative for the second command. Remove `issuedAt` and
+`validUntil` from `options`. Set `firstStartMs` and `lastStartMs` to
+the inclusive Unix millisecond range of the required funding checks.
+Include time for preparation and startup. The template times belong to
+the simulated clock. Review and pin the edited document again.
+
+```bash
+python3 -I -S -B qualification/prepare-fresh-inputs.py \
+  --schedule-sha256 "$REVIEWED_SCHEDULE_SHA256" < "$SCHEDULE_DOCUMENT" >&3
+```
+
+This mode proposes `issuedAt` in the whole second containing the first
+check. If necessary it advances issuance by the minimum number of seconds
+allowed by the provider's future skew to cover the last check plus the
+full funding budget. It preserves both requested bounds. The existing
+[observer planner](#plan-the-observer-timing) derives expiry and checks
+purchase lifetime including the service pause. An explicit issue time,
+a fixed expiry or an impossible range stops conversion without a pair.
+
+For example, on the simulated clock, bounds 10000 and 74499 with a
+500 ms funding budget require coverage through millisecond 74999.
+With a maximum initial age of 60 seconds and 300 seconds of validity,
+the earliest usable issue second is 14. That needs four seconds of
+future skew. Check the proposed time against the observer's own policy
+before accepting the output. Neither mode reads the clock, changes
+the purchase terms, issues an attestation or schedules execution.
+
+In either mode the second capture contains canonical options followed by the unsigned
 selection, each on one LF-terminated line of at most 16 MiB. Review and
 pin each line independently, including its LF. Use that same capture
 for the check below and the owner's `read_fresh_inputs` call. The
