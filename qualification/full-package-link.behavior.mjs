@@ -216,7 +216,7 @@ test('each deferred launcher must exist in its own role even when the caller pin
 });
 
 test('deferred destructuring checks each export including aliases and repeated targets', async () => {
-  await refused(provider, text => text.replace('{runNativeIssuedProviderOperator}', '{absent}'), /^provider-local-3$/);
+  await refused(provider, text => text.replace('{ runNativeIssuedProviderOperator }', '{ absent }'), /^provider-local-3$/);
   await refused(buyer, text => text.replace('{ runNativeApiCreditSignerInspection }', '{ absent }'), /^buyer-local-7$/);
   await refused('src/service-credit-recovery-inspect-cli.js', text => text.replace(
     'openZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6ReadOnly: open', 'absent: open'), /^buyer-local-10$/);

@@ -19,7 +19,7 @@ const REQUIRE_SITES = '8915ac310279fcf84916463b3844766b977a03e72c57afb7ee9b531ad
 // Ordered [caller, specifier, compact binding, export reads] in catalog order.
 const LOCAL_SITES = {
   buyer: '8fe5ec6b62a3cac1317e4a1d4f960db9d6640c581d84a4c0bb20263ca04e9ce7',
-  provider: '16e4e134571e708f9ec9ec96fc3b17156c95358ef97d7263db3e08e3583e59be',
+  provider: 'bebfa0cd8c194d8498aaccc17abede1cf4e7105eddb16a56d2e36ae60aac5fba',
 };
 const SOURCE_GUARD = 'src/api-credit-module-source-guard.js';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');

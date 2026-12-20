@@ -378,6 +378,12 @@ alone would still pass the same JSON values to the store.
 python3 -I -S -B scripts/test-linux-data.py --recovery-contracts
 ```
 
+The [provider CLI tests](../test/issued-provider-cli-admission.test.mjs)
+run the entry and argument parsers in a VM with an in-memory process.
+Synthetic modules stand in for admission and both launchers. The tests
+check the diagnostics and call order across opening, import and entry.
+They do not install hooks, adopt descriptors or open a journal.
+
 The ledger DATA suite uses Node's async-hooks implementation of async local storage
 so the buyer session encounters runtime metadata on its promises during recovery.
 The close tests enable tracing after reserving the promises. They exercise the
@@ -430,6 +436,7 @@ needed for the offline checks.
 | Service ledger, provider admission and execution recovery | 4 | 152 |
 | Demo, client and loopback source boundaries | 1 | 9 |
 | Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 94 |
+| Provider CLI package outcomes with synthetic launchers | 1 | 7 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
