@@ -181,8 +181,11 @@ test('the installed G1 link path needs the selected deferred SHA-512 export in t
   const selected = selectedSources();
   const edges = selected.buyer.edges.filter(edge => edge.parent === 'src/zenon-payment.js');
   for (const exported of ['sha512', 'other']) {
-    const graph = packageGraph({}, edges.map(({ path }) => [path, ['module',
-      'export const ' + exported + ' = null; throw Error("package evaluated");']]));
+    const graph = packageGraph({}, [
+      ...edges.map(({ path }) => [path, ['module',
+        'export const ' + exported + ' = null; throw Error("package evaluated");']]),
+      moduleScope('znn-typescript-sdk'), moduleScope('@noble/ed25519'), moduleScope('@noble/hashes/esm'),
+    ]);
     const packages = await graph.run();
     let stage;
     const linking = linkProbeSources(selected, read, value => { stage = value; }, packages);
@@ -316,6 +319,10 @@ test('an invalid deferred module stops parsing before any linking of that role',
   await refused('src/zenon/sdk105-native-api-credit-application.js', 'export {', /^buyer-parse-/);
 });
 
+function moduleScope(dir) {
+  return ['node_modules/' + dir + '/package.json', ['json', '{"type":"module"}']];
+}
+
 // No installed files or filesystem resolution. The throwing bodies also
 // distinguish parsing and instantiation from running either kind of module.
 function packageGraph(changes = {}, extra = []) {
@@ -326,8 +333,9 @@ function packageGraph(changes = {}, extra = []) {
     ['node_modules/example/cycle.js', ['module',
       "import './index.js'; import { bech32 } from 'bech32'; export const value = bech32; await import('./deferred.js');"]],
     ['node_modules/bech32/dist/index.js', ['commonjs', "throw Error();"]],
-    ['node_modules/example/package.json', ['json', '{"type":"module"}']],
+    moduleScope('example'),
     ...extra,
+    ['node_modules/bech32/package.json', ['json', '{}']],
   ]);
   const reads = [], requests = [], stages = [];
   const data = new Map(), rows = [];
@@ -399,10 +407,13 @@ async function suitePackages(missing) {
     ['znn-typescript-sdk', ['Zenon']],
   ]);
   const targets = new Map([...names.keys()].map(name => [name, 'node_modules/' + name + '/index.js']));
-  const graph = packageGraph({}, [...names].map(([name, exports]) => [
-    targets.get(name), ['module', 'throw Error();\n' + exports.filter(key => key !== missing)
-      .map(key => 'export const ' + key + ' = 1;').join('\n')],
-  ]));
+  const graph = packageGraph({}, [
+    ...[...names].map(([name, exports]) => [
+      targets.get(name), ['module', 'throw Error();\n' + exports.filter(key => key !== missing)
+        .map(key => 'export const ' + key + ' = 1;').join('\n')],
+    ]),
+    moduleScope('@x402/core'), moduleScope('znn-typescript-sdk'),
+  ]);
   const requests = [];
   const resolve = (name, parent) => {
     requests.push([name, parent]);
@@ -452,7 +463,7 @@ test('one suite resolving a different installation stops both groups before any 
 test('selected ESM cycles link from the declaring parents while CommonJS and deferred code stay inert', async () => {
   const graph = packageGraph();
   const { counts, modules } = await graph.run();
-  assert.deepEqual(counts, { modules: 2, commonjs: 1, json: 1, moduleImports: 2, commonjsImports: 1, builtinImports: 1 });
+  assert.deepEqual(counts, { modules: 2, commonjs: 1, json: 2, moduleImports: 2, commonjsImports: 1, builtinImports: 1 });
   assert.deepEqual(graph.reads, [...graph.data.keys()]);
   assert.deepEqual([...modules.values()].map(mod => mod.status), ['linked', 'linked']);
   assert.deepEqual(graph.requests, [
@@ -461,6 +472,67 @@ test('selected ESM cycles link from the declaring parents while CommonJS and def
     ['./index.js', 'file:///selected/node_modules/example/cycle.js'],
     ['bech32', 'file:///selected/node_modules/example/cycle.js'],
   ]);
+});
+
+test('a checked manifest must agree with the catalog even for bodies valid in both formats', async () => {
+  for (const [path, type, row] of [
+    ['example', 'commonjs', 1], ['example', undefined, 1], ['bech32', 'module', 3],
+  ]) {
+    const graph = packageGraph({
+      'node_modules/example/index.js': 'throw Error();',
+      ['node_modules/' + path + '/package.json']: JSON.stringify({ type }),
+    });
+    await assert.rejects(graph.run());
+    assert.equal(graph.stages.at(-1), 'package-format-' + row);
+    assert.deepEqual(graph.requests, []);
+  }
+});
+
+test('a malformed manifest or unknown type cannot default to CommonJS', async () => {
+  for (const value of [null, [], { type: null }, { type: 'unknown' }]) {
+    const graph = packageGraph({ 'node_modules/bech32/package.json': JSON.stringify(value) });
+    await assert.rejects(graph.run());
+    assert.equal(graph.stages.at(-1), 'package-parse-5');
+    assert.deepEqual(graph.requests, []);
+  }
+});
+
+test('the nearest checked scope wins in both directions regardless of catalog order', async () => {
+  const submodule = 'node_modules/bech32/esm/sub/index.js';
+  const nested = 'node_modules/example/lib/index.js';
+  for (const manifest of ['{}', '{"type":"commonjs"}']) {
+    const graph = packageGraph({}, [
+      [submodule, ['module', 'export const value = 1; throw Error();']],
+      moduleScope('bech32/esm'),
+      ['node_modules/example/lib/package.json', ['json', manifest]],
+      [nested, ['commonjs', 'throw Error();']],
+    ]);
+    assert.equal((await graph.run()).modules.get(submodule).status, 'linked');
+    assert.deepEqual(graph.reads, [...graph.data.keys()]);
+  }
+});
+
+test('a nested dependency cannot borrow the scope of its caller or a top-level copy', async () => {
+  const graph = packageGraph({ 'node_modules/bech32/dist/index.js': "const a = require('buffer');" }, [
+    moduleScope('@scope/lib'),
+    ['node_modules/example/node_modules/@scope/lib/index.js', ['module', 'throw Error();']],
+  ]);
+  await assert.rejects(graph.run());
+  assert.equal(graph.stages.at(-1), 'package-format-6');
+  assert.deepEqual(graph.requests, []);
+});
+
+test('fixed extensions take precedence and contradictory catalog formats fail before resolution', async () => {
+  const file = 'node_modules/example/plain.cjs';
+  const module = 'node_modules/bech32/wrapper.mjs';
+  const graph = packageGraph({}, [[file, ['commonjs', 'throw Error();']], [module, ['module', 'throw Error();']]]);
+  assert.equal((await graph.run()).modules.get(module).status, 'linked');
+  for (const [path, format] of [[file, 'module'], [module, 'commonjs'], ['node_modules/example/data.json', 'module']]) {
+    const wrong = packageGraph({}, [[path, [format, 'null']]]);
+    await assert.rejects(wrong.run());
+    assert.equal(wrong.stages.at(-1), 'package-format-5');
+    assert.deepEqual(wrong.requests, []);
+  }
 });
 
 test('the package linker rejects changed bytes before resolution, including unused JSON', async () => {
@@ -537,7 +609,10 @@ test('other bare imports keep one selected package and file across ESM callers',
   const graph = packageGraph({
     'node_modules/example/index.js': "import '@scope/lib';",
     'node_modules/example/cycle.js': "import '@scope/lib';",
-  }, [primary, alternate, sibling, nested].map(path => [path, ['module', 'throw Error();']]));
+  }, [
+    ...[primary, alternate, sibling, nested].map(path => [path, ['module', 'throw Error();']]),
+    moduleScope('@scope/lib'), moduleScope('@scope/library'), moduleScope('example/node_modules/@scope/lib'),
+  ]);
   graph.ports.resolve = () => graph.ports.root + primary;
   await graph.run();
   for (const [firstTarget, secondTarget, stage] of [
@@ -561,7 +636,7 @@ test('missing named bindings in a real ESM dependency or a declared CommonJS bou
 });
 
 const first = 'node_modules/bech32/dist/index.js';
-const second = 'node_modules/example/second.js';
+const second = 'node_modules/example/second.cjs';
 const local = path => '/selected/' + path;
 
 test('CommonJS links retain duplicate sites, cycles, JSON and builtins without running a body', async () => {
@@ -590,7 +665,9 @@ test('CommonJS checks distinguish different selected copies of the same package 
   const nested = 'node_modules/example/node_modules/same/index.js';
   const top = 'node_modules/same/index.js';
   const graph = packageGraph({ [first]: code }, [[second, ['commonjs', code]],
-    [nested, ['commonjs', 'throw Error();']], [top, ['commonjs', 'throw Error();']]]);
+    [nested, ['commonjs', 'throw Error();']], [top, ['commonjs', 'throw Error();']],
+    ['node_modules/example/node_modules/same/package.json', ['json', '{"type":"commonjs"}']],
+    ['node_modules/same/package.json', ['json', '{}']]]);
   graph.ports.resolveRequire = (_, parent) => local(parent === graph.ports.root + second ? nested : top);
   const correct = await graph.run();
   graph.ports.resolveRequire = () => local(top);
@@ -622,6 +699,7 @@ test('only the two optional ws requests at their reviewed parents are excluded',
   const graph = packageGraph({ [first]: "const required = require('bufferutil');" }, [
     ['node_modules/ws/lib/buffer-util.js', ['commonjs', "const b = require('bufferutil');"]],
     ['node_modules/ws/lib/validation.js', ['commonjs', "const t = require('utf-8-validate');"]],
+    ['node_modules/ws/package.json', ['json', '{}']],
   ]);
   const requests = [];
   graph.ports.resolveRequire = (name, parent) => {
