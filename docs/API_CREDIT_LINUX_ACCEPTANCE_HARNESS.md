@@ -7177,6 +7177,27 @@ it still requires the original pair. A later atomic replacement changes the
 registered identity and must put the task on hold until a supervisor can
 register that transition. Preserve partial state.
 
+The opt-in application writer, `SettlementJournal.forManagedRevisions`,
+starts from the selected device and the three initialization inodes. Its
+two trusted synchronous callbacks are internal dependencies. They are
+never supplied as profile data. The first must reserve an empty private
+`.settlement-journal.<revision>.pending` in the same directory and return
+its decimal inode and nanosecond change time separated by a colon. The
+application checks the open descriptor, writes, syncs and reads back the
+candidate. The second callback must verify the revision, identities,
+change times and digests, atomically exchange the two registered names,
+account for both images and acknowledge the new digest. No record bytes
+are sent to either callback.
+
+After directory sync the writer checks both images. The previous state
+stays at the pending name. Failure, including a missing acknowledgement,
+holds this journal instance without a retry or cleanup. These checks assume
+a single supervised writer. They do not establish cross-process fencing
+or prove atomicity from the final contents. Only memory descriptors and a
+simulated owner exercise this path. The provider does not select it yet.
+The owner channel, durable exchange accounting and restart reconciliation
+are still required before using it in a managed run.
+
 Only the fresh provider gets the first pair of store descriptors via
 `--store-request-fd` and
 `--store-reply-fd`. Both files start empty, private and distinct. The

@@ -2979,8 +2979,8 @@
     },
     {
       "path": "src/settlement-journal.js",
-      "bytes": 67889,
-      "sha256": "9c5d2822be1cc3e10b6f38cf574a1d82c004c9fac8b58fd85a24898a21049f2c",
+      "bytes": 74906,
+      "sha256": "72c705e0d638fa3ef41d11239fba92e100302596a803c90709daabfbf1013866",
       "format": "module"
     },
     {

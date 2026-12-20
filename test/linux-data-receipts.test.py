@@ -367,7 +367,7 @@ class ReceiptTests(unittest.TestCase):
         cli_suite = "test/issued-provider-cli-admission.test.mjs"
         for suite, before, current in ((cli_suite, 20, 22), (CHECKS["SPENDING_OWNER"], 4, 5),
                                        (CHECKS["OBSERVER_OWNER"], 4, 5), (CHECKS["JOURNAL_OWNER"], 3, 4),
-                                       (link_suite, 49, 50),
+                                       (CHECKS["JOURNAL_REVISION"], 4, 5), (link_suite, 49, 50),
                                        ("test/issued-x402-project.test.mjs", 41, 44),
                                        ("test/issued-x402-bridge.test.mjs", 4, 7)):
             self.assertEqual(suites[suite], current)
@@ -397,7 +397,7 @@ class ReceiptTests(unittest.TestCase):
                     self.assertEqual(flag in cmd, source or cmd[-1] == "test/issued-x402-project.test.mjs"
                                      or (linker and flag in CHECKS["LINK_OPTIONS"])
                                      or (cmd[-1] in (cli_suite, CHECKS["SPENDING_OWNER"], CHECKS["OBSERVER_OWNER"],
-                                                       CHECKS["JOURNAL_OWNER"])
+                                                       CHECKS["JOURNAL_OWNER"], CHECKS["JOURNAL_REVISION"])
                                          and flag == "--experimental-vm-modules"))
                 if linker:
                     self.assertIn("--experimental-vm-modules", cmd)
