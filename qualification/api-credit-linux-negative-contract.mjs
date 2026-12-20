@@ -57,7 +57,10 @@ export function captureApiCreditNegativeAcceptanceSelection(input){
   const authority = new URL(origin).host;
   if (!cases.every(({ authorizationHeader }) =>
     linuxProviderRequestHeadersFit(serviceLimits, authority, { Authorization: authorizationHeader, 'Content-Length': '0' }))) fail();
-  const plan=F({origin,publicCaPem:run.publicCaPem,requestDeadlineMs:transport.requestDeadlineMs,
+  // The provider selection already requires the buyer and provider terms to match.
+  const purchaseExpiresAtMs = providerProfile.funding.terms.expiresAt;
+  if (!Number.isSafeInteger(purchaseExpiresAtMs) || purchaseExpiresAtMs < 1) fail();
+  const plan=F({origin,purchaseExpiresAtMs,publicCaPem:run.publicCaPem,requestDeadlineMs:transport.requestDeadlineMs,
     handshakeDeadlineMs:transport.handshakeDeadlineMs,closeGraceMs:transport.closeGraceMs,cases:F(cases)});
   const inputPins=F({...provider.summary.inputPins,negativeProfile:pin(c.negativeProfile)});
   const selectionDigest=hash(canonicalJson({providerSelectionDigest:provider.summary.selectionDigest,inputPins,cases:cases.map(v=>({kind:v.kind,requestPin:v.requestPin,authorizationPin:v.authorizationPin}))}));
@@ -73,18 +76,55 @@ export function apiCreditNegativeAcceptanceProviderSelection(token){if(arguments
 /** The native caller supplies its fixed HTTPS exchange with known client close.
  * DATA controls supply declared memory replies. An unknown/refused exchange
  * terminates the sequence; a token cannot repeat it or continue later. */
-export async function runApiCreditNegativeAcceptance(token,ports){
- if(arguments.length!==2)fail();const s=state(token),p=fields(ports,['exchange']);
- if(typeof p.exchange!=='function'||types.isProxy(p.exchange)||!Object.isFrozen(p.exchange)||s.entered)fail();
- s.entered=true;s.status='ENTERED';const observations=[];
- try{
-  for(const selected of s.plan.cases){
-   const r=fields(await Reflect.apply(p.exchange,undefined,[selected]),['statusCode','body','requestClosed','responseClosed','responseComplete','clientCloseReturned']);
-   if(r.statusCode!==selected.expectedStatusCode||r.body!==selected.expectedBody||r.requestClosed!==true||r.responseClosed!==true||r.responseComplete!==true||r.clientCloseReturned!==true)fail('REPLY');
-   observations.push(F({kind:selected.kind,statusCode:401,bodyPin:pin(r.body),requestPin:selected.requestPin,authorizationPin:selected.authorizationPin}));
+export async function runApiCreditNegativeAcceptance(token, ports) {
+  if (arguments.length !== 2) fail();
+  const s = state(token);
+  const { exchange, nowMs } = fields(ports, ['exchange', 'nowMs']);
+  for (const fn of [exchange, nowMs]) {
+    if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail();
   }
-  s.status='OBSERVED';return F({version:6,status:'SERVICE_NEGATIVE_REPLIES_MATCHED',selectionDigest:token.summary.selectionDigest,negativeRequests:3,
-   observations:F(observations),authority:'NONE',mayDispatchFunding:false,additionalGrant:false,mayRetry:false,
-   physicalRelease:'NOT_ESTABLISHED',negativeServiceAcceptance:'NOT_ESTABLISHED',changedOfferAcceptance:'NOT_ESTABLISHED',differentPaymentIdentityAcceptance:'NOT_ESTABLISHED',G1Acceptance:'NOT_ESTABLISHED',G2Acceptance:'NOT_ESTABLISHED'});
- }catch{s.status='UNKNOWN';fail('EXCHANGE_UNKNOWN');}
+  if (s.entered) fail();
+  s.entered = true;
+  s.status = 'ENTERED';
+  const observations = [];
+  let previous = 0;
+  // Only sample before a request or after a known client close. A clock
+  // refusal must never hide an uncertain exchange or allow a second attempt.
+  function checkWindow() {
+    let now;
+    try {
+      now = nowMs();
+    } catch {
+      s.status = 'UNKNOWN';
+      fail('PURCHASE_WINDOW');
+    }
+    if (!Number.isSafeInteger(now) || now < previous || now >= s.plan.purchaseExpiresAtMs) {
+      s.status = 'UNKNOWN';
+      fail('PURCHASE_WINDOW');
+    }
+    previous = now;
+  }
+  for (const selected of s.plan.cases) {
+    checkWindow();
+    try {
+      const r = fields(await exchange(selected), ['statusCode', 'body', 'requestClosed', 'responseClosed',
+        'responseComplete', 'clientCloseReturned']);
+      if (r.statusCode !== selected.expectedStatusCode || r.body !== selected.expectedBody
+          || r.requestClosed !== true || r.responseClosed !== true || r.responseComplete !== true
+          || r.clientCloseReturned !== true) fail('REPLY');
+      observations.push(F({ kind: selected.kind, statusCode: 401, bodyPin: pin(r.body),
+        requestPin: selected.requestPin, authorizationPin: selected.authorizationPin }));
+    } catch {
+      s.status = 'UNKNOWN';
+      fail('EXCHANGE_UNKNOWN');
+    }
+    checkWindow();
+  }
+  s.status = 'OBSERVED';
+  return F({ version: 6, status: 'SERVICE_NEGATIVE_REPLIES_MATCHED', selectionDigest: token.summary.selectionDigest,
+    negativeRequests: 3, observations: F(observations), authority: 'NONE', mayDispatchFunding: false,
+    additionalGrant: false, mayRetry: false, physicalRelease: 'NOT_ESTABLISHED',
+    negativeServiceAcceptance: 'NOT_ESTABLISHED', changedOfferAcceptance: 'NOT_ESTABLISHED',
+    differentPaymentIdentityAcceptance: 'NOT_ESTABLISHED', G1Acceptance: 'NOT_ESTABLISHED',
+    G2Acceptance: 'NOT_ESTABLISHED' });
 }

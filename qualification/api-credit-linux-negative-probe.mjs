@@ -26,7 +26,7 @@ try{
  remaining();
  const token=captureApiCreditNegativeAcceptanceSelection(input.selection),plan=apiCreditNegativeAcceptancePlan(token);
  remaining();
- const result=await runApiCreditNegativeAcceptance(token,F({exchange:F(async selected=>{
+ const exchange = F(async selected => {
   const ca=Buffer.from(plan.publicCaPem,'utf8');let owner;
   try{
    const budget=remaining(),requestDeadlineMs=Math.min(plan.requestDeadlineMs,budget);
@@ -41,7 +41,13 @@ try{
   if(closed.phase!=='CLOSED'||closed.unknown!==false||closed.requestStarts!==1||closed.authenticatedTlsHandshakes!==1
     ||closed.trackedRequests!==0||closed.trackedSockets!==0||closed.ownedTimers!==0)fail();
   remaining();return F({...reply,clientCloseReturned:true});
- })}));
+ });
+ const result = await runApiCreditNegativeAcceptance(token, F({ nowMs: F(() => Date.now()), exchange }));
  remaining();
  process.stdout.write(JSON.stringify(result)+'\n');
-}catch{process.stderr.write('API_CREDIT_LINUX_NEGATIVE_PROBE_UNKNOWN\n');process.exitCode=1;}
+} catch (error) {
+  process.stderr.write(error?.stage === 'PURCHASE_WINDOW'
+    ? 'API_CREDIT_LINUX_NEGATIVE_PROBE_WINDOW_REFUSED\n'
+    : 'API_CREDIT_LINUX_NEGATIVE_PROBE_UNKNOWN\n');
+  process.exitCode = 1;
+}
