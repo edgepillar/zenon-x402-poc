@@ -1,5 +1,6 @@
 """Exercise the acceptance runner's exchange with a fixed in-memory transcript."""
 
+from base64 import urlsafe_b64encode
 from collections import deque
 import contextlib
 import io
@@ -72,16 +73,25 @@ def service_refusal_fixture(scope, preflight):
                 G1Acceptance="NOT_ESTABLISHED", G2Acceptance="NOT_ESTABLISHED")
 
 
-def history_fixture(scope, checkpoint=None):
+def history_header(encode, grant, key, **changes):
+    # Inert, deliberately invalid key and signature fields. No signing or verification.
+    proof = dict(proofVersion=1, grantId=grant, requestId=key, maxCostUnits=1, publicKey=".", signature=".")
+    proof.update(changes)
+    return "ServiceCredit " + urlsafe_b64encode(encode(proof)[:-1]).rstrip(b"=").decode("ascii")
+
+
+def history_fixture(scope, checkpoint=None, *, grant="selected.grant", identifiers=None):
     encode, marker = scope["canonical_line"], scope["EXECUTION_RECEIPT_TEMPLATE"].decode()
-    selection = dict(selectedGrantId="selected.grant", originalPayment=checkpoint or {})
-    calls = [dict(operation="submitService", input=dict(grantId="selected.grant", requestId=f"call.{i}",
-                  authorizationHeader=f"ServiceCredit declared.{i}")) for i in range(100)]
+    selection = dict(selectedGrantId=grant, originalPayment=checkpoint or {})
+    keys = [(identifiers or {}).get(i, f"call.{i}") for i in range(100)]
+    calls = [dict(operation="submitService", input=dict(grantId=grant, requestId=key,
+                  originalRequestJson=scope["service_request_text"](grant, key, 1),
+                  authorizationHeader=history_header(encode, grant, key))) for key in keys]
     commands = [b"{}\n", b"{}\n", SUBMIT_COMMAND,
                 encode(dict(version=1, id="four", operation="handoff", input=selection))]
     commands.extend(map(encode, [*calls, dict(calls[0], operation="replayService")]))
     original = dict(recoveryInspectionVersion=1, selection=selection, payerOptions={}, backendOptions={},
-                    requestKey=dict(grantId="selected.grant", requestId="call.0"),
+                    requestKey=dict(grantId=grant, requestId=keys[0]),
                     authorizationHeader=calls[0]["input"]["authorizationHeader"])
     reply = dict(**original["requestKey"], recordedResultInspectionVersion=1,
                  cachedResult=dict(statusCode=200, contentType="application/json", resultCode=marker),
@@ -101,7 +111,8 @@ def expected_history_line(encode, data):
     first = json.loads(data["recoveryProfile"])
     return encode(dict(recordedHistoryVersion=1, selection=first["selection"], payerOptions=first["payerOptions"],
                        backendOptions=first["backendOptions"], requests=[
-                           dict(requestId=f"call.{i}", authorizationHeader=f"ServiceCredit declared.{i}")
+                           dict(requestId=f"call.{i}", authorizationHeader=history_header(
+                               encode, first["selection"]["selectedGrantId"], f"call.{i}"))
                            for i in range(100)]))
 
 
@@ -954,6 +965,24 @@ class ExchangeTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         main()
                     contents[files[name]] = text_inputs[name]
+            # Re-pin a complete transcript with request 50's header on request 51.
+            # Neither entry point should reach output creation or the Node preflight.
+            frames = text_inputs["commands"].splitlines(keepends=True)
+            crossed = json.loads(frames[54])
+            crossed["input"]["authorizationHeader"] = json.loads(frames[53])["input"]["authorizationHeader"]
+            frames[54] = encode(crossed)
+            altered = b"".join(frames)
+            updated = encode({**json.loads(raw), "fixturePins": {**pins, "commands": pin(altered)}})
+            with patch.dict(contents, {files["commands"]: altered, "manifest.private.json": updated}), \
+                    patch.object(selected_sys, "platform", "linux"):
+                for mode in ("--check-candidate", "--execute-candidate"):
+                    stages = []
+                    with patch.object(selected_sys, "argv", ["runner", mode, *argv[2:4], pin(updated)["sha256"]]), \
+                            self.subTest(mode=mode), self.assertRaises(ValueError):
+                        main(stages.append)
+                    self.assertEqual(stages[-1], "RECORDED_HISTORY_INPUT")
+                    for operation in (mkdir, save, launch):
+                        operation.assert_not_called()
             contents["manifest.private.json"] = raw
             argv[-1] = pin(raw)["sha256"]
             self.assertEqual(json.loads(stdout.getvalue()), report)
@@ -1091,7 +1120,7 @@ class ExchangeTests(unittest.TestCase):
                 stages = []
                 with self.subTest(mode=mode), self.assertRaises(ValueError):
                     main(stages.append)
-                self.assertEqual(stages[-1], "FIXTURE_INPUTS")
+                self.assertEqual(stages[-1], "RECORDED_HISTORY_INPUT")
             for operation in (mkdir, save, launch):
                 operation.assert_not_called()
 
@@ -2901,9 +2930,7 @@ class ExchangeTests(unittest.TestCase):
                         rows = json.loads(_args[1][0])
                         self.assertEqual(len(rows), 100)
                         self.assertEqual(pin(_profile), receipt["recordedHistoryInputPin"])
-                        self.assertEqual(json.loads(_profile)["requests"], [
-                            dict(requestId=f"call.{i}", authorizationHeader=f"ServiceCredit declared.{i}")
-                            for i in range(100)])
+                        self.assertEqual(_profile, expected_history_line(encode, data))
                         for i, row in enumerate(rows):
                             self.assertEqual(row["requestId"], f"call.{i}")
                             self.assertEqual(row["cachedResult"]["resultCode"], codes[i].decode())
@@ -4356,10 +4383,8 @@ class ExchangeTests(unittest.TestCase):
     def test_history_receipts_preserve_identifiers_containing_the_placeholder(self):
         scope = self.harness.__globals__
         marker = scope["EXECUTION_RECEIPT_TEMPLATE"]
-        data = history_fixture(scope)
         # The first original also occurs in the reviewed recovery reply and replay.
-        for old, new in ((b"call.0", marker), (b"call.99", b"last." + marker)):
-            data = {k: v.replace(old, new) for k, v in data.items()}
+        data = history_fixture(scope, identifiers={0: marker.decode(), 99: "last." + marker.decode()})
         commands, _ = scope["capture_buyer_transcript"](data, {})
         _, rows = scope["recorded_history_plan"](data, commands)
         codes = [f"sha256:{i:064x}".encode() for i in range(1, 101)]
@@ -4382,7 +4407,7 @@ class ExchangeTests(unittest.TestCase):
         _, rows = plan(data, commands)
         self.assertEqual(rows, [encode({**first, "requestId": f"call.{i}"})[:-1] for i in range(100)])
         for grant in (b"x" * 128, b"x" * 129, b"bad/id"):
-            uniform = {k: v.replace(b"selected.grant", grant) for k, v in data.items()}
+            uniform = history_fixture(scope, grant=grant.decode())
             lines = uniform["commands"].splitlines(keepends=True)
             if grant == b"x" * 128:
                 self.assertEqual(len(plan(uniform, lines)[1]), 100)
@@ -4413,7 +4438,8 @@ class ExchangeTests(unittest.TestCase):
         for replacement in (commands[4], encode(dict(json.loads(commands[5]), operation="replayService"))):
             with self.assertRaises(ValueError):
                 plan(data, [*commands[:104], replacement, commands[105]])
-        self.assertEqual(selected["requests"][-1], dict(requestId="call.99", authorizationHeader="ServiceCredit declared.99"))
+        self.assertEqual(selected["requests"][-1], dict(requestId="call.99",
+                         authorizationHeader=history_header(encode, "selected.grant", "call.99")))
         self.assertEqual(templates[0] + b"\n", data["recoveryReply"])
         for index, change in ((4, dict(authorizationHeader="ServiceCredit changed")),
                               (103, dict(requestId="call.0")), (103, dict(grantId="other")),
@@ -4430,13 +4456,46 @@ class ExchangeTests(unittest.TestCase):
             plan(data, commands)
         # A longer final proof must fit the single-profile limit as well.
         last = json.loads(commands[103])
-        last["input"]["authorizationHeader"] += "z"
+        last["input"]["authorizationHeader"] = history_header(encode, "selected.grant", "call.99", signature="....")
         with patch.dict(scope["CAPS"], recoveryProfile=len(data["recoveryProfile"]) + 2):
             plan(data, commands)
             with self.assertRaises(ValueError):
                 plan(data, [*commands[:103], encode(last), *commands[104:]])
         with self.assertRaises(ValueError):
             scope["recorded_history_reply"](templates, [b"sha256:" + b"1" * 64] * 100)
+
+    def test_history_rejects_misrouted_proofs_before_launch(self):
+        scope = self.harness.__globals__
+        encode = scope["canonical_line"]
+        data = history_fixture(scope)
+        frames = data["commands"].splitlines(keepends=True)
+        # The original 50/51 boundary and the final original must each be checked.
+        for index in (53, 54, 103):
+            command = json.loads(frames[index])
+            call = command["input"]
+            for change in (dict(requestId="call.0"), dict(grantId="other"), dict(maxCostUnits=2),
+                           dict(maxCostUnits=True), dict(proofVersion=True), dict(unexpected=True)):
+                call["authorizationHeader"] = history_header(encode, call["grantId"], call["requestId"], **change)
+                with self.subTest(index=index, field=next(iter(change))), self.assertRaises(ValueError):
+                    scope["recorded_history_plan"](data, [*frames[:index], encode(command), *frames[index + 1:]])
+
+    def test_history_requires_canonical_proof_bytes_without_verifying_signatures(self):
+        scope = self.harness.__globals__
+        encode = scope["canonical_line"]
+        data = history_fixture(scope)
+        frames = data["commands"].splitlines(keepends=True)
+        command = json.loads(frames[103])
+        header = command["input"]["authorizationHeader"]
+        for altered in (header + "=", "ServiceCredit A", "ServiceCredit not.a.token",
+                        history_header(lambda p: b" " + encode(p), "selected.grant", "call.99"),
+                        history_header(lambda p: b'{"proofVersion":1,' + encode(p)[1:], "selected.grant", "call.99")):
+            command["input"]["authorizationHeader"] = altered
+            with self.assertRaises(ValueError):
+                scope["recorded_history_plan"](data, [*frames[:103], encode(command), *frames[104:]])
+        command["input"]["authorizationHeader"] = header
+        command["input"]["originalRequestJson"] = scope["service_request_text"]("selected.grant", "call.99", 2)
+        with self.assertRaises(ValueError):
+            scope["recorded_history_plan"](data, [*frames[:103], encode(command), *frames[104:]])
 
     def test_history_wait_must_fit_before_starting_the_reader(self):
         ports = Transcript([])

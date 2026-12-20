@@ -7,6 +7,7 @@ owns the synthetic loopback RPC process. A complete product verdict
 still needs authoritative ledger, budget, changed-offer/payment, concurrency,
 interruption and physical-release evidence.
 """
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from contextlib import ExitStack
 import hashlib
 import json
@@ -1633,11 +1634,11 @@ def recorded_history_plan(data, commands):
     for line in commands[FIRST_SERVICE_REPLY:replay_index]:
         command = json.loads(line, object_pairs_hook=unique_json_members)
         call = command["input"]
-        request_id, proof = call["requestId"], call["authorizationHeader"]
+        request_id = call["requestId"]
         require(command["operation"] == "submitService" and call["grantId"] == grant
                 and type(request_id) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", request_id)
-                and request_id not in seen and type(proof) is str and proof.startswith("ServiceCredit ")
-                and 14 < len(proof.encode()) <= 1024 and not any(c in proof for c in "\r\n\0"))
+                and request_id not in seen)
+        proof = checked_history_authorization(call)
         seen.add(request_id)
         key = dict(grantId=grant, requestId=request_id)
         fields = dict(requestKey=key, authorizationHeader=proof)
@@ -1648,7 +1649,7 @@ def recorded_history_plan(data, commands):
         # first row must match exactly but cannot define later results.
         row = clean_history_template(grant, request_id)
         if not requests:
-            require(replay.get("input") == call)
+            require(canonical_line(replay.get("input")) == canonical_line(call))
             require(canonical_line({**single_base, **fields})[:-1] == data["recoveryProfile"])
             require(row + b"\n" == data["recoveryReply"])
         requests.append(dict(requestId=request_id, authorizationHeader=proof))
@@ -2391,16 +2392,25 @@ def service_request_text(grant_id, request_id, ceiling):
     return json.dumps(expected, separators=(",", ":"))
 
 
-def require_service_original(call, resource):
-    require(set(call) == {"grantId", "requestId", "originalRequestJson", "originalBodyBase64",
-                          "serviceResourceUrl", "authorizationHeader"}
-            and call["serviceResourceUrl"] == resource and call["originalBodyBase64"] == "")
-    require_service_proof_text(call["authorizationHeader"])
-    text = call["originalRequestJson"]
-    require(type(text) is str and 0 < len(text.encode()) <= 4096)
-    request = json.loads(text, object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
-    require(type(request) is dict)
-    require(text == service_request_text(call["grantId"], call["requestId"], request.get("maxCostUnits")))
+def checked_history_authorization(call):
+    """Bind the declared proof to the exact original before projecting away the descriptor."""
+    header = call.get("authorizationHeader")
+    require_service_proof_text(header)
+    token = header.removeprefix("ServiceCredit ")
+    require(re.fullmatch(r"[A-Za-z0-9_-]+", token))
+    raw = urlsafe_b64decode(token + "=" * (-len(token) % 4))
+    proof = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+    require(type(proof) is dict and set(proof) == {
+        "proofVersion", "grantId", "requestId", "maxCostUnits", "publicKey", "signature"})
+    require(type(proof["proofVersion"]) is int and proof["proofVersion"] == 1
+            and proof["grantId"] == call["grantId"] and proof["requestId"] == call["requestId"]
+            and all(type(proof[k]) is str and proof[k] for k in ("publicKey", "signature")))
+    # Require canonical JSON and unpadded base64url without replacing the retained header.
+    # Only the product verifier can establish the key commitment and signature.
+    require(urlsafe_b64encode(canonical_line(proof)[:-1]).rstrip(b"=") == token.encode("ascii"))
+    require(call.get("originalRequestJson") == service_request_text(
+        call["grantId"], call["requestId"], proof["maxCostUnits"]))
+    return header
 
 
 def require_service_correlations(commands, replies, buyer, recovery_bytes):
@@ -2428,7 +2438,9 @@ def require_service_correlations(commands, replies, buyer, recovery_bytes):
         if replay:
             require(canonical_line(call) == canonical_line(first))
         else:
-            require_service_original(call, resource)
+            require(set(call) == {"grantId", "requestId", "originalRequestJson", "originalBodyBase64",
+                                  "serviceResourceUrl", "authorizationHeader"}
+                    and call["serviceResourceUrl"] == resource and call["originalBodyBase64"] == "")
             require(call["requestId"] not in originals)
             originals.add(call["requestId"])
 
@@ -2911,8 +2923,10 @@ def _candidate(args, mark_stage, *, task_scratch=None):
     require(opens_ms < closes_ms)
     commands, expected = capture_buyer_transcript(data, run_profile.get("limits"))
     if not refusal:
+        mark_stage("RECORDED_HISTORY_INPUT")
         history_profile, history_templates = recorded_history_plan(data, commands)
         history_input_pin = pin(history_profile)
+        mark_stage("FIXTURE_INPUTS")
     preflight_data = {key: value for key, value in data.items() if key != SPV_FIXTURE}
     payload = encode_preflight_payload(preflight_data)
     probes, maximum_probe_bytes = prepare_probe_inputs(data, manifest["totalMs"])
