@@ -615,7 +615,7 @@ def check_candidate(workload=None, *, handoff_refusal=False):
     return build_example_fixtures(workload, handoff_refusal=handoff_refusal)[0]
 
 
-def _rehearse_fresh(generator, options, public_key, mark_stage):
+def rehearse_fresh(generator, options, public_key, mark_stage):
     """Use inert responses only. Never pass these inputs to an installed owner or export any frames."""
     candidate, runner = generator["CANDIDATE"], generator["RUNNER"]
     encode, pin, require = generator["encode"], generator["pin"], generator["require"]
@@ -724,7 +724,7 @@ def check_fresh(args, stream, mark_stage, *, rehearse=False):
     result = generator["read_fresh_inputs"](stream, inputs_sha256=inputs_sha256, selection_sha256=selection_sha256,
                                            mark_stage=mark_stage)
     if rehearse:
-        summary = _rehearse_fresh(generator, result, public_key, mark_stage)
+        summary = rehearse_fresh(generator, result, public_key, mark_stage)
         return dict(summary, example=args[0] == "--fresh-example")
     count = generator["CANDIDATE"]["REQUEST_COUNT"]
     return dict(status="FRESH_INPUTS_DATA_MATCHED", example=args[0] == "--fresh-example",

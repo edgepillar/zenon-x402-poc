@@ -5204,6 +5204,37 @@ ports, resource binding, unchanged example terms, observations, timing and limit
 The template supplies no proof of key ownership, certificate trust,
 signature verification or Linux acceptance.
 
+#### Rehearse a new public selection and capture the pair in one command
+
+For a new synthetic purchase using the example terms, observations,
+workload and limits unchanged, pass the same reviewed version 1 or 2
+public input directly to the rehearsal. Use a fresh private capture on
+descriptor 3 and keep standard error separate.
+
+```bash
+python3 -I -S -B qualification/prepare-fresh-inputs.py \
+  --rehearse-public-sha256 "$REVIEWED_PUBLIC_INPUTS_SHA256" < "$PUBLIC_INPUTS" >&3
+```
+
+The command derives the public template and runs the
+[full v11 rehearsal](#rehearse-all-17-inputs-from-a-fresh-purchase)
+on its two canonical lines. It uses the capability public bytes from
+the pinned input. It compares the rebuilt manifest, funding window and
+18 planned writes in memory before emitting either line.
+
+Require both exit zero and a single `FRESH_REHEARSAL_DATA_MATCHED`
+summary on standard error with `example: false`, `host: SIMULATED`
+and `G1: OPEN`. Standard output contains only the private options and
+unsigned selection, byte for byte as produced by converting the
+unchanged template. Preserve an incomplete capture on failure and do
+not use it as input.
+
+Review the terms, identities, ports and timing in the pair. Independently
+pin each line including its LF before using the owner's `read_fresh_inputs`.
+The rehearsal collects no responses and exports no placeholder proofs
+or runnable manifest. To change the workload or other example values,
+use the editable template and rehearse the reviewed pair separately.
+
 #### Convert a reviewed template to the private input pair
 
 Review the exact UTF-8 document (at most 32 MiB) and its SHA-256.
