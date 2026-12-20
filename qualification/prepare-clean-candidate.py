@@ -335,6 +335,8 @@ def check_fresh_profiles(templates, scratch, policy, mark_stage):
     require(len(run) <= RUNNER["CAPS"]["runProfile"] + 1 and len(serve) <= RUNNER["CAPS"]["providerProfile"] + 1)
     result = node_line(("qualification/prepare-clean-purchase.mjs", "--task-profiles"), run + serve, 64)
     require(result == b"CLEAN_TASK_PROFILES_MATCHED\n")
+    # Neither transport LF is part of the file pinned by task_profile_pins.
+    return len(run) + len(serve) - 2
 
 
 def _host_line(raw, runtime, policy, required, available):
@@ -487,6 +489,15 @@ def channel_summary(commands, replies, rpc, service=None):
                 fundingRepliesPin=pin(b"".join(replies[:n])),
                 rpcFixturePin=pin(text_bytes(rpc["rpcFixture"], RUNNER["CAPS"]["rpcFixture"])),
                 expectedRpcCalls=rpc["expectedRpcCalls"], minimumProviderJournalBytes=rpc["minimumProviderJournalBytes"])
+
+
+def channel_required_bytes(policy, plan, profile_pins, private_bytes):
+    """Minimum space already known before any service responses or layout writes."""
+    # The output count includes the funding replies. Service headers may
+    # be shorter than projected, so only charge the fixed command prefix.
+    fixed = (plan["fundingCommandsPin"], plan["rpcFixturePin"], *profile_pins.values())
+    return (RUNNER["spending_required_bytes"](policy) + private_bytes
+            + sum(row["bytes"] for row in fixed) + plan["buyerChannelBytes"]["output"])
 
 
 def _project_channel(inputs, projection, cycle, mark_stage):
@@ -1349,7 +1360,8 @@ def bind_fresh_task(task, *, node_path, runtime_pin, source_pins_sha256, reserve
         mark_stage("FRESH_TASK_IDENTITY")
         require(callable(getattr(task, "write", None)) and callable(getattr(task, "preserve", None)))
         _check_layout(task, scratch, [scratch], identities)
-        _check_layout_capacity(scratch, policy, mark_stage)
+        _, available = _check_layout_capacity(scratch, policy, mark_stage)
+        return available
 
     return report, recheck
 
@@ -1384,12 +1396,14 @@ def _check_layout_capacity(scratch, policy, mark_stage):
     return required, available
 
 
-def _provision_layout(task, scratch, identities, policy, mark_stage, closes_before_ms):
+def _provision_layout(task, scratch, identities, policy, mark_stage, closes_before_ms, channel_required):
     """Use registered writes and promotion so empty parents stay owned by the task."""
     directories = [scratch]
     inventory = pin(LAYOUT_BYTES)
     for step in LAYOUT_STEPS:
-        _check_layout_capacity(scratch, policy, mark_stage)
+        _, available = _check_layout_capacity(scratch, policy, mark_stage)
+        mark_stage("CHANNEL_CAPACITY")
+        require_capacity(channel_required, available)
         mark_stage("LAYOUT_WRITE")
         require(callable(getattr(task, "write", None)) and callable(getattr(task, "preserve", None)))
         _check_layout(task, scratch, directories, identities)
@@ -1451,7 +1465,7 @@ def _check_layout_messages(templates, report, retained, mark_stage):
 
 
 def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, closes_before_ms, layout_messages,
-                        before_layout):
+                        before_layout, private_bytes):
     """Validate the entire DATA channel before registering the first directory."""
     source = request["sourcePinsSha256"]
     selection = decode(host)
@@ -1471,6 +1485,9 @@ def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, c
     mark_stage("HOST_INPUTS")
     profiles = _bind_profiles(dict(expanded, bundleInput=templates), selection, policy, scratch, planning_requests=True)
     report, _ = _project_bound_requests(expanded, originals, dict(profiles), extra, mark_stage, channel=True)
+    # Expanded inputs have no taskProfilePins in the public report. In both
+    # forms the exact bound profile texts are available here.
+    channel_required = channel_required_bytes(policy, report, task_profile_pins(profiles), private_bytes)
     if layout_messages is not None:
         _check_layout_messages(templates, report, layout_messages, mark_stage)
 
@@ -1483,8 +1500,10 @@ def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, c
         # The owner may have bound the task before collecting the purchase.
         # Its original identity must agree with this second installation scan.
         before_layout()
-    _provision_layout(task, scratch, identities, policy, mark_stage, closes_before_ms)
+    _provision_layout(task, scratch, identities, policy, mark_stage, closes_before_ms, channel_required)
     observed = _observe_task_host(scratch, host, runtime_pin, mark_stage, layout=(task, identities))
+    mark_stage("CHANNEL_CAPACITY")
+    require_capacity(channel_required, int(observed["availableBytes"]))
     mark_stage("HOST_INPUTS")
     complete = dict(request, hostReceipt=encode(observed).decode())
     _, actual, _ = bind_host(dict(complete, bundleInput=templates), scratch, planning_requests=True)
@@ -1499,7 +1518,8 @@ def _plan_fresh_channel(task, scratch, host, runtime_pin, request, mark_stage, c
 def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes,
                            max_database_bytes, workload, bundle_input=None, channel_input=None,
                            purchase_input=None, provision_layout=False, layout_closes_before_ms=None,
-                           layout_messages=None, before_layout=None, mark_stage=lambda _stage: None):
+                           layout_messages=None, before_layout=None, layout_private_bytes=0,
+                           mark_stage=lambda _stage: None):
     """Return the exact private request bytes and the channel plan line for independent review."""
     # Validate and snapshot the selection before any optional layout writes.
     mark_stage("WORKLOAD")
@@ -1518,6 +1538,8 @@ def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, 
     inputs = decode(snapshot)
     mark_stage("HOST_SELECTION")
     require(type(provision_layout) is bool)
+    require(type(layout_private_bytes) is int and layout_private_bytes >= 0
+            and (provision_layout or layout_private_bytes == 0))
     require(layout_messages is None or provision_layout)
     require(before_layout is None or (provision_layout and callable(before_layout)))
     require(layout_closes_before_ms is None or
@@ -1530,7 +1552,7 @@ def plan_installed_channel(task, *, node_path, runtime_pin, source_pins_sha256, 
     if provision_layout:
         require(type(runtime_pin) is dict)
         return _plan_fresh_channel(task, scratch, host, dict(runtime_pin), request, mark_stage,
-                                   layout_closes_before_ms, layout_messages, before_layout)
+                                   layout_closes_before_ms, layout_messages, before_layout, layout_private_bytes)
     observed = installed_task_host(scratch, host, runtime_pin, source_pins_sha256, mark_stage)
     mark_stage("SELECTION")
     raw = encode(dict(request, hostReceipt=encode(observed).decode()))

@@ -2905,6 +2905,44 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                     encode(collision) + provider):
             self.assertEqual(example["_capture"](command, raw, 64), (1, b""))
 
+    def test_fresh_purchase_needs_room_for_both_bound_profiles_and_all_private_frames(self):
+        with self.installed_task() as obs, self.fresh_layout():
+            raw, inputs, options, request = self.flow_inputs()
+            plan = self.plan_cli(request, "--plan-task-channel")
+            floor = int(json.loads(json.loads(request)["hostReceipt"])["requiredFreeBytes"])
+            fixed = [*plan["taskProfilePins"].values(), *RUNNER["synthetic_fixture_pins"](options["parts"]).values()]
+            minimum = floor + sum(row["bytes"] for row in fixed)
+            stopped = Mock(side_effect=AssertionError)
+            options.update(review_channel=stopped, review_staging=stopped)
+            obs.available = minimum - 1
+            with self.assertRaises(GENERATOR["CapacityError"]) as initial:
+                GENERATOR["generate_fresh_clean_fixtures"](self.task, raw, **inputs, **options)
+            self.assertEqual(obs.stages[-1], "PURCHASE_CAPACITY")
+            self.assertEqual((initial.exception.required_bytes, initial.exception.shortfall_bytes), (minimum, 1))
+            inputs["review_unsigned"].assert_not_called()
+            inputs["read_block"].assert_not_called()
+
+            # At the exact boundary the first response fits. Lose one byte
+            # during the next review, before the second reader can run.
+            def review(*_):
+                obs.available -= 1
+                return inputs["review_lookup"].return_value
+
+            obs.available = minimum
+            inputs["review_lookup"].side_effect = review
+            with self.assertRaises(GENERATOR["CapacityError"]) as changed:
+                GENERATOR["generate_fresh_handoff_refusal_fixtures"](
+                    self.task, raw, **inputs, **options, review_reference=stopped, review_handoff_refusal=stopped)
+            self.assertEqual(obs.stages[-1], "PURCHASE_CAPACITY")
+            self.assertEqual((changed.exception.required_bytes, changed.exception.shortfall_bytes), (minimum, 1))
+            inputs["read_block"].assert_called_once()
+            inputs["review_lookup"].assert_called_once()
+            inputs["read_lookup"].assert_not_called()
+            inputs["read_messages"].assert_not_called()
+            stopped.assert_not_called()
+            self.task.write.assert_not_called()
+            self.task.preserve.assert_not_called()
+
     def test_fresh_generation_stops_between_responses_and_rechecks_installation_before_registration(self):
         with self.installed_task() as obs:
             raw, inputs, options, _ = self.flow_inputs()
@@ -3547,6 +3585,26 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             refused.assert_called_once()
             port.assert_not_called()
 
+    def test_channel_minimum_includes_private_frames_before_the_first_layout_write(self):
+        with self.installed_task() as obs, self.fresh_layout() as layout:
+            raw, args, request = self.generator_inputs()
+            plan = self.plan_cli(request, "--plan-task-channel")
+            floor = int(json.loads(json.loads(request)["hostReceipt"])["requiredFreeBytes"])
+            fixed = [*plan["taskProfilePins"].values(), *RUNNER["synthetic_fixture_pins"](args["parts"]).values(),
+                     plan["fundingCommandsPin"], plan["rpcFixturePin"]]
+            minimum = floor + sum(row["bytes"] for row in fixed) + plan["buyerChannelBytes"]["output"]
+            obs.available = minimum - 1
+            stopped = Mock(side_effect=AssertionError)
+            with self.assertRaises(GENERATOR["CapacityError"]) as refusal:
+                GENERATOR["generate_clean_fixtures"](self.task, io.BytesIO(raw), **args, provision_layout=True,
+                    review_channel=stopped, read_responses=stopped, review_staging=stopped)
+            self.assertEqual(obs.stages[-1], "CHANNEL_CAPACITY")
+            self.assertEqual((refusal.exception.required_bytes, refusal.exception.shortfall_bytes), (minimum, 1))
+            stopped.assert_not_called()
+            self.task.write.assert_not_called()
+            self.task.preserve.assert_not_called()
+            self.assertEqual(list(layout.dirs), [self.task.scratch])
+
     def test_fixture_space_loss_after_channel_review_stops_before_collecting_responses(self):
         with self.installed_task() as obs, self.fresh_layout() as layout:
             raw, args, _ = self.generator_inputs()
@@ -3881,6 +3939,38 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertEqual(raw, encode(dict(compact, hostReceipt=encode(receipt).decode())))
             self.assertEqual(json.loads(line)["selectionSha256"], pin(raw)["sha256"])
             self.assertEqual(line, encode(self.plan_cli(raw, "--plan-task-channel")))
+
+    def test_expanded_channel_rechecks_space_between_promotions_and_on_the_final_host(self):
+        # Assemble the independent v3 template with this task's paths.
+        source = encode(self.template)
+        manifest, _ = CANDIDATE["prepare_candidate"](io.BytesIO(source), pin(source)["sha256"])
+        pins = json.loads(manifest)["fixturePins"]
+        floor = int(json.loads(self.template["hostReceipt"])["requiredFreeBytes"])
+        minimum = (floor + self.channel["fundingCommandsPin"]["bytes"]
+                   + sum(pins[key]["bytes"] for key in ("runProfile", "providerProfile", "rpcFixture", "runReplies")))
+        for stop in (1, 2, 3, None):
+            with self.subTest(stop=stop), self.installed_task() as obs, self.fresh_layout() as layout:
+                obs.available = minimum
+                preserve = self.task.preserve.side_effect
+
+                def promote(*args, **kwargs):
+                    result = preserve(*args, **kwargs)
+                    if self.task.preserve.call_count == stop:
+                        obs.available -= 1
+                    return result
+
+                self.task.preserve.side_effect = promote
+                if stop is None:
+                    raw, _ = self.fresh_channel()
+                    self.assertEqual(json.loads(json.loads(raw)["hostReceipt"])["availableBytes"], str(minimum))
+                else:
+                    with self.assertRaises(GENERATOR["CapacityError"]) as refusal:
+                        self.fresh_channel()
+                    self.assertEqual(obs.stages[-1], "CHANNEL_CAPACITY")
+                    self.assertEqual((refusal.exception.required_bytes, refusal.exception.shortfall_bytes), (minimum, 1))
+                self.assertEqual(self.task.write.call_count, stop or 3)
+                self.assertEqual(self.task.preserve.call_count, stop or 3)
+                self.assertEqual((len(layout.objects), len(layout.files)), (1, 0))
 
     def test_fresh_channel_rechecks_prerequisites_between_projection_and_first_write(self):
         for change, stage in (("package", "PACKAGE_404_MISSING"), ("runtime", "RUNTIME_MATCH"),
