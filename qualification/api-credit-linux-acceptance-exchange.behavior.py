@@ -32,6 +32,11 @@ FUNDING_WINDOW = dict(purchaseExpiresAtMs=1010000, issuedAtSeconds=1000, validUn
                       maximumFutureSkewSeconds=2, maximumInitialAgeSeconds=3)
 
 
+def live_window(entry):
+    # Use the same patched time source as the entry under test.
+    return entry.__globals__["LivePurchaseWindow"](FUNDING_WINDOW)
+
+
 def elf_fixture(machine):
     # Only a header and zero-filled table. No executable instructions or process.
     header = b"\x7fELF\x02\x01\x01\x00" + bytes(8)
@@ -288,7 +293,7 @@ class Transcript:
         assert self.channels[name] == (fd, event)
         return payload
 
-    def delay_command_fragment(self, command, written, delayed):
+    def delay_command_fragment(self, command, written, delayed, *, rewind_ms=0):
         if written:
             at = self.steps.index(("command", command))
             self.steps[at] = ("command", command[:written])
@@ -297,8 +302,11 @@ class Transcript:
 
         def delayed_select(timeout):
             ready = select(timeout)
-            if self.steps[0] == ("command", command[written:]):
+            # A timeout can end the pause with this command next in line.
+            # Change the clock only once its descriptor is writable.
+            if ready and self.steps[0] == ("command", command[written:]):
                 self.now = delayed
+                self.wall_ms -= rewind_ms
             return ready
 
         return patch.object(self, "select", side_effect=delayed_select)
@@ -316,7 +324,7 @@ class Transcript:
         return payload
 
     def activate(self, window, pause_ms):
-        assert window == FUNDING_WINDOW and pause_ms in (0, 1050)
+        assert window.terms == FUNDING_WINDOW and pause_ms in (0, 1050)
         assert self.steps.popleft() == ("activate", b"")
         self.activations += 1
 
@@ -361,7 +369,7 @@ class Transcript:
         with self.patched_ports(harness):
             return harness("node", Path("."), getattr(self, "outdir", Path(".")), phase, profile, credential,
                            commands, expected, 2000 if phase == "recovery" else 100, 5, {}, peer, receipts, prepare_observer,
-                           FUNDING_WINDOW if activate else None, funding_budget_ms if activate else None,
+                           live_window(harness) if activate else None, funding_budget_ms if activate else None,
                            observe_service_files=observe_service_files)
 
 
@@ -2114,7 +2122,7 @@ class ExchangeTests(unittest.TestCase):
             "selectors": SimpleNamespace(DefaultSelector=lambda: ready, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
             "time": clock, "os": SimpleNamespace(write=write),
         }), self.assertRaises(ValueError):
-            provider.activate(FUNDING_WINDOW, 1050)
+            provider.activate(live_window(provider.activate), 1050)
         write.assert_called_once()
         self.assertEqual(provider.report["commandsWritten"], 0)
         self.assertEqual(provider.report["serviceWindowRefusal"], dict(
@@ -2295,7 +2303,7 @@ class ExchangeTests(unittest.TestCase):
                             folder=folder, mode="payer-only", open=lambda path: capture_file(files, path.name)))
                         folder.payer_descriptors = Mock(return_value=(11, 12))
                     captured = stage("node", Path("/repo"), folder, payload, 4.5 if observer else 3.5, {}, name, peer,
-                                     observer_window=FUNDING_WINDOW if observer else None, refusal=handoff,
+                                     observer_window=live_window(stage) if observer else None, refusal=handoff,
                                      package_files=slots)
                 report = json.loads(files[name + ".process.private.json"])
                 if managed and name == "payer-setup":
@@ -2841,7 +2849,7 @@ class ExchangeTests(unittest.TestCase):
                     ports.now = 4.5
                 def run(frames):
                     return self.harness("node", Path("."), Path("."), "handoff-refusal", PROFILE, CREDENTIAL,
-                                        frames, expected, 100, 5, {}, peer=peer, funding_window=FUNDING_WINDOW,
+                                        frames, expected, 100, 5, {}, peer=peer, funding_window=live_window(self.harness),
                                         funding_budget_ms=125, refusal_pins=pins, observe_funding=checkpoint)
                 with ports.patched_ports(self.harness):
                     for bad in ([*commands, CLOSE_COMMAND], [*commands[:3], b"other\n"]):
@@ -2936,6 +2944,9 @@ class ExchangeTests(unittest.TestCase):
                                  (1010000, 0, "SERVICE_REFUSALS_WINDOW", "reversed-probe-clock"),
                                  (1010000, 0, "SERVICE_REFUSALS_WINDOW", "unavailable-probe-clock"),
                                  (1010000, 0, "RESULT", "last-live-ms")])
+
+    def test_service_probe_cannot_start_before_the_last_replay_sample(self):
+        self.exercise_candidate([(1010000, 0, "SERVICE_REFUSALS_WINDOW", "reversed-after-replay")])
 
     def staged_preflight(self, scope, manifest, data, receipt, fault, expected_stage, *, offer):
         # Run the owner, foreground entry and the bounded pipe loop with
@@ -4347,13 +4358,14 @@ class ExchangeTests(unittest.TestCase):
             with self.subTest(expires_at=expires_at, pin_seconds=pin_seconds, drift=drift, stage=expected_stage):
                 clock.now = 10
                 fixture_window = {**FUNDING_WINDOW, "purchaseExpiresAtMs": expires_at}
+                refused_before_probe = drift in ("expired-at-probe", "reversed-after-replay")
                 retained = drift in ("retained", "bad-receipt", "observer-delay", "retained-complete",
                                      "retained-reader-mismatch")
                 complete = drift in ("complete", "retained-complete", "late-ledger", "changed-payer-after-close",
                                      "usage-unavailable", "usage-no-baseline", "usage-regressed",
                                      "journal-size-change", "changed-service-after-close",
                                      "changed-intake-after-close", "wrong-authorization",
-                                     "late-probe", "late-probe-close-failed", "expired-at-probe",
+                                     "late-probe", "late-probe-close-failed", "expired-at-probe", "reversed-after-replay",
                                      "expired-during-probe", "reversed-probe-clock", "unavailable-probe-clock",
                                      "probe-window-refused", "last-live-ms")
                 argv[1] = scope["SPV_MODE"] if retained else "--execute-candidate"
@@ -4534,6 +4546,7 @@ class ExchangeTests(unittest.TestCase):
                 history_pins = []
 
                 def exchange(_node, _repo, _outdir, name, _profile, credential, *_args, **_kwargs):
+                    nonlocal current_wall_ms
                     trace.append(name)
                     if name == "handoff-refusal":
                         self.assertEqual(_args[:2], (refusal_commands, refusal_replies))
@@ -4551,6 +4564,10 @@ class ExchangeTests(unittest.TestCase):
                         if not complete:
                             raise RuntimeError("declared buyer boundary")
                         clock.now += 1.25
+                        if drift == "reversed-after-replay":
+                            current_wall_ms += 1250
+                            self.assertTrue(_kwargs["funding_window"].service_fits())
+                            current_wall_ms -= 1
                         _kwargs["receipts"].extend(codes)
                         return dict(status="PROCESS_PROTOCOL_PASS", childObservedLive=False,
                                     waitUsage=dict(userCpuUs=750000, systemCpuUs=8500, ru_inblock=3, ru_oublock=17),
@@ -4856,7 +4873,7 @@ class ExchangeTests(unittest.TestCase):
                     elif expected_stage == "SERVICE_REFUSALS_WINDOW":
                         self.assertEqual(trace[-1], "run")
                         self.assertEqual(preflight.call_args.args[-1],
-                                         "payer-setup" if drift == "expired-at-probe" else "service-negatives")
+                                         "payer-setup" if refused_before_probe else "service-negatives")
                         provider.close.assert_called_once_with(codes)
                         rpc.finish.assert_called_once()
                         self.assertNotIn("LEDGER_BEFORE", stages)
@@ -4952,9 +4969,23 @@ class ExchangeTests(unittest.TestCase):
                         for peer in (provider, rpc):
                             peer.dispose.assert_called_once()
                     observe_retained = retained and expected_stage != "PREFLIGHT"
-                    probe_called = complete and drift != "expired-at-probe"
+                    probe_called = complete and not refused_before_probe
                     self.assertEqual(preflight.call_count, 1 + int(observe_retained) + int(probe_called)
                                      + int("payer-setup" in trace) + int("stopped" in trace))
+
+    def test_live_purchase_clock_is_local_to_one_run_and_uses_whole_milliseconds(self):
+        scope = self.harness.__globals__
+        first = live_window(self.harness)
+        second = live_window(self.harness)
+        now = 1001000 * 1_000_000
+        samples = [now + 999999, now, now - 1, now - 1, True, 1.0, OSError(), OverflowError()]
+        with patch.object(scope["time"], "time_ns", side_effect=samples):
+            self.assertTrue(first.funding_fits(125, 1050))
+            self.assertTrue(first.service_fits())
+            self.assertFalse(first.service_fits())
+            self.assertTrue(second.funding_fits(125, 1050))
+            for _ in range(4):
+                self.assertFalse(second.service_fits())
 
     def test_funding_window_checks_purchase_expiry_and_attestation_boundaries(self):
         capture = self.harness.__globals__["capture_funding_window"]
@@ -5003,6 +5034,25 @@ class ExchangeTests(unittest.TestCase):
                     self.assertEqual(ports.report["status"], "UNKNOWN")
                     self.assertEqual(ports.observer_preparations, 0)
                     self.assertEqual(ports.activations, 0)
+
+    def test_partial_submit_does_not_continue_after_an_in_window_clock_reversal(self):
+        ports, commands, expected = dialogue(4, activate=True)
+        select = ports.select
+
+        def rewind(timeout):
+            ready = select(timeout)
+            if ports.steps[0] == ("command", SUBMIT_COMMAND[3:]):
+                ports.wall_ms -= 1
+            return ready
+
+        with patch.object(ports, "select", side_effect=rewind), self.assertRaises(ValueError):
+            ports.exchange(self.harness, commands, expected, activate=True)
+        self.assertEqual(ports.steps[0], ("command", SUBMIT_COMMAND[3:]))
+        self.assertEqual(ports.report["fundingSubmitBytesWritten"], 3)
+        self.assertTrue(ports.report["fundingWindowRefused"])
+        self.assertFalse(ports.report["fundingBudgetRefused"])
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+        self.assertEqual((ports.observer_preparations, ports.activations), (0, 0))
 
     def test_purchase_expiring_while_preparing_the_observer_blocks_activation(self):
         ports, commands, expected = dialogue(4, activate=True)
@@ -5066,6 +5116,7 @@ class ExchangeTests(unittest.TestCase):
         scope = runpy.run_path(str(HARNESS))
         stage = scope["bounded_stage"]
         for late, wall_ms, allowed in ((0.9475, 1001000, False), (0.9465, 1004000, False),
+                                       (0.9465, 1000999, False),
                                        (0.9465, 1003999, True)):
             with self.subTest(late=late, wall_ms=wall_ms):
                 clock = SimpleNamespace(now=0, wall_ms=1001000)
@@ -5082,12 +5133,14 @@ class ExchangeTests(unittest.TestCase):
                     "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
                     "selectors": SimpleNamespace(DefaultSelector=Mock()),
                 }), self.assertRaises(OSError if allowed else ValueError):
+                    window = live_window(stage)
+                    self.assertTrue(window.funding_fits(0, 1050))
                     stage("node", Path("/repo"), Path("/out"), b"{}", 3, {}, "observer-preparation",
-                          peer=Mock(), observer_window=FUNDING_WINDOW)
+                          peer=Mock(), observer_window=window)
                 report = json.loads(files["observer-preparation.process.private.json"])
                 self.assertEqual(launch.call_count, int(allowed))
                 self.assertEqual(report["launchEntered"], allowed)
-                self.assertEqual(report["observerWindowRefused"], wall_ms == 1004000)
+                self.assertEqual(report["observerWindowRefused"], wall_ms in (1000999, 1004000))
                 if late == 0.9475:
                     self.assertTrue(report["historyBudgetRefused"])
                     self.assertEqual(report["reservedServicePauseMs"], 1050)
@@ -5095,6 +5148,7 @@ class ExchangeTests(unittest.TestCase):
 
     def test_observer_preparation_requires_exact_receipt_for_the_selected_input(self):
         prepare = runpy.run_path(str(HARNESS))["prepare_provider_observer"]
+        window = live_window(prepare)
         selection = b'{"providerProfile":"profile","providerActivation":"activation","observerPreparation":"evidence"}'
         marker = b'{"authority":"NONE","status":"RETAINED_OBSERVER_READY","version":1}\n'
         stage = Mock()
@@ -5102,14 +5156,14 @@ class ExchangeTests(unittest.TestCase):
         provider = object()
         outdir = Path("/declared/output")
         with patch.dict(prepare.__globals__, {"bounded_stage": stage, "checked": read}):
-            prepare("node", Path("/repo"), outdir, selection, 5, {}, provider, FUNDING_WINDOW)
+            prepare("node", Path("/repo"), outdir, selection, 5, {}, provider, window)
             self.assertIs(stage.call_args.args[3], selection)
             self.assertEqual(stage.call_args.args[6], "observer-preparation")
-            self.assertEqual(stage.call_args.kwargs, {"peer": provider, "observer_window": FUNDING_WINDOW})
+            self.assertEqual(stage.call_args.kwargs, {"peer": provider, "observer_window": window})
             read.assert_called_once_with(outdir / "observer-preparation.stdout.private.json", 4096, True)
             read.return_value = marker.replace(b"READY", b"PREPARED")
             with self.assertRaises(ValueError):
-                prepare("node", Path("/repo"), outdir, selection, 5, {}, provider, FUNDING_WINDOW)
+                prepare("node", Path("/repo"), outdir, selection, 5, {}, provider, window)
 
     def test_one_reply_followed_by_close_can_finish(self):
         self.check_completion(1)
@@ -5335,7 +5389,7 @@ class ExchangeTests(unittest.TestCase):
         with patch.object(ports, "select", side_effect=buyer_listed_first), ports.patched_ports(self.harness):
             with self.assertRaisesRegex(ValueError, "provider stopped"):
                 self.harness("node", Path("."), Path("."), "run", PROFILE, CREDENTIAL, commands, replies,
-                             100, 5, {}, peer, None, ports.prepare_observer, FUNDING_WINDOW, 125)
+                             100, 5, {}, peer, None, ports.prepare_observer, live_window(self.harness), 125)
         self.assertEqual((ports.report["repliesMatched"], ports.observer_preparations), (2, 0))
         peer.activate.assert_not_called()
 
@@ -5352,7 +5406,7 @@ class ExchangeTests(unittest.TestCase):
         with ports.patched_ports(provider.start):
             try:
                 provider.start(PROFILE, b"test")
-                provider.activate(FUNDING_WINDOW, 1050)
+                provider.activate(live_window(provider.activate), 1050)
                 self.assertTrue(admitted)
                 provider.close(original_receipts())
             finally:
@@ -5443,7 +5497,7 @@ class ExchangeTests(unittest.TestCase):
             try:
                 provider.start(PROFILE, b"test")
                 with self.assertRaises(ValueError):
-                    provider.activate(FUNDING_WINDOW, 1050)
+                    provider.activate(live_window(provider.activate), 1050)
             finally:
                 provider.dispose()
         self.assertEqual(list(ports.steps), [("command", command[-1:])])
@@ -5509,7 +5563,7 @@ class ExchangeTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             provider.start(PROFILE, b"test")
                             if at >= 1:
-                                provider.activate(FUNDING_WINDOW, 1050)
+                                provider.activate(live_window(provider.activate), 1050)
                             if at >= 2:
                                 provider.close(original_receipts())
                     finally:
@@ -5575,7 +5629,8 @@ class ExchangeTests(unittest.TestCase):
                     activationReply=b"activated\n", closeReply=b"closed\n")
         command = plan["activationCommand"]
         for written in (0, 3):
-            for clock, cutoff in (("wall_ms", FUNDING_WINDOW["purchaseExpiresAtMs"] - 1050), ("now", 3.0)):
+            for clock, cutoff in (("wall_ms", FUNDING_WINDOW["purchaseExpiresAtMs"] - 1050),
+                                  ("wall_ms", 1000999), ("now", 3.0)):
                 with self.subTest(written=written, clock=clock):
                     provider = provider_type("node", Path("."), Path("."), plan, 100, 5, {})
                     ports = Transcript([("profile", PROFILE), ("tls", b"test"), ("output", plan["startupReply"]),
@@ -5593,8 +5648,10 @@ class ExchangeTests(unittest.TestCase):
                     with patch.object(ports, "select", side_effect=consume_required_pause), ports.patched_ports(provider.start):
                         try:
                             provider.start(PROFILE, b"test")
+                            window = live_window(provider.activate)
+                            self.assertTrue(window.service_fits(1050))
                             with self.assertRaises(ValueError):
-                                provider.activate(FUNDING_WINDOW, 1050)
+                                provider.activate(window, 1050)
                         finally:
                             provider.dispose()
                     report = json.loads(ports.files["provider.process.private.json"])
@@ -5624,7 +5681,7 @@ class ExchangeTests(unittest.TestCase):
                 with ports.patched_ports(provider.start), self.assertRaises(BrokenPipeError):
                     try:
                         provider.start(PROFILE, b"test")
-                        provider.activate(FUNDING_WINDOW, 1050)
+                        provider.activate(live_window(provider.activate), 1050)
                     finally:
                         provider.dispose()
                 report = json.loads(ports.files["provider.process.private.json"])
@@ -5691,7 +5748,7 @@ class ExchangeTests(unittest.TestCase):
         with patch.object(ports, "select", side_effect=select), ports.patched_ports(self.harness), \
                 self.assertRaises(BrokenPipeError):
             self.harness("node", Path("."), Path("."), "run", PROFILE, CREDENTIAL,
-                         commands, expected, 100, 5, {}, peer, None, ports.prepare_observer, FUNDING_WINDOW, 125)
+                         commands, expected, 100, 5, {}, peer, None, ports.prepare_observer, live_window(self.harness), 125)
         self.assertEqual(ports.files["run.stderr.private.bin"], b"")
         self.assertFalse(ports.report["outputEOF"])
         self.assertTrue(ports.report["childObservedLive"])
@@ -5902,7 +5959,7 @@ class ExchangeTests(unittest.TestCase):
     def test_delayed_funding_reply_stops_before_observer_or_activation(self):
         commands, expected, replies, _, exchange_with = self.receipt_dialogue()
         for issue, wall, now, limits in (
-                ("future", 997999, 0, {}), ("age", 1004000, 0, {}),
+                ("future", 997999, 0, {}), ("reversal", 1000999, 0, {}), ("age", 1004000, 0, {}),
                 ("expiry", 1006000, 0, dict(maximumInitialAgeSeconds=10)),
                 ("purchase", 1003000, 0, dict(purchaseExpiresAtMs=1004050)),
                 ("budget", 1001000, 5 - 2.0525, {})):
@@ -5940,6 +5997,49 @@ class ExchangeTests(unittest.TestCase):
                 self.assertFalse(ports.report["fundingWindowRefused"])
                 self.assertEqual(ports.report["fundingSubmitBytesWritten"], written)
                 self.assertEqual((ports.observer_preparations, ports.activations), (0, 0))
+
+    def test_clock_reversal_during_pause_preserves_only_the_first_batch(self):
+        commands, expected, replies, codes, exchange_with = self.receipt_dialogue()
+        ports, received = exchange_with(replies)
+        select = ports.select
+
+        def rewind(timeout):
+            waiting = ports.steps[0][0] == "service-pause"
+            before = ports.wall_ms
+            ready = select(timeout)
+            if waiting:
+                ports.wall_ms = before - 1
+            return ready
+
+        with patch.object(ports, "select", side_effect=rewind), self.assertRaises(ValueError):
+            ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+        self.assertEqual(received, codes[:50])
+        self.assertEqual(ports.report["status"], "UNKNOWN")
+        self.assertEqual(ports.report["serviceWindowRefusal"]["stage"], "PAUSE")
+        self.assertTrue(ports.report["serviceWindowRefusal"]["purchaseTimeRefused"])
+        self.assertEqual(ports.report["commandsWritten"], 54)
+        self.assertEqual(ports.steps[0][0], "service-pause")
+
+    def test_clock_reversal_stops_handoff_both_batches_and_replay_at_the_next_fragment(self):
+        commands, expected, replies, codes, exchange_with = self.receipt_dialogue()
+        for index in (3, 4, 53, 54, 103, 104):
+            for written in (0, 3):
+                with self.subTest(index=index, written=written):
+                    ports, received = exchange_with(replies)
+                    command = commands[index]
+                    elapsed = 0 if index < 54 else 1.05
+                    with ports.delay_command_fragment(command, written, elapsed, rewind_ms=1), self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+                    self.assertEqual(ports.steps[0], ("command", command[written:]))
+                    self.assertEqual(received, codes[:max(0, index - 4)])
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                    self.assertEqual(ports.report["commandsWritten"], index)
+                    self.assertEqual(ports.report["repliesMatched"], index)
+                    refusal = ports.report["serviceWindowRefusal"]
+                    self.assertEqual(refusal["frameBytesWritten"], written)
+                    self.assertTrue(refusal["purchaseTimeRefused"])
+                    self.assertFalse(refusal["deadlineRefused"])
+                    self.assertFalse(ports.open_fds)
 
     def test_history_bootstrap_survives_both_batches_and_exact_replay(self):
         commands, expected, replies, codes, exchange_with = self.receipt_dialogue()
@@ -6033,7 +6133,7 @@ class ExchangeTests(unittest.TestCase):
 
         def late_activation(window, pause_ms):
             activate(window, pause_ms)
-            ports.wall_ms = window["purchaseExpiresAtMs"] - pause_ms - 1
+            ports.wall_ms = window.terms["purchaseExpiresAtMs"] - pause_ms - 1
 
         with patch.object(ports, "activate", side_effect=late_activation):
             report = ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
