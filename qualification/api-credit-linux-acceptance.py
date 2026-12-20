@@ -92,6 +92,7 @@ MANIFEST_VERSION = 11
 REFUSAL_MANIFEST_VERSION = 12
 REFUSAL_MODE = "--execute-handoff-refusal"
 REFUSAL_PIN = "handoffRefusalSha256"
+EXECUTION_MODES = {"clean": "--execute-candidate", "handoff-refusal": REFUSAL_MODE}
 MANIFEST_CAP = 262144
 PREFLIGHT_INPUT_CAP = 16 * 1024 * 1024
 LEDGER_PROBE_INPUT_CAP = 9 * 1024 * 1024
@@ -440,6 +441,29 @@ def write_json(out, value):
 def save(path, value):
     with fresh_file(path) as out:
         write_json(out, value)
+
+
+def evidence_writer(directory):
+    return directory.open if isinstance(directory, _ExecutionOutputs) else fresh_file
+
+
+def save_evidence(directory, name, value):
+    if isinstance(directory, _ExecutionOutputs):
+        with directory.open(directory / name) as stream:
+            write_json(stream, value)
+    else:
+        save(directory / name, value)
+
+
+def read_evidence(directory, name, cap):
+    raw = checked(directory / name, cap, True)
+    if isinstance(directory, _ExecutionOutputs):
+        # Other writers can still be live. Check just this completed stream.
+        files = directory.files
+        require(_directory_id(files.root) == files.owner and _directory_id(files.folder) == files.directory
+                and files.snapshot(name, cap)[:4] == files.slots[name][:4]
+                and directory.captured[name] == pin(raw))
+    return raw
 
 
 def require_pin(row, minimum, maximum):
@@ -983,7 +1007,7 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
     # Reserve all evidence files before acquiring a process.
     require(package_files is None or stage in ADMISSION_ROLES or stage in ("package-links", "package-exports", "preflight"))
     capture = hashlib.sha256() if package_files is not None else None
-    open_output = fresh_file if package_files is None else package_files.open
+    open_output = evidence_writer(outdir) if package_files is None else package_files.open
     report_file = open_output(outdir / (stage + ".process.private.json"))
     try:
         with ExitStack() as owned:
@@ -1183,7 +1207,7 @@ def refusal_provider_stage(node, repo, outdir, payload, deadline, environment, m
     before = identities()
     require_stopped_provider_files(before, provider_ids)
     bounded_stage(node, repo, outdir, payload, deadline, environment, "ledger-before", refusal=True)
-    raw = checked(outdir / "ledger-before.stdout.private.json", 4096, True)
+    raw = read_evidence(outdir, "ledger-before.stdout.private.json", 4096)
     observed = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     require_provider_intake(observed, expectation)
     require(raw == canonical_line(dict(
@@ -1200,7 +1224,7 @@ def refusal_provider_stage(node, repo, outdir, payload, deadline, environment, m
 def ledger_stage(node, repo, outdir, payload, deadline, environment, stage, expected_node, source_pins, expectation):
     verify_sources(repo, source_pins); require(binary_pin(node) == expected_node)
     bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
-    observed = json.loads(checked(outdir / (stage + ".stdout.private.json"), 4096, True),
+    observed = json.loads(read_evidence(outdir, stage + ".stdout.private.json", 4096),
                           object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     selection_digest = expectation["signerSelectionDigest"]
     require(type(observed) is dict and set(observed) == {
@@ -1312,8 +1336,9 @@ class RpcFixtureProcess:
 
     def start(self, node, repo, scratch, environment, source_pins, runtime_pin, fixtures, *, before_launch):
         """Return the pin check interval only after the RPC fixture is ready."""
-        self.report_file = self.owned.enter_context(fresh_file(self.outdir / "rpc-fixture.process.private.json"))
-        logs = {name: self.owned.enter_context(fresh_file(self.outdir / f"rpc-fixture.{name}.private.bin"))
+        open_output = evidence_writer(self.outdir)
+        self.report_file = self.owned.enter_context(open_output(self.outdir / "rpc-fixture.process.private.json"))
+        logs = {name: self.owned.enter_context(open_output(self.outdir / f"rpc-fixture.{name}.private.bin"))
                 for name in self.log_caps}
         with ExitStack() as inputs:
             descriptors = {}
@@ -1514,7 +1539,8 @@ class ProviderProcess:
         require(self.child is None and self.waiting is None and not self.report_reservation_entered
                 and time.monotonic() < self.deadline)
         self.report_reservation_entered = True
-        self.report_file = fresh_file(self.outdir / "provider.process.private.json")
+        open_output = evidence_writer(self.outdir)
+        self.report_file = open_output(self.outdir / "provider.process.private.json")
         child_ends = []
         def incoming(data, label):
             read_fd, write_fd = os.pipe(); self.fds.update((read_fd, write_fd)); child_ends.append(read_fd)
@@ -1526,7 +1552,7 @@ class ProviderProcess:
         require(all(3 <= fd <= 1023 and stat.S_ISFIFO(os.fstat(fd).st_mode) for fd in child_ends))
         for label, cap in (("output", sum(len(self.plan[k]) for k in ("startupReply", "activationReply", "closeReply"))),
                            ("stdout", PROVIDER_STDOUT_CAP), ("stderr", 65536)):
-            stream = fresh_file(self.outdir / ("provider." + label + ".private.bin")); self.logs.append(stream)
+            stream = open_output(self.outdir / ("provider." + label + ".private.bin")); self.logs.append(stream)
             self.readers[label] = dict(stream=stream, cap=cap, size=0, fd=None)
         self.waiting = self.plan["startupReply"]
         launch_start, remaining = begin_launch(self.report, self.deadline, minimum_ms=1)
@@ -1731,7 +1757,7 @@ class ProviderProcess:
                     write_json(report_file, self.report)
             elif not self.report_reservation_entered:
                 self.report_reservation_entered = True
-                save(self.outdir / "provider.process.private.json", self.report)
+                save_evidence(self.outdir, "provider.process.private.json", self.report)
 
 
 def sqlite_warning(pid):
@@ -2083,7 +2109,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
     if package_files is not None:
         require(profile_refusal and package_files.mode == ("offer-refusal" if name == "offer-refusal" else "startup"))
-    open_output = fresh_file if package_files is None else package_files.open
+    open_output = evidence_writer(outdir) if package_files is None else package_files.open
     report_file = open_output(outdir / (name + ".process.private.json"))
     owned = ExitStack()
     try:
@@ -2377,7 +2403,7 @@ def prepare_provider_observer(node, repo, outdir, selection, deadline, environme
     bounded_stage(node, repo, outdir, selection, deadline, environment, "observer-preparation", peer=provider,
                   observer_window=window)
     expected = b'{"authority":"NONE","status":"RETAINED_OBSERVER_READY","version":1}\n'
-    require(checked(outdir / "observer-preparation.stdout.private.json", 4096, True) == expected)
+    require(read_evidence(outdir, "observer-preparation.stdout.private.json", 4096) == expected)
 
 
 def unique_json_members(pairs):
@@ -3064,14 +3090,29 @@ def _package_selection(selection, mode):
 
 
 def _reserved_slots(mode):
-    require(mode in ("links", "admission", "exports", "startup") or mode in STAGED_CHECKS)
-    stages = {"links": ["package-links"], "preflight": ["preflight"], "offer-refusal": ["preflight"],
-              "exports": ["package-links", *ADMISSION_ROLES, "package-exports"]}.get(mode, ADMISSION_ROLES)
-    for stage in stages:
+    if mode in EXECUTION_MODES:
+        yield "inputs.private.json"
+        yield "result.private.json"
+        yield "rpc-fixture.process.private.json"
+        yield "rpc-fixture.stdout.private.bin"
+        yield "rpc-fixture.stderr.private.bin"
+        probes = ["preflight", "payer-setup", "ledger-before"]
+        exchanges = ["offer-refusal", "provider-journal", "provider"]
+        if mode == "clean":
+            probes.extend(["observer-preparation", "service-negatives", "ledger-after"])
+            exchanges.extend(["run", "recovery"])
+        else:
+            exchanges.append("handoff-refusal")
+    else:
+        require(mode in ("links", "admission", "exports", "startup") or mode in STAGED_CHECKS)
+        probes = {"links": ["package-links"], "preflight": ["preflight"], "offer-refusal": ["preflight"],
+                  "exports": ["package-links", *ADMISSION_ROLES, "package-exports"]}.get(mode, ADMISSION_ROLES)
+        exchanges = {"startup": ("package-startup", "provider-package-startup"),
+                     "offer-refusal": ("offer-refusal",)}.get(mode, ())
+    for stage in probes:
         for suffix in ("process.private.json", "stdout.private.json", "stderr.private.bin"):
             yield stage + "." + suffix
-    profiles = {"startup": ("package-startup", "provider-package-startup"), "offer-refusal": ("offer-refusal",)}
-    for stage in profiles.get(mode, ()):
+    for stage in exchanges:
         for suffix in ("process.private.json", "output.private.bin", "stdout.private.bin", "stderr.private.bin"):
             yield stage + "." + suffix
 
@@ -3087,7 +3128,19 @@ def _slot_identity(info):
 
 
 def _check_folder(root, mode):
+    if mode in EXECUTION_MODES:
+        return root / "linux-cli-acceptance"
     return root / (("linux-candidate-" if mode in STAGED_CHECKS else "linux-package-") + mode)
+
+
+def _slot_cap(name):
+    if name == "selection.private.json":
+        return MANIFEST_CAP
+    if name in ("run.output.private.bin", "handoff-refusal.output.private.bin"):
+        return CAPS["runReplies"]
+    if name == "recovery.output.private.bin":
+        return HISTORY_LINE_BYTES + 1
+    return 65536
 
 
 class _ReservedFiles:
@@ -3119,7 +3172,7 @@ class _ReservedFiles:
         require(_directory_id(self.root) == self.owner and _directory_id(self.folder) == self.directory)
         require({p.name for p in self.folder.iterdir()} == self.slots.keys())
         for name, expected in self.slots.items():
-            actual = self.snapshot(name, MANIFEST_CAP if name == "selection.private.json" else 65536)
+            actual = self.snapshot(name, _slot_cap(name))
             if name in self.writing:
                 require(actual[:4] == expected[:4])
                 self.slots[name] = actual
@@ -3161,6 +3214,68 @@ class _ReservedFiles:
         return pins
 
 
+class _EvidenceStream:
+    """Pin the bytes accepted from a producer, independently of the later readback."""
+
+    def __init__(self, stream, name, captured):
+        self.stream, self.name, self.captured = stream, name, captured
+        self.size, self.digest = 0, hashlib.sha256()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+    def write(self, data):
+        require(self.size + len(data) <= _slot_cap(self.name))
+        n = self.stream.write(data)
+        require(n == len(data))
+        self.digest.update(data)
+        self.size += n
+        return n
+
+    def flush(self):
+        self.stream.flush()
+
+    def close(self):
+        self.stream.close()
+        self.captured[self.name] = dict(bytes=self.size, sha256=self.digest.hexdigest())
+
+
+class _ExecutionOutputs:
+    """Resolve reads in one reserved directory and allow only single-use writes."""
+
+    def __init__(self, files):
+        require(files.mode in EXECUTION_MODES)
+        self.files, self.captured = files, {}
+
+    def __truediv__(self, name):
+        return self.files.folder / name
+
+    def open(self, path):
+        return _EvidenceStream(self.files.open(path), path.name, self.captured)
+
+    def readback(self, selected, *, complete):
+        files = self.files
+        pins = files.evidence_pins() if complete else files.read_pins()
+        expected = dict(self.captured)
+        if not complete:
+            # Only the preflight and public refusal have run. No durable
+            # writer may start with a missing or changed capture.
+            required = {"inputs.private.json", *_reserved_slots("offer-refusal")}
+            require(expected.keys() == required)
+            expected.update({name: pin(b"") for name in files.pending})
+        expected["selection.private.json"] = pin(files.raw)
+        expected["started.private.json"] = pin(canonical_line(dict(reservationSha256=files.digest)))
+        require(pins == expected and pins["inputs.private.json"] == pin(canonical_line(selected)))
+        return pins
+
+    def finish(self, selected):
+        return dict(_execution_result(selected, self.files.mode), registeredFiles=self.readback(selected, complete=True),
+                    reservationSha256=self.files.digest)
+
+
 def _reserve_package_check(task, mode, selection, selection_sha256):
     require(type(selection) is bytes and 0 < len(selection) <= MANIFEST_CAP
             and pin(selection)["sha256"] == selection_sha256)
@@ -3177,8 +3292,10 @@ def _reserve_outputs(task, mode, selection, selection_sha256):
     owner = _directory_id(scratch)
     require(scratch != scratch.parent)
     folder = _check_folder(scratch, mode)
-    if mode in STAGED_CHECKS:
-        require(optional_lstat(folder) is None and optional_lstat(scratch / "linux-cli-acceptance") is None)
+    if mode in STAGED_CHECKS or mode in EXECUTION_MODES:
+        require(optional_lstat(folder) is None)
+        if mode in STAGED_CHECKS:
+            require(optional_lstat(scratch / "linux-cli-acceptance") is None)
     else:
         require(not any(scratch.iterdir()))
     registered = {}
@@ -3195,7 +3312,7 @@ def _reserve_outputs(task, mode, selection, selection_sha256):
         registered[name] = _slot_identity(checked_stat(path, len(data), True))
     files = _ReservedFiles(scratch, mode, selection_sha256)
     require(files.owner == owner and task.scratch == scratch)
-    if mode not in STAGED_CHECKS:
+    if mode not in STAGED_CHECKS and mode not in EXECUTION_MODES:
         require(list(scratch.iterdir()) == [folder])
     require(files.directory == directory and files.slots == registered)
     return files, tuple(folder / name for name in registered)
@@ -3432,6 +3549,19 @@ def prepare_candidate_offer_refusal(task, *, python, manifest_sha256):
     return _prepare_staged_check(task, python, manifest_sha256, "offer-refusal")
 
 
+def _execution_result(selected, mode):
+    require(mode in EXECUTION_MODES)
+    return dict(selected, executionMode=EXECUTION_MODES[mode], status="RUNNER_EVIDENCE_MATCHED",
+                selectionSha256=pin(canonical_line(selected))["sha256"],
+                durableFilesRegisteredByRunner=False, productAcceptance="NOT_ESTABLISHED")
+
+
+def prepare_candidate_evidence(task, *, python, manifest_sha256, mode):
+    """Reserve process evidence only. The owner must separately manage the durable writers."""
+    require(mode in EXECUTION_MODES)
+    return _prepare_staged_check(task, python, manifest_sha256, mode)
+
+
 def _prepare_staged_check(task, python, manifest_sha256, mode):
     interpreter = absolute_host_path(str(python))
     require(sys.platform == "linux" and interpreter != interpreter.parent)
@@ -3448,12 +3578,18 @@ def _prepare_staged_check(task, python, manifest_sha256, mode):
             require(pin(raw) == manifest["fixturePins"][role])
             pair[role] = raw
         selected.update(_offer_selection(pair))
-    expected = _staged_result(selected, mode)
+    if mode in EXECUTION_MODES:
+        require((mode == "handoff-refusal") == (REFUSAL_PIN in manifest))
+        expected = _execution_result(selected, mode)
+        command = EXECUTION_MODES[mode]
+    else:
+        expected = _staged_result(selected, mode)
+        command = STAGED_CHECKS[mode]
     digest = expected["selectionSha256"]
     require(task.scratch == scratch and _directory_id(scratch) == owner)
     files, paths = _reserve_outputs(task, mode, canonical_line(selected), digest)
     require(files.root == scratch and files.owner == owner)
-    args = [STAGED_CHECKS[mode], "--selection-sha256", digest, "--reservation-sha256", files.digest]
+    args = [command, "--selection-sha256", digest, "--reservation-sha256", files.digest]
     return _foreground_check(task, interpreter, args, files, paths, expected)
 
 
@@ -3473,9 +3609,12 @@ def main(mark_stage=lambda _stage: None):
         report = check_installed_packages(Path(__file__).resolve().parents[1], args[2], len(args) == 4, mark_stage)
         print(canonical_line(report).decode("utf-8"), end="")
         return
-    if args and args[0] in STAGED_CHECKS.values():
-        mode = next(name for name, command in STAGED_CHECKS.items() if command == args[0])
-        mark_stage("PREFLIGHT_RESERVATION" if mode == "preflight" else "OFFER_REFUSAL_RESERVATION")
+    reserved_run = len(args) >= 2 and args[0] in EXECUTION_MODES.values() and args[1] == "--selection-sha256"
+    if reserved_run or (args and args[0] in STAGED_CHECKS.values()):
+        choices = EXECUTION_MODES if reserved_run else STAGED_CHECKS
+        mode = next(name for name, command in choices.items() if command == args[0])
+        mark_stage("EXECUTION_RESERVATION" if reserved_run else
+                   "PREFLIGHT_RESERVATION" if mode == "preflight" else "OFFER_REFUSAL_RESERVATION")
         require(sys.platform == "linux" and len(args) == 5 and args[1] == "--selection-sha256"
                 and args[3] == "--reservation-sha256" and all(re.fullmatch("[0-9a-f]{64}", s) for s in args[2::2]))
         root = absolute_host_path(os.environ["SPV_TASK_SCRATCH"])
@@ -3486,7 +3625,10 @@ def main(mark_stage=lambda _stage: None):
         selected = json.loads(files.raw, object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
         require_pin(selected["manifestPin"], 1, MANIFEST_CAP)
         request = [args[0], str(root / "manifest.private.json"), "--manifest-sha256", selected["manifestPin"]["sha256"]]
-        report = _candidate(request, mark_stage, staged_files=files)
+        if reserved_run:
+            report = _candidate(request, mark_stage, execution_files=files)
+        else:
+            report = _candidate(request, mark_stage, staged_files=files)
         write_json(sys.stdout.buffer, report)
         return
     selections = {"--prepare-candidate-manifest": "MANIFEST_PREPARATION", "--prepare-host-inputs": "HOST_SELECTION",
@@ -3542,7 +3684,7 @@ def check_staged_candidate(scratch, manifest_sha256, mark_stage=lambda _stage: N
     return _candidate(args, mark_stage, task_scratch=scratch)
 
 
-def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None):
+def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execution_files=None):
     modes = ((STAGED_CHECKS[staged_files.mode],) if staged_files is not None
              else ("--check-candidate", "--execute-candidate", SPV_MODE, REFUSAL_MODE))
     require(len(args) == 4 and args[0] in modes
@@ -3567,7 +3709,14 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None):
     require(Path(__file__).resolve() == repo / ACCEPTANCE_ENTRY)
     mark_stage("OUTPUT_RESERVATION")
     outdir = scratch / "linux-cli-acceptance"
-    require(optional_lstat(outdir) is None)
+    if execution_files is None:
+        require(optional_lstat(outdir) is None)
+    else:
+        require(not check_only and not retained_funding and staged_files is None
+                and EXECUTION_MODES[execution_files.mode] == args[0] == execution_mode
+                and execution_files.root == scratch and execution_files.folder == outdir
+                and execution_files.raw == canonical_line(_candidate_selection(manifest, manifest_pin)))
+        execution_files.verify()
 
     mark_stage("RUNTIME_PIN")
     expected_node = {k: manifest["node"][k] for k in ("bytes", "sha256")}
@@ -3705,9 +3854,13 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None):
         input_receipt = outdir / "started.private.json"
         outputs["package_files"] = staged_files
     else:
-        outdir.mkdir(mode=0o700)
+        if execution_files is None:
+            outdir.mkdir(mode=0o700)
+        else:
+            execution_files.verify()
+            outdir = _ExecutionOutputs(execution_files)
         input_receipt = outdir / "inputs.private.json"
-        save(input_receipt, input_selection)
+        save_evidence(outdir, "inputs.private.json", input_selection)
     # Reuse the first new regular file as a device observation. A receipt
     # on another volume says nothing about the selected store's mount.
     mark_stage("STORAGE_DEVICE")
@@ -3718,7 +3871,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None):
     admit_startup("PREFLIGHT")
     captured = bounded_stage(node, repo, outdir, payload, deadline, environment, "preflight", refusal=refusal, **outputs)
     del payload
-    preflight_bytes = checked(outdir / "preflight.stdout.private.json", 8192, True)
+    preflight_bytes = read_evidence(outdir, "preflight.stdout.private.json", 8192)
     preflight = json.loads(preflight_bytes, object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
     require(preflight["status"] == "PREFLIGHT_PASS" and preflight["version"] == 7
             and preflight["spendingRequiredFreeBytes"] == str(required_bytes)
@@ -3820,6 +3973,9 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None):
         admit_startup("OFFER_REFUSAL_RESULT")
         return dict(report, registeredFiles=pins, reservationSha256=staged_files.digest)
 
+    if execution_files is not None:
+        mark_stage("EXECUTION_READBACK")
+        outdir.readback(input_selection, complete=False)
     finish_startup_step("offerRefusal", pin_interval)
 
     spv_observation = {}
@@ -3852,7 +4008,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None):
                      "runProfileSha256": pin(data["runProfile"])["sha256"],
                      "databaseDevice": str(prepared_payer[0][0]), "databaseInode": str(prepared_payer[0][1]),
                      "storeCloseReturned": True, "authority": "NONE", "nativeAcceptance": "NOT_ESTABLISHED"}
-    require(checked(outdir / "payer-setup.stdout.private.json", 4096, True) == canonical_line(payer_receipt))
+    require(read_evidence(outdir, "payer-setup.stdout.private.json", 4096) == canonical_line(payer_receipt))
 
     finish_startup_step("payerSetup", pin_interval)
 
@@ -3982,7 +4138,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None):
                            else "SERVICE_REFUSALS")
                 raise
             negative = read_service_refusals(
-                checked(outdir / "service-negatives.stdout.private.json", 4096, True), preflight)
+                read_evidence(outdir, "service-negatives.stdout.private.json", 4096), preflight)
             finish_phase("serviceRefusals", time.monotonic())
         mark_stage("PROVIDER_RPC_CLOSE")
         if refusal:
@@ -4017,7 +4173,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None):
         finish_phase("stoppedProvider", time.monotonic())
         require(time.monotonic() < deadline)
         mark_stage("RESULT")
-        save(outdir / "result.private.json", {
+        save_evidence(outdir, "result.private.json", {
             "version": 38, "status": "HANDOFF_REFUSAL_AND_STOPPED_PROVIDER_MATCHED",
             "startupTimingUs": startup_timing,
             "inputSelection": input_selection, "referencePreflight": preflight, "buyer": run,
@@ -4029,6 +4185,9 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None):
             "buyerClose": "UNKNOWN", "physicalRelease": "NOT_ESTABLISHED", "authority": "NONE",
             "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
             "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED"})
+        if execution_files is not None:
+            mark_stage("EXECUTION_EVIDENCE")
+            return outdir.finish(input_selection)
         print("API_CREDIT_LINUX_HANDOFF_REFUSAL_AND_STOPPED_PROVIDER_MATCHED")
         return
     selected_files = recovery_file_identities(recovery_files)
@@ -4059,7 +4218,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None):
     require(matched < deadline)
     finish_phase("ledgerAfter", matched)
     mark_stage("RESULT")
-    save(outdir / "result.private.json", {"version": 37 if retained_funding else 36, **spv_observation,
+    save_evidence(outdir, "result.private.json", {"version": 37 if retained_funding else 36, **spv_observation,
          "startupTimingUs": startup_timing,
          "recoveryResultsMatched": len(history_templates), "recoveryOutputPin": pin(expected_history),
          "buyerWaitUsage": run["waitUsage"], "providerWaitUsage": provider_usage,
@@ -4080,6 +4239,9 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None):
          "executionReceiptCodesDigest": receipt_digest, "serviceAdmissionPauseMatched": run["serviceAdmissionPauseMatched"],
          "changedOfferAcceptance": "NOT_ESTABLISHED", "differentPaymentIdentityAcceptance": "NOT_ESTABLISHED",
          "signalsSent": 0, "automaticRetries": 0, "G1Acceptance": "NOT_ESTABLISHED", "G2Acceptance": "NOT_ESTABLISHED"})
+    if execution_files is not None:
+        mark_stage("EXECUTION_EVIDENCE")
+        return outdir.finish(input_selection)
     print("API_CREDIT_LINUX_PUBLIC_OFFER_REFUSAL_PROVIDER_NEGATIVES_LEDGER_INTAKE_PAYER_SPENDING_AND_SIGNER_OBSERVATIONS_MATCHED")
 
 
