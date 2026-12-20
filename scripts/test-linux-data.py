@@ -11,6 +11,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 MAX_RECEIPT = 64 * 1024
 MIN_EXCHANGE_CASES = 211
+EXCHANGE = "qualification/api-credit-linux-acceptance-exchange.behavior.py"
 NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
         "--allow-fs-read=src", "--allow-fs-read=qualification")
 # The source suites never evaluate the selected application modules.
@@ -25,13 +26,14 @@ JOURNAL_REVISION = "test/managed-journal-revision.test.mjs"
 LINK_OPTIONS = ("--experimental-vm-modules", "--allow-fs-read=scripts/x402-runtime-dependency-contract.mjs",
                 "--allow-fs-read=package.json", "--allow-fs-read=package-lock.json")
 # Only the VM linker reads these eight files. None is a test entry for this runner.
-SUITE_SOURCES = (
-    *(f"--allow-fs-read=test/official-x402-{name}-interop.test.js"
+LINKED_TESTS = (
+    *(f"test/official-x402-{name}-interop.test.js"
       for name in ("client", "client-resource-server", "http", "resource-server")),
-    *(f"--allow-fs-read=test/service-credit-zenon-{name}.test.js"
+    *(f"test/service-credit-zenon-{name}.test.js"
       for name in ("funding-intake-http-post-v1", "funding-post-v1-payer-recovery",
                    "intake-to-credit-offline", "https-funding-to-service-offline")),
 )
+SUITE_SOURCES = tuple("--allow-fs-read=" + path for path in LINKED_TESTS)
 SOURCE_OPTIONS = LINK_OPTIONS + ("--allow-fs-read=test/helpers/service-credit-source-boundaries.js",)
 DEMO_REFERENCES = ("--allow-fs-read=PROJECT_REFERENCE.md", "--allow-fs-read=SECURITY_REFERENCE.md",
                    "--allow-fs-read=docs/IMPLEMENTATION_PLAN.md")
@@ -839,6 +841,22 @@ def integration_source(revision):
             "observationSha256": published["profileSha256"]}
 
 
+def linux_entry(stage):
+    return SUITE_FILES.get(stage, f"qualification/api-credit-linux-{stage}.behavior.mjs")
+
+
+def list_suites():
+    """Show entry points and lower bounds without starting any producer."""
+    print("selection\tminimum_cases\tpath")
+    for path, minimum in RECOVERY.items():
+        print(f"recovery\t{minimum}\t{path}")
+    for stage, (minimum, _) in SUITES.items():
+        print(f"linux-data\t{minimum}\t{linux_entry(stage)}")
+    print(f"simulated-exchange\t{MIN_EXCHANGE_CASES}\t{EXCHANGE}")
+    for path in LINKED_TESTS:
+        print(f"source-only\t\t{path}")
+
+
 def run_group(recovery, exchange):
     results = {}
     extra = {}
@@ -851,14 +869,14 @@ def run_group(recovery, exchange):
                 results[stage] = validate_recovery(stage, receipt(command))
         else:
             for stage in SUITES:
-                path = SUITE_FILES.get(stage, f"qualification/api-credit-linux-{stage}.behavior.mjs")
+                path = linux_entry(stage)
                 # Exercise late Promise tracking across the complete buyer ledger session.
                 options = ("--no-async-context-frame",) if stage == "ledger" else ()
                 results[stage] = validate_data(stage, receipt((*NODE, *options, path)))
         if exchange:
             stage = "exchange"
             extra["simulatedCases"] = validate_exchange(receipt((
-                sys.executable, "-I", "-S", "-B", "qualification/api-credit-linux-acceptance-exchange.behavior.py")))
+                sys.executable, "-I", "-S", "-B", EXCHANGE)))
     except (OSError, ValueError) as error:
         reason = str(error) if isinstance(error, ValueError) else "producer unavailable"
         sys.exit(f"{stage} failed ({reason})")
@@ -867,10 +885,12 @@ def run_group(recovery, exchange):
 
 def main():
     args = sys.argv[1:]
-    if args not in ([], ["--javascript-only"], ["--recovery-contracts"], ["--integration"],
+    if args not in ([], ["--list-suites"], ["--javascript-only"], ["--recovery-contracts"], ["--integration"],
                     ["--recovery-contracts", "--with-exchange"]) or sys.version_info < (3, 10):
         sys.exit("Usage for Python 3.10 or later: python3 -I -S -B scripts/test-linux-data.py "
-                 "[--javascript-only | --recovery-contracts [--with-exchange] | --integration]")
+                 "[--list-suites | --javascript-only | --recovery-contracts [--with-exchange] | --integration]")
+    if args == ["--list-suites"]:
+        return list_suites()
     integration = args == ["--integration"]
     stage = "source-tree"
     try:

@@ -182,6 +182,43 @@ class PreparationShardTests(unittest.TestCase):
 
 
 class ReceiptTests(unittest.TestCase):
+    def test_suite_listing_matches_the_launches_and_separates_source_only_inputs(self):
+        main = CHECKS["main"]
+        out = io.StringIO()
+        with patch.object(sys, "argv", ["check", "--list-suites"]), patch.object(sys, "stdout", out), \
+                patch.object(subprocess, "Popen") as launch:
+            main()
+        launch.assert_not_called()
+        header, *lines = out.getvalue().splitlines()
+        self.assertEqual(header, "selection\tminimum_cases\tpath")
+        rows = [line.split("\t") for line in lines]
+        self.assertEqual(len({path for _, _, path in rows}), len(rows))
+        self.assertTrue(all((CHECKS["ROOT"] / path).is_file() for _, _, path in rows))
+        run = Mock(side_effect=[*recovery_receipts(), transcript(), *(data(k) for k in CHECKS["SUITES"])])
+        with patch.dict(main.__globals__, receipt=run):
+            CHECKS["run_group"](True, True)
+            CHECKS["run_group"](False, False)
+        entries = [call.args[0][-1] for call in run.call_args_list]
+        expected = {"recovery": CHECKS["RECOVERY"],
+                    "simulated-exchange": {CHECKS["EXCHANGE"]: EXCHANGE_CASES},
+                    "linux-data": {CHECKS["linux_entry"](k): v[0] for k, v in CHECKS["SUITES"].items()}}
+        self.assertCountEqual(entries, [path for kind, _, path in rows if kind != "source-only"])
+        for group, selection in expected.items():
+            self.assertEqual({path: int(n) for kind, n, path in rows if kind == group}, selection)
+        linker = next(call.args[0] for call in run.call_args_list if call.args[0][-1] == CHECKS["PACKAGE_LINK"])
+        sources = [(n, path) for kind, n, path in rows if kind == "source-only"]
+        self.assertEqual(len(sources), 8)
+        for minimum, path in sources:
+            self.assertEqual(minimum, "")
+            self.assertIn("--allow-fs-read=" + path, linker)
+            self.assertNotIn(path, entries)
+
+    def test_suite_listing_cannot_be_combined_with_execution(self):
+        with patch.object(sys, "argv", ["check", "--list-suites", "--integration"]), \
+                patch.object(subprocess, "Popen") as launch, self.assertRaises(SystemExit):
+            CHECKS["main"]()
+        launch.assert_not_called()
+
     def test_plan_does_not_count_as_a_test_run(self):
         CHECKS["validate_plan"](plan())
         for field, wrong in (("result", "PASS"), ("profileId", "other"), ("executionRuntime", "24.20.0"),
