@@ -2,7 +2,7 @@ diff --git a/.github/workflows/package-smoke.yml b/.github/workflows/package-smo
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/package-smoke.yml
-@@ -0,0 +1,308 @@
+@@ -0,0 +1,311 @@
 +name: Installed package smoke
 +
 +on:
@@ -88,19 +88,16 @@ new file mode 100644
 +
 +      - name: Verify scope and both source catalogs before a fresh install
 +        id: plan
-+        env:
-+          X402_BUYER_STARTUP: ${{ inputs.buyer_startup }}
-+          X402_PROVIDER_STARTUP: ${{ inputs.provider_startup }}
 +        run: |
 +          set -euo pipefail
 +          test "${RUNNER_ENVIRONMENT:?}" = github-hosted
 +          bash scripts/test-offline-integration.sh node-version
 +          bash scripts/test-offline-integration.sh source-tree
-+          if [[ $X402_BUYER_STARTUP == true || $X402_PROVIDER_STARTUP == true ]]; then
-+            binary=$(realpath -e -- "$(command -v node)")
-+            digest=$(sha256sum < "$binary")
-+            printf 'binary=%s\nnode_digest=%s\n' "$binary" "${digest%% *}" >> "$GITHUB_OUTPUT"
-+          fi
++          bash qualification/check-fresh-admission.behavior.sh
++          python3 -I -S -B qualification/compare-package-tree.behavior.py
++          binary=$(realpath -e -- "$(command -v node)")
++          digest=$(sha256sum < "$binary")
++          printf 'binary=%s\nnode_digest=%s\n' "$binary" "${digest%% *}" >> "$GITHUB_OUTPUT"
 +          node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs --plan --dispatch
 +          node --no-addons --no-experimental-sqlite --experimental-vm-modules --permission \
 +            --allow-fs-read=src --allow-fs-read=qualification \
@@ -142,15 +139,21 @@ new file mode 100644
 +            --allow-fs-read=test/service-credit-zenon-{funding-intake-http-post-v1,funding-post-v1-payer-recovery,intake-to-credit-offline,https-funding-to-service-offline}.test.js \
 +            qualification/full-package-smoke.mjs link-installed --suites
 +
-+      - name: Require READY from the buyer and provider package admissions
-+        run: |
-+          set -euo pipefail
-+          for mode in buyer provider; do
-+            env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted X402_PACKAGE_INPUTS="$X402_PACKAGE_INPUTS" \
-+              node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs "$mode" \
-+              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS %s\n' "$mode")
-+            printf 'Verified %s admission\n' "$mode"
-+          done
++      - name: Require buyer READY on the selected installation
++        env:
++          PINS: ${{ steps.plan.outputs.pins }}
++          ADMISSION_NODE: ${{ steps.plan.outputs.binary }}
++          NODE_DIGEST: ${{ steps.plan.outputs.node_digest }}
++          EXPECTED_REPORT: ${{ steps.installation.outputs.report }}
++        run: bash qualification/check-fresh-admission.sh buyer
++
++      - name: Require provider READY on the selected installation
++        env:
++          PINS: ${{ steps.plan.outputs.pins }}
++          ADMISSION_NODE: ${{ steps.plan.outputs.binary }}
++          NODE_DIGEST: ${{ steps.plan.outputs.node_digest }}
++          EXPECTED_REPORT: ${{ steps.installation.outputs.report }}
++        run: bash qualification/check-fresh-admission.sh provider
 +
 +      - name: Load the selected SDK, Noble, core and ws exports
 +        if: inputs.scope == 'runtime'

@@ -23,6 +23,8 @@ const dispatchDefaults = {
 
 test('the default installation reaches both admissions without selecting installed imports', () => {
   const proposal = readFileSync(new URL('../qualification/full-package-smoke.workflow.diff', import.meta.url), 'utf8');
+  const additions = proposal.split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++ '));
+  assert.ok(proposal.includes('@@ -0,0 +1,' + additions.length + ' @@\n'));
   const steps = proposal.split('\n+      - name: ');
   assert.match(steps[0], /\+      scope:\n(?:\+        .+\n)*\+        default: admission\n/);
   const plan = steps.findIndex(step => step.includes('full-package-smoke.mjs --plan --dispatch'));
@@ -31,20 +33,33 @@ test('the default installation reaches both admissions without selecting install
   const dispatch = packageDispatch(text(dispatchDefaults));
   assert.deepEqual(dispatch, { scope: 'admission', modes: ['link-installed', 'buyer', 'provider'], options: [] });
   const checks = steps.slice(install + 1).filter(step => !step.includes('+        if: inputs.'));
-  assert.equal(checks.length, 4);
-  assert.match(checks[0], /full-package-smoke\.mjs link-installed --suites/);
-  assert.match(checks[1], /for mode in buyer provider; do/);
-  for (const step of [steps[install], checks[2]]) {
+  assert.equal(checks.length, 5);
+  const [link, buyer, provider, recheck, checkout] = checks;
+  assert.match(link, /full-package-smoke\.mjs link-installed --suites/);
+  assert.ok(steps[plan].includes('bash qualification/check-fresh-admission.behavior.sh'));
+  assert.ok(steps[plan].includes('python3 -I -S -B qualification/compare-package-tree.behavior.py'));
+  assert.match(steps[plan], /digest=\$\(sha256sum < "\$binary"\)/);
+  assert.doesNotMatch(steps[plan], /if \[\[.*STARTUP/);
+  for (const [admission, role] of [[buyer, 'buyer'], [provider, 'provider']]) {
+    assert.ok(admission.includes('+        run: bash qualification/check-fresh-admission.sh ' + role + '\n'));
+    assert.doesNotMatch(admission, /if:|continue-on-error:/);
+    for (const [key, output] of Object.entries({
+      PINS: 'plan.outputs.pins', ADMISSION_NODE: 'plan.outputs.binary',
+      NODE_DIGEST: 'plan.outputs.node_digest', EXPECTED_REPORT: 'installation.outputs.report',
+    })) assert.ok(admission.includes(key + ': ${{ steps.' + output + ' }}\n'));
+  }
+  for (const step of [steps[install], recheck]) {
     assert.match(step, /--check-installed-packages --source-pins-sha256 "\$PINS"/);
     assert.match(step, /compare-package-tree\.py --source-pins-sha256 "\$PINS" --fresh-install\)/);
   }
   assert.match(steps[install], /id: installation\n/);
   assert.ok(steps[install].includes('\'report=%s\\n\' "$report" >> "$GITHUB_OUTPUT"'));
-  assert.match(checks[2], /!cancelled\(\) && steps\.installation\.outcome == 'success'/);
-  assert.match(checks[2], /EXPECTED_REPORT: .*steps\.installation\.outputs\.report/);
-  assert.ok(checks[2].includes('-z "$EXPECTED_REPORT" || "$report" != "$EXPECTED_REPORT"'));
-  assert.match(checks[3], /git diff --exit-code/);
+  assert.match(recheck, /!cancelled\(\) && steps\.installation\.outcome == 'success'/);
+  assert.match(recheck, /EXPECTED_REPORT: .*steps\.installation\.outputs\.report/);
+  assert.ok(recheck.includes('-z "$EXPECTED_REPORT" || "$report" != "$EXPECTED_REPORT"'));
+  assert.match(checkout, /git diff --exit-code/);
   const runtime = steps.filter(step => step.includes("+        if: inputs.scope == 'runtime'"));
+  assert.ok(steps.indexOf(provider) < steps.indexOf(runtime[0]));
   assert.match(runtime[0], /full-package-smoke\.mjs exports/);
   assert.deepEqual(runtime.slice(1).map(step => /&& inputs\.(\w+)/.exec(step)[1]),
     Object.keys(dispatchDefaults).slice(1));
