@@ -73,7 +73,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 48 |
-| Simulated exchange | 233 |
+| Simulated exchange | 242 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -7734,14 +7734,50 @@ Hold partial state on failure. A `RUNNER_EVIDENCE_MATCHED` result still
 reports `durableFilesRegisteredByRunner=false`. The owner creates these
 five databases and the initial journal separately from the runner's captures.
 
+#### Observe temporary SQLite journal names
+
+Only the managed v11 store owner opens this observation window. It
+requires Linux, Python `ctypes` and libc support for `inotify_init1`
+and `inotify_add_watch`. No watch opens during candidate preparation.
+After rechecking the launch inputs and before starting the supervisor,
+the owner opens a nonblocking, close-on-exec queue. It watches each
+distinct private database parent once, checks its identity and verifies
+that the five databases and their reserved siblings are still absent.
+The final launch checks include the time spent setting up the watches.
+Missing support or a failed watch stops the attempt before launch.
+
+The owner drains the queue at each exclusive database allocation. It
+requires the matching create event before replying to the writer. Only
+the exact `-journal` name can subsequently appear and disappear for that
+role. A rename, database removal, unexpected sibling, invalid event,
+lost watch, queue overflow or more than 32,768 records stops the attempt.
+This limit includes unrelated notifications from the selected parents.
+After command exit and supervisor shutdown, the final drain requires at
+least one complete create/delete pair per role and no open pair.
+Failure of the final check or descriptor close prevents capture promotion.
+
+The private plan and completion receipt include `sqliteJournalEvents`.
+Each contains per-role counts of observed pairs and the SHA-256 of the
+ordered canonical JSON lines `[role, event]`, with events `database`,
+`create` and `delete`. No path or watch descriptor enters this summary.
+The owner does not open, adopt or delete a transient file.
+
+These are name observations. [Linux inotify](https://man7.org/linux/man-pages/man7/inotify.7.html)
+can coalesce events and does not identify the writer or measure peak
+bytes. Keep the storage manager's capacity checks, reservations, file
+identity checks and hold policy. A lost owner cannot reconstruct the
+queue from the directory. Keep execution on hold pending independent
+storage accounting and Linux qualification. Tests use simulated event
+records and a substitute for the libc interface.
+
 #### Retain stopped stores under task ownership
 
 Only the managed v11 store flow uses this step. Before the first stopped
 ledger read, on each side of recovery and after the final ledger read,
 the runner requires the same five database identities and no names
 beginning with a database basename and a hyphen. Leave any remaining
-rollback journal or other sidecar in place for review. These observations
-cannot account for temporary files created while a writer was active.
+rollback journal or other sidecar in place for review. These snapshots
+complement the separate observation of temporary journal names.
 
 The runner and owner independently derive `closedStoresSha256` from the
 five role-labelled identities, including size and both timestamps. The

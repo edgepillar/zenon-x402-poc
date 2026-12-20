@@ -9,6 +9,7 @@ interruption and physical-release evidence.
 """
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from contextlib import ExitStack
+import errno
 import hashlib
 import json
 import os
@@ -355,6 +356,135 @@ def _closed_store_binding(mode, rows):
     # Bind the runner's stopped recovery observations to the owner's independent
     # readback without printing paths, file identities or database contents.
     return dict(closedStoresSha256=pin(canonical_line(dict(zip(DATABASE_ROLES, rows, strict=True))))["sha256"])
+
+
+# Linux UAPI, include/uapi/linux/inotify.h. Only the managed task owner
+# opens this queue. The observed names never grant file ownership.
+_EVENT = struct.Struct("=iIII")
+_CREATE, _DELETE, _ISDIR = 0x100, 0x200, 0x40000000
+_MOVE_FROM, _MOVE_TO = 0x40, 0x80
+_WATCH = (_CREATE | _DELETE | _MOVE_FROM | _MOVE_TO
+          | 0x400 | 0x800                 # DELETE_SELF, MOVE_SELF
+          | 0x01000000 | 0x02000000)      # ONLYDIR, DONT_FOLLOW
+
+
+def _open_journal_queue(stack):
+    require(sys.platform == "linux")
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None)
+        init, add = libc.inotify_init1, libc.inotify_add_watch
+        init.argtypes, init.restype = [ctypes.c_int], ctypes.c_int
+        add.argtypes, add.restype = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32], ctypes.c_int
+        fd = init(os.O_NONBLOCK | os.O_CLOEXEC)
+    except (ImportError, AttributeError, OSError):
+        raise ValueError("MANAGED_SQLITE_WATCH_UNAVAILABLE") from None
+    if fd < 0:
+        raise ValueError("MANAGED_SQLITE_WATCH_UNAVAILABLE")
+    stack.callback(os.close, fd)
+    require(not os.get_blocking(fd) and not os.get_inheritable(fd))
+    return (lambda directory: add(fd, os.fsencode(directory), _WATCH),
+            lambda: os.read(fd, 65536))
+
+
+class _JournalEvents:
+    """Observe ephemeral rollback names between owner registration and command exit."""
+
+    def __init__(self, stack, paths, parents):
+        watch, self.read = _open_journal_queue(stack)
+        directories = {}
+        self.names = {}
+        self.registered = set()
+        self.active = set()
+        self.cycles = dict.fromkeys(DATABASE_ROLES, 0)
+        self.digest = hashlib.sha256()
+        self.remaining = 32768
+        for role, path, expected in zip(DATABASE_ROLES, paths, parents, strict=True):
+            directory = path.parent
+            require(_directory_id(directory) == expected)
+            if directory not in directories:
+                wd = watch(directory)
+                if wd < 0:
+                    raise ValueError("MANAGED_SQLITE_WATCH_UNAVAILABLE")
+                require(wd not in self.names and _directory_id(directory) == expected)
+                directories[directory] = wd
+                self.names[wd] = {}
+            names = self.names[directories[directory]]
+            name = os.fsencode(path.name)
+            require(not any(name == other or name.startswith(other + b"-")
+                            or other.startswith(name + b"-") for other in names))
+            names[name] = role
+            require(optional_lstat(path) is None)
+            check_reserved_siblings(path, allow_journal=False)
+
+    def _events(self):
+        while True:
+            try:
+                block = self.read()
+            except BlockingIOError as error:
+                require(error.errno in (errno.EAGAIN, errno.EWOULDBLOCK))
+                return
+            require(0 < len(block) <= 65536)
+            offset = 0
+            while offset < len(block):
+                if self.remaining == 0:
+                    raise ValueError("MANAGED_SQLITE_EVENT_LIMIT")
+                require(len(block) - offset >= _EVENT.size)
+                self.remaining -= 1
+                wd, mask, cookie, size = _EVENT.unpack_from(block, offset)
+                offset += _EVENT.size
+                # Fail closed on overflow, watch loss, directory moves and
+                # unknown flags, even if no selected filename is present.
+                if mask & 0x4000:  # IN_Q_OVERFLOW
+                    raise ValueError("MANAGED_SQLITE_EVENT_OVERFLOW")
+                if mask & (0x400 | 0x800 | 0x2000 | 0x8000):  # DELETE_SELF, MOVE_SELF, UNMOUNT, IGNORED
+                    raise ValueError("MANAGED_SQLITE_WATCH_LOST")
+                require(wd in self.names and (mask & ~_ISDIR) in (_CREATE, _DELETE, _MOVE_FROM, _MOVE_TO)
+                        and 0 < size <= 256 and size % _EVENT.size == 0 and offset + size <= len(block))
+                name, nul, padding = block[offset:offset + size].partition(b"\0")
+                require(name and nul and not any(padding) and b"/" not in name)
+                offset += size
+                for base, role in self.names[wd].items():
+                    if name == base or name.startswith(base + b"-"):
+                        if mask not in (_CREATE, _DELETE) or cookie or name not in (base, base + b"-journal"):
+                            raise ValueError("MANAGED_SQLITE_UNEXPECTED_ENTRY")
+                        yield role, name == base, mask
+                        break
+
+    def _drain(self, expected=None):
+        created = False
+        for role, main, mask in self._events():
+            if main:
+                require(role == expected and not created and mask == _CREATE and role not in self.registered)
+                created = True
+                event = "database"
+            else:
+                # A writer may use its sidecar only after the owner has
+                # confirmed creation of the empty database and released it.
+                require(role in self.registered)
+                if mask == _CREATE:
+                    require(role not in self.active)
+                    self.active.add(role)
+                    event = "create"
+                else:
+                    require(role in self.active)
+                    self.active.remove(role)
+                    self.cycles[role] += 1
+                    event = "delete"
+            self.digest.update(canonical_line([role, event]))
+        if expected is not None and not created:
+            raise ValueError("MANAGED_SQLITE_CREATE_UNOBSERVED")
+
+    def created(self, role):
+        self._drain(role)
+        self.registered.add(role)
+
+    def finish(self):
+        self._drain()
+        if self.registered != set(DATABASE_ROLES) or self.active or not all(self.cycles.values()):
+            raise ValueError("MANAGED_SQLITE_EVENTS_INCOMPLETE")
+        return dict(version=1, source="LINUX_INOTIFY", observedCycles=self.cycles.copy(),
+                    eventOrderSha256=self.digest.hexdigest())
 
 
 def private_file_identity(info):
@@ -4048,7 +4178,7 @@ def _store_allocations(task, files, profile_digest, paths, spending, *, channel=
         require(before[:4] == files.slots[name][:4] and checked(folder / name, len(content), True) == content
                 and files.snapshot(name, len(content)) == before)
 
-    def serve(done, *reserved):
+    def serve(done, *reserved, registered):
         nonlocal replies
         marker = canonical_line(dict(reservationSha256=files.digest))
         prefix = b""
@@ -4081,6 +4211,7 @@ def _store_allocations(task, files, profile_digest, paths, spending, *, channel=
                 require(row[0] == files.owner[0] and row[:2] not in [*reserved, *identities] and row[4] == 0)
                 require(_directory_id(path.parent) == parents[len(identities)])
                 check_reserved_siblings(path, allow_journal=False)
+                registered(role)
                 answer = f"{role} {row[0]}:{row[1]}:{row[6]}\n".encode("ascii")
                 evidence(output, prefix)
                 evidence(response, replies)
@@ -4456,7 +4587,7 @@ def _stopped_image_pin(path, expected):
     return dict(bytes=expected[4], sha256=digest.hexdigest())
 
 
-def _retain_stopped_stores(task, files, result, *, paths, parents, databases, origin, pair, rows, history):
+def _retain_stopped_stores(task, files, result, *, paths, parents, databases, origin, pair, rows, history, events):
     """Retain the already registered images after the complete foreground receipt matches."""
     directory, parent, _ = origin
     require(len(rows) == len(history) and len(rows) in (3, 4) and rows[-1][4] > 0)
@@ -4494,7 +4625,7 @@ def _retain_stopped_stores(task, files, result, *, paths, parents, databases, or
     # Record the mapping before the first consuming operation. A partial
     # promotion must not be confused with a complete retained set.
     plan = dict(version=1, reservationSha256=files.digest, closedStoresSha256=result["closedStoresSha256"],
-                result=result["registeredFiles"]["result.private.json"], images=pins,
+                result=result["registeredFiles"]["result.private.json"], images=pins, sqliteJournalEvents=events,
                 productAcceptance="NOT_ESTABLISHED")
     task.record("linux-store-plan.json", plan)
     for role, (path, row) in images.items():
@@ -4509,7 +4640,7 @@ def _retain_stopped_stores(task, files, result, *, paths, parents, databases, or
         task.store.object(ref["sha256"], expected_bytes=ref["bytes"])
     check()
     complete = dict(status="STOPPED_IMAGES_RETAINED", reservationSha256=files.digest,
-                    canonicalPlanSha256=pin(canonical_line(plan))["sha256"], images=pins,
+                    canonicalPlanSha256=pin(canonical_line(plan))["sha256"], images=pins, sqliteJournalEvents=events,
                     productAcceptance="NOT_ESTABLISHED")
     task.record("linux-store-retention.json", complete)
     return dict(result, retainedStores=complete)
@@ -4561,11 +4692,11 @@ def _payer_operation(task, files, manifest, command, finish):
         ready = threading.Event()
 
         def serve_stores():
-            provider_ids = serve_provider(done, allocation[0][0])
+            provider_ids = serve_provider(done, allocation[0][0], registered=monitor.created)
             if not done.is_set():
-                spending_ids = serve_spending(done, allocation[0][0], *provider_ids)
+                spending_ids = serve_spending(done, allocation[0][0], *provider_ids, registered=monitor.created)
                 if not done.is_set():
-                    serve_observer(done, allocation[0][0], *provider_ids, *spending_ids)
+                    serve_observer(done, allocation[0][0], *provider_ids, *spending_ids, registered=monitor.created)
 
         def serve():
             try:
@@ -4587,6 +4718,9 @@ def _payer_operation(task, files, manifest, command, finish):
                     location()
                     row = database_identity(payer)
                     require(row[0] == parent[0] and row[4] == 0 and not done.is_set())
+                    if stores:
+                        monitor.created("payer")
+                        require(database_identity(payer) == row and not done.is_set())
                     reply = f"{row[0]}:{row[1]}:{row[6]}\n".encode("ascii")
                     require(len(reply) <= 64)
                     with files.open(folder / PAYER_REPLY) as stream:
@@ -4603,17 +4737,23 @@ def _payer_operation(task, files, manifest, command, finish):
             except Exception as error:
                 errors.append(error)
 
-        supervisor = threading.Thread(target=serve)
-        supervisor.start()
-        try:
-            # Starting the supervisor can consume the rest of the window.
-            admit()
-            ready.set()
-            receipt = task.run(command.copy(), timeout=timeout, stdout_limit=65536, retain_argv=True)
-        finally:
-            done.set()
-            ready.set()
-            supervisor.join()
+        with ExitStack() as stack:
+            if stores:
+                monitor = _JournalEvents(stack, paths, parents)
+            supervisor = threading.Thread(target=serve)
+            supervisor.start()
+            try:
+                # Watch setup and supervisor startup can consume the rest of the window.
+                admit()
+                ready.set()
+                receipt = task.run(command.copy(), timeout=timeout, stdout_limit=65536, retain_argv=True)
+            finally:
+                done.set()
+                ready.set()
+                supervisor.join()
+            if stores and not errors:
+                require(type(receipt) is dict and type(receipt.get("actual_exit")) is int and receipt["actual_exit"] == 0)
+                events = monitor.finish()
         if errors:
             if isinstance(errors[0], _UnconfirmedExchange):
                 layout = errors[0].layout(task, files, command, receipt)
@@ -4637,7 +4777,7 @@ def _payer_operation(task, files, manifest, command, finish):
             databases = (final, *verify_spending(), *verify_provider(), *verify_observer())
             result = finish(receipt, closed_stores=databases)
             return _retain_stopped_stores(task, files, result, paths=paths, parents=parents, databases=databases,
-                                          origin=origin, pair=pair, rows=rows, history=history)
+                                          origin=origin, pair=pair, rows=rows, history=history, events=events)
         require(final[:2] == created and 0 < final[4] <= EMPTY_PAYER_CAP)
         payer_pin = pin(checked(payer, EMPTY_PAYER_CAP, True))
         setup = checked(folder / "payer-setup.stdout.private.json", 4096, True)

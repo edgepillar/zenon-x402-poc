@@ -3,6 +3,7 @@
 from base64 import urlsafe_b64encode
 from collections import deque
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -11,6 +12,7 @@ import runpy
 from selectors import EVENT_READ, EVENT_WRITE
 import stat
 import struct
+import sys
 import threading
 from subprocess import TimeoutExpired
 from types import SimpleNamespace
@@ -399,7 +401,158 @@ def dialogue(reply_count, activate=False, *, marker=CLOSED):
     return Transcript(steps + closed_streams(marker)), commands, expected
 
 
+def notification(wd, mask, name=b"", cookie=0):
+    raw = name + bytes(16 - len(name) % 16) if name else b""
+    return struct.pack("=iIII", wd, mask, cookie, len(raw)) + raw
+
+
+class JournalQueue:
+    """Fixed directory events. No kernel watch, process or file access."""
+
+    def __init__(self):
+        self.parents = {}
+        self.blocks = deque()
+        self.close = Mock()
+
+    def open(self, stack):
+        stack.callback(self.close)
+        return self.watch, self.read
+
+    def watch(self, directory):
+        assert directory not in self.parents
+        self.parents[directory] = len(self.parents) + 1
+        return self.parents[directory]
+
+    def emit(self, path, mask, suffix=""):
+        self.blocks.append(notification(self.parents[path.parent], mask, (path.name + suffix).encode()))
+
+    def cycle(self, path):
+        self.emit(path, 0x100, "-journal")
+        self.emit(path, 0x200, "-journal")
+
+    def read(self):
+        if not self.blocks:
+            raise BlockingIOError(errno.EAGAIN, "queue empty")
+        return self.blocks.popleft()
+
+
 class ExchangeTests(unittest.TestCase):
+    @contextlib.contextmanager
+    def observe_journals(self):
+        api = runpy.run_path(str(HARNESS))
+        queue = JournalQueue()
+        paths = tuple(Path("/owned") / suffix for suffix in
+                      ("funding/data", "spending/data", "provider/service", "provider/intake", "provider/obs/data"))
+        parents = {path.parent: (7, i + 1) for i, path in enumerate(paths)}
+        env = api["_open_journal_queue"].__globals__
+        with contextlib.ExitStack() as stack, patch.dict(
+                env, _open_journal_queue=queue.open, _directory_id=parents.__getitem__,
+                optional_lstat=lambda _: None, check_reserved_siblings=Mock()):
+            observer = api["_JournalEvents"](stack, paths, tuple(parents[path.parent] for path in paths))
+            self.assertEqual(len(queue.parents), 4)
+            yield observer, queue, paths
+        queue.close.assert_called_once()
+
+    def test_managed_journal_watch_uses_nonblocking_private_descriptor_and_owns_its_close(self):
+        api = runpy.run_path(str(HARNESS))
+        open_queue = api["_open_journal_queue"]
+        for failure in ("none", "open", "inheritable", "blocking", "close"):
+            with self.subTest(failure=failure):
+                lib = SimpleNamespace(inotify_init1=Mock(return_value=-1 if failure == "open" else 17),
+                                      inotify_add_watch=Mock(return_value=9))
+                shim = SimpleNamespace(CDLL=Mock(return_value=lib), c_int=int, c_uint32=int, c_char_p=bytes)
+                port = SimpleNamespace(O_NONBLOCK=8, O_CLOEXEC=16, close=Mock(), read=Mock(return_value=b"events"),
+                                       get_inheritable=lambda _: failure == "inheritable",
+                                       get_blocking=lambda _: failure == "blocking", fsencode=lambda p: bytes(p))
+                if failure == "close":
+                    port.close.side_effect = OSError("close failed")
+                outcome = (contextlib.nullcontext() if failure == "none" else
+                           self.assertRaises(OSError if failure == "close" else ValueError))
+                with patch.dict(sys.modules, ctypes=shim), patch.dict(open_queue.__globals__, os=port,
+                        sys=SimpleNamespace(platform="linux")), outcome, contextlib.ExitStack() as stack:
+                    watch, read = open_queue(stack)
+                    self.assertEqual(watch(Path("/owned")), 9)
+                    self.assertEqual(read(), b"events")
+                    port.read.assert_called_once_with(17, 65536)
+                    lib.inotify_add_watch.assert_called_once_with(17, b"/owned", 0x03000fc0)
+                lib.inotify_init1.assert_called_once_with(24)
+                self.assertEqual(port.close.call_count, int(failure != "open"))
+
+    def test_managed_journal_watch_binds_shared_parents_and_interleaved_rollback_names(self):
+        with self.observe_journals() as (observer, queue, paths):
+            roles = ("payer", "spending", "service", "intake", "observer")
+            events = []
+            for path, role in zip(paths, roles, strict=True):
+                queue.emit(path, 0x100)
+                observer.created(role)
+                events.append([role, "database"])
+            queue.emit(paths[0].with_name("data.nearby"), 0x100)
+            queue.emit(paths[3].with_name("journal"), 0x40000100)
+            for index in (0, 1, 2, 3, 4):
+                queue.emit(paths[index], 0x100, "-journal")
+                events.append([roles[index], "create"])
+            for index in (3, 1, 0, 4, 2):
+                queue.emit(paths[index], 0x200, "-journal")
+                events.append([roles[index], "delete"])
+            # A single kernel read can contain multiple complete records.
+            queue.blocks = deque([b"".join(queue.blocks)])
+            result = observer.finish()
+            self.assertEqual(result["observedCycles"], dict.fromkeys(roles, 1))
+            expected = "".join(json.dumps(item, separators=(",", ":")) + "\n" for item in events)
+            self.assertEqual(result["eventOrderSha256"], hashlib.sha256(expected.encode()).hexdigest())
+
+    def test_managed_journal_watch_requires_one_owner_creation_before_writer_access(self):
+        for fault in ("absent", "different-parent", "duplicate", "early-journal", "remove", "directory"):
+            with self.subTest(fault=fault), self.observe_journals() as (observer, queue, paths):
+                if fault != "absent":
+                    queue.emit(paths[int(fault == "different-parent")], 0x40000100 if fault == "directory" else 0x100)
+                if fault in ("duplicate", "remove"):
+                    queue.emit(paths[0], 0x100 if fault == "duplicate" else 0x200)
+                if fault == "early-journal":
+                    queue.cycle(paths[0])
+                with self.assertRaises(ValueError):
+                    observer.created("payer")
+
+    def test_managed_journal_watch_rejects_malformed_or_unattributable_records(self):
+        valid = notification(1, 0x100, b"data")
+        for raw in (b"", valid[:12], valid[:-1], valid + b"x", valid[:-1] + b"x",
+                    valid[:16] + b"a"*16, notification(1, 0x100, b"a/b"), notification(1, 0x100, b"a"*256),
+                    notification(42, 0x100, b"data"), notification(1, 0x100, b"data", 2),
+                    notification(1, 0x2, b"other"), notification(1, 0x100, b"data-shm")):
+            with self.subTest(size=len(raw)), self.observe_journals() as (observer, queue, _):
+                queue.blocks.append(raw)
+                with self.assertRaises(ValueError):
+                    observer.created("payer")
+
+    def test_managed_journal_watch_rejects_lost_watches_limits_and_unexpected_read_errors(self):
+        for mask in (0x400, 0x800, 0x2000, 0x8000):
+            with self.subTest(mask=mask), self.observe_journals() as (observer, queue, _):
+                queue.blocks.append(notification(1, mask))
+                with self.assertRaisesRegex(ValueError, "MANAGED_SQLITE_WATCH_LOST"):
+                    observer.created("payer")
+        with self.observe_journals() as (observer, queue, paths):
+            observer.remaining = 1
+            queue.emit(paths[0], 0x100)
+            queue.emit(paths[1], 0x100)
+            with self.assertRaisesRegex(ValueError, "MANAGED_SQLITE_EVENT_LIMIT"):
+                observer.created("payer")
+        with self.observe_journals() as (observer, queue, paths):
+            queue.emit(paths[0], 0x100)
+            observer.read = Mock(side_effect=[queue.read(), BlockingIOError(errno.EINPROGRESS, "unexpected")])
+            with self.assertRaises(ValueError):
+                observer.created("payer")
+
+    def test_managed_journal_watch_rejects_unpaired_and_replaced_entries(self):
+        for sequence in ((0x200,), (0x100, 0x100), (0x100, 0x200, 0x200), (0x40,), (0x80,), (0x40000100,)):
+            with self.subTest(sequence=sequence), self.observe_journals() as (observer, queue, paths):
+                queue.emit(paths[0], 0x100)
+                observer.created("payer")
+                for mask in sequence:
+                    queue.emit(paths[0], mask, "-journal")
+                queue.emit(paths[1], 0x100)
+                with self.assertRaises(ValueError):
+                    observer.created("spending")
+
     def test_selected_recovery_paths_bind_the_fresh_files_and_reserve_their_sidecar_names(self):
         select = runpy.run_path(str(HARNESS))["fixture_paths"]
         scratch = Path("/owned")
@@ -3184,6 +3337,17 @@ class ExchangeTests(unittest.TestCase):
     def test_managed_stores_link_payer_and_ordered_provider_requests_through_recovery(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-ok")
 
+    def test_managed_store_watch_failure_consumes_reservation_before_launch(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-watch-failed")
+
+    def test_managed_store_withholds_payer_reply_without_a_matching_create_event(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-no-create")
+
+    def test_managed_stores_require_complete_transient_journal_observations_before_promotion(self):
+        for fault in ("overflow", "missing", "orphan", "rename", "wal"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-events-" + fault)
+
     def test_managed_stores_stop_before_first_ledger_with_a_rollback_journal(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-rollback")
 
@@ -3389,7 +3553,7 @@ class ExchangeTests(unittest.TestCase):
                                 spending_available_bytes=lambda _: int(fault != "capacity")):
                     serve, verify = scope["_store_allocations"](task, files, digest, paths, {"filePolicy": {}})
                     with self.assertRaises(ValueError):
-                        serve(SimpleNamespace(wait=wait, is_set=lambda: False), (7, 42))
+                        serve(SimpleNamespace(wait=wait, is_set=lambda: False), (7, 42), registered=Mock())
                     with self.assertRaises(ValueError):
                         verify()
                 self.assertEqual(allocated, [] if fault in ("order", "capacity", "wrong-digest", "occupied") else [paths[0]])
@@ -3798,12 +3962,17 @@ class ExchangeTests(unittest.TestCase):
         allocated = []
         durable = {}
         sidecars = set()
+        queue = JournalQueue()
+        if fault == "stores-watch-failed":
+            queue.watch = Mock(return_value=-1)
         answered = threading.Event()
         payer = root / "payer.sqlite"
 
         def write(relative, value, *, disposable):
             path = root / relative
             self.assertFalse(disposable)
+            if stores and path in (payer, spending, *store_paths, observer) and fault != "stores-no-create":
+                queue.emit(path, 0x100)
             if stores and path in (state, marker):
                 self.assertEqual(allocated, [payer])
                 self.assertIn("rpc-fixture", calls)
@@ -3965,6 +4134,8 @@ class ExchangeTests(unittest.TestCase):
                     slots[request] = (digest + "\n").encode()
                     if not answered.wait(timeout=2):
                         raise ValueError("owner refused")
+                    if stores:
+                        queue.cycle(payer)
                     if fault == "allocation-changed-reply":
                         slots[reply] = b"7:43:201\n"
             if args[6] != "observer-preparation":
@@ -3992,12 +4163,15 @@ class ExchangeTests(unittest.TestCase):
                 self.assertTrue(spent.wait(2))
                 self.assertEqual(slots[spending_reply], b"spending 7:43:201\n")
                 initialized.add(spending)
+                queue.cycle(spending)
                 outdir.check_spending()
                 digest = pin(data["providerProfile"])["sha256"]
                 selected = hashlib.sha256((digest + "\n" + observer.name).encode("ascii")).hexdigest()
                 slots[observer_request] = f"observer {selected}\n".encode()
                 self.assertTrue(observed.wait(2))
                 self.assertEqual(slots[observer_reply], b"observer 7:46:201\n")
+                if fault != "stores-events-missing":
+                    queue.cycle(observer)
                 if fault != "stores-observer-empty":
                     initialized.add(observer)
                 if fault not in ("stores-observer-reply", "stores-observer-empty", "stores-spending-reply"):
@@ -4094,7 +4268,8 @@ class ExchangeTests(unittest.TestCase):
                         sidecars.add(observer.with_name(observer.name + "-journal"))
 
             task.store.object.side_effect = readback
-        files = SimpleNamespace(**vars(ports["os"]), O_WRONLY=1, O_APPEND=2, O_NONBLOCK=4, O_NOFOLLOW=8, O_RDONLY=0,
+        files = SimpleNamespace(**vars(ports["os"]), fsencode=lambda name: name.encode(),
+                                O_WRONLY=1, O_APPEND=2, O_NONBLOCK=4, O_NOFOLLOW=8, O_RDONLY=0,
                                 open=lambda path, flags: {reply: 12, store_reply: 13, spending_reply: 14, observer_reply: 15,
                                                          journal_reply: 17, rev_reply: 19}.get(path.name, path)
                                 if not flags & 1 else path,
@@ -4105,6 +4280,7 @@ class ExchangeTests(unittest.TestCase):
                                 fdopen=stream, close=Mock(), lockf=Mock(), F_TLOCK=2)
         directory = SimpleNamespace(st_dev=7, st_ino=1, st_uid=12, st_mode=stat.S_IFDIR | 0o700)
         with patch.dict(ports, sys=system, os=files, read_manifest=scope["read_manifest"], checked=checked,
+                        _open_journal_queue=queue.open,
                         checked_stat=info, bounded_stage=stage, exchange=buyer, ledger_stage=stopped,
                         fresh_file=Mock(side_effect=AssertionError), save=Mock(side_effect=AssertionError),
                         _sync_owner_entry=Mock(),
@@ -4172,7 +4348,21 @@ class ExchangeTests(unittest.TestCase):
                     system.argv = argv[4:]
                     code = scope["cli"]()
                     if stores:
-                        if journal_stop:
+                        queue.close.assert_not_called()
+                        if fault == "stores-events-overflow":
+                            queue.blocks.append(notification(-1, 0x4000))
+                        if fault == "stores-events-orphan":
+                            queue.emit(observer, 0x100, "-journal")
+                        if fault == "stores-events-rename":
+                            queue.emit(payer, 0x40, "-journal")
+                        if fault == "stores-events-wal":
+                            queue.emit(spending, 0x100, "-wal")
+                            queue.emit(spending, 0x200, "-wal")
+                        if fault == "stores-no-create":
+                            self.assertEqual(code, 1)
+                            self.assertFalse(slots[reply] or answered.is_set() or credential_reads)
+                            provider.start.assert_not_called()
+                        elif journal_stop:
                             self.assertEqual(code, 1)
                             provider.start.assert_not_called()
                             self.assertFalse(credential_reads)
@@ -4253,6 +4443,8 @@ class ExchangeTests(unittest.TestCase):
                             expected += f"{role} 7:{44 + index}:201\n".encode()
                             self.assertEqual(slots[store_reply], expected)
                             initialized.add(store_paths[index])
+                            queue.cycle(store_paths[index])
+                        queue.cycle(store_paths[0])
                         if fault == "stores-reply":
                             slots[store_reply] = expected.replace(b"7:45:", b"7:46:")
                     record(outdir, "provider")
@@ -4277,6 +4469,16 @@ class ExchangeTests(unittest.TestCase):
                     command, run = scope["prepare_candidate_store_evidence"](task, **options)
                     self.assertEqual(command[5], "--execute-owner-stores")
                     self.assertFalse(allocated or calls)
+                    if fault == "stores-watch-failed":
+                        with self.assertRaisesRegex(ValueError, "MANAGED_SQLITE_WATCH_UNAVAILABLE"):
+                            run(timeout=100)
+                        with self.assertRaises(ValueError):
+                            run(timeout=100)
+                        task.run.assert_not_called()
+                        task.record.assert_not_called()
+                        queue.close.assert_called_once()
+                        self.assertFalse(allocated or retained or durable)
+                        return
                     if fault.startswith("stores-start-"):
                         self.check_store_start_refusal(fault.removeprefix("stores-start-"), scope, data, task,
                                                        run, slots, ids, journal.parent)
@@ -4298,6 +4500,12 @@ class ExchangeTests(unittest.TestCase):
                         complete = result["retainedStores"]
                         self.assertEqual(complete["canonicalPlanSha256"], pin(encode(plan))["sha256"])
                         self.assertEqual(complete["images"], plan["images"])
+                        events = complete["sqliteJournalEvents"]
+                        self.assertEqual(events, plan["sqliteJournalEvents"])
+                        self.assertEqual(events["observedCycles"], dict(payer=1, spending=1, service=2, intake=1, observer=1))
+                        self.assertEqual(events["source"], "LINUX_INOTIFY")
+                        self.assertRegex(events["eventOrderSha256"], "^[a-f0-9]{64}$")
+                        self.assertFalse(queue.blocks)
                         self.assertEqual(plan["closedStoresSha256"], result["closedStoresSha256"])
                         self.assertEqual(plan["result"], pin(retained["result.private.json"]))
                         self.assertEqual(plan["images"]["journalMarker"], pin(b""))
@@ -4329,6 +4537,10 @@ class ExchangeTests(unittest.TestCase):
                     else:
                         with self.assertRaises(ValueError) as caught:
                             run(timeout=100)
+                        if fault.startswith("stores-events-") or fault == "stores-no-create":
+                            expected = {"stores-events-overflow": "EVENT_OVERFLOW", "stores-events-wal": "UNEXPECTED_ENTRY",
+                                        "stores-events-rename": "UNEXPECTED_ENTRY", "stores-no-create": "CREATE_UNOBSERVED"}
+                            self.assertEqual(str(caught.exception), "MANAGED_SQLITE_" + expected.get(fault, "EVENTS_INCOMPLETE"))
                         if stop_at:
                             self.assertEqual(str(caught.exception), "MANAGED_JOURNAL_HELD_LAYOUT_" + layout)
                             self.assertEqual(len(attempts), stop_at)
@@ -4340,7 +4552,8 @@ class ExchangeTests(unittest.TestCase):
                     if fault == "stores-stale-candidate":
                         self.assertFalse(attempts)
                         self.assertIn(journal / ".settlement-journal.1.pending", journal_files)
-                    if journal_stop:
+                    queue.close.assert_called_once()
+                    if journal_stop or fault == "stores-no-create":
                         self.assertEqual(allocated, [] if fault == "stores-journal-state" else [payer])
                     else:
                         self.assertEqual(allocated, [payer, *store_paths] + ([] if fault == "stores-reply" else [spending, observer]))
