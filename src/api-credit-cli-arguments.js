@@ -21,7 +21,7 @@ export function captureApiCreditCliArguments(argv) {
       : values[0] === '--inspect-fd' ? F({ mode: 'INSPECT', inspectionFd: numbers[0], outputFd: numbers[1], bootstrapMs: numbers[2] })
       : F({ mode: 'SIGNER_INSPECT', signerInspectionFd: numbers[0], outputFd: numbers[1], bootstrapMs: numbers[2] });
   }
-  if (values.length !== 10) fail();
+  if (values.length !== 10 && values.length !== 14) fail();
   const names = ['--profile-fd', '--key-fd', '--input-fd', '--output-fd', '--bootstrap-ms'];
   const keys = ['profileFd', 'keyFd', 'inputFd', 'outputFd', 'bootstrapMs'], out = {};
   for (let i = 0; i < names.length; i++) {
@@ -29,6 +29,16 @@ export function captureApiCreditCliArguments(argv) {
     const n = Number(values[2 * i + 1]); if (i < 4 ? n < 3 || n > 1023 : n < 1 || n > 60000) fail(); out[keys[i]] = n;
   }
   if (new Set(keys.slice(0, 4).map(k => out[k])).size !== 4) fail();
+  if (values.length === 14) {
+    if (values[10] !== '--spending-request-fd' || values[12] !== '--spending-reply-fd') fail();
+    const descriptors = new Set(keys.slice(0, 4).map(k => out[k]));
+    for (const [key, raw] of [['storeRequestFd', values[11]], ['storeReplyFd', values[13]]]) {
+      const fd = Number(raw);
+      if (!Number.isInteger(fd) || String(fd) !== raw || fd < 3 || fd > 1023 || descriptors.has(fd)) fail();
+      descriptors.add(fd);
+      out[key] = fd;
+    }
+  }
   return F({ mode: 'RUN', ...out });
 }
 function fail() { throw new TypeError('API_CREDIT_CLI_ARGUMENTS'); }

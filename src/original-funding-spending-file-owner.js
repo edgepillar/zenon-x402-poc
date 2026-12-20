@@ -1,9 +1,9 @@
 // SOURCE ONLY. No SQLite/filesystem execution is established by parser checks.
 import { DatabaseSync } from 'node:sqlite';
-import { lstatSync, readdirSync, statfsSync, openSync, fstatSync, fsyncSync, closeSync, constants } from 'node:fs';
+import { lstatSync, readdirSync, statfsSync, realpathSync, openSync, fstatSync, fsyncSync, closeSync, constants } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { getuid } from 'node:process';
-import { readOwnedSqliteOpenState } from './sqlite-database-open-state.js';
+import { allocateFreshSqliteFile, readOwnedSqliteOpenState, sqliteFileAllocationPending } from './sqlite-database-open-state.js';
 import { captureOriginalFundingSpendingFileProfile, requireOriginalFundingSpendingFileCapacity } from './original-funding-spending-file-profile.js';
 import { openOriginalFundingSpendingSqliteStore, openOriginalFundingSpendingSignerCustodySqliteStore,
   openOriginalFundingSpendingSignerContextSqliteStore, openOriginalFundingSpendingGrantRecoverySqliteStore,
@@ -35,6 +35,13 @@ export function openOriginalFundingSpendingGrantRecoveryFileOwner(configuration)
   if (arguments.length !== 1) fail('INPUT'); return openFile(configuration, true, true, true);
 }
 
+// The managed clean path must obtain a new registered file from the owner
+// while this path is claimed. No existing file or inspection can opt in.
+export function createManagedSpendingGrantRecoveryFileOwner(configuration, allocate) {
+  if (arguments.length !== 2 || typeof allocate !== 'function') fail('INPUT');
+  return openFile(configuration, true, true, true, null, allocate);
+}
+
 export function openOriginalFundingSpendingInspectionFileOwner(configuration, spendingStoreProfile) {
   if (arguments.length !== 2
       || (spendingStoreProfile !== 'SIGNER_CONTEXT_V1' && spendingStoreProfile !== 'GRANT_RECOVERY_V1')) fail('INPUT');
@@ -49,11 +56,12 @@ export function openOriginalFundingSpendingInspectionFileOwner(configuration, sp
   });
 }
 
-function openFile(configuration, signerCustodyEnabled, signerContextEnabled = false, grantRecoveryEnabled = false, inspectionProfile = null) {
+function openFile(configuration, signerCustodyEnabled, signerContextEnabled = false, grantRecoveryEnabled = false, inspectionProfile = null, allocate = null) {
   const c = captureOriginalFundingSpendingFileProfile(configuration), p = c.storageProfile, path = p.databasePath;
   if (inspectionProfile !== null && p.mode !== 'OPEN_EXISTING') fail('INPUT');
   const key = path, file = basename(path), uid = BigInt(getuid());
-  if (OWNERS.has(key) || OWNERS.size >= 16) fail('OWNER_UNAVAILABLE');
+  if (allocate !== null && p.mode !== 'CREATE_NEW') fail('INPUT');
+  if (OWNERS.has(key) || sqliteFileAllocationPending(key) || OWNERS.size >= 16) fail('OWNER_UNAVAILABLE');
   const slot = { database: null, backend: null, phase: 'ADMITTING', fileCreated: false }; OWNERS.set(key, slot);
   let db = null, store = null, rootIdentity = null, fileIdentity = null, busy = false, held = false;
   let revoked = false, physicalCloseEntered = false, physicalCloseReturned = false;
@@ -95,16 +103,28 @@ function openFile(configuration, signerCustodyEnabled, signerContextEnabled = fa
   function markHeld() { held = true; slot.phase = 'HELD'; }
   try {
     guard(p.mode !== 'CREATE_NEW');
-    if (p.mode === 'CREATE_NEW') {
+    let allocation;
+    if (allocate !== null) {
+      allocation = allocateFreshSqliteFile({ allowedRoot: c.allowedRoot, databasePath: path }, allocate, {
+        constants, realpathSync, lstatSync, fstatSync, openSync, fsyncSync, closeSync,
+      });
+      fileIdentity = identity(allocation.identity);
+      slot.fileCreated = true;
+    } else if (p.mode === 'CREATE_NEW') {
       // A failed creation/initialization leaves its exact file as evidence.
       const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
       try { fileIdentity = identity(fstatSync(fd, { bigint: true })); fsyncSync(fd); slot.fileCreated = true; }
       finally { closeSync(fd); }
     } else fileIdentity = identity(checkedFile(file, c.filePolicy.maxDatabaseBytes, true));
     guard();
+    allocation?.recheck();
     // Retained-history readers must also refuse automatic journal recovery.
     db = new DatabaseSync(path, { enableForeignKeyConstraints: true, enableDoubleQuotedStringLiterals: false,
       allowExtension: false, timeout: 0, defensive: true, readOnly: inspectionProfile !== null }); slot.database = db;
+    if (allocation) {
+      guard();
+      allocation.recheck();
+    }
     if (p.mode === 'CREATE_NEW') APPLY(EXEC, db, ['PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;']);
     APPLY(EXEC, db, ['PRAGMA temp_store=MEMORY; PRAGMA foreign_keys=ON; PRAGMA ignore_check_constraints=OFF; PRAGMA busy_timeout=0;']);
     if (inspectionProfile !== null) APPLY(EXEC, db, ['PRAGMA query_only=ON']);

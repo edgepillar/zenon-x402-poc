@@ -7138,8 +7138,8 @@ state for review and do not retry, adopt or remove the files.
 ### Reserve the managed store channels
 
 For a clean v11 fixture without retained SPV, the task owner can prepare
-a single-use command with managed payer, service and intake creation.
-Preparation reserves 49 capture files and starts no processes.
+a single-use command with managed payer, service, intake and spending
+creation. Preparation reserves 51 capture files and starts no processes.
 
 ```python
 command, run_once = runner["prepare_candidate_store_evidence"](
@@ -7148,7 +7148,7 @@ command, run_once = runner["prepare_candidate_store_evidence"](
 ```
 
 **Keep execution on hold** until the supervisor can also account for
-spending and observer files, SQLite sidecars, journal initialization
+observer files, SQLite sidecars, journal initialization
 and atomic journal replacements. The journal-only check above retains
 its own evidence and cannot supply the live journal for this command.
 
@@ -7170,11 +7170,26 @@ replies are capped at 144 bytes. Both synchronous calls share one
 This check cannot interrupt a blocking filesystem call.
 
 Before reading the buyer credential, the runner compares both records
-with the selected profile and observed database identities. The owner
-rechecks the transcripts and file identities before retaining results.
+with the selected provider profile and observed database identities.
+
+Only the clean buyer process receives a separate pair via
+`--spending-request-fd` and `--spending-reply-fd`. These follow the same
+private file rules as the provider pair. The managed application requires
+the non-DP loopback selection and a fresh grant recovery spending store.
+Its single request contains `spending`, one space, the buyer profile's
+SHA-256 in lowercase hex and a newline (74 bytes). The reply carries
+the role and decimal file identity on one line of at most 72 bytes.
+The buyer checks the empty file and its parent before and after opening
+the connection, before issuing any statement. The owner and buyer both
+check spending capacity. The existing buyer opening deadline still applies.
+
+The runner checks the spending receipt and current database identity
+before the first funding submission fragment and again after buyer exit.
+No additional descriptors go to the refusal or recovery processes.
+The owner rechecks the transcripts and file identities before retaining results.
 Hold partial state on failure. A `RUNNER_EVIDENCE_MATCHED` result still
 reports `durableFilesRegisteredByRunner=false`. The owner creates these
-three databases separately from the runner's captures.
+four databases separately from the runner's captures.
 
 The channel and owner exchange have been tested with simulated files,
 processes and storage. Linux registration, SQLite durability,

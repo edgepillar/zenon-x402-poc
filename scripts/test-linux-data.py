@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_RECEIPT = 64 * 1024
-MIN_EXCHANGE_CASES = 196
+MIN_EXCHANGE_CASES = 198
 NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
         "--allow-fs-read=src", "--allow-fs-read=qualification")
 # The source suites never evaluate the selected application modules.
@@ -18,6 +18,7 @@ DEMO_SOURCE = "test/service-credit-demo-source.test.js"
 ISSUED_PROJECT = "test/issued-x402-project.test.mjs"
 PACKAGE_LINK = "qualification/full-package-link.behavior.mjs"
 PROVIDER_CLI = "test/issued-provider-cli-admission.test.mjs"
+SPENDING_OWNER = "test/managed-spending-owner.test.mjs"
 LINK_OPTIONS = ("--experimental-vm-modules", "--allow-fs-read=scripts/x402-runtime-dependency-contract.mjs",
                 "--allow-fs-read=package.json", "--allow-fs-read=package-lock.json")
 # Only the VM linker reads these eight files. None is a test entry for this runner.
@@ -33,7 +34,7 @@ DEMO_REFERENCES = ("--allow-fs-read=PROJECT_REFERENCE.md", "--allow-fs-read=SECU
                    "--allow-fs-read=docs/IMPLEMENTATION_PLAN.md")
 READ_OPTIONS = {DEMO_SOURCE: SOURCE_OPTIONS + DEMO_REFERENCES, ISSUED_PROJECT: SOURCE_OPTIONS,
                 PACKAGE_LINK: LINK_OPTIONS + SUITE_SOURCES,
-                PROVIDER_CLI: ("--experimental-vm-modules",)}
+                PROVIDER_CLI: ("--experimental-vm-modules",), SPENDING_OWNER: ("--experimental-vm-modules",)}
 # Separate processes keep the in-memory database and file hooks local to each suite.
 REPORTER = "scripts/recovery-data-reporter.mjs"
 RECOVERY = {
@@ -56,8 +57,9 @@ RECOVERY = {
     "test/service-credit-ledger-writes.test.mjs": 72,
     DEMO_SOURCE: 9,
     ISSUED_PROJECT: 44,
-    PACKAGE_LINK: 49,
-    PROVIDER_CLI: 14,
+    PACKAGE_LINK: 50,
+    PROVIDER_CLI: 17,
+    SPENDING_OWNER: 5,
     "test/issued-x402-bridge.test.mjs": 7,
     "test/issued-provider-ledger-admission.test.mjs": 27,
     "qualification/service-credit-execution-contract.cases.mjs": 38,

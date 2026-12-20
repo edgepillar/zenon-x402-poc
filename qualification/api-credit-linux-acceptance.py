@@ -100,6 +100,8 @@ STORE_MODE = "--execute-owner-stores"
 STORE_REQUEST = "provider-create.request.private.bin"
 STORE_REPLY = "provider-create.reply.private.bin"
 STORE_ROLES = ("service", "intake")
+SPENDING_REQUEST = "spending-create.request.private.bin"
+SPENDING_REPLY = "spending-create.reply.private.bin"
 EMPTY_PAYER_CAP = 1024 * 1024
 EXECUTION_MODES = {"clean": "--execute-candidate", "handoff-refusal": REFUSAL_MODE,
                    "payer-only": PAYER_ONLY_MODE, "owner-stores": STORE_MODE}
@@ -2168,14 +2170,20 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                      "--input-fd", str(command_read), "--output-fd", str(output_write)]
         minimum = MIN_HISTORY_BOOTSTRAP_MS if name == "recovery" else 1
         require(bootstrap_ms >= minimum)
-        launch_start, remaining = begin_launch(report, deadline, minimum_ms=minimum)
-        args += ["--bootstrap-ms", str(min(bootstrap_ms, remaining))]
-        child = subprocess.Popen(args, cwd=repo, env=environment, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
-                                 pass_fds=tuple(child_ends), shell=False)
-        report["pid"] = child.pid; report["launchReturned"] = True
-        owned.callback(child.stdout.close)
-        owned.callback(child.stderr.close)
+        spending_channel = name == "run" and isinstance(outdir, _ExecutionOutputs) and outdir.files.mode == "owner-stores"
+        with ExitStack() as channels:
+            channel = outdir.spending_descriptors(channels) if spending_channel else ()
+            require(not all_fds.intersection(channel))
+            launch_start, remaining = begin_launch(report, deadline, minimum_ms=minimum)
+            args += ["--bootstrap-ms", str(min(bootstrap_ms, remaining))]
+            if spending_channel:
+                args += ["--spending-request-fd", str(channel[0]), "--spending-reply-fd", str(channel[1])]
+            child = subprocess.Popen(args, cwd=repo, env=environment, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
+                                     pass_fds=(*child_ends, *channel), shell=False)
+            owned.callback(child.stdout.close)
+            owned.callback(child.stderr.close)
+            report["pid"] = child.pid; report["launchReturned"] = True
         for fd in child_ends:
             os.close(fd); all_fds.remove(fd)
         for writer in writers:
@@ -2231,6 +2239,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                     writer = key.data
                     funding_submit = peer is not None and writer is command_writer and command_index == FUNDING_SUBMIT_INDEX
                     if funding_submit:
+                        if spending_channel and writer["offset"] == 0:
+                            outdir.check_spending()
                         now_ms = time.time_ns() // 1000000
                         extra_ms = BUYER_SERVICE_PAUSE_MS if pause_before is not None else 0
                         report["fundingWindowRefused"] = not funding_window_covers_budget(
@@ -3127,6 +3137,8 @@ def _reserved_slots(mode):
         if mode == "owner-stores":
             yield STORE_REQUEST
             yield STORE_REPLY
+            yield SPENDING_REQUEST
+            yield SPENDING_REPLY
         if mode != "payer-only":
             yield "rpc-fixture.process.private.json"
             yield "rpc-fixture.stdout.private.bin"
@@ -3169,6 +3181,10 @@ def _check_folder(root, mode):
 
 
 def _slot_cap(name):
+    if name == SPENDING_REQUEST:
+        return 74
+    if name == SPENDING_REPLY:
+        return 72
     if name == STORE_REQUEST:
         return 145
     if name == STORE_REPLY:
@@ -3305,6 +3321,10 @@ class _ExecutionOutputs:
         require(self.files.mode == "owner-stores" and PAYER_REPLY in self.captured)
         return self._channel(stack, STORE_REQUEST, STORE_REPLY)
 
+    def spending_descriptors(self, stack):
+        require(self.files.mode == "owner-stores" and STORE_REPLY in self.captured)
+        return self._channel(stack, SPENDING_REQUEST, SPENDING_REPLY)
+
     def _channel(self, stack, output, reply):
         # Give the setup child only an append-only request and a read-only
         # reply. The task owner keeps the only writer for the reply.
@@ -3316,7 +3336,7 @@ class _ExecutionOutputs:
         stack.callback(os.close, fd)
         require(_slot_identity(os.fstat(fd)) == files.slots[reply] == files.snapshot(reply, 0))
         require(min(fd, request.fileno()) >= 3 and fd != request.fileno())
-        if output == STORE_REQUEST:
+        if output in (STORE_REQUEST, SPENDING_REQUEST):
             require(max(fd, request.fileno()) <= 1023)
         files.pending.remove(reply)
         files.writing.add(reply)
@@ -3334,10 +3354,19 @@ class _ExecutionOutputs:
         self.captured.update({PAYER_REQUEST: pin(request), PAYER_REPLY: pin(reply)})
 
     def check_provider(self, profile_digest, identities):
-        # Other streams remain live until provider close. Read only the two
-        # startup records here, then pin both again at final capture readback.
+        self._check_stores(profile_digest, identities, STORE_ROLES, STORE_REQUEST, STORE_REPLY)
+
+    def check_spending(self):
+        digest, path = self.spending_selection
+        row = database_identity(path)
+        require(row[4] > 0)
+        self._check_stores(digest, (row[:2],), ("spending",), SPENDING_REQUEST, SPENDING_REPLY)
+
+    def _check_stores(self, profile_digest, identities, roles, output, response):
+        # The other streams can still be live. Pin these two records again
+        # at final readback and refuse any change since their first check.
         files = self.files
-        require(files.mode == "owner-stores" and not files.pending.intersection((STORE_REQUEST, STORE_REPLY)))
+        require(files.mode == "owner-stores" and not files.pending.intersection((output, response)))
         def capture(name):
             cap = _slot_cap(name)
             before = files.snapshot(name, cap)
@@ -3345,13 +3374,15 @@ class _ExecutionOutputs:
             raw = checked(self / name, cap, True)
             require(before == files.snapshot(name, cap))
             return raw
-        request, reply = capture(STORE_REQUEST), capture(STORE_REPLY)
-        require(request == _store_requests(profile_digest))
+        request, reply = capture(output), capture(response)
+        require(request == _store_requests(profile_digest, roles))
         lines = reply.splitlines(keepends=True)
-        for role, (device, inode), line in zip(STORE_ROLES, identities, lines, strict=True):
+        for role, (device, inode), line in zip(roles, identities, lines, strict=True):
             prefix = f"{role} {device}:{inode}:".encode("ascii")
             require(line.startswith(prefix) and re.fullmatch(rb"[0-9]{1,20}\n", line[len(prefix):]))
-        self.captured.update({STORE_REQUEST: pin(request), STORE_REPLY: pin(reply)})
+        for name, record in ((output, request), (response, reply)):
+            current = pin(record)
+            require(self.captured.setdefault(name, current) == current)
 
     def readback(self, selected, *, complete):
         files = self.files
@@ -3665,7 +3696,7 @@ def prepare_candidate_evidence(task, *, python, manifest_sha256, mode):
 
 
 def prepare_candidate_store_evidence(task, *, python, manifest_sha256):
-    """Clean v11 with owner-created payer, service and intake. Other writers still need supervision."""
+    """Clean v11 with owner-created payer, provider stores and spending. Other writers still need supervision."""
     return _prepare_staged_check(task, python, manifest_sha256, "owner-stores")
 
 
@@ -3805,18 +3836,20 @@ def _initialize_owner_journal(task, root, directory, parent, state, guard):
     return retained
 
 
-def _store_requests(profile_digest):
+def _store_requests(profile_digest, roles=STORE_ROLES):
     require(re.fullmatch("[a-f0-9]{64}", profile_digest))
-    return b"".join(f"{role} {profile_digest}\n".encode("ascii") for role in STORE_ROLES)
+    return b"".join(f"{role} {profile_digest}\n".encode("ascii") for role in roles)
 
 
-def _provider_allocations(task, files, profile_digest, paths, spending):
+def _store_allocations(task, files, profile_digest, paths, spending, *, buyer=False):
     """Keep the destination selection in the task owner, outside the runner."""
     root, folder = files.root, files.folder
     parents = tuple(_directory_id(path.parent) for path in paths)
-    require(len(paths) == len(set(paths)) == 2 and all(row[0] == files.owner[0] for row in parents))
+    roles = ("spending",) if buyer else STORE_ROLES
+    output, response = (SPENDING_REQUEST, SPENDING_REPLY) if buyer else (STORE_REQUEST, STORE_REPLY)
+    require(len(paths) == len(set(paths)) == len(roles) and all(row[0] == files.owner[0] for row in parents))
     required = spending_required_bytes(spending["filePolicy"])
-    messages = _store_requests(profile_digest)
+    messages = _store_requests(profile_digest, roles)
     identities = []
     replies = b""
 
@@ -3836,51 +3869,52 @@ def _provider_allocations(task, files, profile_digest, paths, spending):
         require(before[:4] == files.slots[name][:4] and checked(folder / name, len(content), True) == content
                 and files.snapshot(name, len(content)) == before)
 
-    def serve(done, payer_id):
+    def serve(done, *reserved):
         nonlocal replies
         marker = canonical_line(dict(reservationSha256=files.digest))
         prefix = b""
         with ExitStack() as stack:
-            for role, path, line in zip(STORE_ROLES, paths, messages.splitlines(keepends=True), strict=True):
+            for role, path, line in zip(roles, paths, messages.splitlines(keepends=True), strict=True):
                 prefix += line
                 while not done.wait(0.01):
-                    row = files.snapshot(STORE_REQUEST, len(prefix))
-                    require(row[:4] == files.slots[STORE_REQUEST][:4])
+                    row = files.snapshot(output, len(prefix))
+                    require(row[:4] == files.slots[output][:4])
                     require(row[4] >= len(prefix) - len(line))
                     if row[4] == len(prefix):
                         break
                     if row[4] > len(prefix) - len(line):
-                        partial = checked(folder / STORE_REQUEST, len(prefix), True)
+                        partial = checked(folder / output, len(prefix), True)
                         require(prefix.startswith(partial) and partial.startswith(prefix[:-len(line)]))
                 else:
                     return
                 location()
                 evidence("started.private.json", marker)
-                evidence(STORE_REQUEST, prefix)
-                evidence(STORE_REPLY, replies)
+                evidence(output, prefix)
+                evidence(response, replies)
                 if not identities:
-                    writer = stack.enter_context(files.open(folder / STORE_REPLY))
+                    writer = stack.enter_context(files.open(folder / response))
                 require_capacity(required, spending_available_bytes(spending))
                 require(not done.is_set())
                 require(task.write(path.relative_to(root).as_posix(), b"", disposable=False) == path)
                 row = database_identity(path)
-                require(row[0] == files.owner[0] and row[:2] not in [payer_id, *identities] and row[4] == 0)
+                require(row[0] == files.owner[0] and row[:2] not in [*reserved, *identities] and row[4] == 0)
                 require(_directory_id(path.parent) == parents[len(identities)])
                 check_reserved_siblings(path, allow_journal=False)
                 answer = f"{role} {row[0]}:{row[1]}:{row[6]}\n".encode("ascii")
-                evidence(STORE_REQUEST, prefix)
-                evidence(STORE_REPLY, replies)
+                evidence(output, prefix)
+                evidence(response, replies)
                 require(len(answer) <= 72 and database_identity(path) == row and not done.is_set())
                 require(writer.write(answer) == len(answer))
                 writer.flush()
                 replies += answer
                 identities.append(row[:2])
+        return tuple(identities)
 
     def verify():
-        require(len(identities) == 2)
+        require(len(identities) == len(roles))
         location()
-        evidence(STORE_REQUEST, messages)
-        evidence(STORE_REPLY, replies)
+        evidence(output, messages)
+        evidence(response, replies)
 
     location()
     return serve, verify
@@ -3893,8 +3927,10 @@ def _payer_operation(task, files, manifest, command, finish):
     stores = files.mode == "owner-stores"
     if stores:
         spending = json.loads(data["runProfile"], object_pairs_hook=unique_json_members)["spendingFile"]
-        serve_provider, verify_provider = _provider_allocations(
+        serve_provider, verify_provider = _store_allocations(
             task, files, manifest["fixturePins"]["providerProfile"]["sha256"], paths[2:4], spending)
+        serve_spending, verify_spending = _store_allocations(
+            task, files, manifest["fixturePins"]["runProfile"]["sha256"], paths[1:2], spending, buyer=True)
     payer = paths[0]
     parent = _directory_id(payer.parent)
     require(parent[0] == files.owner[0])
@@ -3941,7 +3977,9 @@ def _payer_operation(task, files, manifest, command, finish):
                         require(stream.write(reply) == len(reply))
                     allocation.append((row[:2], reply))
                     if stores:
-                        serve_provider(done, row[:2])
+                        provider_ids = serve_provider(done, row[:2])
+                        if not done.is_set():
+                            serve_spending(done, row[:2], *provider_ids)
                     return
             except Exception as error:
                 errors.append(error)
@@ -3964,6 +4002,7 @@ def _payer_operation(task, files, manifest, command, finish):
         if stores:
             require(final[:2] == created and final[4] > 0)
             verify_provider()
+            verify_spending()
             return finish(receipt)
         require(final[:2] == created and 0 < final[4] <= EMPTY_PAYER_CAP)
         payer_pin = pin(checked(payer, EMPTY_PAYER_CAP, True))
@@ -4525,6 +4564,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
         require(len({prepared_payer[0][:2], *provider_ids}) == 3)
         if execution_mode == STORE_MODE:
             outdir.check_provider(manifest["fixturePins"]["providerProfile"]["sha256"], provider_ids)
+            outdir.spending_selection = (manifest["fixturePins"]["runProfile"]["sha256"], recovery_files[1])
         admit_startup("BUYER_EXCHANGE")
         credential.extend(checked(scratch / FILES["credential"], 32, True))
         require(len(credential) == 32 and pin(credential) == manifest["fixturePins"]["credential"])
@@ -4555,6 +4595,8 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
             require(run["status"] == "PROCESS_PROTOCOL_PASS" and run["childObservedLive"] is False
                     and run["providerObserverPreparedBeforeActivation"] is True
                     and run["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_INDEX]))
+            if execution_mode == STORE_MODE:
+                outdir.check_spending()
             require(len(receipts) == len(set(receipts)) == preflight["distinctRequests"])
             finish_phase("buyerExchange", time.monotonic())
             mark_stage("SERVICE_REFUSALS")

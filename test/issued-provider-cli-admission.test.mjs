@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { captureApiCreditCliInvocation } from '../src/api-credit-cli-invocation.js';
 import { types } from 'node:util';
 import * as vm from 'node:vm';
 
@@ -143,14 +144,10 @@ async function storeChannel() {
       if (state.closeFailure === fd) throw new Error('close failed');
     },
   };
-  const unexpected = () => assert.fail('unexpected native dependency');
   const imports = new Map([
-    ['node:buffer', { Buffer }], ['node:fs', ports], ['node:net', { Socket: unexpected }],
-    ['node:process', { default: process }], ['node:stream', { Readable: class {}, Writable: class {} }],
-    ['node:timers', { setTimeout: unexpected, clearTimeout: unexpected }], ['node:util', { types }],
-    ['./buyer-owned-pipe-streams.js', { createBuyerOwnedPipeStreams: unexpected }],
+    ['node:buffer', { Buffer }], ['node:fs', ports], ['node:process', { default: process }],
   ]);
-  const source = readFileSync(new URL('../src/issued-provider-native-pipes.js', import.meta.url), 'utf8');
+  const source = readFileSync(new URL('../src/sqlite-store-owner-channel.js', import.meta.url), 'utf8');
   const entry = new vm.SourceTextModule(source, { context });
   await entry.link(name => {
     const values = imports.get(name);
@@ -161,7 +158,8 @@ async function storeChannel() {
   await entry.evaluate();
   const capture = () => entry.namespace.captureProviderStoreChannel(args);
   const bind = channel => channel.bind(profile, digest, () => { if (state.stopped) throw Error('stopped'); });
-  return { capture, bind, args, state, profile, digest };
+  const spending = () => entry.namespace.captureSpendingStoreChannel({ ...args, keyFd: 4 });
+  return { capture, spending, bind, args, state, profile, digest };
 }
 
 test('owner channel preserves ordered role and profile requests and closes after the second receipt', async () => {
@@ -293,3 +291,44 @@ for (const [argv, mode, target, success] of [
     }
   });
 }
+
+test('only an explicit Linux buyer run accepts two distinct spending descriptors', () => {
+  const command = [...run.with(2, '--key-fd'), '--spending-request-fd', '7', '--spending-reply-fd', '8'];
+  const parse = (args, platform = 'linux') => captureApiCreditCliInvocation(args, '24.19.0', 'node', platform, 'x64');
+  assert.deepEqual(parse(command), { ...parse(command.slice(0, 10)), storeRequestFd: 7, storeReplyFd: 8 });
+  assert.deepEqual(parse(command, 'darwin'), { mode: 'RUNTIME_REFUSED' });
+  for (const raw of ['7', '08', '3', '4', '5', '6', '1024', '2', '8\n', 'Infinity']) {
+    assert.throws(() => parse(command.with(13, raw)));
+  }
+  for (const args of [command.slice(0, 12), command.with(10, '--store-request-fd'),
+    [...journal, ...command.slice(10)]]) assert.throws(() => parse(args));
+});
+
+test('spending uses one request bound to the buyer profile and closes before returning', async () => {
+  const { spending, digest, state } = await storeChannel();
+  const channel = spending(), path = '/memory/spending';
+  const allocate = channel.bind({ storageProfile: { mode: 'CREATE_NEW', databasePath: path } }, digest, () => {});
+  state.respond = () => { state.reply = 'spending 9:43:'; };
+  state.pause = () => { state.reply += '201\n'; };
+  assert.equal(allocate(path), '9:43:201');
+  assert.equal(channel.completed(), true);
+  assert.equal(state.sent, 'spending ' + digest + '\n');
+  assert.deepEqual(state.closed, [7, 8]);
+  assert.throws(() => allocate(path));
+});
+
+test('spending refuses another role, changed path, existing profile or expired opening', async () => {
+  for (const fault of ['role', 'path', 'existing', 'expired', 'extra']) {
+    const { spending, state, digest } = await storeChannel();
+    const channel = spending(), path = '/memory/spending';
+    const storageProfile = { mode: fault === 'existing' ? 'OPEN_EXISTING' : 'CREATE_NEW', databasePath: path };
+    state.respond = () => {
+      state.reply = (fault === 'role' ? 'service' : 'spending') + ' 9:43:201\n' + (fault === 'extra' ? 'x' : '');
+    };
+    const current = () => { if (fault === 'expired') throw Error('stopped'); };
+    assert.throws(() => channel.bind({ storageProfile }, digest, current)(fault === 'path' ? '/other' : path));
+    assert.equal(channel.completed(), false);
+    if (!['role', 'extra'].includes(fault)) assert.equal(state.sent, '');
+    channel.close();
+  }
+});

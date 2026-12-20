@@ -121,9 +121,9 @@ test('link both full role catalogs once from the selected bytes without installe
   });
   assert.deepEqual(result, {
     status: 'APPLICATION_SOURCES_LINKED',
-    buyer: { modules: 181, relativeImports: 486, builtinImports: 336, packageImports: 5,
+    buyer: { modules: 182, relativeImports: 487, builtinImports: 340, packageImports: 5,
       deferredPackageImports: 4, deferredLocalImports: 25 },
-    provider: { modules: 107, relativeImports: 321, builtinImports: 215, packageImports: 1,
+    provider: { modules: 108, relativeImports: 322, builtinImports: 218, packageImports: 1,
       deferredPackageImports: 3, deferredLocalImports: 3 },
     rpc: { modules: 72, relativeImports: 178, builtinImports: 127, packageImports: 1 },
     probes: { modules: 135, relativeImports: 425, builtinImports: 278, packageImports: 0,
@@ -279,7 +279,7 @@ test('top-level statements and dynamic imports remain unevaluated', async () => 
   const result = await linkApplicationSources(path => path === 'src/api-credit-module-source-guard.js'
     ? Buffer.concat([read(path), Buffer.from("\nthrow new Error('guard evaluation');")]) : selected(path));
   assert.equal(result.applicationsExecuted, 0);
-  assert.equal(result.buyer.relativeImports, 486);
+  assert.equal(result.buyer.relativeImports, 487);
 });
 
 test('each deferred launcher must exist in its own role even when the caller pins are updated', async () => {
@@ -306,6 +306,14 @@ test('both deferred namespaces and the target exports participate in the check',
   await refused('src/issued-provider-native-operator.js', text =>
     text.replace('export async function runNativeIssuedProviderOperator', 'async function runNativeIssuedProviderOperator'),
     /^provider-local-3$/);
+});
+
+test('managed spending requires the selected deferred product binding', async () => {
+  const session = 'src/zenon/sdk105-native-api-credit-command-session.js';
+  const method = 'native.openManagedNonDpApiCreditProductApplication';
+  await refused(session, text => text.replace(method, 'native.absent'), /^buyer-local-25$/);
+  await refused(session, text => text.replace(method, 'native.openSdk105NativeNonDpApiCreditProductApplication'),
+    /^buyer-local-coverage$/);
 });
 
 test('each CLI needs its own pre-admission exports and a linked source guard', async () => {

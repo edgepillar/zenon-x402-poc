@@ -15,5 +15,6 @@ export function captureApiCreditCliInvocation(argv, nodeVersion, releaseName, pl
       || releaseName !== 'node'
       || platform !== 'linux' && platform !== 'darwin'
       || architecture !== 'x64' && architecture !== 'arm64') return REFUSED;
+  if (Object.hasOwn(args, 'storeRequestFd') && platform !== 'linux') return REFUSED;
   return args;
 }

@@ -7,7 +7,9 @@ import { captureApiCreditOperatorUtcDay } from '../api-credit-operator-clock.js'
 import { runBuyerOriginalCommandHost } from '../buyer-original-command-host.js';
 import { createNativeApiCreditOperatorPipes } from './native-api-credit-operator-pipes.js';
 import { createNativeApiCreditOperatorKeyLease } from './native-api-credit-operator-key.js';
-import { openSdk105NativeNonDpApiCreditProductSelectionCommandSession } from './sdk105-native-api-credit-command-session.js';
+import { createHash } from 'node:crypto';
+import { captureSpendingStoreChannel } from '../sqlite-store-owner-channel.js';
+import { openManagedNonDpApiCreditProductSession, openSdk105NativeNonDpApiCreditProductSelectionCommandSession } from './sdk105-native-api-credit-command-session.js';
 
 const F = Object.freeze, ON = Readable.prototype.on, RD = Readable.prototype.destroy, WD = Writable.prototype.destroy;
 const NOW = Date.now, DATE = Date, CLOCK = hrtime.bigint, SIGNAL_ON = process.on, SIGNAL_OFF = process.off;
@@ -19,9 +21,10 @@ function fail() { throw new TypeError('API_CREDIT_NATIVE_OPERATOR_UNKNOWN'); }
  * loader. These fixed ports cannot be supplied through argv, JSON or env. */
 export async function runNativeApiCreditOperator(argumentsData) {
   if (arguments.length !== 1 || entered || FAILED.size !== 0) fail();
-  entered = true; let pipes = null;
+  entered = true;
+  let pipes = null, spending = null, digest = null;
   const frame = { pipes: null, pipesEntered: false, commands: null, sessionEntered: false, orphanStop: null, orphanFacts: null,
-    coordinator: null, stopRequested: false, signalUnknown: false, signals: [] };
+    coordinator: null, stopRequested: false, cleanupUnknown: false, signals: [] };
   function stopOrphanCommands() {
     if (frame.orphanStop !== null) return frame.orphanStop;
     const streams = [frame.commands.input, frame.commands.output];
@@ -46,15 +49,32 @@ export async function runNativeApiCreditOperator(argumentsData) {
     frame.orphanStop.then(() => {}, () => {}); return frame.orphanStop;
   }
   const ports = F({
-    readProfile: F(guard => pipes.readProfile(guard, argumentsData.bootstrapMs)),
+    readProfile: F(guard => {
+      const pending = pipes.readProfile(guard, argumentsData.bootstrapMs);
+      if (!spending) return pending;
+      return pending.then(bytes => {
+        try {
+          guard();
+          digest = createHash('sha256').update(bytes).digest('hex');
+          return bytes;
+        } catch {
+          bytes.fill(0);
+          fail();
+        }
+      });
+    }),
     readCredential: F(guard => pipes.readCredential(guard, argumentsData.bootstrapMs)),
     createKeyLease: F((bytes, identity, guard) => createNativeApiCreditOperatorKeyLease(bytes, identity, guard)),
     openSession: F(async (selection, guard, limits) => {
       try {
         guard(); frame.commands = pipes.adoptCommands(guard); guard();
         frame.sessionEntered = true;
-        return await openSdk105NativeNonDpApiCreditProductSelectionCommandSession({ selection,
-          input: frame.commands.input, output: frame.commands.output, limits }, guard);
+        const configuration = { selection, input: frame.commands.input, output: frame.commands.output, limits };
+        if (spending) {
+          const bind = F((file, current) => spending.bind(file, digest, current));
+          return await openManagedNonDpApiCreditProductSession(configuration, guard, bind);
+        }
+        return await openSdk105NativeNonDpApiCreditProductSelectionCommandSession(configuration, guard);
       } catch {
         if (!frame.sessionEntered) {
           selection.release();
@@ -77,7 +97,7 @@ export async function runNativeApiCreditOperator(argumentsData) {
   const onSignal = F(() => {
     frame.stopRequested = true;
     try { if (frame.coordinator !== null) frame.coordinator.requestStop(); }
-    catch { frame.signalUnknown = true; FAILED.add(frame); }
+    catch { frame.cleanupUnknown = true; FAILED.add(frame); }
   });
   let result;
   try {
@@ -88,16 +108,25 @@ export async function runNativeApiCreditOperator(argumentsData) {
     }
     if (frame.stopRequested) fail();
     frame.pipesEntered = true; pipes = createNativeApiCreditOperatorPipes(argumentsData); frame.pipes = pipes;
-    frame.coordinator = createNonDpApiCreditOperatorCoordinator({ arguments: argumentsData, ports });
+    let run = argumentsData;
+    if (Object.hasOwn(argumentsData, 'storeRequestFd') || Object.hasOwn(argumentsData, 'storeReplyFd')) {
+      spending = captureSpendingStoreChannel(argumentsData);
+      const { storeRequestFd, storeReplyFd, ...ordinary } = argumentsData;
+      run = F(ordinary);
+    }
+    frame.coordinator = createNonDpApiCreditOperatorCoordinator({ arguments: run, ports });
     if (frame.stopRequested) frame.coordinator.requestStop();
     result = await frame.coordinator.run();
+    if (spending && !spending.completed()) fail();
   } catch { FAILED.add(frame); fail(); }
   finally {
+    try { spending?.close(); }
+    catch { frame.cleanupUnknown = true; FAILED.add(frame); }
     for (const name of frame.signals) {
       try { Reflect.apply(SIGNAL_OFF, process, [name, onSignal]); }
-      catch { frame.signalUnknown = true; FAILED.add(frame); }
+      catch { frame.cleanupUnknown = true; FAILED.add(frame); }
     }
   }
-  if (frame.signalUnknown) { FAILED.add(frame); fail(); }
+  if (frame.cleanupUnknown) { FAILED.add(frame); fail(); }
   return result;
 }

@@ -18,7 +18,7 @@ const PACKAGES = 'c0d46a22c2122e1a7dda5e5f5bc46d1316b9b464efae67029160f8d124ce66
 const REQUIRE_SITES = '8915ac310279fcf84916463b3844766b977a03e72c57afb7ee9b531adb30d0e8';
 // Ordered [caller, specifier, compact binding, export reads] in catalog order.
 const LOCAL_SITES = {
-  buyer: '8fe5ec6b62a3cac1317e4a1d4f960db9d6640c581d84a4c0bb20263ca04e9ce7',
+  buyer: '134f96eb7754f04b2da77492bf0e9e6f6b3319f16b36ffae0de92b53cc42ffd0',
   provider: 'bebfa0cd8c194d8498aaccc17abede1cf4e7105eddb16a56d2e36ae60aac5fba',
 };
 const SOURCE_GUARD = 'src/api-credit-module-source-guard.js';
