@@ -7908,7 +7908,7 @@ Hold partial state on failure. A `RUNNER_EVIDENCE_MATCHED` result still
 reports `durableFilesRegisteredByRunner=false`. The owner creates these
 five databases and the initial journal separately from the runner's captures.
 
-#### Observe temporary SQLite journal names
+#### Observe temporary SQLite journal names and sample logical sizes
 
 Only the managed v11 store owner opens this observation window. It
 requires Linux, Python `ctypes` and libc support for `inotify_init1`
@@ -7930,16 +7930,34 @@ After command exit and supervisor shutdown, the final drain requires at
 least one complete create/delete pair per role and no open pair.
 Failure of the final check or descriptor close prevents capture promotion.
 
-The private plan and completion receipt include `sqliteJournalEvents`.
-Each contains per-role counts of observed pairs and the SHA-256 of the
-ordered canonical JSON lines `[role, event]`, with events `database`,
-`create` and `delete`. No path or watch descriptor enters this summary.
+During the existing 10 ms supervisor waits after payer allocation, the
+owner drains the queue after checking free space. For each open pair it
+uses `lstat` on the exact journal name and checks the private parent
+identity before and after the read. A visible file must be a private
+single-link regular file on the expected device. The owner drains the
+queue again and counts a sample only if the same pair is still open.
+A missing file contributes no sample. A different inode within the same
+observed pair stops the attempt.
+
+The private plan and completion receipt include `sqliteJournalEvents`
+version 2. Each contains per-role counts of observed pairs and the SHA-256
+of the ordered canonical JSON lines `[role, event]`, with events `database`,
+`create` and `delete`. The digest covers the events alone. The plan pin
+also covers the size summary. No path or file identity enters this summary.
 The owner does not open, adopt or delete a transient file.
 
-These are name observations. [Linux inotify](https://man7.org/linux/man-pages/man7/inotify.7.html)
-can coalesce events and does not identify the writer or measure peak
-bytes. Keep the storage manager's capacity checks, reservations, file
-identity checks and hold policy. A lost owner cannot reconstruct the
+`sizeSampling.passes` counts supervisor sampling passes, including passes
+with no open pair. Each `sizeSampling.byRole` entry reports the number of
+accepted `samples`, the number of distinct `sampledCycles` they cover and
+`maximumLogicalBytes` as a decimal string. An observed empty file has size
+`"0"`. If all journals for a role disappear between checks, its maximum
+is `null` even when `observedCycles` is positive.
+
+[Linux inotify](https://man7.org/linux/man-pages/man7/inotify.7.html)
+can coalesce events and does not identify the writer. Sampling can miss
+growth between reads. It cannot establish the actual peak, simultaneous
+usage or allocated blocks. Keep the storage manager's capacity checks,
+reservations, file identity checks and hold policy. A lost owner cannot reconstruct the
 queue from the directory. Keep execution on hold pending independent
 storage accounting and Linux qualification. Tests use simulated event
 records and a substitute for the libc interface.
