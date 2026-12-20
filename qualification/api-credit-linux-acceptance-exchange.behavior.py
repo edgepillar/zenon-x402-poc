@@ -3170,6 +3170,21 @@ class ExchangeTests(unittest.TestCase):
     def test_managed_revisions_require_manager_support_before_launch(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-no-exchange")
 
+    def test_managed_store_start_rechecks_the_reserved_selection_before_supervision(self):
+        for fault in ("manifest", "runtime", "sources", "fixtures", "journal-parent"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-start-" + fault)
+
+    def test_managed_store_start_refuses_a_stale_window_or_capacity_before_supervision(self):
+        for fault in ("early", "closed", "space"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-start-" + fault)
+
+    def test_managed_store_start_rechecks_after_the_supervisor_starts(self):
+        for fault in ("late-closed", "late-space", "late-exchange", "late-parent", "late-device", "late-slot"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-start-" + fault)
+
     def test_managed_revisions_allow_direct_inclusion_without_an_intermediate_ack(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-direct")
 
@@ -3557,6 +3572,71 @@ class ExchangeTests(unittest.TestCase):
             stream.write(b"a" * scope["CAPS"]["runReplies"])
             stream.write(b"b")
 
+    def check_store_start_refusal(self, case, scope, data, task, run, slots, ids, journal_parent):
+        ports = scope["main"].__globals__
+        late = case.startswith("late-")
+        supervisor = Mock()
+        task.run.side_effect = AssertionError("unexpected foreground call")
+        before = slots.copy()
+        policy = json.loads(data["runProfile"])["spendingFile"]["filePolicy"]
+        required = scope["spending_required_bytes"](policy)
+        old_directory, read = ports["_directory_id"], ports["checked"]
+
+        def change():
+            if case == "manifest":
+                def changed(path, cap, private):
+                    if path == task.scratch / "manifest.private.json":
+                        return b"changed"
+                    return read(path, cap, private)
+                ports["checked"] = changed
+            elif case == "runtime":
+                ports["binary_pin"] = Mock(return_value=scope["pin"](b"different"))
+            elif case == "sources":
+                ports["verify_sources"] = Mock(side_effect=ValueError("source mismatch"))
+            elif case == "fixtures":
+                ports["read_fixture_inputs"] = Mock(side_effect=ValueError("fixture mismatch"))
+            elif case.endswith("parent"):
+                ports["_directory_id"] = lambda p: (7, 91) if p == journal_parent else old_directory(p)
+            elif case.endswith("space"):
+                ports["spending_available_bytes"] = lambda _: required - 1
+            elif case == "late-device":
+                ports["spending_device_observation"] = Mock(return_value="FILE_DEVICE_DIFFERS")
+            elif case == "late-slot":
+                ids["started.private.json"] += 100
+            elif case == "late-exchange":
+                task.exchange_registered = None
+            else:
+                # The selected window opens at 998000 and closes before 1003900.
+                ms = {"early": 997999, "closed": 1003900, "late-closed": 1003900}[case]
+                ports["time"] = SimpleNamespace(monotonic=lambda: 10, time_ns=lambda: ms * 1000000)
+
+        if late:
+            supervisor.start.side_effect = change
+        else:
+            change()
+        done, ready = threading.Event(), threading.Event()
+        ports["threading"] = SimpleNamespace(Event=Mock(side_effect=(done, ready)), Thread=Mock(return_value=supervisor))
+
+        def join():
+            self.assertTrue(done.is_set() and ready.is_set())
+
+        supervisor.join.side_effect = join
+        with self.assertRaises(ValueError) as stopped:
+            run(timeout=100)
+        if case.endswith("space"):
+            self.assertIsInstance(stopped.exception, scope["CapacityError"])
+            self.assertEqual(stopped.exception.shortfall_bytes, 1)
+        if case == "early" or case.endswith("closed"):
+            self.assertEqual(str(stopped.exception), "MANAGED_STORE_START_WINDOW")
+        ports["_directory_id"] = Mock(side_effect=AssertionError("reused reservation"))
+        with self.assertRaises(ValueError):
+            run(timeout=100)
+        self.assertEqual((supervisor.start.call_count, supervisor.join.call_count), (int(late), int(late)))
+        task.run.assert_not_called()
+        task.record.assert_not_called()
+        self.assertEqual(slots, before)
+        self.assertEqual(len(slots), 57)
+
     def execution_capture(self, scope, manifest, data, fault):
         # Use the real owner reservation, candidate flow, writers, final readback
         # and retention. Each declared process supplies only in-memory output.
@@ -3760,6 +3840,8 @@ class ExchangeTests(unittest.TestCase):
             return read(path, cap, private)
 
         def info(path, cap, private):
+            if path == root / scope["FILES"]["runProfile"]:
+                return SimpleNamespace(st_dev=7)
             size = len(slots[path.name])
             if size > cap:
                 raise ValueError("occupied")
@@ -4057,6 +4139,11 @@ class ExchangeTests(unittest.TestCase):
                     command, run = scope["prepare_candidate_store_evidence"](task, **options)
                     self.assertEqual(command[5], "--execute-owner-stores")
                     self.assertFalse(allocated or calls)
+                    if fault.startswith("stores-start-"):
+                        self.check_store_start_refusal(fault.removeprefix("stores-start-"), scope, data, task,
+                                                       run, slots, ids, journal.parent)
+                        self.assertFalse(allocated or retained or calls or credential_reads)
+                        return
                     if fault == "stores-no-exchange":
                         with self.assertRaisesRegex(ValueError, "MANAGED_JOURNAL_EXCHANGE_UNAVAILABLE"):
                             run(timeout=100)

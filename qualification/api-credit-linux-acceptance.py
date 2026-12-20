@@ -4308,12 +4308,67 @@ def _serve_revisions(task, files, done, selection, pair, spending, stores):
     return sent, received, rows
 
 
+def _funding_profiles(data):
+    buyer = json.loads(data["runProfile"], object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+    provider = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+    require(type(buyer) is dict and type(provider) is dict)
+    budget = buyer["configuration"]["fundingOptions"]["deadlineMs"]
+    require(type(budget) is int and 1 <= budget <= 60000)
+    return buyer, provider, budget
+
+
+def _bind_store_start(task, files, paths, journal_profile):
+    """Bind the destinations now. Recheck the reviewed inputs on the single launch attempt."""
+    journal = json.loads(journal_profile, object_pairs_hook=unique_json_members)["journal"]
+    directories = {path.parent for path in paths} | {absolute_host_path(journal["directory"]).parent}
+    parents = {path: _directory_id(path) for path in directories}
+    selected = json.loads(files.raw, object_pairs_hook=unique_json_members)
+
+    def check_binding():
+        if not callable(getattr(task, "exchange_registered", None)):
+            raise ValueError("MANAGED_JOURNAL_EXCHANGE_UNAVAILABLE")
+        require(os.environ.get("SPV_TASK_SCRATCH", str(files.root)) == str(files.root)
+                and task.scratch == files.root and _directory_id(files.root) == files.owner
+                and _directory_id(files.folder) == files.directory)
+        require(all(_directory_id(path) == identity for path, identity in parents.items()))
+
+    def recheck():
+        check_binding()
+        manifest, manifest_pin = read_manifest(files.root, files.root / "manifest.private.json",
+                                               selected["manifestPin"]["sha256"])
+        require(canonical_line(_candidate_selection(manifest, manifest_pin)) == files.raw)
+        repo = Path(manifest["repository"])
+        require(repo / ACCEPTANCE_ENTRY == Path(__file__).resolve())
+        recheck_launch_pins(repo, manifest["sourcePins"], Path(manifest["node"]["path"]), selected["runtimeBinaryPin"])
+        data, observed = read_fixture_inputs(files.root, manifest["fixturePins"])
+        require(observed == paths)
+        buyer, provider, budget = _funding_profiles(data)
+        window = read_fixture_funding_window(read_fixture_purchase_terms(buyer), provider, data["observerPreparation"])
+        spending = buyer["spendingFile"]
+        required = spending_required_bytes(spending["filePolicy"])
+
+        def admit():
+            files.verify()
+            require(spending_device_observation(files.root / FILES["runProfile"], CAPS["runProfile"],
+                                                spending["filePolicy"]["expectedDevice"]) == "MATCH")
+            require_capacity(required, spending_available_bytes(spending))
+            check_binding()
+            if not funding_window_covers_budget(window, time.time_ns() // 1_000_000, budget, BUYER_SERVICE_PAUSE_MS):
+                raise ValueError("MANAGED_STORE_START_WINDOW")
+
+        admit()
+        return admit
+
+    return recheck
+
+
 def _payer_operation(task, files, manifest, command, finish):
     # Only pinned fixtures select destinations. Preparation reserves captures only.
     root, folder = files.root, files.folder
     data, paths = read_fixture_inputs(root, manifest["fixturePins"])
     stores = files.mode == "owner-stores"
     if stores:
+        recheck_start = _bind_store_start(task, files, paths, data["providerJournalProfile"])
         spending = json.loads(data["runProfile"], object_pairs_hook=unique_json_members)["spendingFile"]
         profile_digest = manifest["fixturePins"]["providerProfile"]["sha256"]
         limit = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members)["journal"]["maxFileBytes"]
@@ -4348,8 +4403,9 @@ def _payer_operation(task, files, manifest, command, finish):
         allocation = []
         revisions = []
         errors = []
-        if stores and not callable(getattr(task, "exchange_registered", None)):
-            raise ValueError("MANAGED_JOURNAL_EXCHANGE_UNAVAILABLE")
+        if stores:
+            admit = recheck_start()
+            ready = threading.Event()
 
         def serve_stores():
             provider_ids = serve_provider(done, allocation[0][0])
@@ -4360,6 +4416,9 @@ def _payer_operation(task, files, manifest, command, finish):
 
         def serve():
             try:
+                if stores:
+                    # No allocation may start while the owner is still checking the reservation.
+                    ready.wait()
                 while not done.wait(0.01):
                     observed = files.snapshot(PAYER_REQUEST, len(message))
                     require(observed[:4] == files.slots[PAYER_REQUEST][:4])
@@ -4395,9 +4454,15 @@ def _payer_operation(task, files, manifest, command, finish):
         supervisor = threading.Thread(target=serve)
         supervisor.start()
         try:
+            if stores:
+                # Starting the supervisor can consume the rest of the window.
+                admit()
+                ready.set()
             receipt = task.run(command.copy(), timeout=timeout, stdout_limit=65536, retain_argv=True)
         finally:
             done.set()
+            if stores:
+                ready.set()
             supervisor.join()
         if errors:
             if isinstance(errors[0], _UnconfirmedExchange):
@@ -4618,12 +4683,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
         if staged_files.mode == "offer-refusal":
             input_selection.update(_offer_selection(data))
         require(staged_files.raw == canonical_line(input_selection))
-    run_profile = json.loads(data["runProfile"], object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
-    provider_profile = json.loads(data["providerProfile"], object_pairs_hook=unique_json_members,
-                                  parse_constant=reject_json_constant)
-    require(type(run_profile) is dict and type(provider_profile) is dict)
-    funding_budget_ms = run_profile["configuration"]["fundingOptions"]["deadlineMs"]
-    require(type(funding_budget_ms) is int and 1 <= funding_budget_ms <= 60000)
+    run_profile, provider_profile, funding_budget_ms = _funding_profiles(data)
     funding_and_pause_ms = funding_budget_ms + BUYER_SERVICE_PAUSE_MS
     observer_budget_ms = 0
     if retained_funding:
