@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_RECEIPT = 64 * 1024
-MIN_EXCHANGE_CASES = 188
+MIN_EXCHANGE_CASES = 192
 NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
         "--allow-fs-read=src", "--allow-fs-read=qualification")
 # The source suites never evaluate the selected application modules.
@@ -86,7 +86,7 @@ SUITES = {
     "negative": (40, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (90, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (44, "G1_BUYER_PURCHASE_WINDOW_DATA"),
-    "offer-refusal": (47, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
+    "offer-refusal": (48, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
     "original-grant-inspection": "qualification/original-grant-inspection.behavior.mjs",
@@ -281,6 +281,7 @@ REQUIRED = {
         "operator-byte-budget-selected-limits-drive-the-actual-100-call-and-replay-data-session",
     },
     "offer-refusal": {
+        "linux-preflight-serializes-only-the-expected-empty-journal-for-the-owner",
         "linux-preflight-separates-selection-and-observer-refusals-before-verification",
         "linux-preflight-numbers-the-query-and-100-service-proof-inputs-in-submission-order",
         "linux-rpc-observations-reproduce-all-four-routes-and-their-pins",

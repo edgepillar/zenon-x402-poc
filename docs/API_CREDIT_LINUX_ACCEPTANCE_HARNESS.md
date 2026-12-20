@@ -748,7 +748,7 @@ Modules shared by both roles count once per role.
 | Buyer | 181 | 486 | 336 | 5 | 4 | 25 |
 | Provider | 107 | 321 | 215 | 1 | 3 | 3 |
 | RPC server | 72 | 178 | 127 | 1 | Out of scope | Out of scope |
-| Clean G1 helper programs (combined) | 135 | 423 | 278 | 0 | 3 | 8 |
+| Clean G1 helper programs (combined) | 135 | 425 | 278 | 0 | 3 | 8 |
 
 V8 links the checked source bytes in separate module maps without
 evaluating application code. Static relative requests from each role stay
@@ -7061,8 +7061,55 @@ floor and reservations still apply.
 Preserve failures, incomplete writes and unexpected sidecars for review.
 Never retry in the same task or reuse the resulting database in a clean
 candidate. This path establishes no permission to launch a full run.
-The other four databases, interrupted SQLite journals and the provider
-journal still require separate ownership support.
+The other four databases, interrupted SQLite journals and subsequent
+provider journal updates still require separate ownership support.
+
+## Initialize the empty provider journal under task ownership
+
+For a separate v11 setup check, choose this operation in place of
+`prepare_candidate_payer_setup` on a fresh task. Preparation reserves
+the same payer evidence and leaves both durable destinations absent.
+Review the command and the additional owner writes before authorizing
+execution. The code has only been exercised with simulated storage and
+processes.
+
+```python
+command, run_once = runner["prepare_candidate_journal_setup"](
+    task, python=reviewed_python, manifest_sha256=reviewed_manifest_sha256,
+)
+```
+
+The single-use `run_once(timeout=...)` operation runs the same
+`--check-owner-payer` command. The timeout covers that foreground command.
+Its preflight uses `--initial-journal-state` to include the empty state
+from the product serializer in the private 8192-byte capture. The payer
+check alone never creates the journal. Only this additional owner step
+uses those bytes, after the public offer refusal, payer close and
+successful retention of the payer and all captures.
+
+1. Read the protected preflight object by its verified digest. Match the
+   journal profile and the independent pin for the 141-byte revision-zero
+   state. Select the destination solely from the pinned fixture. Check
+   the manifest, private parents, device and absent destinations again.
+2. Allow for both files, their directory and retention overhead in the
+   task budget. The owner checks the spending floor and the profile's
+   operation budget during initialization and retention. These checks
+   cannot interrupt a blocked filesystem operation.
+3. The first exclusive task write registers the new directory and
+   `settlement-journal.json`. Sync the parent, state and directory and
+   check the exact contents before writing the empty
+   `.settlement-journal.initialized`. Sync the marker and directory.
+   Verify identities, names, contents and close outcomes throughout.
+4. Retain the marker first, then the state, checking the remaining
+   entries after each promotion. Require `OWNER_JOURNAL_RETAINED`,
+   `linux-journal-allocation.json`, the referenced evidence and successful
+   task closure together. Preserve partial evidence on any failure.
+
+This check leaves no reusable live journal. It starts no provider or
+RPC process and does not run the provider initialization CLI. Full
+execution still initializes the journal after both RPC listeners are
+ready. It needs independent support for atomic file replacements because
+each replacement changes the registered inode. G1 remains open.
 
 ## Reserve process evidence for a full candidate
 

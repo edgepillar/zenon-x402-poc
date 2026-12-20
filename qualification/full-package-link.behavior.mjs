@@ -126,7 +126,7 @@ test('link both full role catalogs once from the selected bytes without installe
     provider: { modules: 107, relativeImports: 321, builtinImports: 215, packageImports: 1,
       deferredPackageImports: 3, deferredLocalImports: 3 },
     rpc: { modules: 72, relativeImports: 178, builtinImports: 127, packageImports: 1 },
-    probes: { modules: 135, relativeImports: 423, builtinImports: 278, packageImports: 0,
+    probes: { modules: 135, relativeImports: 425, builtinImports: 278, packageImports: 0,
       deferredPackageImports: 3, deferredBuiltinImports: 1, deferredLocalImports: 8 },
     installedFilesChecked: 0, applicationsExecuted: 0,
   });
@@ -218,6 +218,8 @@ test('G1 helper entries and their deferred store bodies link without evaluation'
 
 test('the G1 loader rejects absent preflight and negative probe exports and unselected helper files', async () => {
   await refuseProbe(linux('acceptance-preflight'), 'captureLinuxBundleInputs', 'missingBundle', /^probes-link-1$/);
+  await refuseProbe(linux('acceptance-preflight'), 'createSettlementJournalInitialization', 'missingState', /^probes-link-1$/);
+  await refuseProbe(linux('acceptance-preflight'), 'decodeIssuedProviderJournalSetup', 'missingProfile', /^probes-link-1$/);
   await refuseProbe(linux('negative-probe'), 'collectApiCreditNegativeHttpReply', 'missingReply', /^probes-link-4$/);
   await refuseProbe(linux('ledger-probe'), './api-credit-linux-signer-contract.mjs',
     './api-credit-linux-unselected.mjs', /^probes-resolve-5$/);

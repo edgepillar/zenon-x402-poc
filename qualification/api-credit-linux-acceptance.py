@@ -1021,6 +1021,9 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             selector = selectors.DefaultSelector()
             owned.callback(selector.close)
             extra = {}
+            if stage == "preflight" and isinstance(outdir, _ExecutionOutputs) and outdir.files.mode == "payer-only":
+                require(not refusal)
+                commands[stage] += ("--initial-journal-state",)
             if stage == "payer-setup" and isinstance(outdir, _ExecutionOutputs) and outdir.files.mode == "payer-only":
                 fds = outdir.payer_descriptors(owned)
                 commands[stage] += ("--owner-create", *map(str, fds))
@@ -3614,6 +3617,137 @@ def prepare_candidate_evidence(task, *, python, manifest_sha256, mode):
 def prepare_candidate_payer_setup(task, *, python, manifest_sha256):
     """Reserve v11 evidence for a single-use setup ending before RPC and provider launch."""
     return _prepare_staged_check(task, python, manifest_sha256, "payer-only")
+
+
+def prepare_candidate_journal_setup(task, *, python, manifest_sha256):
+    """Run the payer check once, then let the task owner initialize and retain a fresh journal."""
+    root = absolute_host_path(str(task.scratch))
+    owner = _directory_id(root)
+    manifest, manifest_pin = read_manifest(root, root / "manifest.private.json", manifest_sha256)
+    pins = manifest["fixturePins"]
+    require(manifest["version"] == MANIFEST_VERSION and SPV_FIXTURE not in pins)
+    data, _ = read_fixture_inputs(root, pins)
+    profile = json.loads(data["providerJournalProfile"], object_pairs_hook=unique_json_members)
+    directory = absolute_host_path(profile["journal"]["directory"])
+    parent = _directory_id(directory.parent)
+    require(parent[0] == owner[0] and str(parent[0]) == profile["expectedDevice"])
+    budget = profile["operationBudgetMs"]
+    require(type(budget) is int and 1 <= budget <= 60000)
+    spending = json.loads(data["runProfile"], object_pairs_hook=unique_json_members)["spendingFile"]
+    required = spending_required_bytes(spending["filePolicy"])
+    command, payer_once = prepare_candidate_payer_setup(task, python=python, manifest_sha256=manifest_sha256)
+    used = False
+
+    def location():
+        require(task.scratch == root and _directory_id(root) == owner and _directory_id(directory.parent) == parent)
+
+    def run(*, timeout):
+        nonlocal used
+        require(not used)
+        used = True
+        location()
+        require(optional_lstat(directory) is None)
+        result = payer_once(timeout=timeout)
+        location()
+        require(result["manifestPin"] == manifest_pin and result["status"] == "PAYER_SETUP_EVIDENCE_MATCHED")
+        ref = result["registeredFiles"]["preflight.stdout.private.json"]
+        require_pin(ref, 1, 8192)
+        raw = checked(task.store.object(ref["sha256"], expected_bytes=ref["bytes"]), 8192, True)
+        require(pin(raw) == ref)
+        summary = json.loads(raw, object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
+        require(summary["status"] == "PREFLIGHT_PASS"
+                and summary["inputPins"]["providerJournalProfile"] == pins["providerJournalProfile"])
+        state = summary.get("initialJournalState")
+        require(type(state) is str and state.isascii())
+        state = state.encode("ascii")
+        # Independent review pin for the product's revision-zero serialization, including its final LF.
+        require(pin(state) == dict(bytes=141, sha256="057dafbf75e4e1ddca1c8c35296fdee1562f738634ef508471967dddade428c0"))
+        # The closed payer has been consumed into protected storage. Recheck
+        # the complete fixture namespace before entering the journal phase.
+        require(read_manifest(root, root / "manifest.private.json", manifest_sha256)[1] == manifest_pin)
+        read_fixture_inputs(root, pins)
+        deadline = time.monotonic() + budget / 1000
+
+        def guard():
+            location()
+            require_capacity(required, spending_available_bytes(spending))
+            require(time.monotonic() < deadline)
+
+        retained = _initialize_owner_journal(task, root, directory, parent, state, guard)
+        evidence = dict(status="OWNER_JOURNAL_RETAINED", reservationSha256=result["reservationSha256"],
+                        manifestPin=manifest_pin, profile=pins["providerJournalProfile"], preflight=ref,
+                        payer=result["retainedPayer"], journal=retained, providerProcesses=0, rpcProcesses=0,
+                        productAcceptance="NOT_ESTABLISHED")
+        task.record("linux-journal-allocation.json", evidence)
+        return evidence
+
+    return command, run
+
+
+def _sync_owner_entry(path, expected, *, directory=False):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_DIRECTORY if directory else 0)
+    fd = os.open(path, flags)
+    try:
+        def verify():
+            info = os.fstat(fd)
+            if directory:
+                require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700
+                        and info.st_uid == os.getuid() and (info.st_dev, info.st_ino) == expected == _directory_id(path))
+            else:
+                require(private_file_identity(info) == expected == database_identity(path))
+        verify()
+        os.fsync(fd)
+        verify()
+    finally:
+        os.close(fd)
+
+
+def _initialize_owner_journal(task, root, directory, parent, state, guard):
+    # The first exclusive task write registers the new directory and state
+    # together. Never import a pre-existing directory or repair a prefix.
+    entries = {}
+
+    def verify(leaf):
+        guard()
+        require(_directory_id(directory) == leaf)
+        names = iter(directory.iterdir())
+        require({next(names, None) for _ in entries} == entries.keys() and next(names, None) is None)
+        for path, (row, content) in entries.items():
+            require(database_identity(path) == row and checked(path, len(content), True) == content
+                    and database_identity(path) == row)
+        require(_directory_id(directory) == leaf)
+        guard()
+
+    guard()
+    require(optional_lstat(directory) is None)
+    for name, content in (("settlement-journal.json", state), (".settlement-journal.initialized", b"")):
+        path = directory / name
+        require(task.write(path.relative_to(root).as_posix(), content, disposable=False) == path)
+        guard()
+        if not entries:
+            leaf = _directory_id(directory)
+            require(leaf[0] == parent[0] and leaf != parent)
+            _sync_owner_entry(directory.parent, parent, directory=True)
+        row = database_identity(path)
+        require(row[0] == parent[0] and row[4] == len(content)
+                and all(row[:2] != previous[:2] for previous, _ in entries.values()))
+        entries[path] = row, content
+        _sync_owner_entry(path, row)
+        _sync_owner_entry(directory, leaf, directory=True)
+        verify(leaf)
+
+    # Consume the marker first so that interruption cannot leave a ready
+    # marker alongside a missing state. Check every remaining entry again.
+    retained = {}
+    while entries:
+        path, (_, content) = entries.popitem()
+        expected = pin(content)
+        ref = task.preserve(path, expected_sha=expected["sha256"], expected_bytes=len(content))
+        require_pin(ref, len(content), len(content))
+        require(ref == expected)
+        retained[path.name] = ref
+        verify(leaf)
+    return retained
 
 
 def _payer_operation(task, files, manifest, command, finish):
