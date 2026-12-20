@@ -925,7 +925,7 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(report["recordedHistoryInputPin"], pin(expected_history_line(encode, text_inputs)))
             self.assertIs(report["fundingWindowFitsAtCheck"], True)
             self.assertEqual(report["fundingStartWindowMs"], {"opensIn": "-3000", "closesIn": "2900"})
-            self.assertEqual(report["startupDeadlineAllowanceMs"], 2849)
+            self.assertEqual(report["startupDeadlineAllowanceMs"], 2848)
             self.assertEqual(report["spendingRequiredFreeBytes"], "10737623040")
             self.assertEqual(report["spendingAvailableFreeBytes"], "10737623040")
             self.assertEqual(report["spendingShortfallBytes"], "0")
@@ -1108,9 +1108,10 @@ class ExchangeTests(unittest.TestCase):
                 "checked": Mock(side_effect=AssertionError("unexpected child evidence read")),
         }), patch.object(Path, "mkdir") as mkdir, patch("sys.stdout", stdout):
             fixtures.return_value = ({**base, **timing_fixture_data(encode, 100)}, ())
-            with patch.dict(manifest, {"totalMs": 2151}), self.assertRaises(ValueError):
-                main()
-            with patch.dict(manifest, {"totalMs": 2152}):
+            for total in (2151, 2152):
+                with patch.dict(manifest, {"totalMs": total}), self.assertRaises(ValueError):
+                    main()
+            with patch.dict(manifest, {"totalMs": 2153}):
                 main()
             for budget in (True, 0, 60001):
                 fixtures.return_value = ({**base, **timing_fixture_data(encode, budget)}, ())
@@ -1411,8 +1412,9 @@ class ExchangeTests(unittest.TestCase):
                              "commitmentMomentumHash": "b" * 64}),
         }
         # Two observer children, 3000 ms of observer overhead, 250 ms
-        # for funding and one mandatory pause in each process.
-        reserved_ms = 2 * 200 + 3000 + 250 + 1050 + 1001
+        # for funding, the service pause and the whole history bootstrap.
+        # The first probe also needs a positive opening allowance.
+        reserved_ms = 2 * 200 + 3000 + 250 + 1050 + 1002
         manifest = {"version": 11, "node": {"path": "/selected/node", **runtime},
                     "repository": str(HARNESS.resolve().parents[1]),
                     "sourcePins": [{"path": name} for name in sorted(scope["SPV_SOURCES"])],
@@ -2104,7 +2106,8 @@ class ExchangeTests(unittest.TestCase):
         write.assert_called_once()
         self.assertEqual(provider.report["commandsWritten"], 0)
         self.assertEqual(provider.report["serviceWindowRefusal"], dict(
-            stage="ACTIVATE", frameBytesWritten=3, requiredPauseMs=1050, minimumRecoveryBootstrapMs=1002,
+            stage="ACTIVATE", frameBytesWritten=3, requiredPauseMs=1050,
+            minimumRecoveryBootstrapMs=1002, minimumBeforeHistoryMs=1003,
             purchaseTimeRefused=True, deadlineRefused=False))
         self.assertEqual(provider.report["status"], "UNKNOWN")
         ready.close.assert_called_once()
@@ -2211,20 +2214,23 @@ class ExchangeTests(unittest.TestCase):
                     "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
                     "selectors": SimpleNamespace(DefaultSelector=lambda: selector, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
                     "os": SimpleNamespace(set_blocking=lambda *_: None, read=lambda fd, _: next(reads[fd]), write=write),
-                    "time": SimpleNamespace(monotonic=lambda: 2.125 if child.wait.called else clock.now),
+                    "time": SimpleNamespace(monotonic=lambda: 2.125 if child.wait.called else clock.now,
+                                            time_ns=lambda: 1001000 * 1_000_000),
                     "fresh_file": lambda path: capture_file(files, path.name),
                 }), contextlib.nullcontext() if accepted else self.assertRaises(ValueError) as error:
                     role = scope["ADMISSION_ROLES"].get(name)
                     payload = (role + "\n").encode() if role else b"{}"
                     if name in scope["PROBE_INPUT_CAPS"]:
                         payload = b'{"id":"selected","marker":"\\u0061","value":"\xc3\xa9"}'
-                    stage("node", Path("/repo"), Path("/out"), payload, 3.5, {}, name, peer)
+                    observer = name == "observer-preparation"
+                    stage("node", Path("/repo"), Path("/out"), payload, 4.5 if observer else 3.5, {}, name, peer,
+                          observer_window=FUNDING_WINDOW if observer else None)
                 report = json.loads(files[name + ".process.private.json"])
                 if not accepted:
                     self.assertEqual(isinstance(error.exception, scope["ProbePurchaseWindowRefused"]), window_refused)
                 self.assertIs(report.get("purchaseWindowRefused", False), window_refused)
                 if name in scope["PROBE_INPUT_CAPS"]:
-                    budget = 498 if name in ("service-negatives", "ledger-before") else 1500
+                    budget = {"observer-preparation": 448, "service-negatives": 498, "ledger-before": 498}.get(name, 1500)
                     payload = b"".join(scope["probe_payload_parts"](name, payload, budget))
                 self.assertEqual(bytes(written), payload)
                 self.assertEqual(report["inputBytesWritten"], len(payload))
@@ -2994,10 +3000,10 @@ class ExchangeTests(unittest.TestCase):
                     else:
                         self.assertEqual(_args[-1], scope["SPV_STAGE"])
                         self.assertEqual(trace, ["offer-refusal"])
-                        self.assertEqual(_args[4], 17 - 2.151)
+                        self.assertEqual(_args[4], 17 - 2.152)
                         self.assertEqual(json.loads(_args[3])["input"]["serializedCheckpoint"], checkpoint["serializedCheckpoint"])
                         trace.append("observation")
-                        clock.now += 3  # Only the funding and pause allowance should remain reserved.
+                        clock.now += 3  # Leave funding, service pause and history bootstrap reserved.
                         if drift == "observer-delay":
                             current_wall_ms += 5000
 
@@ -3539,6 +3545,37 @@ class ExchangeTests(unittest.TestCase):
         self.assertNotIn("providerObserverPreparedBeforeActivation", ports.report)
         self.assertEqual(ports.steps[0], ("activate", b""))
 
+    def test_observer_launch_rechecks_both_clocks_after_framing(self):
+        scope = runpy.run_path(str(HARNESS))
+        stage = scope["bounded_stage"]
+        for late, wall_ms, allowed in ((0.9475, 1001000, False), (0.9465, 1004000, False),
+                                       (0.9465, 1003999, True)):
+            with self.subTest(late=late, wall_ms=wall_ms):
+                clock = SimpleNamespace(now=0, wall_ms=1001000)
+                files, launch = {}, Mock(side_effect=OSError("simulated process boundary"))
+
+                def frame(name, data, available):
+                    self.assertEqual(available, 948)
+                    clock.now, clock.wall_ms = late, wall_ms
+                    return scope["probe_payload_parts"](name, data, available)
+
+                with patch.dict(stage.__globals__, {
+                    "fresh_file": lambda path: capture_file(files, path.name), "probe_payload_parts": frame,
+                    "time": SimpleNamespace(monotonic=lambda: clock.now, time_ns=lambda: clock.wall_ms * 1_000_000),
+                    "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
+                    "selectors": SimpleNamespace(DefaultSelector=Mock()),
+                }), self.assertRaises(OSError if allowed else ValueError):
+                    stage("node", Path("/repo"), Path("/out"), b"{}", 3, {}, "observer-preparation",
+                          peer=Mock(), observer_window=FUNDING_WINDOW)
+                report = json.loads(files["observer-preparation.process.private.json"])
+                self.assertEqual(launch.call_count, int(allowed))
+                self.assertEqual(report["launchEntered"], allowed)
+                self.assertEqual(report["observerWindowRefused"], wall_ms == 1004000)
+                if late == 0.9475:
+                    self.assertTrue(report["historyBudgetRefused"])
+                    self.assertEqual(report["reservedServicePauseMs"], 1050)
+                    self.assertEqual(report["remainingWholeMs"], 2052)
+
     def test_observer_preparation_requires_exact_receipt_for_the_selected_input(self):
         prepare = runpy.run_path(str(HARNESS))["prepare_provider_observer"]
         selection = b'{"providerProfile":"profile","providerActivation":"activation","observerPreparation":"evidence"}'
@@ -3548,14 +3585,14 @@ class ExchangeTests(unittest.TestCase):
         provider = object()
         outdir = Path("/declared/output")
         with patch.dict(prepare.__globals__, {"bounded_stage": stage, "checked": read}):
-            prepare("node", Path("/repo"), outdir, selection, 5, {}, provider)
+            prepare("node", Path("/repo"), outdir, selection, 5, {}, provider, FUNDING_WINDOW)
             self.assertIs(stage.call_args.args[3], selection)
             self.assertEqual(stage.call_args.args[6], "observer-preparation")
-            self.assertEqual(stage.call_args.kwargs, {"peer": provider})
+            self.assertEqual(stage.call_args.kwargs, {"peer": provider, "observer_window": FUNDING_WINDOW})
             read.assert_called_once_with(outdir / "observer-preparation.stdout.private.json", 4096, True)
             read.return_value = marker.replace(b"READY", b"PREPARED")
             with self.assertRaises(ValueError):
-                prepare("node", Path("/repo"), outdir, selection, 5, {}, provider)
+                prepare("node", Path("/repo"), outdir, selection, 5, {}, provider, FUNDING_WINDOW)
 
     def test_one_reply_followed_by_close_can_finish(self):
         self.check_completion(1)
@@ -4047,7 +4084,8 @@ class ExchangeTests(unittest.TestCase):
                     self.assertEqual((report["commandsWritten"], report["repliesMatched"]), (0, 1))
                     self.assertEqual(report["status"], "UNKNOWN")
                     self.assertEqual(report["serviceWindowRefusal"], dict(
-                        stage="ACTIVATE", frameBytesWritten=written, requiredPauseMs=1050, minimumRecoveryBootstrapMs=1002,
+                        stage="ACTIVATE", frameBytesWritten=written, requiredPauseMs=1050,
+                        minimumRecoveryBootstrapMs=1002, minimumBeforeHistoryMs=1003,
                         purchaseTimeRefused=clock == "wall_ms", deadlineRefused=clock == "now"))
                     self.assertTrue(report["childObservedLive"])
                     self.assertEqual(ports.steps[0], selected)
@@ -4344,13 +4382,40 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual("submitFunding" in matched, index > 2)
                 self.assertNotIn("exactReplay", matched)
 
+    def test_delayed_funding_reply_stops_before_observer_or_activation(self):
+        commands, expected, replies, _, exchange_with = self.receipt_dialogue()
+        for issue, wall, now, limits in (
+                ("future", 997999, 0, {}), ("age", 1004000, 0, {}),
+                ("expiry", 1006000, 0, dict(maximumInitialAgeSeconds=10)),
+                ("purchase", 1003000, 0, dict(purchaseExpiresAtMs=1004050)),
+                ("budget", 1001000, 5 - 2.0525, {})):
+            with self.subTest(issue=issue), patch.dict(FUNDING_WINDOW, limits):
+                ports, received = exchange_with(replies, [("service-pause", now + 1.05)])
+                select = ports.select
+
+                def delay(timeout):
+                    ready = select(timeout)
+                    if ports.steps[0] == ("output", replies[2]):
+                        ports.wall_ms, ports.now = wall, now
+                    return ready
+
+                with patch.object(ports, "select", side_effect=delay), self.assertRaises(ValueError):
+                    ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
+                self.assertEqual(ports.steps[0], ("prepare-observer", b""))
+                self.assertEqual((ports.observer_preparations, ports.activations), (0, 0))
+                self.assertEqual((ports.report["commandsWritten"], ports.report["repliesMatched"]), (3, 3))
+                self.assertEqual(ports.report["status"], "UNKNOWN")
+                self.assertEqual(ports.report["observerWindowRefused"], issue != "budget")
+                self.assertEqual(ports.report["observerBudgetRefused"], issue == "budget")
+                self.assertFalse(received or ports.open_fds)
+
     def test_submit_must_leave_whole_milliseconds_for_history_bootstrap(self):
         commands, expected, replies, _, exchange_with = self.receipt_dialogue()
         for written in (0, 3):
             with self.subTest(sent=written):
                 ports, received = exchange_with(replies)
                 submit = commands[2]
-                delayed = 5 - (125 + 1050 + 1001.5) / 1000
+                delayed = 5 - (125 + 1050 + 1002.5) / 1000
                 with ports.delay_command_fragment(submit, written, delayed), self.assertRaises(ValueError):
                     ports.exchange(self.harness, commands, expected, activate=True, receipts=received)
                 self.assertEqual(ports.steps[0], ("command", submit[written:]))
@@ -4362,12 +4427,12 @@ class ExchangeTests(unittest.TestCase):
     def test_history_bootstrap_survives_both_batches_and_exact_replay(self):
         commands, expected, replies, codes, exchange_with = self.receipt_dialogue()
         # Only the first batch still needs the service pause. Either batch
-        # must leave at least 1,002 whole milliseconds for history bootstrap.
+        # must leave the history bootstrap and a positive probe allowance.
         for index in (3, 4, 53, 54, 103, 104):
             pause = 1050 if index < 54 else 0
             for written in (0, 3):
                 with self.subTest(index=index, sent=written):
-                    delayed = 5 - (pause + 1001.5) / 1000
+                    delayed = 5 - (pause + 1002.5) / 1000
                     schedule = [("service-pause", delayed + 1.05)] if pause else None
                     ports, received = exchange_with(replies, schedule)
                     command = commands[index]
@@ -4380,7 +4445,7 @@ class ExchangeTests(unittest.TestCase):
                     self.assertEqual(ports.report["repliesMatched"], index)
                     self.assertEqual(ports.report["serviceWindowRefusal"], dict(
                         stage="HANDOFF" if index == 3 else "SERVICE", frameBytesWritten=written,
-                        requiredPauseMs=pause, minimumRecoveryBootstrapMs=1002,
+                        requiredPauseMs=pause, minimumRecoveryBootstrapMs=1002, minimumBeforeHistoryMs=1003,
                         purchaseTimeRefused=False, deadlineRefused=True))
                     self.assertFalse(ports.open_fds)
 
@@ -4392,7 +4457,7 @@ class ExchangeTests(unittest.TestCase):
         def near_deadline(timeout):
             ready = select(timeout)
             if ports.steps[0] == ("command", commands[54]):
-                ports.now = 5 - 1.0025
+                ports.now = 5 - 1.0035
                 ports.wall_ms = FUNDING_WINDOW["purchaseExpiresAtMs"] - 1
             return ready
 
@@ -4427,7 +4492,8 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(ports.report["repliesMatched"], index)
                 self.assertFalse(ports.report["serviceAdmissionPauseMatched"])
                 self.assertEqual(ports.report["serviceWindowRefusal"], dict(
-                    stage=stage, frameBytesWritten=0, requiredPauseMs=1050, minimumRecoveryBootstrapMs=1002,
+                    stage=stage, frameBytesWritten=0, requiredPauseMs=1050,
+                    minimumRecoveryBootstrapMs=1002, minimumBeforeHistoryMs=1003,
                     purchaseTimeRefused=False, deadlineRefused=True))
 
     def test_receipt_template_preserves_all_other_bytes_and_exact_replay(self):
@@ -4477,7 +4543,7 @@ class ExchangeTests(unittest.TestCase):
                     self.assertEqual(ports.steps[0], ("command", commands[index]))
                     self.assertEqual(ports.report["serviceWindowRefusal"], dict(
                         stage="HANDOFF" if index == 3 else "SERVICE", frameBytesWritten=0, requiredPauseMs=1050,
-                        minimumRecoveryBootstrapMs=1002,
+                        minimumRecoveryBootstrapMs=1002, minimumBeforeHistoryMs=1003,
                         purchaseTimeRefused=clock == "wall_ms", deadlineRefused=clock == "now"))
                     self.assertEqual(ports.report["status"], "UNKNOWN")
                     self.assertFalse(ports.open_fds)

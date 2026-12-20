@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 
 CHECKS = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts" / "test-linux-data.py"))
 LINUX_CASES = sum(minimum for minimum, _ in CHECKS["SUITES"].values())
-EXCHANGE_CASES = 152
+EXCHANGE_CASES = 154
 GRANT_SCOPES = {
     "original-grant-inspection": dict(operationalPorts="DECLARED_MEMORY_ONLY"),
     "issued-original-grant-admission": dict(

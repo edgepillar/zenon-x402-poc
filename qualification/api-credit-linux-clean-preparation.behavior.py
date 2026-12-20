@@ -502,8 +502,13 @@ class WorkloadExample(unittest.TestCase):
 
     def test_fresh_inputs_locate_inconsistent_observations_and_limits(self):
         line, selection = self.example["example_fresh_inputs"](GENERATOR)
+        minimum = 500 + 1050 + 1003
+        boundary = encode(dict(json.loads(line), totalMs=minimum))
+        GENERATOR["read_fresh_inputs"](io.BytesIO(boundary + selection), inputs_sha256=pin(boundary)["sha256"],
+                                       selection_sha256=pin(selection)["sha256"])
         for path, value, expected in (
                 ("profileLimits.recoveryDeadlineMs", 60001, "PROFILE_LIMITS"),
+                ("totalMs", minimum - 1, "PROFILE_LIMITS"),
                 ("lastStartMs", 9999, "OBSERVER_RANGE"),
                 ("observations.inclusionPosition.momentumHeight", 1, "OBSERVER_PLAN"),
                 ("observations.provider.networkInfo.numPeers", 0, "PROVIDER_OBSERVATIONS"),
@@ -6742,6 +6747,17 @@ try {
                 BUILDER["build_manifest"](io.BytesIO(line + prepared + self.observer), pin(line)["sha256"], RUNNER)
 
     def test_observer_and_time_window(self):
+        buyer = json.loads(self.selection["profiles"]["runProfile"])
+        minimum = buyer["configuration"]["fundingOptions"]["deadlineMs"] + 1050 + 1003
+        for budget in (minimum - 1, minimum):
+            line = encode(dict(self.selection, totalMs=budget))
+            stream = io.BytesIO(line + self.prepared + self.observer)
+            if budget < minimum:
+                with self.assertRaises(ValueError):
+                    BUILDER["build_manifest"](stream, pin(line)["sha256"], RUNNER)
+            else:
+                manifest = BUILDER["build_manifest"](stream, pin(line)["sha256"], RUNNER)
+                self.assertEqual(json.loads(manifest)["totalMs"], minimum)
         for name in ("transactionId", "recordKey", "validUntil"):
             observer = json.loads(self.observer)
             declared = observer["attestation"]

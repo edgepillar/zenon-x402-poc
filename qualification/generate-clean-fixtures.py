@@ -685,8 +685,8 @@ def _profile_window(scenario, originals, profile_limits, total_ms, issued_at, va
     buyer = decode(templates["runProfile"])
     CANDIDATE["clean_profile_plan"](buyer, originals, profile_limits)
     funding_ms = buyer["configuration"]["fundingOptions"]["deadlineMs"]
-    minimum = funding_ms + RUNNER["BUYER_SERVICE_PAUSE_MS"] + RUNNER["HISTORY_PAUSE_MS"]
-    require(type(total_ms) is int and minimum < total_ms <= 120000)
+    minimum = funding_ms + RUNNER["BUYER_SERVICE_PAUSE_MS"] + RUNNER["MIN_BEFORE_HISTORY_MS"]
+    require(type(total_ms) is int and minimum <= total_ms <= 120000)
     if start_range_ms is _UNSET:
         _, timing, window = CANDIDATE["observer_window"](templates, issued_at, valid_until, mark_stage)
     else:

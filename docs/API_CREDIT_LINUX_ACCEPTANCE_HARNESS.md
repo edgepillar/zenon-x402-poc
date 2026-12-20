@@ -59,7 +59,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 152 |
+| Simulated exchange | 154 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -1918,22 +1918,33 @@ each need at least one additional whole millisecond to start.
 
 | Write or transition | Minimum whole milliseconds left on the monotonic clock |
 | --- | ---: |
-| Each funding submission fragment | Funding allowance + 2,052 |
-| Activation, handoff, first batch and start of the pause | 2,052 |
-| Second batch and exact replay | 1,002 |
+| Each funding submission fragment | Funding allowance + 2,053 |
+| Funding reply, observer launch, activation, handoff, first batch and start of the pause | 2,053 |
+| Second batch and exact replay | 1,003 |
 | Service-negative probe and first stopped ledger probe | 1,003 |
 | History reader launch | 1,002 |
 
 The reader can request a 1,001 ms delay and its bootstrap limit must be
-strictly larger. A remaining 1,001.5 ms gives it only 1,001 whole milliseconds.
+strictly larger. With 1,002.5 ms remaining, the reader could start but
+neither mandatory probe before it could. Each probe checks the same
+1,003 ms minimum at its own launch. Elapsed time still counts.
 The reader needs no live purchase. The separate handoff refusal run needs
 no history allowance. These checks reserve no time for I/O or process exit.
 If this check refuses a write, the process outcome stays UNKNOWN and the
 parent sends no more commands. The private `serviceWindowRefusal` entry
 records the stage, bytes already sent in this frame, required service pause,
-`minimumRecoveryBootstrapMs` and which clock limits failed. A refusal at
+`minimumRecoveryBootstrapMs`, `minimumBeforeHistoryMs` and which clock limits failed. A refusal at
 the pause boundary uses stage `PAUSE` and zero frame bytes. Funding writes
 use the separate `fundingWindowRefused` and `fundingBudgetRefused` fields.
+
+After matching the funding reply, the buyer exchange checks the current
+attestation age, future skew and expiry, the purchase lifetime through
+the pause and the remaining monotonic budget. A failed check records
+`observerWindowRefused` and `observerBudgetRefused` and stops before
+observer preparation. The observer launcher checks again after the RPC
+observation, source checks and input framing. A refusal here leaves the
+matched funding reply intact and withholds activation. Never resubmit
+funding on the strength of a preparation failure.
 
 Before opening the ledger, each probe derives the expected execution
 generation from the selected provider's ledger ID, policy and capacity.
@@ -6524,7 +6535,7 @@ bundle check still owns verification of the underlying files.
 The file check reports `executionMode` and `retainedFundingReservedMs` for
 this variant. The total deadline must exceed the observer allowance
 (`2 * childTimeoutMs + 3000` milliseconds), the full funding allowance and
-both pause allowances (1,050 ms for service and 1,001 ms for recovery) combined.
+the service pause (1,050 ms) and the history bootstrap (1,002 ms) combined.
 The attestation window must cover the observer and funding. The purchase
 must also cover the service pause.
 
@@ -6537,8 +6548,8 @@ bundle selection to buyer or provider preflight.
 After preflight and public offer refusal, the runner compares the original
 payment hash and the selected Momentum height and hash with the reconstructed
 provider attestation. It records the exact input and fixture digests before
-starting the fixed observer. The observer deadline leaves the funding and
-pause allowance untouched. Only an exact version-2 inclusion receipt for
+starting the fixed observer. The observer deadline leaves the funding,
+service pause and history bootstrap allowances untouched. Only an exact version-2 inclusion receipt for
 the submitted bytes, including their final newline, releases the reservation.
 The runner checks time and capacity again before starting RPC. A mismatch
 stops the run before RPC, provider startup or buyer credential access.
@@ -6620,9 +6631,11 @@ python3 -I -S -B qualification/api-credit-linux-acceptance.py \
 The runner derives the purchase expiry and attestation window from
 the pinned buyer, provider and observer inputs. Both modes reject a
 funding allowance that cannot fit even at the earliest permitted start.
-The total deadline must exceed the funding allowance plus the mandatory
-1,050 ms pause. Only the purchase and total deadline must cover the pause.
-The attestation must cover the funding allowance.
+Clean runs need at least the funding allowance plus 2,053 ms. This includes
+the 1,050 ms pause, 1,002 ms for history bootstrap and one whole millisecond
+for a probe to start. Retained funding also needs its observation allowance.
+The purchase must cover funding and the service pause. The attestation
+must cover funding and still be current at observer preparation.
 
 A structurally valid candidate may be too early or expired. Read
 `fundingWindowFitsAtCheck` alongside `fundingStartWindowMs`. The file check
@@ -6636,7 +6649,7 @@ permitted attestation age second counts in full.
 `startupDeadlineAllowanceMs` is the separate, exclusive limit at the
 start of the monotonic execution budget. It deducts the funding allowance,
 the service pause, any retained observation reservation and the history
-pause where applicable. Execution with recovery must still leave at least
+bootstrap where applicable. Execution with recovery must still leave at least
 one whole millisecond beyond these reservations at each startup check.
 Startup must satisfy both clocks. Only a matched
 retained observation releases its reservation. The file check reserves
@@ -6788,7 +6801,8 @@ Each ledger probe and the service-negative probe permit 9 MiB.
 The parent computes an initial opening allowance after reserving
 the evidence files and checking any live peer. For the service-negative
 probe and the first stopped ledger probe on a recovery run, it subtracts
-1,002 ms for the history reader. It checks that at least 1 ms remains
+1,002 ms for the history reader. Observer preparation also reserves the
+1,050 ms service pause. The parent checks that at least 1 ms remains
 for the probe both before framing the selection and again before launch.
 The handoff refusal run and the ledger check after recovery use the full
 remaining allowance. Every framed probe needs one whole millisecond at
@@ -6797,8 +6811,8 @@ reduces `maximumOpenMs` in the prefix. The selection bytes stay in place
 even when the new value has fewer digits.
 
 If the probe cannot start with this reserve, its private process report
-records `historyBudgetRefused`, `remainingWholeMs` and
-`minimumRecoveryBootstrapMs`. The parent attempts the normal provider
+records `historyBudgetRefused`, `remainingWholeMs`,
+`reservedServicePauseMs` and `minimumRecoveryBootstrapMs`. The parent attempts the normal provider
 and RPC close sequence if the service-negative probe could not start.
 The run stays UNKNOWN even if close succeeds. The original deadline still
 applies to child exit and peer shutdown.
