@@ -392,7 +392,7 @@ def _prepare_fixture_flow(selection, *, selection_sha256, request_id, observatio
 
 
 def generate_fresh_clean_fixtures(task, selection, **options):
-    """Prepare, stage and read back v11 inside one fresh task. No response precedes the host check."""
+    """Check the host before collecting responses. Optionally return a one-use reservation after v11 staging."""
     return _generate_fresh_fixtures(task, selection, review_reference=None, review_refusal=None, **options)
 
 
@@ -523,6 +523,13 @@ def _prepare_from_fresh_inputs(stream, *, inputs_sha256, selection_sha256, sourc
     return stage
 
 
+def _check_store_owner(task, prepare_stores, mark_stage, *, clean):
+    if prepare_stores is not None and not (
+            clean and callable(prepare_stores) and callable(getattr(task, "exchange_registered", None))):
+        mark_stage("STORE_OWNER")
+        require(False)
+
+
 def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, observations,
                              node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
                              workload, batch_size, issued_at, valid_until=_UNSET, start_range_ms=_UNSET,
@@ -531,7 +538,10 @@ def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, o
                              read_observer=None, review_unsigned, review_block_return,
                              review_commit_plan, review_lookup, review_observations, review_channel,
                              review_observer, review_staging, review_reference, review_refusal,
-                             mark_stage=lambda _stage: None):
+                             mark_stage=lambda _stage: None, prepare_stores=None):
+    # This route collects the first two responses before entering the
+    # staging helper. Reject an incompatible owner before either review.
+    _check_store_owner(task, prepare_stores, mark_stage, clean=review_refusal is None)
     mark_stage("FIXTURE_INPUTS")
     require(callable(read_block) and callable(read_lookup))
     _require_request_id(request_id)
@@ -557,15 +567,31 @@ def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, o
         CANDIDATE["require_capacity"](minimum, available)
         mark_stage("PRIVATE_PINS")
         require(RUNNER["synthetic_fixture_pins"](parts) == private_pins)
+        _check_store_owner(task, prepare_stores, mark_stage, clean=review_refusal is None)
         mark_stage("FUNDING_WINDOW")
         require(time.time_ns() // 1_000_000 < closes)
+
+    def bind_reader(reader):
+        if prepare_stores is None or not callable(reader):
+            return reader
+
+        def read(*messages):
+            # Recording a response stage can consume the remaining window.
+            # Leave no callback between these final checks and the reader.
+            _check_store_owner(task, prepare_stores, mark_stage, clean=review_refusal is None)
+            if time.time_ns() // 1_000_000 >= closes:
+                mark_stage("FUNDING_WINDOW")
+                require(False)
+            return reader(*messages)
+        return read
 
     check_pending()
     stage = _prepare_fixture_flow(
         selection, selection_sha256=selection_sha256, request_id=request_id, observations=observations,
-        read_block=_guarded_reader(read_block, "BLOCK_RESPONSE", check_pending, mark_stage),
-        read_lookup=_guarded_reader(read_lookup, "LOOKUP_RESPONSE", check_pending, mark_stage),
-        read_messages=read_messages, read_service_batch=read_service_batch, read_observer=read_observer,
+        read_block=_guarded_reader(bind_reader(read_block), "BLOCK_RESPONSE", check_pending, mark_stage),
+        read_lookup=_guarded_reader(bind_reader(read_lookup), "LOOKUP_RESPONSE", check_pending, mark_stage),
+        read_messages=bind_reader(read_messages), read_service_batch=bind_reader(read_service_batch),
+        read_observer=bind_reader(read_observer),
         review_unsigned=review_unsigned, review_block_return=review_block_return,
         review_commit_plan=review_commit_plan, review_lookup=review_lookup, review_observations=review_observations,
         review_observer=review_observer, review_reference=review_reference, review_refusal=review_refusal,
@@ -576,7 +602,7 @@ def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, o
     return stage(task, **host, workload=workload, batch_size=batch_size, issued_at=issued_at, valid_until=valid_until,
                  profile_limits=profile_limits, bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts,
                  review_channel=review_channel, review_staging=review_staging, provision_layout=True,
-                 before_layout=check_pending)
+                 before_layout=check_pending, prepare_stores=prepare_stores)
 
 
 def _reviewed_purchase(selection, selection_sha256, request_id, observations, *, read_block, read_lookup,
@@ -614,7 +640,7 @@ def _prepare_clean_stage(selection, selection_sha256, request_id, observations, 
 
     def stage(task, *, node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
               workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
-              parts, review_channel, review_staging, provision_layout=False, before_layout=None):
+              parts, review_channel, review_staging, provision_layout=False, before_layout=None, prepare_stores=None):
         # Consume before entering task code, even if a later review refuses.
         require(bool(pending))
         raw, read_groups, retained_keys, review_before_read = pending.pop()
@@ -628,7 +654,7 @@ def _prepare_clean_stage(selection, selection_sha256, request_id, observations, 
                 batch_size=batch_size, issued_at=issued_at, valid_until=valid_until, profile_limits=profile_limits,
                 bootstrap_ms=bootstrap_ms, total_ms=total_ms, parts=parts, review_channel=review_channel,
                 review_staging=review_staging, provision_layout=provision_layout, before_layout=before_layout,
-                mark_stage=mark_stage)
+                mark_stage=mark_stage, prepare_stores=prepare_stores)
 
     return stage
 
@@ -797,10 +823,8 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
     Both receive the observer line. Any refusal escapes the task without retry.
     """
     mark_stage("FIXTURE_INPUTS")
-    if prepare_stores is not None:
-        mark_stage("STORE_OWNER")
-        require(review_refusal is None and provision_layout is True and callable(prepare_stores)
-                and callable(getattr(task, "exchange_registered", None)))
+    clean_layout = review_refusal is None and provision_layout is True
+    _check_store_owner(task, prepare_stores, mark_stage, clean=clean_layout)
     require((read_responses is None and callable(read_groups))
             or (read_groups is None and callable(read_responses)))
     workload, originals, profile_limits, runtime_pin, private_pins = _fixture_inputs(
@@ -827,6 +851,7 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
     required_bytes = None
 
     def check_owner():
+        _check_store_owner(task, prepare_stores, mark_stage, clean=clean_layout)
         mark_stage("FIXTURE_TASK")
         require(task.scratch == root and os.environ.get("SPV_TASK_SCRATCH", str(root)) == str(root))
         current = RUNNER["private_store_directory"](root)
@@ -923,4 +948,5 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         expected_layout=layout)
     if prepare_stores is None:
         return staged
+    _check_store_owner(task, prepare_stores, mark_stage, clean=clean_layout)
     return (*staged, _store_handoff(task, layout, plan, spending, prepare_stores, mark_stage))

@@ -3969,8 +3969,15 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
     def test_separate_batch_readers_reproduce_the_v12_reference_and_refusal(self):
         self.check_fixture_flow(position_only=True, in_task=True, refusal=True, separate=True)
 
+    def test_fresh_store_handoff_collects_once_in_the_verified_task(self):
+        self.check_fixture_flow(position_only=True, in_task=True, stores=True)
+
+    def test_fresh_store_handoff_with_scheduled_batches(self):
+        self.check_fixture_flow(position_only=True, in_task=True, plan_timing=True, preflight=True, schedule=True,
+                                separate=True, stores=True)
+
     def check_fixture_flow(self, *, position_only, in_task=False, refusal=False, plan_timing=False, preflight=False,
-                           schedule=False, separate=False):
+                           schedule=False, separate=False, stores=False):
         with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
             original, inputs, options, request = self.flow_inputs()
             if plan_timing:
@@ -4055,7 +4062,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             def review_staging(selection, line):
                 self.task.write.assert_not_called()
                 self.assertEqual((selection, line), tuple(expected[:2]))
-                obs.now = int(json.loads(line)["fundingStartWindowMs"]["opensAt"])
+                obs.now = int(json.loads(line)["fundingStartWindowMs"]["opensAt"]) - int(stores)
                 reads.enter_context(self.staged_files(obs))
                 return pin(expected[1])["sha256"]
 
@@ -4080,6 +4087,22 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                     self.task, original, **inputs, **options, review_reference=visits.review_reference,
                     review_handoff_refusal=visits.review_handoff_refusal)
                 self.check_staged_refusal(expected, receipt, report)
+            elif stores:
+                self.task.exchange_registered = self.task.run = Mock(side_effect=AssertionError("unexpected launch"))
+                owner = Mock(return_value=object())
+                receipt, report, reserve = GENERATOR["generate_fresh_clean_fixtures"](
+                    self.task, original, **inputs, **options, prepare_stores=owner)
+                self.assertFalse(report["fundingWindowFitsAtCheck"])
+                self.assertEqual(self.task.write.call_count, 18)
+                owner.assert_not_called()
+                obs.now += 1
+                packages = len(obs.packages)
+                self.assertIs(reserve(), owner.return_value)
+                self.assertEqual(len(obs.packages) - packages, 404)
+                with self.assertRaises(ValueError):
+                    reserve()
+                owner.assert_called_once_with(self.task, manifest_sha256=pin(expected[2])["sha256"])
+                self.task.run.assert_not_called()
             elif in_task:
                 receipt, report = GENERATOR["generate_fresh_clean_fixtures"](self.task, original, **inputs, **options)
             else:
@@ -4117,6 +4140,98 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             calls = [row["input"] for row in commands if row["operation"] == "submitService"]
             self.assertEqual([item["authorizationHeader"] for item in calls], headers)
             self.assertEqual([row["input"] for row in commands if row["operation"] == "replayService"], calls[:1])
+
+    def test_fresh_store_handoff_rejects_missing_owner_support_and_v12_before_review(self):
+        with self.installed_task() as obs:
+            raw, inputs, options, _ = self.flow_inputs()
+            stopped = Mock(side_effect=AssertionError("unexpected review or reservation"))
+            options.update(review_channel=stopped, review_staging=stopped)
+            for exchange, owner in ((None, stopped), (stopped, object())):
+                self.task.exchange_registered = exchange
+                with self.assertRaises(ValueError):
+                    GENERATOR["generate_fresh_clean_fixtures"](self.task, raw, **inputs, **options, prepare_stores=owner)
+                self.assertEqual(obs.stages[-1], "STORE_OWNER")
+            with self.assertRaises(ValueError):
+                GENERATOR["generate_fresh_handoff_refusal_fixtures"](
+                    self.task, raw, **inputs, **options, review_reference=stopped,
+                    review_handoff_refusal=stopped, prepare_stores=stopped)
+            self.assertEqual(obs.stages[-1], "STORE_OWNER")
+            self.assertFalse(obs.packages)
+            inputs["review_unsigned"].assert_not_called()
+            inputs["read_block"].assert_not_called()
+            self.task.write.assert_not_called()
+            stopped.assert_not_called()
+
+    def test_fresh_store_handoff_stops_if_exchange_disappears_during_block_read(self):
+        with self.installed_task() as obs, self.fresh_layout():
+            raw, inputs, options, _ = self.flow_inputs()
+            stopped = Mock(side_effect=AssertionError("unexpected review or reservation"))
+            self.task.exchange_registered = stopped
+
+            def block(message):
+                self.task.exchange_registered = None
+                return inputs["read_block"].return_value
+
+            inputs["read_block"].side_effect = block
+            with self.assertRaises(ValueError):
+                GENERATOR["generate_fresh_clean_fixtures"](
+                    self.task, raw, **inputs, **options, review_channel=stopped, review_staging=stopped,
+                    prepare_stores=stopped)
+            self.assertEqual(obs.stages[-1], "STORE_OWNER")
+            inputs["read_block"].assert_called_once()
+            inputs["review_block_return"].assert_not_called()
+            inputs["read_lookup"].assert_not_called()
+            self.task.preserve.assert_not_called()
+            self.task.write.assert_not_called()
+            stopped.assert_not_called()
+
+    def test_fresh_store_handoff_rechecks_exchange_between_service_batches(self):
+        self.check_store_batch_stop("read", "STORE_OWNER")
+
+    def test_fresh_store_handoff_stops_if_recording_the_next_batch_consumes_the_window(self):
+        self.check_store_batch_stop("record", "FUNDING_WINDOW")
+
+    def test_fresh_store_handoff_stops_if_exchange_is_lost_while_recording_the_next_batch(self):
+        self.check_store_batch_stop("record", "STORE_OWNER")
+
+    def check_store_batch_stop(self, when, expected_stage):
+        with self.installed_task() as obs, ExitStack() as registration:
+            raw, inputs, options, _ = self.flow_inputs()
+            del inputs["read_messages"]
+            stopped = Mock(side_effect=AssertionError("unexpected observer, review or reservation"))
+            self.task.exchange_registered = stopped
+            registration.enter_context(self.fresh_layout())
+
+            def channel(_request, line):
+                self.assertEqual(self.task.preserve.call_count, 3)
+                registration.close()
+                return pin(line)["sha256"]
+
+            def record(stage):
+                obs.stages.append(stage)
+                if when == "record" and stage == "SERVICE_RESPONSES_002":
+                    if expected_stage == "FUNDING_WINDOW":
+                        obs.now = 74500
+                    else:
+                        self.task.exchange_registered = None
+
+            def batch(group):
+                if when == "read":
+                    self.task.exchange_registered = None
+                return dict.fromkeys(group, bytes(64))
+
+            inputs["mark_stage"] = record
+            inputs["review_observer"].side_effect = lambda line: pin(line)["sha256"]
+            reader = Mock(side_effect=batch)
+            with self.assertRaises(ValueError):
+                GENERATOR["generate_fresh_clean_fixtures"](
+                    self.task, raw, **inputs, **options, read_service_batch=reader, read_observer=stopped,
+                    review_channel=channel, review_staging=stopped, prepare_stores=stopped)
+            self.assertEqual(obs.stages[-1], expected_stage)
+            self.assertEqual("SERVICE_RESPONSES_002" in obs.stages, when == "record")
+            self.assertEqual(reader.call_count, 1)
+            self.task.write.assert_not_called()
+            stopped.assert_not_called()
 
     def test_fresh_handoff_requires_both_reviews_and_does_not_change_the_clean_mode(self):
         with self.installed_task() as obs:
