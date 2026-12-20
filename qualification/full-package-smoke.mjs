@@ -123,11 +123,30 @@ const smokeImports = Object.freeze({
   ws: 'ws',
 });
 
+// The adapters and the four official interop suites share the same classes.
+// Only the installed exports check can inspect the initialized methods.
+const x402Methods = {
+  client: {
+    x402Client: ['register', 'setSpendControls', 'createPaymentPayload'],
+    x402HTTPClient: ['createPaymentPayload', 'getPaymentRequiredResponse', 'encodePaymentSignatureHeader',
+      'getPaymentSettleResponse', 'parsePaymentResult'],
+  },
+  server: {
+    x402ResourceServer: ['register', 'onBeforeSettle', 'hasRegisteredScheme', 'findMatchingRequirements',
+      'validateExtensions', 'getPaymentFlow', 'getExtensions'],
+    x402HTTPResourceServer: ['initialize', 'processHTTPRequest', 'processSettlement'],
+  },
+};
+const x402Limit = 'DEFAULT_MAX_AMOUNT_PER_PAYMENT';
+const x402Codecs = ['decodePaymentRequiredHeader', 'decodePaymentResponseHeader',
+  'decodePaymentSignatureHeader', 'encodePaymentRequiredHeader', 'encodePaymentSignatureHeader'];
+const x402Schemas = ['PaymentPayloadV2Schema', 'PaymentRequiredV2Schema'];
+
 // Source-only linking supplies these names. Namespace imports bind no names.
 const packageNames = new Map([
   [smokeImports.sdk, []], [smokeImports.ed, []], [smokeImports.hashes, ['sha512']],
-  [smokeImports.client, ['x402Client', 'x402HTTPClient']],
-  [smokeImports.server, ['x402ResourceServer', 'x402HTTPResourceServer']],
+  [smokeImports.client, Object.keys(x402Methods.client)],
+  [smokeImports.server, Object.keys(x402Methods.server)],
 ]);
 // Use the same SDK names at link time and at runtime. Only the latter
 // has initialized values. Never construct a key or invoke a method here.
@@ -150,8 +169,9 @@ const entryNames = new Map([
   ...packageNames,
   [smokeImports.sdk, new Set([...Object.keys(sdkClasses), ...Object.keys(sdkInstances), ...sdkFields.map(([name]) => name)])],
   [smokeImports.ed, ['verify', 'etc']],
-  [smokeImports.http, ['decodePaymentRequiredHeader']],
-  [smokeImports.schemas, ['PaymentRequiredV2Schema']],
+  [smokeImports.client, [...packageNames.get(smokeImports.client), x402Limit]],
+  [smokeImports.http, x402Codecs],
+  [smokeImports.schemas, x402Schemas],
   [smokeImports.ws, ['WebSocketServer']],
 ]);
 const sourceBuiltins = new Set([
@@ -924,7 +944,48 @@ function checkSdkSurface(sdk, mark) {
   }
 }
 
-function checkExportSurface({ sdk, ed, hashes, client, server, http, schemas, ws }, mark) {
+// Methods may live on a base prototype. Stop at the first declaration,
+// including a non-callable override, without invoking package accessors.
+function checkMethod(receiver, name) {
+  while (receiver !== null && receiver !== Object.prototype) {
+    assert.ok(typeof receiver === 'object' && !types.isProxy(receiver));
+    if (Object.hasOwn(receiver, name)) {
+      assert.equal(typeof ownValue(receiver, name), 'function');
+      return;
+    }
+    receiver = Object.getPrototypeOf(receiver);
+  }
+  assert.fail('Missing method');
+}
+
+function checkX402Surface(modules, mark) {
+  for (const [role, classes] of Object.entries(x402Methods)) {
+    for (const [name, methods] of Object.entries(classes)) {
+      const stage = 'exports-x402-' + name;
+      mark(stage);
+      const type = ownValue(modules[role], name);
+      assert.equal(typeof type, 'function');
+      const prototype = ownValue(type, 'prototype');
+      for (const method of methods) {
+        mark(stage + '-' + method);
+        checkMethod(prototype, method);
+      }
+    }
+  }
+  mark('exports-x402-' + x402Limit);
+  assert.ok(ownValue(modules.client, x402Limit) != null);
+  for (const name of x402Codecs) {
+    mark('exports-x402-' + name);
+    assert.equal(typeof ownValue(modules.http, name), 'function');
+  }
+  for (const name of x402Schemas) {
+    mark('exports-x402-' + name + '-parse');
+    checkMethod(ownValue(modules.schemas, name), 'parse');
+  }
+}
+
+function checkExportSurface(modules, mark) {
+  const { sdk, ed, hashes, ws } = modules;
   checkSdkSurface(sdk, mark);
   mark('exports-noble');
   const etc = ownValue(ed, 'etc');
@@ -934,17 +995,7 @@ function checkExportSurface({ sdk, ed, hashes, client, server, http, schemas, ws
   // The payment module assigns this slot on first use. Inspect it without mutating the package.
   mark('exports-noble-sha512Sync');
   assert.equal(Object.getOwnPropertyDescriptor(etc, 'sha512Sync')?.writable, true);
-  mark('exports-x402');
-  const { x402Client: Client, x402HTTPClient: HttpClient } = client;
-  const { x402ResourceServer: Server, x402HTTPResourceServer: HttpServer } = server;
-  for (const entry of [Client, HttpClient, Server, HttpServer, Client?.prototype?.register,
-    Client?.prototype?.setSpendControls, HttpClient?.prototype?.createPaymentPayload,
-    HttpClient?.prototype?.getPaymentRequiredResponse, HttpClient?.prototype?.encodePaymentSignatureHeader,
-    Server?.prototype?.register, Server?.prototype?.onBeforeSettle, HttpServer?.prototype?.initialize,
-    HttpServer?.prototype?.processHTTPRequest, HttpServer?.prototype?.processSettlement,
-    http.decodePaymentRequiredHeader, schemas.PaymentRequiredV2Schema?.parse]) {
-    assert.equal(typeof entry, 'function');
-  }
+  checkX402Surface(modules, mark);
   mark('exports-ws-WebSocketServer');
   const ServerType = ownValue(ws, 'WebSocketServer');
   assert.equal(typeof ServerType, 'function');
@@ -997,11 +1048,7 @@ const fundingSuites = [
 // The suite callers use additional named exports beyond the two application
 // adapters. These stand-ins are only for the pre-install source pass.
 const suiteNames = new Map([
-  [smokeImports.client, [...packageNames.get(smokeImports.client), 'DEFAULT_MAX_AMOUNT_PER_PAYMENT']],
-  [smokeImports.server, packageNames.get(smokeImports.server)],
-  [smokeImports.http, ['decodePaymentRequiredHeader', 'decodePaymentResponseHeader',
-    'decodePaymentSignatureHeader', 'encodePaymentRequiredHeader', 'encodePaymentSignatureHeader']],
-  [smokeImports.schemas, ['PaymentPayloadV2Schema', 'PaymentRequiredV2Schema']],
+  ...['client', 'server', 'http', 'schemas'].map(label => [smokeImports[label], entryNames.get(smokeImports[label])]),
   [smokeImports.sdk, [...entryNames.get(smokeImports.sdk)]],
 ]);
 
