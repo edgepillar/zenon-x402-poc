@@ -606,7 +606,7 @@ for shard in 1 2 3 4; do
 done
 ```
 
-Each job discovers the complete suite, checks for at least 277 unique
+Each job discovers the complete suite, checks for at least 280 unique
 test IDs, sorts them and runs every fourth case starting at its own
 one-based position. New cases enter the same partition automatically.
 Skips, expected failures, unexpected successes and incomplete runs fail
@@ -5187,9 +5187,24 @@ receipt, file_check = stage(
    full export only after the actual channel review. It never calls the
    response sources again. Preserve partial work on refusal.
 
+The input checker remains independent of the wall clock. The first call
+above can collect responses before the funding window opens. It checks
+the preparation host's clock against the exclusive `closesBefore` bound
+before the first review, around the block and lookup readers, before
+each service batch and the observer, and before returning the staging
+call. This bound reserves the funding budget and accounts for the
+purchase expiry, service pause, observer expiry and maximum initial age.
+For example, with expiry at 75 seconds, a 500 ms funding budget and no
+earlier constraint, collection can finish at 74,499 ms. At 74,500 ms
+it stops at `FUNDING_WINDOW`.
+
+Allow time for collection and staging when choosing the start range.
+The clock checks cannot cancel an in-flight reader or recover a response
+already requested. A late return stops further collection without an
+automatic retry. The Linux task owner checks the window again at staging.
 The first call reads no installed packages, private frames or task
-directories. Allow time for collection and staging when choosing the start
-range. Neither call generates keys, signs requests or runs the applications.
+directories. Neither call generates keys, signs requests or runs the
+applications.
 
 ### Prepare all 17 inputs in one fresh task
 
