@@ -109,6 +109,39 @@ export function fullPackagePlan(source = read) {
   };
 }
 
+// The manual workflow passes the typed inputs as JSON. Validate them before
+// installation and again before any installed-mode dispatch. The two startup
+// probes are Python commands, never Node modes.
+const runtimeOptions = {
+  rpc_server: ['rpc-server'],
+  application_imports: ['buyer-callers', 'provider-callers'],
+  asset_resolution: ['buyer-assets', 'provider-assets'],
+  issued_exchange: ['buyer-issued', 'provider-issued'],
+  buyer_startup: [],
+  provider_startup: [],
+  official_interop: ['receipt'],
+  zenon_funding: ['funding-receipts'],
+};
+
+export function packageDispatch(raw) {
+  const inputs = JSON.parse(raw);
+  assert.deepEqual(Object.keys(inputs).sort(), ['scope', ...Object.keys(runtimeOptions)].sort());
+  const { scope } = inputs;
+  assert.ok(scope === 'admission' || scope === 'runtime');
+  const modes = ['link-installed', 'buyer', 'provider'];
+  if (scope === 'runtime') modes.push('exports');
+  const options = [];
+  for (const [name, checks] of Object.entries(runtimeOptions)) {
+    assert.equal(typeof inputs[name], 'boolean');
+    if (inputs[name]) {
+      assert.equal(scope, 'runtime');
+      options.push(name);
+      modes.push(...checks);
+    }
+  }
+  return { scope, modes, options };
+}
+
 // Each CLI gate owns a separate process. The exports probe has its own
 // catalog parent and must never share either CLI's hooks.
 export function requireReady(admit, state) {
@@ -1233,9 +1266,15 @@ if (import.meta.main) {
   try {
     const [mode, file] = process.argv.slice(2);
     const withSuites = (mode === '--link-sources' || mode === 'link-installed') && file === '--suites';
-    assert.equal(process.argv.length, mode === 'receipt' || withSuites ? 4 : 3);
+    const dispatch = mode === '--plan' && file === '--dispatch';
+    assert.equal(process.argv.length, mode === 'receipt' || withSuites || dispatch ? 4 : 3);
     if (mode === '--plan') {
-      process.stdout.write(JSON.stringify(fullPackagePlan()) + '\n');
+      const plan = fullPackagePlan();
+      if (dispatch) {
+        stage = 'dispatch';
+        plan.dispatch = packageDispatch(process.env.X402_PACKAGE_INPUTS);
+      }
+      process.stdout.write(JSON.stringify(plan) + '\n');
     } else if (mode === '--link-sources') {
       const result = await linkApplicationSources(read, name => { stage = name; }, withSuites);
       process.stdout.write(JSON.stringify(result) + '\n');
@@ -1243,9 +1282,8 @@ if (import.meta.main) {
       assert.equal(process.env.X402_PACKAGE_SMOKE, 'hosted');
       assert.equal(process.platform, 'linux');
       assert.equal(process.versions.node, '24.19.0');
-      assert.ok(['buyer', 'provider', 'exports', 'buyer-callers', 'provider-callers',
-        'buyer-assets', 'provider-assets', 'buyer-issued', 'provider-issued',
-        'receipt', 'funding-receipts', 'link-installed', 'rpc-server'].includes(mode));
+      stage = 'dispatch';
+      assert.ok(packageDispatch(process.env.X402_PACKAGE_INPUTS).modes.includes(mode));
       stage = mode;
       if (mode === 'buyer-issued' || mode === 'provider-issued') {
         assert.equal(process.env.X402_ISSUED_EXCHANGE, 'true');

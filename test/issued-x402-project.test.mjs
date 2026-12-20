@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { checkApplicationImports, checkAssetResolution, checkFundingReceipts, checkInstalledExports, checkInteropReceipt,
-  checkIssuedExchange, checkRpcServer,
+  checkIssuedExchange, checkRpcServer, packageDispatch,
   fullPackagePlan, installApplicationGuard, installSmokeGuard, requireReady } from '../qualification/full-package-smoke.mjs';
 import { staticImportSpecifiers } from './helpers/service-credit-source-boundaries.js';
 import recoverySummary from '../scripts/recovery-data-reporter.mjs';
@@ -14,6 +14,63 @@ const PACKAGE = readFileSync(new URL('../package.json', import.meta.url), 'utf8'
 const LOCK = readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8');
 const text = value => JSON.stringify(value) + '\n';
 const fixture = () => ({ pkg: JSON.parse(PACKAGE), lock: JSON.parse(LOCK) });
+
+const dispatchDefaults = {
+  scope: 'admission', rpc_server: false, application_imports: false, asset_resolution: false,
+  issued_exchange: false, buyer_startup: false, provider_startup: false, official_interop: false, zenon_funding: false,
+};
+
+test('the default installation reaches both admissions without selecting installed imports', () => {
+  const proposal = readFileSync(new URL('../qualification/full-package-smoke.workflow.diff', import.meta.url), 'utf8');
+  const steps = proposal.split('\n+      - name: ');
+  assert.match(steps[0], /\+      scope:\n(?:\+        .+\n)*\+        default: admission\n/);
+  const plan = steps.findIndex(step => step.includes('full-package-smoke.mjs --plan --dispatch'));
+  const install = steps.findIndex(step => step.includes('npm ci --ignore-scripts'));
+  assert.ok(plan > 0 && install > plan);
+  const dispatch = packageDispatch(text(dispatchDefaults));
+  assert.deepEqual(dispatch, { scope: 'admission', modes: ['link-installed', 'buyer', 'provider'], options: [] });
+  const checks = steps.slice(install + 1).filter(step => !step.includes('+        if: inputs.'));
+  assert.equal(checks.length, 4);
+  assert.match(checks[0], /full-package-smoke\.mjs link-installed --suites/);
+  assert.match(checks[1], /for mode in buyer provider; do/);
+  assert.match(checks[2], /--check-installed-packages/);
+  assert.match(checks[3], /git diff --exit-code/);
+  const runtime = steps.filter(step => step.includes("+        if: inputs.scope == 'runtime'"));
+  assert.match(runtime[0], /full-package-smoke\.mjs exports/);
+  assert.deepEqual(runtime.slice(1).map(step => /&& inputs\.(\w+)/.exec(step)[1]),
+    Object.keys(dispatchDefaults).slice(1));
+});
+
+test('each installed option requires runtime scope and selects only its own extra probes', () => {
+  const flags = Object.keys(dispatchDefaults).slice(1);
+  const probes = [['rpc-server'], ['buyer-callers', 'provider-callers'], ['buyer-assets', 'provider-assets'],
+    ['buyer-issued', 'provider-issued'], [], [], ['receipt'], ['funding-receipts']];
+  for (let mask = 0; mask < 2 ** flags.length; mask++) {
+    const inputs = { ...dispatchDefaults };
+    const modes = ['link-installed', 'buyer', 'provider', 'exports'];
+    const options = [];
+    for (const [index, key] of flags.entries()) {
+      if (mask & (1 << index)) {
+        inputs[key] = true;
+        options.push(key);
+        modes.push(...probes[index]);
+      }
+    }
+    if (mask) assert.throws(() => packageDispatch(text(inputs)));
+    assert.deepEqual(packageDispatch(text({ ...inputs, scope: 'runtime' })), { scope: 'runtime', modes, options });
+  }
+});
+
+test('dispatch rejects missing, untyped and unrecognized selections before installation', () => {
+  for (const change of [{ scope: undefined }, { scope: 'other' }, { extra: false }, { scope: true }]) {
+    assert.throws(() => packageDispatch(text({ ...dispatchDefaults, ...change })));
+  }
+  for (const flag of Object.keys(dispatchDefaults).slice(1)) {
+    for (const value of [undefined, 'false', 'true', 1, null]) {
+      assert.throws(() => packageDispatch(text({ ...dispatchDefaults, scope: 'runtime', [flag]: value })));
+    }
+  }
+});
 
 test('the full install plan checks both catalogs without touching installed packages', () => {
   const reads = new Set();
