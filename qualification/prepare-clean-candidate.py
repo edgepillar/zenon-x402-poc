@@ -1634,6 +1634,36 @@ def observer_window(templates, issued, until, mark_stage):
     return authority, timing, dict(opensAt=str(opens), closesBefore=str(closes))
 
 
+def plan_observer_window(templates, issued, start_range_ms, mark_stage):
+    """Find the shortest whole-second validity covering both inclusive start bounds."""
+    mark_stage("OBSERVER_RANGE")
+    require(type(start_range_ms) is tuple and len(start_range_ms) == 2)
+    first, last = start_range_ms
+    require(all(type(value) is int and 0 <= value <= 2**53 - 1 for value in (issued, first, last))
+            and first <= last)
+    buyer = decode(templates["runProfile"])
+    budget = buyer["configuration"]["fundingOptions"]["deadlineMs"]
+    require(type(budget) is int and 1 <= budget <= 60000)
+    # Expiry is exclusive even if the full budget ends exactly on a second.
+    until = max(issued + 1, (last + budget) // 1000 + 1)
+    authority, timing, window = observer_window(templates, issued, until, mark_stage)
+    mark_stage("OBSERVER_RANGE")
+    require(int(window["opensAt"]) <= first and last < int(window["closesBefore"]))
+    return authority, timing, window
+
+
+def prepare_observer_timing(selected, mark_stage):
+    """Emit the exact timing line consumed by --prepare-observer-message."""
+    mark_stage("OBSERVER_RANGE")
+    require(set(selected) == {"version", "scenario", "issuedAt", "firstStartMs", "lastStartMs"}
+            and selected["version"] == 1 and selected["scenario"]["version"] == 2)
+    bounds = selected["firstStartMs"], selected["lastStartMs"]
+    mark_stage("TASK_PROFILES")
+    templates = task_profile_templates(selected["scenario"])
+    _, timing, _ = plan_observer_window(templates, selected["issuedAt"], bounds, mark_stage)
+    return encode(dict(version=1, **timing))
+
+
 def _observer_payload(templates, report, issued, until, mark_stage):
     """Project the attestation independently of the later, host-bound channel digest."""
     authority, timing, window = observer_window(templates, issued, until, mark_stage)
@@ -2197,17 +2227,18 @@ def main():
                 output = b"".join(assemble_task_channel(sys.stdin.buffer, sys.argv[3], sys.argv[5], mark_stage,
                                                          refusal=sys.argv[1] == "--assemble-handoff-refusal"))
         else:
+            private_modes = (["--prepare-task-profiles"], ["--prepare-observer-timing"], ["--prepare-unsigned-block"],
+                             ["--prepare-original-payment"], ["--prepare-grant-query"])
             require(len(sys.argv) >= 3 and sys.argv[1] == "--selection-sha256"
-                    and sys.argv[3:] in ([], ["--staging-plan"], ["--synthetic-staging-plan"],
-                                        ["--prepare-task-profiles"], ["--prepare-unsigned-block"],
-                                        ["--prepare-original-payment"], ["--prepare-grant-query"],
+                    and sys.argv[3:] in (*private_modes, [], ["--staging-plan"], ["--synthetic-staging-plan"],
                                         ["--plan-service-requests"], ["--plan-task-channel"]))
-            if sys.argv[3:] in (["--prepare-task-profiles"], ["--prepare-unsigned-block"],
-                                ["--prepare-original-payment"], ["--prepare-grant-query"]):
+            if sys.argv[3:] in private_modes:
                 stage = "PRIVATE_OUTPUT"
                 require(not sys.stdout.buffer.isatty())
                 selected = read_selection(sys.stdin.buffer, sys.argv[2], mark_stage)
-                if sys.argv[3] == "--prepare-unsigned-block":
+                if sys.argv[3] == "--prepare-observer-timing":
+                    output = prepare_observer_timing(selected, mark_stage)
+                elif sys.argv[3] == "--prepare-unsigned-block":
                     stage = "UNSIGNED_BLOCK"
                     output = prepare_unsigned_block(selected)
                 elif sys.argv[3] == "--prepare-original-payment":

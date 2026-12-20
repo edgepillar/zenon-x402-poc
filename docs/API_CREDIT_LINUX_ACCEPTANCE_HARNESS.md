@@ -4495,6 +4495,42 @@ also requires the matching externally supplied `publicKey` and `signature`.
 These commands never generate or verify a signature. The in-memory
 example uses inert stand-ins to check assembly and manifest equality.
 
+### Plan the observer timing
+
+If the synthetic observer has selected an issue time but the expiry
+is still open, choose the first and last funding checks that must fit.
+Include time for preparation and startup through the buyer's last
+budget check. Supply a private JSON object with exactly these fields.
+
+| Field | Value |
+| --- | --- |
+| `version` | Integer 1 |
+| `scenario` | The version 2 scenario from the unsigned selection |
+| `issuedAt` | Selected issue time in whole Unix seconds |
+| `firstStartMs` | Earliest required check in Unix milliseconds, inclusive |
+| `lastStartMs` | Latest required check in Unix milliseconds, inclusive |
+
+Review the SHA-256 of the complete input before running the planner.
+
+```bash
+python3 -I -S -B qualification/prepare-clean-candidate.py \
+  --selection-sha256 "$REVIEWED_RANGE_SHA256" --prepare-observer-timing \
+  < "$RANGE_INPUT" >&3
+```
+
+Require exit zero and one complete private line. The planner preserves
+`issuedAt` and picks the earliest whole second strictly after both
+issuance and the last check plus the full funding budget. It checks the
+entire requested range against the same window as the acceptance harness.
+Only the purchase must also cover the 1050 ms service pause. A range
+outside the permitted skew, age, validity or purchase lifetime fails
+at `OBSERVER_RANGE` or `OBSERVER_WINDOW`. No partial range is returned.
+
+On the simulated clock, issue second 15, bounds 10000 and 74499, and
+a 500 ms budget give expiry second 75. A last check at 74500 needs 76.
+The command reads no clock and schedules no work. Review and pin the
+resulting timing line before using it with the same scenario below.
+
 ### Prepare the observer message
 
 Use the reviewed `TASK_CHANNEL_PLANNED` line and its original input.
@@ -4882,6 +4918,15 @@ receipt, file_check = generator["generate_fresh_clean_fixtures"](
     mark_stage=record_stage,
 )
 ```
+
+For either fresh v11 or fresh v12, keep `issued_at` in seconds.
+Supply exactly one of `valid_until` in seconds or
+`start_range_ms=(first_start_ms, last_start_ms)` for the
+[inclusive range calculation](#plan-the-observer-timing). An impossible
+range stops before the first review, response or layout write. The range
+requests minimum coverage. The actual window can be wider. Review the
+computed expiry and window in the observer message. The current clock
+checks still use the actual window.
 
 Before the first review the generator checks the installation, the
 selected Node binary, the empty task, the workload and the timing limits.

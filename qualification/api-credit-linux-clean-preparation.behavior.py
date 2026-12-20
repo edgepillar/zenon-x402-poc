@@ -2559,9 +2559,18 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
     def test_fresh_handoff_reviews_the_v11_reference_and_reads_back_only_the_v12_set(self):
         self.check_fixture_flow(position_only=True, in_task=True, refusal=True)
 
-    def check_fixture_flow(self, *, position_only, in_task=False, refusal=False):
+    def test_observer_range_reproduces_the_independently_timed_v11_fixture_set(self):
+        self.check_fixture_flow(position_only=True, in_task=True, plan_timing=True)
+
+    def test_observer_range_reproduces_the_independently_timed_v12_fixture_set(self):
+        self.check_fixture_flow(position_only=True, in_task=True, refusal=True, plan_timing=True)
+
+    def check_fixture_flow(self, *, position_only, in_task=False, refusal=False, plan_timing=False):
         with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
             original, inputs, options, request = self.flow_inputs()
+            if plan_timing:
+                self.assertEqual(options.pop("valid_until"), 75)
+                options["start_range_ms"] = (10000, 74499)
             observations = inputs["observations"]
             inclusion = observations["inclusion"]
             if position_only:
@@ -2728,7 +2737,8 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                     (dict(parts={}), "PRIVATE_PINS"),
                     (dict(runtime_pin=pin(bytes(122))), "RUNTIME_MATCH"),
                     (dict(total_ms=1), "PROFILE_LIMITS"),
-                    (dict(valid_until=15), "OBSERVER_WINDOW")):
+                    (dict(valid_until=15), "OBSERVER_WINDOW"),
+                    (dict(start_range_ms=(10000, 74499)), "OBSERVER_RANGE")):
                 with self.subTest(changes=list(changes)), self.assertRaises(ValueError):
                     generate(self.task, raw, **{**inputs, **options, **changes})
                 self.assertEqual(obs.stages[-1], last)
@@ -2736,6 +2746,22 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             with self.assertRaises(ValueError):
                 generate(self.task, raw, **inputs, **options)
             self.assertEqual(obs.stages[-1], "FUNDING_WINDOW")
+            for name, port in {**inputs, **options}.items():
+                if name.startswith(("review_", "read_")):
+                    port.assert_not_called()
+            self.task.write.assert_not_called()
+            self.task.preserve.assert_not_called()
+
+    def test_observer_range_refuses_partial_coverage_before_any_response_or_registration(self):
+        with self.installed_task() as obs, self.fresh_layout():
+            raw, inputs, options, _ = self.flow_inputs()
+            del options["valid_until"]
+            options.update(review_channel=Mock(), review_staging=Mock())
+            for bounds in ((9999, 74499), (10000, 75500), (10000, 9999), None):
+                with self.subTest(bounds=bounds), self.assertRaises(ValueError):
+                    GENERATOR["generate_fresh_clean_fixtures"](
+                        self.task, raw, start_range_ms=bounds, **inputs, **options)
+                self.assertEqual(obs.stages[-1], "OBSERVER_RANGE")
             for name, port in {**inputs, **options}.items():
                 if name.startswith(("review_", "read_")):
                     port.assert_not_called()
@@ -4679,6 +4705,55 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         args = ["prepare-clean-candidate.py", "--prepare-observer-message", "--channel-sha256",
                 pin(line)["sha256"], "--material-sha256", digest or pin(timing)["sha256"]]
         return self.json_cli(args, line + timing + request, **kwargs)
+
+    def test_observer_range_produces_the_private_timing_line_for_the_reviewed_channel(self):
+        selected = dict(version=1, scenario=self.purchase_scenario(), issuedAt=15,
+                        firstStartMs=10000, lastStartMs=74499)
+        flag = "--prepare-observer-timing"
+        raw = encode(selected)
+        self.plan_cli(raw, flag, digest="0" * 64, failure="SELECTION")
+        self.plan_cli(raw, flag, tty=True, failure="PRIVATE_OUTPUT")
+        for change in (dict(version=2), dict(validUntil=75), dict(scenario=self.scenario_input["scenario"]),
+                       dict(issuedAt=True), dict(firstStartMs=10000.0), dict(lastStartMs="74499")):
+            self.plan_cli(encode(dict(selected, **change)), flag, failure="OBSERVER_RANGE")
+        timing = self.plan_cli(raw, flag)
+        self.assertEqual(timing, dict(version=1, issuedAt=15, validUntil=75))
+        request = encode(self.purchase_channel()[0])
+        channel = encode(self.plan_cli(request, "--plan-task-channel"))
+        self.assertEqual(self.observer_message_cli(channel, request, timing=encode(timing)),
+                         self.observer_message_cli(channel, request))
+        self.task.write.assert_not_called()
+
+    def test_observer_range_selects_the_first_valid_second_or_refuses_without_clipping(self):
+        templates = CANDIDATE["task_profile_templates"](self.purchase_scenario())
+        plan = CANDIDATE["plan_observer_window"]
+        for first, last, until in ((10000, 10000, 16), (10000, 74499, 75),
+                                   (74500, 74500, 76), (10000, 75499, 76)):
+            _, timing, _ = plan(templates, 15, (first, last), lambda _: None)
+            self.assertEqual(timing, dict(issuedAt=15, validUntil=until))
+        for bounds in ((True, 10000), (0, 2**53), (-1, 10000), (10000,), [10000, 74499]):
+            with self.assertRaises(ValueError):
+                plan(templates, 15, bounds, lambda _: None)
+
+        # A shorter authority limit cannot be extended to cover a later check.
+        provider = json.loads(templates["providerProfile"])
+        authority = json.loads(provider["funding"]["authorityRecord"])
+        provider["funding"]["authorityRecord"] = encode(dict(authority, maximumValiditySeconds=60)).decode()
+        limited = dict(templates, providerProfile=encode(provider).decode())
+        self.assertEqual(plan(limited, 15, (10000, 74499), lambda _: None)[1]["validUntil"], 75)
+        with self.assertRaises(ValueError):
+            plan(limited, 15, (10000, 74500), lambda _: None)
+
+        # The purchase alone must also cover the 1050 ms service pause.
+        buyer = json.loads(templates["runProfile"])
+        purchase = json.loads(buyer["purchaseExpectationJson"])
+        purchase["terms"]["expiresAt"] = 23050
+        buyer["purchaseExpectationJson"] = encode(purchase).decode()
+        templates["runProfile"] = encode(buyer).decode()
+        _, timing, window = plan(templates, 15, (10000, 21499), lambda _: None)
+        self.assertEqual((timing["validUntil"], window["closesBefore"]), (22, "21500"))
+        with self.assertRaises(ValueError):
+            plan(templates, 15, (10000, 21500), lambda _: None)
 
     def test_observer_message_uses_the_application_bytes_and_reproduces_the_full_envelope_path(self):
         request = encode(self.purchase_channel()[0])
