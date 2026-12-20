@@ -59,7 +59,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 87 |
 | Buyer purchase expiry and request pacing | 38 |
 | Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 140 |
+| Simulated exchange | 144 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -429,7 +429,7 @@ needed for the offline checks.
 | Service credit model, grant isolation, replay and reconciliation | 6 | 169 |
 | Service ledger, provider admission and execution recovery | 4 | 152 |
 | Demo, client and loopback source boundaries | 1 | 9 |
-| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 92 |
+| Issued funding POST bridge, isolated project, package selection and catalog links | 3 | 94 |
 | Execution identity, transitions, replay and recovery | 1 | 38 |
 | Execution preparation and ownership | 2 | 27 |
 | Funding intake, spending and buyer outcomes | 3 | 92 |
@@ -847,6 +847,55 @@ file checks and size differences. For `BUYER_SCOPE_NNN` or
 `PROVIDER_SCOPE_NNN`, count from one in the sorted list of ancestor
 `package.json` paths absent from that role's catalog, including local
 scopes. The check stops at the first error and emits no partial receipt.
+
+#### Check both admissions on the selected Linux host
+
+This separate, opt-in native step is unexecuted. It requires an approved
+managed task and an existing installation. Use it before preparing private
+fixtures. The file-only commands above never start it.
+
+Review the exact UTF-8 JSON input and retain its SHA-256 before the task.
+The selection has exactly five fields.
+
+| Field | Value |
+| --- | --- |
+| `version` | Integer 1 |
+| `nodePath` | Absolute physical path to the user-owned Linux Node 24.19.0 executable |
+| `runtimeBinaryPin` | Object containing its reviewed integer `bytes` and lowercase `sha256` |
+| `sourcePinsSha256` | The reviewed source plan digest for the same revision and funding mode |
+| `retainedFunding` | Boolean matching the source plan's retained funding option |
+
+The clean and retained plans now contain 680 and 683 entries respectively.
+Both include the [admission program](../qualification/api-credit-linux-package-admission.mjs).
+Regenerate the plan when changing revisions. In the approved foreground
+command, supply the exact reviewed bytes on standard input.
+
+```sh
+python3 -I -S -B qualification/api-credit-linux-acceptance.py \
+  --check-package-admission --selection-sha256 "${REVIEWED_SELECTION_SHA256:?}"
+```
+
+The runner checks both catalogs, all 404 selected package files, package
+scopes and the runtime binary before starting the buyer gate, between
+roles and after the provider gate exits. The two Node processes have
+separate loader hooks and share a 60-second deadline with the checks.
+Each receives only its fixed role on stdin. Each must observe `READY`
+when opening and again when reading the gate state, exit successfully,
+return one exact role and version line and leave stderr empty.
+
+Allow for six private files under a new `linux-package-admission`
+directory in task scratch. Per role the runner retains up to 4 KiB of
+stdout, 64 KiB of stderr and a process record of up to 64 KiB. Preserve
+partial files on any failure. A role's process record alone cannot
+establish a matching reply or final file check. No retry is automatic.
+
+Only the combined `PACKAGE_ADMISSIONS_MATCHED` receipt with exit zero
+records both observations. The checks are separate samples. Each hook
+expires with its process. This step does not install packages, evaluate
+installed package bodies, run the buyer or provider CLI, verify imports
+at runtime or establish native G1 acceptance.
+
+#### Proposed hosted package check
 
 The [separate manual proposal](../qualification/full-package-smoke.workflow.diff)
 is inactive. It does not change the three integration patches. It would

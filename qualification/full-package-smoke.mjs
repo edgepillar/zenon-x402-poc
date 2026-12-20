@@ -10,6 +10,8 @@ import { types } from 'node:util';
 import * as vm from 'node:vm';
 import { inspectX402RuntimeDependencyText } from '../scripts/x402-runtime-dependency-contract.mjs';
 import { createApiCreditModuleSourceGuard } from '../src/api-credit-module-source-guard.js';
+import { checkPackageAdmission } from './api-credit-linux-package-admission.mjs';
+export { requireReady } from './api-credit-linux-package-admission.mjs';
 
 const LOCK = '44bf8922c9937b7d1175a666017f0a2fcbc48f1f8f8a3ccb39e2c31b5b205e91';
 const PACKAGES = 'c0d46a22c2122e1a7dda5e5f5bc46d1316b9b464efae67029160f8d124ce6623';
@@ -140,14 +142,6 @@ export function packageDispatch(raw) {
     }
   }
   return { scope, modes, options };
-}
-
-// Each CLI gate owns a separate process. The exports probe has its own
-// catalog parent and must never share either CLI's hooks.
-export function requireReady(admit, state) {
-  const opened = admit();
-  if (opened === 'REFUSED') throw new Error('ADMISSION_REFUSED');
-  if (opened !== 'READY' || state() !== 'READY') throw new Error('ADMISSION_UNKNOWN');
 }
 
 const smokeImports = Object.freeze({
@@ -1170,14 +1164,7 @@ async function installed(mode, mark) {
       (packages, targets) => installSmokeGuard(packages, targets, registerHooks), mark);
   }
   fullPackagePlan();
-  if (mode === 'buyer') {
-    const buyer = await import('../src/api-credit-native-package-admission.js');
-    requireReady(buyer.admitNativeApiCreditPackages, buyer.readNativeApiCreditPackageAdmissionState);
-  } else {
-    assert.equal(mode, 'provider');
-    const provider = await import('../src/issued-provider-native-package-admission.js');
-    requireReady(provider.admitNativeIssuedProviderPackages, provider.readNativeIssuedProviderPackageAdmissionState);
-  }
+  await checkPackageAdmission(mode, name => import(name));
 }
 
 const suites = new Map([
