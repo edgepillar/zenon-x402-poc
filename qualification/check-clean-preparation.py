@@ -544,6 +544,18 @@ def build_example_fixtures(workload=None, *, handoff_refusal=False):
         require(selected == raw and encode(checked) == encode(expected_review) and supplied == expected_manifest)
 
     assemble("--assemble-task-channel", manifest, review)
+    summary, files = _inspect_candidate(candidate, manifest, frames, review, projected, len(batches),
+                                        selection["privatePins"], reference=reference, measure=rows is not None)
+    if handoff_refusal:
+        return _refusal_example(candidate, raw, frames, assemble, summary, files)
+    return summary, files
+
+
+def _inspect_candidate(candidate, manifest, frames, review, projected, batch_count, private_pins, *,
+                       reference=None, measure=True):
+    """Read the v11 frames back. Only the built-in reference has an independent funding transcript."""
+    runner = candidate["RUNNER"]
+    encode, pin, require = candidate["encode"], candidate["pin"], candidate["require"]
     first = io.BytesIO(frames).readline()
     inputs = candidate["BUILDER"]["reviewed_staging_inputs"](
         io.BytesIO(frames), selection_sha256=pin(first)["sha256"], manifest_sha256=pin(manifest)["sha256"],
@@ -556,15 +568,16 @@ def build_example_fixtures(workload=None, *, handoff_refusal=False):
     require(writes[0]["role"] == "manifest" and writes[-1]["role"] == "credential")
     require(review["stagingBytes"] == int(review["requiredBeforeStagingBytes"]) - int(review["requiredAfterStagingBytes"]))
     require(projected["taskProfilePins"] == {name: pins[name] for name in ("runProfile", "providerProfile")})
-    require(all(pins[k] == value for k, value in selection["privatePins"].items()))
+    require(all(pins[k] == value for k, value in private_pins.items()))
     receipt = runner["read_clean_receipt"](inputs["prepared"])
     data, buyer = runner["prepared_fixture_bytes"](inputs["profiles"], receipt, pins, plan["totalMs"],
                                                     inputs["observer_preparation"])
     commands, replies = runner["capture_buyer_transcript"](data, buyer["limits"])
     _, history = runner["recorded_history_plan"](data, commands)
     calls = runner["capture_buyer_commands"](commands)
-    for call, key in zip(calls[:2], ("prepareInput", "commitInput"), strict=True):
-        require(encode(call["input"])[:-1].decode() == reference[key])
+    if reference is not None:
+        for call, key in zip(calls[:2], ("prepareInput", "commitInput"), strict=True):
+            require(encode(call["input"])[:-1].decode() == reference[key])
     originals = [call["input"] for call in calls if call["operation"] == "submitService"]
     replays = [call["input"] for call in calls if call["operation"] == "replayService"]
     require(len(originals) == 100 and encode(replays) == encode(originals[:1]))
@@ -572,28 +585,29 @@ def build_example_fixtures(workload=None, *, handoff_refusal=False):
     observer = json.loads(data["observerPreparation"])
     observer_replies = [item["reply"] for item in observer["observations"]]
     final_poll = json.loads(data["rpcFixture"])["transcript"]["/"][-1]["result"]
-    require(encode(final_poll) == encode(json.loads(reference["rpcCycle"])["provider"]["polls"][-1]))
+    if reference is not None:
+        require(encode(final_poll) == encode(json.loads(reference["rpcCycle"])["provider"]["polls"][-1]))
     require(encode(json.loads(observer_replies[-1])["accountBlock"]) == encode(final_poll))
     require(pin(encode(observer_replies)[:-1]) == projected["observerRepliesPin"])
     revisions = [item["expectedRevision"] for item in observer["observations"]]
     revisions.append(observer["attestation"]["observerRevision"])
     require(projected["observerRevision"] == revisions[-1])
-    require(revisions == [0, 3, 5] and (len(data), len(commands), len(replies), len(history)) == (14, 106, 105, 100))
+    if reference is not None:
+        require(revisions == [0, 3, 5])
+    require((len(data), len(commands), len(replies), len(history)) == (14, 106, 105, 100))
     summary = dict(status="CLEAN_CANDIDATE_DATA_MATCHED", manifestVersion=plan["version"], textFiles=len(data),
-                   placeholderPrivatePins=len(selection["privatePins"]), plannedWrites=len(writes),
+                   placeholderPrivatePins=len(private_pins), plannedWrites=len(writes),
                    stagedFiles=0, host="SIMULATED", commands=len(commands),
                    replies=len(replies), originals=len(history), exactReplays=len(replays), observerRevisions=revisions,
-                   serviceBatches=len(batches), signaturesVerified=0,
+                   serviceBatches=batch_count, signaturesVerified=0,
                    sourcePins=len(plan["sourcePins"]), installedPackagesChecked=0,
                    attestationVerification="NOT_ESTABLISHED", nativeExecutions=0, G1="OPEN")
-    if rows is not None:
+    if measure:
         measured = dict(input=len(data["commands"]), output=len(data["runReplies"]),
                         longestLine=max(map(len, commands + replies)) - 1)
         require(measured == projected["buyerChannelBytes"])
         summary.update(buyerChannelBytes=measured, stagingBytes=review["stagingBytes"])
     files = _example_files(runner, manifest, pins, data, review)
-    if handoff_refusal:
-        return _refusal_example(candidate, raw, frames, assemble, summary, files)
     return summary, files
 
 
@@ -601,18 +615,117 @@ def check_candidate(workload=None, *, handoff_refusal=False):
     return build_example_fixtures(workload, handoff_refusal=handoff_refusal)[0]
 
 
-def check_fresh(args, stream, mark_stage):
+def _rehearse_fresh(generator, options, public_key, mark_stage):
+    """Use inert responses only. Never pass these inputs to an installed owner or export any frames."""
+    candidate, runner = generator["CANDIDATE"], generator["RUNNER"]
+    encode, pin, require = generator["encode"], generator["pin"], generator["require"]
+
+    def digest(raw):
+        return pin(raw)["sha256"]
+
+    def placeholder(message):
+        return {message: bytes(64)}
+
+    # Only the simulated path supplies these digest callbacks. Each private
+    # pair is checked unchanged, including its capability commitment.
+    mark_stage("SOURCE_PLAN")
+    source_pin = digest(encode(runner["source_pin_plan"](ROOT)))
+    selection, selected_pin = options["selection"], options["selection_sha256"]
+    purchase_bytes, pins = generator["_reviewed_purchase"](
+        selection, selected_pin, options["request_id"], options["observations"],
+        read_block=placeholder, read_lookup=lambda message: (public_key, placeholder(message)),
+        review_unsigned=digest, review_block_return=digest, review_commit_plan=digest,
+        review_lookup=lambda material, lookup: (digest(material), digest(lookup)),
+        review_observations=digest, allow_position=True, mark_stage=mark_stage)
+    purchase = candidate["decode"](candidate["assemble_purchase_input"](
+        io.BytesIO(purchase_bytes), selected_pin, pins["material_sha256"], pins["observations_sha256"], mark_stage))
+
+    mark_stage("SIMULATED_HOST")
+    host = candidate["task_host_selection"](
+        Path("/simulated/new-task"), node_path="/declared/node",
+        reserved_bytes=options["reserved_bytes"], max_database_bytes=options["max_database_bytes"])
+    policy = dict(expectedDevice="1", reservedBytes=options["reserved_bytes"],
+                  maxDatabaseBytes=options["max_database_bytes"])
+    required = runner["spending_required_bytes"](policy)
+    receipt = candidate["_host_line"](host, pin(bytes(120)), policy, required, required + runner["PREFLIGHT_INPUT_CAP"])
+    request = encode(dict(version=3, hostSelection=host.decode(), hostReceipt=receipt.decode(),
+                          sourcePinsSha256=source_pin, workload=options["workload"], purchaseInput=purchase))
+    plan = candidate["plan_service_requests"](io.BytesIO(request), digest(request), mark_stage, channel=True)
+    channel = encode(plan)
+    originals = candidate["service_workload"](options["workload"])
+    templates = candidate["task_profile_templates"](purchase["scenario"])
+    issued = options["issued_at"]
+    if "start_range_ms" in options:
+        _, timing, window = candidate["plan_observer_window"](templates, issued, options["start_range_ms"], mark_stage)
+    else:
+        _, timing, window = candidate["observer_window"](templates, issued, options["valid_until"], mark_stage)
+    size = options["batch_size"]
+    services, observer = candidate["prepare_channel_messages"](
+        request, channel, service_plan_sha256=digest(channel), batch_size=size,
+        issued_at=issued, valid_until=timing["validUntil"], mark_stage=mark_stage)
+
+    def inert_groups(groups, line, _check_owner):
+        replies = dict.fromkeys(generator["_originals"](groups), bytes(64))
+        return replies, generator["_observer_response"](candidate["decode"](line), digest(line), bytes(64))
+
+    batches, response = generator["_service_responses"](
+        services, observer, generator["_base64url"](public_key), size, inert_groups, None)
+    private = runner["synthetic_fixture_pins"](example_binary_parts())
+    material = encode(dict(version=4, serviceProofBatches=batches, observerResponse=response,
+                           profileLimits=options["profile_limits"], bootstrapMs=options["bootstrap_ms"],
+                           totalMs=options["total_ms"], privatePins=private))
+    raw, staging, manifest = candidate["assemble_task_channel"](
+        io.BytesIO(channel + material + request), digest(channel), digest(material), mark_stage)
+    rebuilt, frames = candidate["prepare_candidate"](io.BytesIO(raw), digest(raw), mark_stage,
+                                                      include_manifest=True, include_private=True, require_channel=True)
+    mark_stage("REHEARSAL_READBACK")
+    require(manifest == rebuilt)
+    review = candidate["staging_report"](rebuilt, frames, digest(raw), complete=True)
+    require(staging == encode(review) and review["fundingStartWindowMs"] == window)
+    for expected, text in zip(originals, plan["originalRequests"], strict=True):
+        actual = candidate["decode"](text)
+        require(all(actual[k] == v for k, v in expected.items()))
+    summary, _ = _inspect_candidate(candidate, manifest, frames, review, plan, len(services), private)
+    del summary["observerRevisions"]
+    return dict(summary, status="FRESH_REHEARSAL_DATA_MATCHED", authority="NONE", responsesCollected=0)
+
+
+def _rehearsal_example(generator):
+    # The older example uses a short opaque proof. Bind a full-width
+    # public placeholder to both sides of this example only.
+    line, selection = example_fresh_inputs(generator)
+    public_key = bytes([249]) * 32
+    commitment = generator["pin"](b"zenon-x402-service-credit-capability-key-v1\0" + public_key)["sha256"]
+    selected = json.loads(selection)
+    scenario = selected["scenario"]
+    for party in (scenario["provider"], scenario["buyer"]["purchaseExpectation"]):
+        party["selection"]["capabilityCommitment"] = "sha256:" + commitment
+    return line, generator["encode"](selected), public_key
+
+
+def check_fresh(args, stream, mark_stage, *, rehearse=False):
     generator = runpy.run_path(str(ROOT / "qualification/generate-clean-fixtures.py"))
     if args == ["--fresh-example"]:
-        line, selection = example_fresh_inputs(generator)
+        if rehearse:
+            line, selection, public_key = _rehearsal_example(generator)
+        else:
+            line, selection = example_fresh_inputs(generator)
         inputs_sha256, selection_sha256 = (generator["pin"](raw)["sha256"] for raw in (line, selection))
         stream = io.BytesIO(line + selection)
     elif len(args) == 4 and args[0] == "--fresh-inputs-sha256" and args[2] == "--selection-sha256":
         inputs_sha256, selection_sha256 = args[1], args[3]
+        if rehearse:
+            mark_stage("PUBLIC_CAPABILITY")
+            key = stream.readline(45)
+            generator["require"](len(key) == 44 and key.endswith(b"\n"))
+            public_key = generator["_public_bytes"](key[:-1].decode("ascii"), 32)
     else:
         raise ValueError()
     result = generator["read_fresh_inputs"](stream, inputs_sha256=inputs_sha256, selection_sha256=selection_sha256,
                                            mark_stage=mark_stage)
+    if rehearse:
+        summary = _rehearse_fresh(generator, result, public_key, mark_stage)
+        return dict(summary, example=args[0] == "--fresh-example")
     count = generator["CANDIDATE"]["REQUEST_COUNT"]
     return dict(status="FRESH_INPUTS_DATA_MATCHED", example=args[0] == "--fresh-example",
                 originals=count, serviceBatches=(count + result["batch_size"] - 1) // result["batch_size"],
@@ -623,6 +736,8 @@ def check_fresh(args, stream, mark_stage):
 def run_example(args, stream, mark_stage=lambda _stage: None):
     if not args:
         return check()
+    if args[0] == "--rehearse-fresh":
+        return check_fresh(args[1:], stream, mark_stage, rehearse=True)
     if args[0] in ("--fresh-inputs-sha256", "--fresh-example"):
         return check_fresh(args, stream, mark_stage)
     if args[0] not in ("--candidate", "--handoff-refusal"):

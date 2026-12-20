@@ -606,7 +606,7 @@ for shard in 1 2 3 4; do
 done
 ```
 
-Each job discovers the complete suite, checks for at least 280 unique
+Each job discovers the complete suite, checks for at least 284 unique
 test IDs, sorts them and runs every fourth case starting at its own
 one-based position. New cases enter the same partition automatically.
 Skips, expected failures, unexpected successes and incomplete runs fail
@@ -5153,6 +5153,48 @@ The result carries the original position and timing choices. The owner
 checks them again with the actual installation, paths, device, capacity
 and clock. No review is granted by the input check. It collects no
 responses, stages no files and leaves G1 open.
+
+### Rehearse all 17 inputs from a fresh purchase
+
+Run the full v11 preparation in memory with the built-in example first.
+It binds a full-width public placeholder to both selections in the example.
+
+```sh
+python3 -I -S -B qualification/check-clean-preparation.py --rehearse-fresh --fresh-example
+```
+
+For a custom rehearsal, use the reviewed [fresh pair](#convert-a-reviewed-template-to-the-private-input-pair)
+unchanged. Prepend one line containing only the synthetic public
+`capabilityPublicKey` from the public inputs (43 unpadded Base64url
+characters and one LF). The selection contains its commitment. A
+different key fails the check. Never supply a private key, credential,
+TLS frame or real response. The two digests still cover just the original
+options and selection, including their respective line endings.
+
+```bash
+set -euo pipefail
+cat -- "$PUBLIC_CAPABILITY_LINE" "$FRESH_PAIR" |
+  python3 -I -S -B qualification/check-clean-preparation.py --rehearse-fresh \
+    --fresh-inputs-sha256 "$REVIEWED_OPTIONS_SHA256" \
+    --selection-sha256 "$REVIEWED_UNSIGNED_SHA256"
+```
+
+Require exit zero, `FRESH_REHEARSAL_DATA_MATCHED` and `example: false`
+for the custom run. The check builds a simulated funding transcript,
+lookup, service batches and observer response. It rebuilds the manifest,
+compares the complete staging plan and funding window, then checks all
+18 planned writes (manifest plus 17 inputs), 106 buyer commands, 105
+expected replies, the ordered 100 requests, exact first-request replay
+and the recovery plan for all 100 originals. A failed check emits no
+success summary.
+
+The byte counts describe the simulated channel and files. Host paths,
+device, runtime, space and private inputs are placeholders. The checker
+uses fixed zero bytes for responses. It exports no fixtures and makes
+no review decisions for the owner. It cannot establish signature validity,
+real disk capacity, installed package admission, restart behavior or G1.
+For real preparation, use the original pair **without** the extra public
+line and obtain every review and response independently.
 
 ### Prepare a complete purchase before opening a task
 
