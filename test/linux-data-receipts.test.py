@@ -404,14 +404,16 @@ class ReceiptTests(unittest.TestCase):
         cli_suite = "test/issued-provider-cli-admission.test.mjs"
         for suite, before, current in ((cli_suite, 26, 27), (CHECKS["SPENDING_OWNER"], 10, 11),
                                        (CHECKS["OBSERVER_OWNER"], 4, 5), (CHECKS["JOURNAL_OWNER"], 3, 4),
-                                       (CHECKS["JOURNAL_REVISION"], 5, 6), (link_suite, 49, 50),
+                                       (CHECKS["JOURNAL_REVISION"], 5, 6), (link_suite, 50, 54),
                                        ("test/issued-x402-project.test.mjs", 41, 44),
                                        ("test/issued-x402-bridge.test.mjs", 4, 7)):
             self.assertEqual(suites[suite], current)
-            previous = next(item for item in recovery_receipts() if item["file"] == suite)
-            previous["counts"].update(tests=before, passed=before)
-            with self.assertRaisesRegex(ValueError, "incomplete recovery test count"):
-                CHECKS["validate_recovery"](suite, previous)
+            for count in sorted({before, current - 1}):
+                with self.subTest(suite=suite, count=count):
+                    previous = next(item for item in recovery_receipts() if item["file"] == suite)
+                    previous["counts"].update(tests=count, passed=count)
+                    with self.assertRaisesRegex(ValueError, "incomplete recovery test count"):
+                        CHECKS["validate_recovery"](suite, previous)
         results = [plan(), *recovery_receipts()]
         with patch.object(sys, "argv", ["check", "--recovery-contracts"]), patch.object(sys, "stdout", io.StringIO()) as out:
             with patch.dict(main.__globals__, {"receipt": Mock(side_effect=[*results[:-1], results[1]])}):
@@ -591,9 +593,9 @@ class ReceiptTests(unittest.TestCase):
                 run.assert_not_called()
 
     def test_exchange_is_separate_from_javascript_data(self):
-        self.assertGreaterEqual(EXCHANGE_CASES, 256)
+        self.assertGreaterEqual(EXCHANGE_CASES, 260)
         self.assertEqual(CHECKS["validate_exchange"](transcript()), EXCHANGE_CASES)
-        for change in (dict(cases=EXCHANGE_CASES - 1), dict(passed=1), dict(nativeExecutions=False),
+        for change in (dict(cases=256), dict(cases=EXCHANGE_CASES - 1), dict(passed=1), dict(nativeExecutions=False),
                        dict(nativeExecutions=1), dict(scope="other"), dict(extra="other")):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 CHECKS["validate_exchange"]({**transcript(), **change})

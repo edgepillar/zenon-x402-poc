@@ -73,7 +73,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 48 |
-| Simulated exchange | 256 |
+| Simulated exchange | 260 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a

@@ -4124,6 +4124,8 @@ class ExchangeTests(unittest.TestCase):
             queue.watch = Mock(return_value=-1)
         answered = threading.Event()
         payer = root / "payer.sqlite"
+        payer_journal_visible = threading.Event()
+        payer_sampled = threading.Event()
 
         def write(relative, value, *, disposable):
             path = root / relative
@@ -4291,7 +4293,13 @@ class ExchangeTests(unittest.TestCase):
                     slots[request] = (digest + "\n").encode()
                     if not answered.wait(timeout=2):
                         raise ValueError("owner refused")
-                    if stores:
+                    if fault == "stores-ok":
+                        # Keep the simulated file visible for a full supervisor
+                        # pass. The provider journal reply follows that pass.
+                        payer_journal_visible.set()
+                        queue.emit(payer, 0x100, "-journal")
+                        self.assertTrue(payer_sampled.wait(2))
+                    elif stores:
                         queue.cycle(payer)
                     if fault == "allocation-changed-reply":
                         slots[reply] = b"7:43:201\n"
@@ -4307,6 +4315,9 @@ class ExchangeTests(unittest.TestCase):
                     self.assertEqual(args[2].journal_descriptors(stack), (11, 17))
                 slots[journal_request] = f"journal {pin(args[4])['sha256']}\n".encode()
                 self.assertTrue(journal_ready.wait(2))
+                if fault == "stores-ok":
+                    payer_journal_visible.clear()
+                    queue.emit(payer, 0x200, "-journal")
                 self.assertEqual(slots[journal_reply], b"journal 81:82:83\n")
                 if fault == "stores-journal-reply":
                     slots[journal_reply] = b"journal 81:82:84\n"
@@ -4632,6 +4643,17 @@ class ExchangeTests(unittest.TestCase):
                     required = scope["spending_required_bytes"](json.loads(data["runProfile"])["spendingFile"]["filePolicy"])
                     owner = threading.current_thread()
 
+                    if fault == "stores-ok":
+                        lookup = ports["optional_lstat"]
+
+                        def sample_info(path):
+                            if payer_journal_visible.is_set() and path == payer.with_name(payer.name + "-journal"):
+                                payer_sampled.set()
+                                return queue.metadata(1536)
+                            return lookup(path)
+
+                        ports["optional_lstat"] = sample_info
+
                     def space(profile):
                         available = measure(profile)
                         if live_drop.is_set():
@@ -4695,9 +4717,15 @@ class ExchangeTests(unittest.TestCase):
                         self.assertEqual(events, plan["sqliteJournalEvents"])
                         self.assertEqual(events["version"], 2)
                         self.assertGreater(events["sizeSampling"]["passes"], 0)
-                        self.assertEqual(events["sizeSampling"]["byRole"],
-                                         dict.fromkeys(scope["DATABASE_ROLES"],
-                                                       dict(samples=0, sampledCycles=0, maximumLogicalBytes=None)))
+                        sizes = events["sizeSampling"]["byRole"]
+                        self.assertEqual(set(sizes), set(scope["DATABASE_ROLES"]))
+                        for role, row in sizes.items():
+                            if fault == "stores-ok" and role == "payer":
+                                self.assertGreaterEqual(row["samples"], 1)
+                                self.assertLessEqual(row["samples"], events["sizeSampling"]["passes"])
+                                self.assertEqual((row["sampledCycles"], row["maximumLogicalBytes"]), (1, "1536"))
+                            else:
+                                self.assertEqual(row, dict(samples=0, sampledCycles=0, maximumLogicalBytes=None))
                         self.assertEqual(events["observedCycles"], dict(payer=1, spending=1, service=2, intake=1, observer=1))
                         self.assertEqual(events["source"], "LINUX_INOTIFY")
                         self.assertRegex(events["eventOrderSha256"], "^[a-f0-9]{64}$")
