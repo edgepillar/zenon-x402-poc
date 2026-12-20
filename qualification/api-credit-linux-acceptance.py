@@ -2422,11 +2422,13 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         elif profile_refusal:
             report.update(status="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS", credentialBytesProvided=0,
                           commandFramesProvided=0, credentialEOFNotUsedAsRefusalEvidence=True)
-            if name == "offer-refusal" and package_files is not None:
-                # Include the actual diagnostic, which may carry this child's SQLite warning.
-                report.update(profilePin=pin(profile), stderrPin=pin(errors))
         else:
             report["status"] = "PROCESS_PROTOCOL_PASS"
+        if package_files is not None:
+            # Both startup diagnostics may include this child's optional SQLite warning.
+            report["stderrPin"] = pin(errors)
+            if name == "offer-refusal":
+                report["profilePin"] = pin(profile)
         return report
     finally:
         # Never kill, reopen or start recovery after an uncertain first process.
@@ -3104,7 +3106,7 @@ def acceptance_child_environment(node, scratch):
     }
 
 
-def check_cli_startup(node, repo, outdir, role, deadline, environment, **outputs):
+def check_cli_startup(node, repo, outdir, role, deadline, environment, *, captures=None, **outputs):
     """Reach the public profile decoder on the normal CLI with no command or private input."""
     require(role in ("buyer", "provider"))
     phase = "provider-package-startup" if role == "provider" else "package-startup"
@@ -3118,6 +3120,10 @@ def check_cli_startup(node, repo, outdir, role, deadline, environment, **outputs
     else:
         require(result["status"] == "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS"
                 and result["childExit"] == 1 and result["credentialBytesProvided"] == 0)
+    if captures is not None:
+        captures.update({phase + ".process.private.json": pin(canonical_line(result)),
+                         phase + ".output.private.bin": pin(b""), phase + ".stdout.private.bin": pin(b""),
+                         phase + ".stderr.private.bin": result["stderrPin"]})
     return result["status"]
 
 
@@ -3653,9 +3659,27 @@ def check_package_host(selection, digest, mark_stage, mode, *, package_files=Non
     require(_directory_id(scratch) == original)
     environment = acceptance_child_environment(node, scratch)
 
-    captures = {}
+    captures = {} if package_files is not None else None
+
+    def readback(*, complete=False):
+        if package_files is None:
+            return
+        # Compare every completed producer's bytes again before another child
+        # starts. Unused slots must still be empty and cannot stand in for a capture.
+        mark_stage("PACKAGE_EVIDENCE")
+        pins = package_files.evidence_pins() if complete else package_files.read_pins()
+        require(captures.keys().isdisjoint(package_files.pending))
+        expected = dict(captures)
+        expected.update({name: pin(b"") for name in package_files.pending})
+        expected["selection.private.json"] = pin(package_files.raw)
+        expected["started.private.json"] = pin(canonical_line(dict(reservationSha256=package_files.digest)))
+        require(pins == expected)
+        mark_stage("ADMISSION_DEADLINE")
+        require(time.monotonic() < deadline)
+        return pins
 
     def check_line(stage, label, payload, expected):
+        readback()
         mark_stage(label)
         captured = bounded_stage(node, repo, outdir, payload, deadline, environment, stage, **outputs)
         mark_stage("ADMISSION_TASK")
@@ -3665,7 +3689,7 @@ def check_package_host(selection, digest, mark_stage, mode, *, package_files=Non
         mark_stage(label + "_RESULT")
         raw = checked(outdir / (stage + ".stdout.private.json"), 4096, True)
         require(raw == canonical_line(expected))
-        if mode == "exports":
+        if captures is not None:
             require(captured[stage + ".stdout.private.json"] == pin(raw))
             captures.update(captured)
         require(verify() == files)
@@ -3674,34 +3698,27 @@ def check_package_host(selection, digest, mark_stage, mode, *, package_files=Non
             and files["retainedFunding"] is selection["retainedFunding"] and files["packageFilesChecked"] == 404)
     if mode in ("links", "exports"):
         check_line("package-links", "PACKAGE_LINKS", b"link\n", _package_link_result())
-    if mode == "links":
-        mark_stage("LINKS_REPORT")
-        return _package_result(selection, digest, mode)
-
-    for stage, role in ADMISSION_ROLES.items():
-        check_line(stage, role.upper() + "_ADMISSION", (role + "\n").encode("ascii"),
-                   dict(nodeVersion="24.19.0", role=role, status="READY"))
+    if mode != "links":
+        for stage, role in ADMISSION_ROLES.items():
+            check_line(stage, role.upper() + "_ADMISSION", (role + "\n").encode("ascii"),
+                       dict(nodeVersion="24.19.0", role=role, status="READY"))
     if mode == "exports":
-        mark_stage("PACKAGE_EVIDENCE")
-        pins = package_files.read_pins()
-        require(all(pins[name] == value for name, value in captures.items()))
         check_line("package-exports", "PACKAGE_EXPORTS", b"exports\n", _package_export_result())
-        mark_stage("PACKAGE_EVIDENCE")
-        pins = package_files.evidence_pins()
-        require(captures == {name: pins[name] for name in _reserved_slots(mode)})
-        return _package_result(selection, digest, mode)
     if mode == "startup":
         profiles = {}
         for role in ADMISSION_ROLES.values():
+            readback()
             mark_stage(role.upper() + "_CLI_STARTUP")
-            profiles[role] = check_cli_startup(node, repo, outdir, role, deadline, environment, **outputs)
+            profiles[role] = check_cli_startup(node, repo, outdir, role, deadline, environment,
+                                               captures=captures, **outputs)
             require(verify() == files)
-        mark_stage("STARTUP_REPORT")
-        report = _package_result(selection, digest, mode)
+    mark_stage(mode.upper() + "_REPORT")
+    report = _package_result(selection, digest, mode)
+    if mode == "startup":
         require(profiles == report["profileChecks"])
-        return report
-    mark_stage("ADMISSION_REPORT")
-    return _package_result(selection, digest, mode)
+    if package_files is not None:
+        report.update(registeredFiles=readback(complete=True), reservationSha256=package_files.digest)
+    return report
 
 
 def _candidate_selection(manifest, manifest_pin):
@@ -4603,10 +4620,6 @@ def main(mark_stage=lambda _stage: None):
         if args[0].startswith("--check-package-"):
             report = check_package_host(selection, args[2], mark_stage, args[0].removeprefix("--check-package-"),
                                         package_files=package_files)
-            if package_files is not None:
-                mark_stage("PACKAGE_EVIDENCE")
-                report["registeredFiles"] = package_files.evidence_pins()
-                report["reservationSha256"] = package_files.digest
             write_json(sys.stdout.buffer, report)
             return
         if args[0] == "--prepare-host-inputs":

@@ -6877,7 +6877,11 @@ class ExchangeTests(unittest.TestCase):
                 result.st_ino += 100
             return result
 
+        clock = SimpleNamespace(monotonic=lambda: 5)
+
         def read(path, cap, private=False):
+            if private and fault == "readback-timeout" and calls and path.name == "started.private.json":
+                clock.monotonic = lambda: 65
             return content[path.name] if private else source_read(path, cap)
 
         def probe(binary, repo, outdir, payload, deadline, env, name, *, package_files):
@@ -6901,9 +6905,22 @@ class ExchangeTests(unittest.TestCase):
                 result["status"] = "UNKNOWN"
             self.assertEqual(package_files.folder, outdir)
             self.assertEqual(len(reads), (len(calls) + 1) * 404)
-            case = (name, b"", True, 0, scope["canonical_line"](result), False)
+            produced = dict(result, status="OTHER") if fault == "wrong-capture" else result
+            case = (name, b"", True, 0, scope["canonical_line"](produced), False)
             captured = self.check_probe_exits([case], reserved=(package_files, content))
             calls.append(name)
+            if fault == "wrong-capture":
+                content[name + ".stdout.private.json"] = scope["canonical_line"](result)
+            if fault == "process-record":
+                key = name + ".process.private.json"
+                self.assertIn(b'"pid":41', content[key])
+                content[key] = content[key].replace(b'"pid":41', b'"pid":42')
+            if fault == "extra-diagnostic":
+                content[name + ".stderr.private.bin"] = b"unexpected\n"
+            if fault == "changed-start":
+                content["started.private.json"] = content["started.private.json"].replace(b"reservation", b"Reservation")
+            if fault == "changed-selection":
+                content["selection.private.json"] = content["selection.private.json"].replace(b"version", b"Version")
             if fault == "after":
                 ids[name + ".process.private.json"] += 100
             if fault == "late-installation" and name == "package-exports":
@@ -6918,6 +6935,8 @@ class ExchangeTests(unittest.TestCase):
             provider = phase == "provider-package-startup"
             marker = (b"ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED\nISSUED_PROVIDER_HELD\n" if provider
                       else b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n")
+            if fault == "startup-warning":
+                marker = scope["sqlite_warning"](1) + marker
             ports = Transcript([("profile", b"{}"), *closed_streams(marker)], exit_code=4 if provider else 1)
             ports.expected_bootstrap_ms = budget
             with ports.patched_ports(self.harness):
@@ -6926,6 +6945,17 @@ class ExchangeTests(unittest.TestCase):
             self.assertFalse(ports.files_created)
             self.assertFalse(ports.open_fds)
             calls.append(phase)
+            if fault == "startup-marker":
+                content[phase + ".stderr.private.bin"] = marker.lower()
+            if fault == "startup-output":
+                content[phase + ".output.private.bin"] = b"extra"
+            if fault == "startup-stdout":
+                content[phase + ".stdout.private.bin"] = b"extra"
+            if fault == "startup-previous" and provider:
+                key = "package-startup.process.private.json"
+                content[key] = content[key].replace(b'"childExit":1', b'"childExit":4')
+            if fault == "startup-final" and provider:
+                content[phase + ".stderr.private.bin"] = marker.lower()
             return result
 
         task = SimpleNamespace(scratch=root, write=register)
@@ -6935,7 +6965,7 @@ class ExchangeTests(unittest.TestCase):
                                 fdopen=lambda fd, _: capture_file(content, fd.name), close=Mock(),
                                 lockf=Mock(), F_TLOCK=2)
         ports.update(sys=system, os=files, checked=read, checked_stat=info, bounded_stage=probe, exchange=profile,
-                     time=SimpleNamespace(monotonic=lambda: 5), binary_pin=Mock(return_value=runtime),
+                     time=clock, binary_pin=Mock(return_value=runtime),
                      private_store_directory=lambda path: SimpleNamespace(st_dev=1, st_ino=1 if path == root else 2))
         with patch.dict(scope["cli"].__globals__, ports), patch.object(Path, "iterdir", children), \
                 patch.object(Path, "mkdir", side_effect=AssertionError):
@@ -7119,6 +7149,34 @@ class ExchangeTests(unittest.TestCase):
             for retained in (False, True):
                 with self.subTest(mode=mode, retained=retained):
                     self.reserved_package(mode, completion="success", retained=retained)
+
+    def test_reserved_package_checks_compare_first_capture_before_any_next_launch(self):
+        for mode in ("links", "admission", "exports", "startup"):
+            for fault in ("process-record", "extra-diagnostic", "changed-start", "changed-selection"):
+                with self.subTest(mode=mode, fault=fault):
+                    self.reserved_package(mode, fault=fault, failure="PACKAGE_EVIDENCE", launches=1)
+
+    def test_reserved_admissions_recheck_the_buyer_before_reporting_or_starting_a_cli(self):
+        for mode in ("admission", "startup"):
+            with self.subTest(mode=mode):
+                self.reserved_package(mode, fault="before-load", failure="PACKAGE_EVIDENCE", launches=2)
+
+    def test_reserved_admission_needs_the_produced_ready_line_even_if_the_file_matches(self):
+        self.reserved_package("admission", fault="wrong-capture", failure="BUYER_ADMISSION_RESULT", launches=1)
+
+    def test_reserved_package_readback_shares_the_deadline_before_launch_and_publication(self):
+        for mode in ("admission", "links"):
+            with self.subTest(mode=mode):
+                self.reserved_package(mode, fault="readback-timeout", failure="ADMISSION_DEADLINE", launches=1)
+
+    def test_reserved_startup_compares_both_cli_transcripts_with_their_captures(self):
+        for fault in ("startup-marker", "startup-output", "startup-stdout", "startup-previous", "startup-final"):
+            with self.subTest(fault=fault):
+                count = 4 if fault in ("startup-previous", "startup-final") else 3
+                self.reserved_package("startup", fault=fault, failure="PACKAGE_EVIDENCE", launches=count)
+
+    def test_reserved_startup_preserves_the_exact_optional_sqlite_diagnostic(self):
+        self.reserved_package("startup", fault="startup-warning", completion="success")
 
     def test_reserved_package_owner_requires_complete_matching_foreground_receipt(self):
         for fault in ("command", "missing-object", "other-task", "stderr", "truncated",

@@ -73,7 +73,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 48 |
-| Simulated exchange | 214 |
+| Simulated exchange | 220 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -1033,6 +1033,16 @@ mode, selection digest, directories and individual file identities. The
 runner locks and fills the start record before any child launch. Writers
 only append to the selected empty files after checking the opened
 descriptors. Extra names in the reserved directory stop the check.
+
+For all four reserved modes the runner reads back the selection, start
+record and every output before each child and before reporting success.
+It compares completed files against the bytes captured from each process
+and requires all remaining slots to be empty. This includes the exact
+startup diagnostic with any accepted SQLite warning. A matching READY
+line on disk cannot replace a different reply from the child. A mismatch
+stops the sequence without publishing a success receipt. These reads
+share the 60-second deadline. The receipt includes the final verified
+set of file digests.
 
 Pass the supervisor's original receipt directly to `finish` once. It
 requires the exact command, complete capture, exit zero and empty stderr.
