@@ -326,6 +326,11 @@ def bind_task_paths(buyer, provider, host, task_scratch):
 
 def check_fresh_profiles(templates, scratch, policy, mark_stage):
     """Decode the future task paths and public profiles before collecting any responses."""
+    run, serve = _checked_fresh_profiles(templates, scratch, policy, mark_stage)
+    return len(run) + len(serve)
+
+
+def _checked_fresh_profiles(templates, scratch, policy, mark_stage):
     mark_stage("TASK_PROFILES")
     buyer, provider = (decode(templates[name]) for name in ("runProfile", "providerProfile"))
     budget, journal = task_roots(scratch)
@@ -336,7 +341,7 @@ def check_fresh_profiles(templates, scratch, policy, mark_stage):
     result = node_line(("qualification/prepare-clean-purchase.mjs", "--task-profiles"), run + serve, 64)
     require(result == b"CLEAN_TASK_PROFILES_MATCHED\n")
     # Neither transport LF is part of the file pinned by task_profile_pins.
-    return len(run) + len(serve) - 2
+    return run[:-1], serve[:-1]
 
 
 def _host_line(raw, runtime, policy, required, available):
@@ -926,6 +931,15 @@ def expand_purchase_request(selected, mark_stage):
     check_purchase_input(purchase)
     service_workload(selected["workload"])
     check_source(selected, mark_stage)
+    bundle, inputs = _purchase_channel_fields(purchase, mark_stage)
+    expanded = dict({k: selected[k] for k in common}, bundleInput=bundle, channelInput=inputs)
+    mark_stage("PURCHASE_INPUT")
+    require(len(encode(expanded)) <= LIMIT)
+    return expanded
+
+
+def _purchase_channel_fields(purchase, mark_stage):
+    """Reconstruct the same funding, RPC and observer inputs with or without a host."""
     scenario, funding, observations = (purchase[k] for k in ("scenario", "funding", "observations"))
     pins, query, inclusion = (purchase[k] for k in ("expectedPins", "query", "inclusion"))
 
@@ -944,10 +958,7 @@ def expand_purchase_request(selected, mark_stage):
     bundle = dict(scenario=scenario, originalFunding=lookup["originalFunding"], inclusion=canonical(inclusion))
     inputs = dict(originalPayment=payment, fundingPlan=canonical(plan), rpcCycle=canonical(cycle),
                   observerPages=canonical(purchase["observerPages"]))
-    expanded = dict({k: selected[k] for k in common}, bundleInput=bundle, channelInput=inputs)
-    mark_stage("PURCHASE_INPUT")
-    require(len(encode(expanded)) <= LIMIT)
-    return expanded
+    return bundle, inputs
 
 
 def project_service_requests(selected, selection_sha256, mark_stage, task_scratch=None, *, channel=False):
@@ -1720,16 +1731,39 @@ def _observer_payload(templates, report, issued, until, mark_stage):
     return fields, window, selected, message
 
 
-def _observer_message(templates, report, digest, issued, until, mark_stage):
+def _checked_observer_fields(templates, report, issued, until, mark_stage):
     """Compare with the application codec before exporting any message for independent review."""
     fields, window, selected, message = _observer_payload(templates, report, issued, until, mark_stage)
     expected = base64.b64encode(message).decode("ascii")
     raw = node_line(("qualification/prepare-clean-purchase.mjs", "--observer-message"),
                     encode(selected), 2 * OBSERVER_LIMIT)
     require(raw == encode(expected))
-    return dict(version=1, channelSha256=digest, observerRevision=report["observerRevision"],
+    return dict(observerRevision=report["observerRevision"],
                 envelopeFields=fields, messageBase64=expected, authority="NONE", attestationVerification="NOT_ESTABLISHED",
                 fundingStartWindowMs=window)
+
+
+def _observer_message(templates, report, digest, issued, until, mark_stage):
+    return dict(version=1, channelSha256=digest, **_checked_observer_fields(templates, report, issued, until, mark_stage))
+
+
+def project_purchase_messages(purchase, templates, originals, policy, source_digest, issued, until, mark_stage):
+    """Derive private message keys without a host receipt or a channel approval."""
+    bundle, extra = _purchase_channel_fields(purchase, mark_stage)
+    selected = dict(sourcePinsSha256=source_digest, bundleInput=bundle)
+    mark_stage("PURCHASE_INPUT")
+    require(len(encode(dict(selected, channelInput=extra, workload=dict(originals=originals)))) <= LIMIT)
+    # Only the DATA decoders see these simulated paths. Never export profile
+    # pins, a channel digest or a host receipt for this projection.
+    run, serve = _checked_fresh_profiles(templates, Path("/simulated/new-task"), policy, mark_stage)
+    inputs = dict(runProfile=run.decode(), providerProfile=serve.decode(),
+                  originalFunding=bundle["originalFunding"], inclusion=bundle["inclusion"])
+    report, _ = _project_bound_requests(selected, originals, inputs, extra, mark_stage, channel=True)
+    requests = [decode(text) for text in report["originalRequests"]]
+    messages = _capability_messages(requests, mark_stage)
+    observer = _checked_observer_fields(templates, report, issued, until, mark_stage)
+    check_source(selected, mark_stage)
+    return report["predictedGrantId"], messages, observer
 
 
 def _returned_observer_envelope(templates, report, digest, reply, mark_stage):

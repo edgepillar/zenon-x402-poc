@@ -606,7 +606,7 @@ for shard in 1 2 3 4; do
 done
 ```
 
-Each job discovers the complete suite, checks for at least 265 unique
+Each job discovers the complete suite, checks for at least 267 unique
 test IDs, sorts them and runs every fourth case starting at its own
 one-based position. New cases enter the same partition automatically.
 Skips, expected failures, unexpected successes and incomplete runs fail
@@ -5361,6 +5361,9 @@ does not verify signatures and never launches the applications.
 
 ### Prepare the clean fixture set from retained responses
 
+If only the block and lookup responses are available, first
+[plan the remaining messages before acquiring a task](#plan-the-remaining-messages-before-acquiring-a-task).
+
 Use this path for a fresh non-DP v11 purchase when all four synthetic
 response tables already exist. The first call runs before the owner opens
 a task. It assembles the funding return, commit plan, lookup proof and
@@ -5528,6 +5531,55 @@ Review the returned observations line separately, including its LF.
 Pass both returned lines and the unchanged selection to the managed
 generator below. This preparation step writes no task files and grants
 no authority to skip the channel or staging reviews.
+
+### Plan the remaining messages before acquiring a task
+
+After [reviewing the purchase](#prepare-the-managed-purchase-from-the-reviewed-block),
+the owner can derive all 100 service messages and the single observer
+message before the Linux task is available. Keep the private bytes in
+memory. Supply the approved source plan and the same workload, limits
+and timing intended for staging.
+
+```python
+import io
+import json
+import runpy
+from base64 import b64decode
+
+generator = runpy.run_path(str(repo / "qualification/generate-clean-fixtures.py"))
+line = generator["prepare_fixture_messages"](
+    io.BytesIO(observations_line + purchase_material_line + unsigned_selection),
+    selection_sha256=reviewed_unsigned_sha256, material_sha256=reviewed_material_sha256,
+    observations_sha256=reviewed_observations_sha256, source_pins_sha256=reviewed_source_pins_sha256,
+    reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes,
+    workload=workload, batch_size=25, profile_limits=profile_limits,
+    bootstrap_ms=bootstrap_ms, total_ms=total_ms, issued_at=issued_at, valid_until=valid_until,
+)
+plan = json.loads(line)
+groups = [tuple(b64decode(item["messageBase64"], validate=True) for item in batch)
+          for batch in plan["serviceBatches"]]
+observer_message = b64decode(plan["observer"]["messageBase64"], validate=True)
+```
+
+For a requested funding start range, replace `valid_until` with
+`start_range_ms=(first_start_ms, last_start_ms)`. Keep the resulting
+`observer.envelopeFields.validUntil` for the later staging call.
+
+Review the complete `PURCHASE_MESSAGES_PLANNED` line, including LF.
+Check its four input digests, predicted grant, capability commitment,
+ordered request IDs and costs, observer revision, envelope and funding
+window. The independent codecs must agree on every message before the
+helper returns. Use the decoded bytes as keys for the two remaining
+[synthetic response tables](#prepare-the-clean-fixture-set-from-retained-responses).
+The first service entry also covers replay and recovery.
+
+The profile decoders use simulated paths and device data. This step
+reads repository sources and runs DATA projections. It reads no installed
+packages, TLS material or credential and creates no response or task.
+It supplies no host receipt, channel digest or approval. With
+`provision_layout=True`, the retained owner compares the message keys
+again before the first layout write. Review the actual channel, the
+complete host-bound observer export and the staging plan separately.
 
 ### Generate the complete fixture set in one managed task
 
