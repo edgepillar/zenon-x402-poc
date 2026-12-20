@@ -873,6 +873,63 @@ file checks and size differences. For `BUYER_SCOPE_NNN` or
 `package.json` paths absent from that role's catalog, including local
 scopes. The check stops at the first error and emits no partial receipt.
 
+#### Reserve package evidence before foreground capture
+
+Some task supervisors create their own stream files before starting the
+foreground command. In that layout the command cannot start with an
+empty scratch directory. The supervisor may also require every retained
+file to be registered before launch. Use the reservation path below for
+such tasks. The direct stdin commands in the next three sections still
+require a compatible owner and their original directory checks.
+
+The Linux path is unexecuted. Use a separately approved, fresh, empty
+task per check. In the owner process, choose exactly one of `links`,
+`admission` or `startup`. Prepare the corresponding reviewed selection
+described below. The selection includes the digest of the current source
+plan. Regenerate that plan after changing the runner.
+
+```python
+import runpy
+
+entry = repo / "qualification/api-credit-linux-acceptance.py"
+runner = runpy.run_path(str(entry))
+args, paths = runner["reserve_package_check"](
+    task, mode=mode, selection=reviewed_bytes, selection_sha256=reviewed_digest,
+)
+command = [str(reviewed_python), "-I", "-S", "-B", str(entry), *args]
+```
+
+Reservation starts no process. It registers the private selection,
+an empty start record and all output files with the owner. It checks
+that scratch contains only the new mode directory before returning.
+Budget for the selection (up to 256 KiB), the start record and all
+outputs below in addition to supervisor capture and storage reserves.
+
+| Mode | Directory | Registered files including selection and start |
+| --- | --- | ---: |
+| `links` | `linux-package-links` | 5 |
+| `admission` | `linux-package-admission` | 8 |
+| `startup` | `linux-package-startup` | 16 |
+
+Give the returned command unchanged to the bounded foreground supervisor
+in the same task. It supplies `SPV_TASK_SCRATCH` and may keep its own
+streams alongside the reserved directory. The command reads the registered
+selection without stdin. Its additional `--reservation-sha256` binds the
+mode, selection digest, directories and individual file identities. The
+runner locks and fills the start record before any child launch. Writers
+only append to the selected empty files after checking the opened
+descriptors. Extra names in the reserved directory stop the check.
+
+Require a complete capture, exit zero and the full result for the chosen
+mode. Match `selectionSha256` and `reservationSha256` to the two digests
+in the command. The private result adds `registeredFiles`, keyed by
+basename with `bytes` and `sha256` for every registered file. Require
+exact coverage of the returned paths. Before successful task closure,
+preserve each path through its owner using both expected values and retain
+the private result with those references. On any failure retain the
+partial evidence and propagate the failure. Never reuse the reservation.
+This path does not reserve files for a purchase or run acceptance.
+
 #### Check both admissions on the selected Linux host
 
 This separate, opt-in native step is unexecuted. It requires an approved

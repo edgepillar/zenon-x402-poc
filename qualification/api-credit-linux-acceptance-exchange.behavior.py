@@ -2209,12 +2209,15 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(cli(), 1)
             self.assertEqual(stderr.getvalue(), f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={expected}\n")
 
-    def check_probe_exits(self, cases, *, preflight_refusal=None, handoff=False, exit_at=2.125):
+    def check_probe_exits(self, cases, *, preflight_refusal=None, handoff=False, exit_at=2.125,
+                          reserved=None):
         scope = runpy.run_path(str(HARNESS))
         stage = scope["bounded_stage"]
         for name, diagnostics, accepted, exit_code, result, window_refused in cases:
-            with self.subTest(name=name, exit_code=exit_code, diagnostics=diagnostics, result=result):
-                files, registered = {}, {}
+            # The reserved-file caller needs I/O refusals to reach the CLI boundary.
+            case = self.subTest(name=name, exit_code=exit_code, diagnostics=diagnostics, result=result)
+            with case if reserved is None else contextlib.nullcontext():
+                files, registered = {} if reserved is None else reserved[1], {}
                 # A diagnostic can arrive in multiple reads, including a separate final LF.
                 chunks = (diagnostics[:-1], diagnostics[-1:], b"") if len(diagnostics) > 1 else (diagnostics, b"")
                 reads = {5: iter((result, b"")), 6: iter(chunks)}
@@ -2265,8 +2268,10 @@ class ExchangeTests(unittest.TestCase):
                     if name in scope["PROBE_INPUT_CAPS"]:
                         payload = b'{"id":"selected","marker":"\\u0061","value":"\xc3\xa9"}'
                     observer = name == "observer-preparation"
-                    stage("node", Path("/repo"), Path("/out"), payload, 4.5 if observer else 3.5, {}, name, peer,
-                          observer_window=FUNDING_WINDOW if observer else None, refusal=handoff)
+                    slots = None if reserved is None else reserved[0]
+                    folder = Path("/out") if slots is None else slots.folder
+                    stage("node", Path("/repo"), folder, payload, 4.5 if observer else 3.5, {}, name, peer,
+                          observer_window=FUNDING_WINDOW if observer else None, refusal=handoff, package_files=slots)
                 report = json.loads(files[name + ".process.private.json"])
                 if not accepted:
                     self.assertEqual(isinstance(error.exception, scope["ProbePurchaseWindowRefused"]), window_refused)
@@ -5349,6 +5354,192 @@ class ExchangeTests(unittest.TestCase):
                             providerStatus="HELD", applicationProcesses=2, credentialBytesProvided=0,
                             tlsBytesProvided=0, commandFramesProvided=0)
         self.assertEqual(json.loads(stdout.getvalue()), expected)
+
+    def reserved_package(self, mode, fault=None, failure=None):
+        # A fresh task first registers the inputs and evidence slots. Its
+        # supervisor adds capture streams alongside them before the CLI starts.
+        scope, ports, pins, _, reads, _ = self.installation_inputs()
+        root = Path("/owned")
+        folder = root / ("linux-package-" + mode)
+        node = Path("/runtime/node")
+        runtime = scope["pin"](bytes(120))
+        selection = dict(version=1, nodePath=str(node), runtimeBinaryPin=runtime,
+                         sourcePinsSha256=pins[False], retainedFunding=False)
+        if mode == "links":
+            selection["links"] = "G1_SOURCES_WITHOUT_EVALUATION"
+        if mode == "startup":
+            selection["startup"] = "BOTH_CLI_PUBLIC_PROFILES"
+        raw = scope["canonical_line"](selection)
+        digest = scope["pin"](raw)["sha256"]
+        content, ids, calls, opened = {}, {}, [], []
+        siblings = []
+        system = SimpleNamespace(platform="linux", stdin=None, stdout=SimpleNamespace(buffer=io.BytesIO()),
+                                 stderr=io.StringIO())
+
+        def register(relative, data, *, disposable):
+            self.assertFalse(disposable)
+            path = root / relative
+            self.assertEqual(path.parent, folder)
+            self.assertNotIn(path.name, content)
+            content[path.name] = data
+            ids[path.name] = len(ids) + 4
+            if fault == "during" and len(ids) == 4:
+                ids["started.private.json"] += 100
+            return path
+
+        def children(path):
+            if path == root:
+                return iter([*siblings, *([folder] if content else [])])
+            self.assertEqual(path, folder)
+            return (folder / name for name in content)
+
+        def info(path, cap, private):
+            if path == node:
+                size, inode = 120, 3
+            else:
+                self.assertTrue(private)
+                self.assertEqual(path.parent, folder)
+                size, inode = len(content[path.name]), ids[path.name]
+            scope["require"](size <= cap)
+            return SimpleNamespace(st_dev=1, st_ino=inode, st_uid=2, st_mode=stat.S_IFREG | 0o600, st_size=size,
+                                   st_nlink=1, st_mtime_ns=9, st_ctime_ns=10)
+
+        def descriptor(path, flags):
+            self.assertEqual(flags, 15)
+            self.assertEqual(content[path.name], b"")
+            opened.append(path.name)
+            return path
+
+        def fstat(path):
+            result = info(path, 0, True)
+            if fault == "descriptor" and path.name.endswith("stdout.private.json"):
+                result.st_ino += 100
+            return result
+
+        def read(path, cap, private=False):
+            return content[path.name] if private else source_read(path, cap)
+
+        def probe(binary, repo, outdir, payload, deadline, env, name, *, package_files):
+            role = name.split("-")[0]
+            result = (dict(applicationsExecuted=0, moduleAdmission="NOT_ESTABLISHED", nodeVersion="24.19.0",
+                           packageFiles=404, packagesEvaluated=0, status="SELECTED_PACKAGE_SOURCES_LINKED")
+                      if mode == "links" else dict(nodeVersion="24.19.0", role=role, status="READY"))
+            self.assertEqual(payload, b"link\n" if mode == "links" else (role + "\n").encode())
+            self.assertEqual(package_files.folder, outdir)
+            self.assertEqual(len(reads), (len(calls) + 1) * 404)
+            case = (name, b"", True, 0, scope["canonical_line"](result), False)
+            self.check_probe_exits([case], reserved=(package_files, content))
+            calls.append(name)
+            if fault == "after":
+                ids[name + ".process.private.json"] += 100
+
+        def profile(binary, repo, outdir, phase, public, private, commands, expected, budget, deadline, env,
+                    *, package_files):
+            provider = phase == "provider-package-startup"
+            marker = (b"ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED\nISSUED_PROVIDER_HELD\n" if provider
+                      else b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n")
+            ports = Transcript([("profile", b"{}"), *closed_streams(marker)], exit_code=4 if provider else 1)
+            ports.expected_bootstrap_ms = budget
+            with ports.patched_ports(self.harness):
+                result = self.harness(binary, repo, outdir, phase, public, private, commands, expected,
+                                      budget, deadline, env, package_files=package_files)
+            self.assertFalse(ports.files_created)
+            self.assertFalse(ports.open_fds)
+            calls.append(phase)
+            return result
+
+        task = SimpleNamespace(scratch=root, write=register)
+        source_read = ports["checked"]
+        files = SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(root)}, O_WRONLY=1, O_APPEND=2,
+                                O_NOFOLLOW=4, O_NONBLOCK=8, open=descriptor, fstat=fstat,
+                                fdopen=lambda fd, _: capture_file(content, fd.name), close=Mock(),
+                                lockf=Mock(), F_TLOCK=2)
+        ports.update(sys=system, os=files, checked=read, checked_stat=info, bounded_stage=probe, exchange=profile,
+                     time=SimpleNamespace(monotonic=lambda: 5), binary_pin=Mock(return_value=runtime),
+                     private_store_directory=lambda path: SimpleNamespace(st_dev=1, st_ino=1 if path == root else 2))
+        with patch.dict(scope["cli"].__globals__, ports), patch.object(Path, "iterdir", children), \
+                patch.object(Path, "mkdir", side_effect=AssertionError):
+            def reserve():
+                return scope["reserve_package_check"](task, mode=mode, selection=raw, selection_sha256=digest)
+
+            if fault in ("occupied", "during", "wrong-mode"):
+                if fault == "occupied":
+                    siblings.append(root / "previous")
+                if fault == "wrong-mode":
+                    mode = "links"
+                with self.assertRaises(ValueError):
+                    reserve()
+                self.assertEqual(len(content), 5 if fault == "during" else 0)
+                self.assertFalse(opened)
+                return
+            args, paths = reserve()
+            self.assertEqual(len(paths), {"links": 5, "admission": 8, "startup": 16}[mode])
+            self.assertEqual(set(paths), {folder / name for name in content})
+            with self.assertRaises(ValueError):
+                reserve()
+            siblings.append(root / "foreground-capture")
+            first = next(scope["_package_slots"](mode))
+            if fault == "occupied-slot":
+                content[first] = b"retain"
+            if fault == "replaced":
+                ids[first] += 100
+            if fault == "extra":
+                content["unknown"] = b"retain"
+            if fault == "selection":
+                content["selection.private.json"] += b" "
+            if fault == "digest":
+                args[-1] = "0" * 64
+            if fault == "busy":
+                files.lockf.side_effect = BlockingIOError
+            system.argv = ["runner", *args]
+            code = scope["cli"]()
+            if failure:
+                self.assertEqual((code, system.stdout.buffer.getvalue()), (1, b""))
+                self.assertEqual(system.stderr.getvalue(), "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage=" + failure + "\n")
+                self.assertEqual(len(calls), int(fault == "after"))
+                if failure == "PACKAGE_RESERVATION":
+                    self.assertFalse(opened)
+                    self.assertFalse(reads)
+                if fault in ("descriptor", "busy"):
+                    files.close.assert_called_once()
+                if fault == "busy":
+                    self.assertEqual(opened, ["started.private.json"])
+                    self.assertEqual(content[opened[0]], b"")
+                return
+            self.assertEqual((code, system.stderr.getvalue()), (0, ""))
+            report = json.loads(system.stdout.buffer.getvalue())
+            self.assertEqual(report["reservationSha256"], args[-1])
+            self.assertEqual(report["registeredFiles"], {name: scope["pin"](data) for name, data in content.items()})
+            self.assertEqual(json.loads(content["started.private.json"]), dict(reservationSha256=args[-1]))
+            self.assertEqual(set(opened), set(content) - {"selection.private.json"})
+            self.assertEqual(len(opened), len(set(opened)))
+            self.assertEqual(len(calls), {"links": 1, "admission": 2, "startup": 4}[mode])
+            self.assertEqual(len(reads), 404 * (len(calls) + 1))
+            # Reusing the original reservation cannot start the check again.
+            system.stdout.buffer = io.BytesIO()
+            before = dict(content)
+            self.assertEqual((scope["cli"](), system.stdout.buffer.getvalue()), (1, b""))
+            self.assertEqual(content, before)
+
+    def test_reserved_package_checks_share_only_the_registered_outputs_with_the_owner(self):
+        for mode in ("links", "admission", "startup"):
+            with self.subTest(mode=mode):
+                self.reserved_package(mode)
+
+    def test_reserved_package_checks_refuse_dirty_tasks_or_invalid_slots_before_launch(self):
+        self.reserved_package("startup", fault="occupied")
+        self.reserved_package("startup", fault="wrong-mode")
+        self.reserved_package("links", fault="during")
+        for fault in ("occupied-slot", "replaced", "extra", "selection", "digest"):
+            with self.subTest(fault=fault):
+                self.reserved_package("links", fault=fault, failure="PACKAGE_RESERVATION")
+
+    def test_reserved_package_checks_bind_open_descriptors_and_recheck_output_identity(self):
+        self.reserved_package("links", fault="descriptor", failure="PACKAGE_LINKS")
+        self.reserved_package("admission", fault="after", failure="ADMISSION_TASK")
+
+    def test_reserved_package_checks_require_exclusive_start_before_any_child(self):
+        self.reserved_package("links", fault="busy", failure="ADMISSION_TASK")
 
     def test_managed_links_rechecks_both_catalogs_without_hooks_or_cli(self):
         for retained in (False, True):

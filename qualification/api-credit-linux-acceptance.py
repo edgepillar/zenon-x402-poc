@@ -933,7 +933,7 @@ def elapsed_since_us(started):
 
 
 def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, peer=None, *, refusal=False,
-                  observer_window=None):
+                  observer_window=None, package_files=None):
     # Popen.communicate/run timeout helpers are deliberately avoided: run's
     # timeout can kill the child, and communicate accumulates complete output.
     commands = {"preflight": (PREFLIGHT,), "ledger-before": (LEDGER_PROBE,), "ledger-after": (LEDGER_PROBE,),
@@ -967,11 +967,13 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
     diagnostics = bytearray()
     sizes = {"stdout": 0, "stderr": 0}
     # Reserve all evidence files before acquiring a process.
-    report_file = fresh_file(outdir / (stage + ".process.private.json"))
+    require(package_files is None or stage in ADMISSION_ROLES or stage == "package-links")
+    open_output = fresh_file if package_files is None else package_files.open
+    report_file = open_output(outdir / (stage + ".process.private.json"))
     try:
         with ExitStack() as owned:
-            out = owned.enter_context(fresh_file(outdir / (stage + ".stdout.private.json")))
-            err = owned.enter_context(fresh_file(outdir / (stage + ".stderr.private.bin")))
+            out = owned.enter_context(open_output(outdir / (stage + ".stdout.private.json")))
+            err = owned.enter_context(open_output(outdir / (stage + ".stderr.private.bin")))
             selector = selectors.DefaultSelector()
             owned.callback(selector.close)
             if peer is not None:
@@ -2006,7 +2008,7 @@ def summarize_original_timings(samples):
 
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
              peer=None, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=None,
-             *, refusal_pins=None, observe_funding=None, observe_service_files=None):
+             *, refusal_pins=None, observe_funding=None, observe_service_files=None, package_files=None):
     """Anonymous os.pipe descriptors are real FIFOs, unlike Node spawn's
     socket-backed extra stdio. Only this call's child ends are inherited.
     Every next command waits for the complete, predeclared preceding reply.
@@ -2058,12 +2060,14 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
     if peer is not None:
         report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
-    report_file = fresh_file(outdir / (name + ".process.private.json"))
+    require(package_files is None or name == "package-startup" or provider_startup)
+    open_output = fresh_file if package_files is None else package_files.open
+    report_file = open_output(outdir / (name + ".process.private.json"))
     owned = ExitStack()
     try:
-        output = owned.enter_context(fresh_file(outdir / (name + ".output.private.bin")))
-        stdout = owned.enter_context(fresh_file(outdir / (name + ".stdout.private.bin")))
-        stderr = owned.enter_context(fresh_file(outdir / (name + ".stderr.private.bin")))
+        output = owned.enter_context(open_output(outdir / (name + ".output.private.bin")))
+        stdout = owned.enter_context(open_output(outdir / (name + ".stdout.private.bin")))
+        stderr = owned.enter_context(open_output(outdir / (name + ".stderr.private.bin")))
         selector = selectors.DefaultSelector()
         owned.callback(selector.close)
 
@@ -2997,11 +3001,11 @@ def acceptance_child_environment(node, scratch):
     }
 
 
-def check_cli_startup(node, repo, outdir, role, deadline, environment):
+def check_cli_startup(node, repo, outdir, role, deadline, environment, **outputs):
     """Reach the public profile decoder on the normal CLI with no command or private input."""
     require(role in ("buyer", "provider"))
     phase = "provider-package-startup" if role == "provider" else "package-startup"
-    result = exchange(node, repo, outdir, phase, b"{}", b"", [], [], 10000, deadline, environment)
+    result = exchange(node, repo, outdir, phase, b"{}", b"", [], [], 10000, deadline, environment, **outputs)
     require(result["phase"] == phase and result["childObservedLive"] is False
             and result["outputEOF"] is True and result["stdoutBytes"] == 0
             and result["commandFramesProvided"] == result["commandsWritten"] == result["repliesMatched"] == 0)
@@ -3014,10 +3018,8 @@ def check_cli_startup(node, repo, outdir, role, deadline, environment):
     return result["status"]
 
 
-def check_package_host(selection, digest, mark_stage, mode):
-    """Run only the selected link, hook or public profile checks on a pinned Linux host."""
+def _package_selection(selection, mode):
     require(sys.platform == "linux" and type(selection) is dict and mode in ("links", "admission", "startup"))
-    strict_task = mode != "admission"
     fields = {"version", "nodePath", "runtimeBinaryPin", "sourcePinsSha256", "retainedFunding"}
     if mode == "links":
         fields.add("links")
@@ -3028,25 +3030,152 @@ def check_package_host(selection, digest, mark_stage, mode):
     require(set(selection) == fields
             and type(selection["version"]) is int and selection["version"] == 1
             and type(selection["retainedFunding"]) is bool)
+    require_pin(selection["runtimeBinaryPin"], 120, 268435456)
+    require(re.fullmatch(r"[a-f0-9]{64}", selection["sourcePinsSha256"]))
+    return absolute_host_path(selection["nodePath"])
+
+
+def _package_slots(mode):
+    require(mode in ("links", "admission", "startup"))
+    stages = ["package-links"] if mode == "links" else list(ADMISSION_ROLES)
+    for stage in stages:
+        for suffix in ("process.private.json", "stdout.private.json", "stderr.private.bin"):
+            yield stage + "." + suffix
+    if mode == "startup":
+        for stage in ("package-startup", "provider-package-startup"):
+            for suffix in ("process.private.json", "output.private.bin", "stdout.private.bin", "stderr.private.bin"):
+                yield stage + "." + suffix
+
+
+def _directory_id(path):
+    info = private_store_directory(path)
+    return info.st_dev, info.st_ino
+
+
+def _slot_identity(info):
+    require(stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1)
+    return (*identity(info), info.st_ctime_ns)
+
+
+class _PackageFiles:
+    """The task owner registers all files before foreground capture starts."""
+
+    def __init__(self, root, mode, digest):
+        self.root = root
+        self.owner = _directory_id(root)
+        self.pending = {*_package_slots(mode), "started.private.json"}
+        self.folder = root / ("linux-package-" + mode)
+        self.directory = _directory_id(self.folder)
+        require(self.directory[0] == self.owner[0])
+        self.slots = {name: self.snapshot(name, 0) for name in self.pending}
+        self.slots["selection.private.json"] = self.snapshot("selection.private.json", MANIFEST_CAP)
+        self.raw = checked(self.folder / "selection.private.json", MANIFEST_CAP, True)
+        require(pin(self.raw)["sha256"] == digest)
+        self.writing = set()
+        self.verify()
+        self.digest = pin(canonical_line(dict(version=1, mode=mode, selection=digest, owner=self.owner,
+                                             directory=self.directory, files=self.slots)))["sha256"]
+
+    def snapshot(self, name, cap):
+        info = checked_stat(self.folder / name, cap, True)
+        require(info.st_dev == self.owner[0])
+        return _slot_identity(info)
+
+    def verify(self):
+        require(_directory_id(self.root) == self.owner and _directory_id(self.folder) == self.directory)
+        require({p.name for p in self.folder.iterdir()} == self.slots.keys())
+        for name, expected in self.slots.items():
+            actual = self.snapshot(name, MANIFEST_CAP if name == "selection.private.json" else 65536)
+            if name in self.writing:
+                require(actual[:4] == expected[:4])
+                self.slots[name] = actual
+            else:
+                require(actual == expected)
+        self.writing.clear()
+
+    def open(self, path):
+        # Never create, truncate or replace a registered file. Check the
+        # opened descriptor as well as the name before handing it to a writer.
+        require(path.parent == self.folder and path.name in self.pending)
+        expected = self.slots[path.name]
+        require(self.snapshot(path.name, 0) == expected)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if path.name == "started.private.json":
+                os.lockf(fd, os.F_TLOCK, 0)
+            require(_slot_identity(os.fstat(fd)) == expected and self.snapshot(path.name, 0) == expected)
+            self.pending.remove(path.name)
+            self.writing.add(path.name)
+            return os.fdopen(fd, "ab")
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def claim(self):
+        with self.open(self.folder / "started.private.json") as marker:
+            write_json(marker, dict(reservationSha256=self.digest))
+        self.verify()
+
+    def evidence_pins(self):
+        require(not self.pending)
+        self.verify()
+        pins = {name: pin(checked(self.folder / name, row[4], True)) for name, row in self.slots.items()}
+        self.verify()
+        return pins
+
+
+def reserve_package_check(task, *, mode, selection, selection_sha256):
+    """Return foreground arguments and registered paths. Never start a process."""
+    require(type(selection) is bytes and 0 < len(selection) <= MANIFEST_CAP
+            and pin(selection)["sha256"] == selection_sha256)
+    _package_selection(json.loads(selection.decode("utf-8"), object_pairs_hook=unique_json_members,
+                                  parse_constant=reject_json_constant), mode)
+    scratch = absolute_host_path(str(task.scratch))
+    owner = _directory_id(scratch)
+    require(scratch != scratch.parent and not any(scratch.iterdir()))
+    folder = scratch / ("linux-package-" + mode)
+    registered = {}
+    directory = None
+    for name in ("selection.private.json", "started.private.json", *_package_slots(mode)):
+        require(task.scratch == scratch and _directory_id(scratch) == owner)
+        if directory is not None:
+            require(_directory_id(folder) == directory)
+        data = selection if name == "selection.private.json" else b""
+        path = task.write(folder.name + "/" + name, data, disposable=False)
+        require(path == folder / name)
+        if directory is None:
+            directory = _directory_id(folder)
+        registered[name] = _slot_identity(checked_stat(path, len(data), True))
+    files = _PackageFiles(scratch, mode, selection_sha256)
+    require(files.owner == owner and task.scratch == scratch and list(scratch.iterdir()) == [folder])
+    require(files.directory == directory and files.slots == registered)
+    return (["--check-package-" + mode, "--selection-sha256", selection_sha256,
+             "--reservation-sha256", files.digest], tuple(folder / name for name in registered))
+
+
+def check_package_host(selection, digest, mark_stage, mode, *, package_files=None):
+    """Run only the selected link, hook or public profile checks on a pinned Linux host."""
+    node = _package_selection(selection, mode)
     runtime = selection["runtimeBinaryPin"]
-    require_pin(runtime, 120, 268435456)
-    node = absolute_host_path(selection["nodePath"])
+    strict_task = mode != "admission" or package_files is not None
     repo = Path(__file__).resolve().parents[1]
     mark_stage("ADMISSION_TASK")
     scratch = absolute_host_path(os.environ["SPV_TASK_SCRATCH"])
     require(scratch != scratch.parent)
     outdir = scratch / ("linux-package-" + mode)
 
-    def directory(path):
-        info = private_store_directory(path)
-        return info.st_dev, info.st_ino
-
-    original = directory(scratch)
-    require(optional_lstat(outdir) is None)
-    if strict_task:
-        require(not any(scratch.iterdir()))
+    original = _directory_id(scratch)
+    outputs = {}
+    if package_files is None:
+        require(optional_lstat(outdir) is None)
+        if strict_task:
+            require(not any(scratch.iterdir()))
+    else:
+        require(outdir == package_files.folder and original == package_files.owner)
+        package_files.verify()
+        outputs["package_files"] = package_files
     deadline = time.monotonic() + 60
-    reserved = None
+    reserved = package_files.directory if package_files is not None else None
 
     def executable_identity():
         info = checked_stat(node, 268435456, False)
@@ -3064,9 +3193,11 @@ def check_package_host(selection, digest, mark_stage, mode):
         if strict_task:
             require(executable_identity() == executable)
         mark_stage("ADMISSION_TASK")
-        require(directory(scratch) == original)
+        require(_directory_id(scratch) == original)
         if reserved is not None:
-            require(directory(outdir) == reserved)
+            require(_directory_id(outdir) == reserved)
+            if package_files is not None:
+                package_files.verify()
         elif strict_task:
             require(not any(scratch.iterdir()))
         mark_stage("ADMISSION_DEADLINE")
@@ -3075,16 +3206,21 @@ def check_package_host(selection, digest, mark_stage, mode):
 
     files = verify()
     mark_stage("ADMISSION_TASK")
-    outdir.mkdir(mode=0o700)
-    reserved = directory(outdir)
-    require(directory(scratch) == original)
+    if package_files is None:
+        outdir.mkdir(mode=0o700)
+        reserved = _directory_id(outdir)
+    else:
+        package_files.claim()
+    require(_directory_id(scratch) == original)
     environment = acceptance_child_environment(node, scratch)
 
     def check_line(stage, label, payload, expected):
         mark_stage(label)
-        bounded_stage(node, repo, outdir, payload, deadline, environment, stage)
+        bounded_stage(node, repo, outdir, payload, deadline, environment, stage, **outputs)
         mark_stage("ADMISSION_TASK")
-        require(directory(scratch) == original and directory(outdir) == reserved)
+        require(_directory_id(scratch) == original and _directory_id(outdir) == reserved)
+        if package_files is not None:
+            package_files.verify()
         mark_stage(label + "_RESULT")
         raw = checked(outdir / (stage + ".stdout.private.json"), 4096, True)
         require(raw == canonical_line(expected))
@@ -3110,7 +3246,7 @@ def check_package_host(selection, digest, mark_stage, mode):
         profiles = {}
         for role in ADMISSION_ROLES.values():
             mark_stage(role.upper() + "_CLI_STARTUP")
-            profiles[role] = check_cli_startup(node, repo, outdir, role, deadline, environment)
+            profiles[role] = check_cli_startup(node, repo, outdir, role, deadline, environment, **outputs)
             require(verify() == files)
         mark_stage("STARTUP_REPORT")
         return dict(report, status="PACKAGE_STARTUP_CHECKS_MATCHED", profileChecks=profiles,
@@ -3139,14 +3275,31 @@ def main(mark_stage=lambda _stage: None):
     selections = {"--prepare-candidate-manifest": "MANIFEST_PREPARATION", "--prepare-host-inputs": "HOST_SELECTION",
                   "--check-package-links": "LINKS_SELECTION", "--check-package-admission": "ADMISSION_SELECTION",
                   "--check-package-startup": "STARTUP_SELECTION"}
-    if len(args) == 3 and args[0] in selections and args[1] == "--selection-sha256":
+    if len(args) in (3, 5) and args[0] in selections and args[1] == "--selection-sha256":
         mark_stage(selections[args[0]])
         require(re.fullmatch(r"[a-f0-9]{64}", args[2]) is not None)
-        raw = sys.stdin.buffer.read(MANIFEST_CAP + 1)
+        package_files = None
+        if len(args) == 5:
+            require(args[0].startswith("--check-package-") and args[3] == "--reservation-sha256"
+                    and re.fullmatch(r"[a-f0-9]{64}", args[4]) is not None and sys.platform == "linux")
+            mark_stage("PACKAGE_RESERVATION")
+            root = absolute_host_path(os.environ["SPV_TASK_SCRATCH"])
+            require(root != root.parent)
+            package_files = _PackageFiles(root, args[0].removeprefix("--check-package-"), args[2])
+            require(package_files.digest == args[4])
+            raw = package_files.raw
+            mark_stage(selections[args[0]])
+        else:
+            raw = sys.stdin.buffer.read(MANIFEST_CAP + 1)
         require(0 < len(raw) <= MANIFEST_CAP and pin(raw)["sha256"] == args[2])
         selection = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_json_members, parse_constant=reject_json_constant)
         if args[0].startswith("--check-package-"):
-            report = check_package_host(selection, args[2], mark_stage, args[0].removeprefix("--check-package-"))
+            report = check_package_host(selection, args[2], mark_stage, args[0].removeprefix("--check-package-"),
+                                        package_files=package_files)
+            if package_files is not None:
+                mark_stage("PACKAGE_EVIDENCE")
+                report["registeredFiles"] = package_files.evidence_pins()
+                report["reservationSha256"] = package_files.digest
             write_json(sys.stdout.buffer, report)
             return
         if args[0] == "--prepare-host-inputs":

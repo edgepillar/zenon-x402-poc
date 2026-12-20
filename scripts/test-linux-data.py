@@ -10,6 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_RECEIPT = 64 * 1024
+MIN_EXCHANGE_CASES = 167
 NODE = ("node", "--no-addons", "--no-experimental-sqlite", "--permission",
         "--allow-fs-read=src", "--allow-fs-read=qualification")
 # The source suites never evaluate the selected application modules.
@@ -775,7 +776,7 @@ def validate_recovery(path, result):
 def validate_exchange(result):
     require(set(result) == {"scope", "cases", "passed", "nativeExecutions"}
             and result["scope"] == "SIMULATED_TRANSCRIPT" and result["passed"] is True
-            and type(result["cases"]) is int and result["cases"] >= 163
+            and type(result["cases"]) is int and result["cases"] >= MIN_EXCHANGE_CASES
             and type(result["nativeExecutions"]) is int and result["nativeExecutions"] == 0,
             "incomplete simulated exchange")
     return result["cases"]
