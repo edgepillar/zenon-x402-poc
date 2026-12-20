@@ -4877,13 +4877,24 @@ obtained after layout registration. Propagate all refusals to the owner.
 
 #### Space checks during fixture collection
 
-Before channel review, the managed generator checks that the host receipt
-covers the spending floor plus the bytes already known. It measures the
-budget directory again between callbacks, including before collecting the
-100 service responses. This lower bound counts both profiles, the RPC
-fixture, three private inputs, the full reply transcript and the funding
-command prefix. The reply transcript already includes funding replies.
-The service headers can be shorter than their projected maximum.
+The fresh v11 and v12 generators check space before the first review
+and on both sides of the block and grant lookup readers. They add the
+two bound profiles and three framed private inputs to the spending
+requirement. The profile sizes exclude the two transport newlines.
+The empty-task layout check still applies separately.
+
+After projection, the generator can also count the RPC fixture, the
+funding command prefix and the full reply transcript. This transcript
+already includes funding replies. The service headers can be shorter
+than their projected maximum. The generator checks this larger minimum
+before each layout write and against the host receipt after registration.
+Standalone channel planning without those three private inputs includes
+the profiles, RPC fixture and transcript bytes only.
+
+Before channel review, the managed generator checks the host receipt
+against the same minimum including private inputs. It measures the budget
+directory again between callbacks, including before collecting the 100
+service responses.
 
 Before staging review, the generator switches to the exact size of all
 17 inputs and the selected v11 or v12 manifest. Each registered write
@@ -4891,7 +4902,8 @@ still checks the floor plus the bytes left to write.
 
 | Stage | Observation |
 | --- | --- |
-| `CHANNEL_CAPACITY` | The original host receipt cannot cover the lower bound. |
+| `PURCHASE_CAPACITY` | The task has room for layout registration but cannot cover both profiles and the three private inputs. |
+| `CHANNEL_CAPACITY` | A layout measurement or the host receipt falls short of the projected channel minimum. |
 | `FIXTURE_SPACE_READ` or `STAGING_SPACE_READ` | The directory, device or filesystem measurement failed. No shortfall can be inferred. |
 | `FIXTURE_CAPACITY` | Live space fell below the requirement during collection or review. |
 | `STAGING_CAPACITY` | Check the plan or remaining write budget. |

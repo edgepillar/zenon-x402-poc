@@ -350,11 +350,15 @@ def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, o
     window, templates, valid_until = _profile_window(
         selected["scenario"], originals, profile_limits, total_ms, issued_at, valid_until, mark_stage,
         start_range_ms=start_range_ms)
-    CANDIDATE["check_fresh_profiles"](templates, task.scratch, report["filePolicy"], mark_stage)
+    profile_bytes = CANDIDATE["check_fresh_profiles"](templates, task.scratch, report["filePolicy"], mark_stage)
+    minimum = (RUNNER["spending_required_bytes"](report["filePolicy"]) + profile_bytes
+               + sum(row["bytes"] for row in private_pins.values()))
     closes = int(window["closesBefore"])
 
     def check_pending():
-        recheck()
+        available = recheck()
+        mark_stage("PURCHASE_CAPACITY")
+        CANDIDATE["require_capacity"](minimum, available)
         mark_stage("PRIVATE_PINS")
         require(RUNNER["synthetic_fixture_pins"](parts) == private_pins)
         mark_stage("FUNDING_WINDOW")
@@ -507,18 +511,13 @@ def _profile_window(scenario, originals, profile_limits, total_ms, issued_at, va
     return window, templates, timing["validUntil"]
 
 
-def _channel_space(root, request, channel, private_pins):
+def _channel_space(root, request, channel, private_bytes):
     """Count only bytes already fixed by this purchase and the two bound profiles."""
     host = decode(decode(request)["hostReceipt"])
     budget, _ = CANDIDATE["task_roots"](root)
     spending = dict(allowedRoot=str(budget), filePolicy=host["filePolicy"])
-    floor = RUNNER["spending_required_bytes"](spending["filePolicy"])
     plan = decode(channel)
-    # Service headers can be shorter than the projected input. Only count
-    # the funding commands. The full reply count already includes funding.
-    fixed = (plan["fundingCommandsPin"], plan["rpcFixturePin"], *plan["taskProfilePins"].values(),
-             *private_pins.values())
-    minimum = floor + sum(row["bytes"] for row in fixed) + plan["buyerChannelBytes"]["output"]
+    minimum = CANDIDATE["channel_required_bytes"](spending["filePolicy"], plan, plan["taskProfilePins"], private_bytes)
     CANDIDATE["require_capacity"](minimum, int(host["availableBytes"]))
     return spending, minimum
 
@@ -576,14 +575,15 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         require(time.time_ns() // 1_000_000 < closes_before_ms)
 
     check_owner()
+    private_bytes = sum(row["bytes"] for row in private_pins.values())
     request, channel = CANDIDATE["plan_installed_channel"](
         task, node_path=node_path, runtime_pin=runtime_pin, source_pins_sha256=source_pins_sha256,
         reserved_bytes=reserved_bytes, max_database_bytes=max_database_bytes, workload=workload,
         purchase_input=purchase, provision_layout=provision_layout, mark_stage=mark_stage,
         layout_closes_before_ms=closes_before_ms if provision_layout else None, layout_messages=layout_messages,
-        before_layout=before_layout)
+        before_layout=before_layout, layout_private_bytes=private_bytes if provision_layout else 0)
     mark_stage("CHANNEL_CAPACITY")
-    spending, required_bytes = _channel_space(root, request, channel, private_pins)
+    spending, required_bytes = _channel_space(root, request, channel, private_bytes)
     check_owner()
     mark_stage("CHANNEL_REVIEW")
     channel_digest = review_channel(request, channel)
