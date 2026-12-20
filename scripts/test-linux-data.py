@@ -64,7 +64,7 @@ RECOVERY = {
     "test/service-credit-ledger-writes.test.mjs": 72,
     DEMO_SOURCE: 9,
     ISSUED_PROJECT: 44,
-    PACKAGE_LINK: 50,
+    PACKAGE_LINK: 54,
     PROVIDER_CLI: 27,
     JOURNAL_OWNER: 4,
     JOURNAL_REVISION: 6,

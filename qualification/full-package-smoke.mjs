@@ -2,7 +2,7 @@
 // checks and the inactive hosted proposal have distinct entry conditions.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
 import { createRequire, isBuiltin, registerHooks } from 'node:module';
 import { posix } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -743,8 +743,8 @@ export async function linkPackageModules(rows, { root, resolve, readPackage, res
 }
 
 // Read the selected installed file without following aliases.
-function readInstalled(path, expected) {
-  const file = fileURLToPath(new URL('../' + path, import.meta.url));
+function readInstalled(path, expected, root = new URL('../', import.meta.url)) {
+  const file = fileURLToPath(new URL(path, root));
   assert.equal(realpathSync(file), file);
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -917,7 +917,9 @@ export async function checkAssetResolution(role, load, install, mark = () => {})
 function resolvePackageTargets({ buyer, provider }, root, resolve, mark) {
   const url = path => new URL(path, root).href;
   mark('parent-url');
-  const probe = url('src/zenon-payment.js');
+  // Probe parent support against this checkout even when only the package
+  // directory of a different checkout is readable.
+  const probe = new URL('../src/zenon-payment.js', import.meta.url).href;
   assert.equal(resolve('./zenon-payment.js', probe), probe);
   const targets = new Map();
   for (const [role, edges] of [['buyer', buyer.edges], ['provider', provider.edges]]) {
@@ -972,11 +974,44 @@ export async function linkSelectedSources(ports, mark = () => {}, withSuites = f
   };
 }
 
-function linkInstalled(mark, withSuites = false) {
+function linkInstalled(mark, withSuites = false, root = new URL('../', import.meta.url)) {
   return linkSelectedSources({
-    root: new URL('../', import.meta.url), resolve: import.meta.resolve, readPackage: readInstalled,
+    root, resolve: import.meta.resolve, readPackage: (path, size) => readInstalled(path, size, root),
     resolveRequire: (name, parent) => createRequire(parent).resolve(name),
   }, mark, withSuites);
+}
+
+// A source comparison may use another checkout's dependencies. Keep the
+// applications, suite files and both catalogs anchored to this module.
+// The hosted and managed probes always use their own installation.
+export async function compareExistingLinks(tree, mark, { runtime = process, physical = realpathSync,
+  metadata = lstatSync, link = linkInstalled } = {}) {
+  mark('existing-input');
+  assert.equal(runtime.env.X402_PACKAGE_SMOKE, undefined);
+  assert.equal(runtime.env.X402_PACKAGE_INPUTS, undefined);
+  assert.equal(runtime.env.SPV_TASK_SCRATCH, undefined);
+  assert.equal(runtime.permission.has('child'), false);
+  assert.equal(runtime.permission.has('fs.write'), false);
+  for (const flag of ['--no-addons', '--no-experimental-sqlite', '--experimental-import-meta-resolve',
+    '--experimental-vm-modules', '--permission']) assert.ok(runtime.execArgv.includes(flag));
+  assert.ok(posix.isAbsolute(tree) && tree === posix.resolve(tree) && tree !== '/');
+  const path = tree + '/node_modules';
+  mark('existing-directory');
+  function directory() {
+    assert.equal(physical(path), path);
+    const info = metadata(path, { bigint: true });
+    assert.ok(info.isDirectory());
+    return [info.dev, info.ino, info.ctimeNs];
+  }
+  const before = directory();
+  const result = await link(mark, true, pathToFileURL(tree + '/'));
+  mark('existing-recheck');
+  assert.deepEqual(directory(), before);
+  requireLinkedCatalogs(result);
+  assert.equal(result.suites.official.packageImports, 10);
+  assert.equal(result.suites.funding.packageImports, 4);
+  return { ...result, status: 'EXISTING_PACKAGE_SOURCES_LINKED', nodeVersion: runtime.versions.node,
+    testsExecuted: 0, freshInstall: 'NOT_ESTABLISHED' };
 }
 
 // No hosted dispatch or suite inputs. The source linker needs VM modules.
@@ -1000,24 +1035,29 @@ async function managedRequest(runtime, request) {
   assert.equal(await readReceipts(runtime.stdin, request.length + 1), request + '\n');
 }
 
-export async function managedLinkLine(runtime, link) {
-  await managedRequest(runtime, 'link');
-  const result = await link();
+function requireLinkedCatalogs(result) {
   assert.equal(result.status, 'SELECTED_PACKAGE_SOURCES_LINKED');
   assert.equal(result.packageRowsSha256, PACKAGES);
   assert.equal(result.requires.sha256, REQUIRE_SITES);
   assert.equal(result.applicationsExecuted, 0);
   assert.equal(result.packagesEvaluated, 0);
   assert.equal(result.moduleAdmission, 'NOT_ESTABLISHED');
-  assert.ok(!Object.hasOwn(result, 'suites'));
   assert.deepEqual([result.buyer.packageImports, result.buyer.deferredPackageImports,
     result.provider.packageImports, result.provider.deferredPackageImports,
     result.rpc.packageImports, result.probes.packageImports, result.probes.deferredPackageImports],
   [5, 4, 1, 3, 1, 0, 3]);
   const { modules, commonjs, json } = result.packages;
   assert.deepEqual([modules, commonjs, json], [168, 157, 79]);
+  return modules + commonjs + json;
+}
+
+export async function managedLinkLine(runtime, link) {
+  await managedRequest(runtime, 'link');
+  const result = await link();
+  const packageFiles = requireLinkedCatalogs(result);
+  assert.ok(!Object.hasOwn(result, 'suites'));
   return JSON.stringify({ applicationsExecuted: 0, moduleAdmission: result.moduleAdmission,
-    nodeVersion: runtime.versions.node, packageFiles: modules + commonjs + json, packagesEvaluated: 0,
+    nodeVersion: runtime.versions.node, packageFiles, packagesEvaluated: 0,
     status: result.status }) + '\n';
 }
 
@@ -1344,7 +1384,7 @@ if (import.meta.main) {
     const [mode, file] = process.argv.slice(2);
     const withSuites = (mode === '--link-sources' || mode === 'link-installed') && file === '--suites';
     const dispatch = mode === '--plan' && file === '--dispatch';
-    assert.equal(process.argv.length, mode === 'receipt' || withSuites || dispatch ? 4 : 3);
+    assert.equal(process.argv.length, mode === 'receipt' || mode === '--link-existing' || withSuites || dispatch ? 4 : 3);
     if (mode === '--plan') {
       const plan = fullPackagePlan();
       if (dispatch) {
@@ -1354,6 +1394,9 @@ if (import.meta.main) {
       process.stdout.write(JSON.stringify(plan) + '\n');
     } else if (mode === '--link-sources') {
       const result = await linkApplicationSources(read, name => { stage = name; }, withSuites);
+      process.stdout.write(JSON.stringify(result) + '\n');
+    } else if (mode === '--link-existing') {
+      const result = await compareExistingLinks(file, name => { stage = name; });
       process.stdout.write(JSON.stringify(result) + '\n');
     } else if (mode === '--managed-links') {
       stage = 'managed-links';

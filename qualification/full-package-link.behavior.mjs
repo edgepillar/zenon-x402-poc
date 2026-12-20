@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { linkApplicationSources, linkPackageModules, linkProbeSources, linkRpcSources, linkSuiteSources, managedLinkLine }
+import { compareExistingLinks, linkApplicationSources, linkPackageModules, linkProbeSources, linkRpcSources,
+  linkSuiteSources, managedLinkLine }
   from './full-package-smoke.mjs';
 
 const read = path => {
@@ -34,6 +35,78 @@ const linked = {
   packageRowsSha256: 'c0d46a22c2122e1a7dda5e5f5bc46d1316b9b464efae67029160f8d124ce6623',
   requires: { sha256: '8915ac310279fcf84916463b3844766b977a03e72c57afb7ee9b531adb30d0e8' },
 };
+
+const existing = { ...linked, suites: { official: { packageImports: 10 }, funding: { packageImports: 4 } } };
+function existingTree() {
+  const runtime = { ...managedHost(), env: {}, versions: { node: '24.22.3' } };
+  const info = { isDirectory: () => true, dev: 1n, ino: 2n, ctimeNs: 3n };
+  const calls = [];
+  const ports = {
+    runtime, physical: path => path,
+    metadata(path, options) {
+      assert.deepEqual(options, { bigint: true });
+      calls.push(path);
+      return info;
+    },
+    async link(mark, withSuites, root) {
+      calls.push([root.href, withSuites]);
+      return existing;
+    },
+  };
+  return { calls, info, ports, run: (tree = '/checkout') => compareExistingLinks(tree, () => {}, ports) };
+}
+
+test('compare both suite graphs with one physical installation and report only source evidence', async () => {
+  const { run, calls } = existingTree();
+  const result = await run('/previous #1');
+  assert.deepEqual(calls, ['/previous #1/node_modules', ['file:///previous%20%231/', true], '/previous #1/node_modules']);
+  assert.deepEqual(result, { ...existing, status: 'EXISTING_PACKAGE_SOURCES_LINKED',
+    nodeVersion: '24.22.3', testsExecuted: 0, freshInstall: 'NOT_ESTABLISHED' });
+});
+
+test('the comparison rejects ambiguous roots, runtime selections and missing controls before reading files', async () => {
+  const { run, calls, ports } = existingTree();
+  for (const tree of ['relative', '/', '/tmp/../other', '/tmp/', '//tmp']) await assert.rejects(run(tree));
+  const runtime = ports.runtime;
+  for (const change of [
+    { env: { X402_PACKAGE_INPUTS: '{}' } }, { env: { X402_PACKAGE_SMOKE: 'hosted' } },
+    { env: { SPV_TASK_SCRATCH: '/managed' } }, { execArgv: runtime.execArgv.slice(1) },
+    ...['child', 'fs.write'].map(name => ({ permission: { has: value => name === value } })),
+  ]) {
+    ports.runtime = { ...runtime, ...change };
+    await assert.rejects(run());
+  }
+  assert.deepEqual(calls, []);
+});
+
+test('the comparison refuses aliases, nondirectories and replacements during linking', async () => {
+  const { run, calls, ports } = existingTree();
+  ports.physical = () => '/elsewhere/node_modules';
+  await assert.rejects(run());
+  assert.deepEqual(calls, []);
+  ports.physical = path => path;
+  ports.metadata = () => ({ isDirectory: () => false });
+  await assert.rejects(run());
+  assert.deepEqual(calls, []);
+  for (const field of ['dev', 'ino', 'ctimeNs']) {
+    const tree = existingTree();
+    tree.ports.link = async () => { tree.info[field]++; return existing; };
+    await assert.rejects(tree.run());
+    assert.equal(tree.calls.length, 2);
+  }
+});
+
+test('a missing package, incomplete links or runtime result cannot produce a comparison', async () => {
+  const { run, ports } = existingTree();
+  ports.link = async () => { throw Error('missing package'); };
+  await assert.rejects(run(), /missing package/);
+  for (const change of [{ suites: undefined }, { suites: { ...existing.suites, funding: { packageImports: 3 } } },
+    { suites: { ...existing.suites, official: { packageImports: 9 } } }, { requires: { sha256: '' } },
+    { packageRowsSha256: '' }, { moduleAdmission: 'READY' }, { applicationsExecuted: 1 }, { packagesEvaluated: 1 }]) {
+    ports.link = async () => ({ ...existing, ...change });
+    await assert.rejects(run());
+  }
+});
 
 test('managed linker reads one request through EOF and emits only the fixed source receipt', async () => {
   let calls = 0, ended = false;
