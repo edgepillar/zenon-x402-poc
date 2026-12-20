@@ -105,18 +105,18 @@ async function main() {
   const deadline = start + BigInt(selected.maximumOpenMs) * 1000000n;
   const requireTime = () => requireSetup(process.hrtime.bigint() < deadline);
   requireTime();
-  const io = await import('node:fs');
+  const { lstatSync, fstatSync, readSync, writeSync } = await import('node:fs');
   const { createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6: create,
     createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6WithAllocator: createOwned } =
     await import('../src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js');
   let initialize = create;
   if (managed) {
     const timer = new Int32Array(new SharedArrayBuffer(4));
-    const allocate = payerFileAllocator(selected, process.argv.slice(3), io, requireTime,
+    const allocate = payerFileAllocator(selected, process.argv.slice(3), { fstatSync, readSync, writeSync }, requireTime,
       () => Atomics.wait(timer, 0, 0, 10));
     initialize = options => createOwned(options, allocate);
   }
-  const receipt = initializeEmptyPayer(selected, initialize, io.lstatSync, requireTime);
+  const receipt = initializeEmptyPayer(selected, initialize, lstatSync, requireTime);
   process.stdout.write(canonicalJson(receipt) + '\n');
 }
 

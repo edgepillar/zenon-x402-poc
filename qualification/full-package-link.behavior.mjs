@@ -227,7 +227,12 @@ test('the G1 loader rejects absent preflight and negative probe exports and unse
 test('G1 checks the requested export behind aliases, the observer producer and the deferred filesystem call', async () => {
   await refuseProbe(linux('payer-setup'), 'createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6: create',
     'missingFactory: create', /^probes-local-2$/);
-  await refuseProbe(linux('payer-setup'), 'lstatSync', 'missingStat', /^probes-local-1$/);
+  await refuseProbe(linux('payer-setup'), 'createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6WithAllocator: createOwned',
+    'missingAllocator: createOwned', /^probes-local-2$/);
+  const io = '{ lstatSync, fstatSync, readSync, writeSync }';
+  for (const name of ['lstatSync', 'fstatSync', 'readSync', 'writeSync']) {
+    await refuseProbe(linux('payer-setup'), io, io.replace(name, 'missingStat'), /^probes-local-1$/);
+  }
   await refuseProbe('src/service-credit-zenon-funding-observation-producer.js',
     'export function createZenonFundingObservationProducer(', 'function createZenonFundingObservationProducer(',
     /^probes-local-4$/);
@@ -240,6 +245,8 @@ test('G1 retains both intake reads and refuses a different valid payer store exp
     '', /^probes-local-coverage$/);
   await refuseProbe(linux('payer-setup'), 'createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6: create',
     'readZenonFundingPayerFundingAndServiceHistoryV6: create', /^probes-local-coverage$/);
+  await refuseProbe(linux('payer-setup'), 'createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6WithAllocator: createOwned',
+    'createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6: createOwned', /^probes-local-coverage$/);
   await refuseProbe(linux('ledger-probe'), "import('../src/service-credit-sqlite-store.js')",
     "import('../src/' + 'service-credit-sqlite-store.js')", /^probes-deferred-5$/);
 });
