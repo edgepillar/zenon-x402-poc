@@ -123,7 +123,7 @@ test('link both full role catalogs once from the selected bytes without installe
     status: 'APPLICATION_SOURCES_LINKED',
     buyer: { modules: 182, relativeImports: 487, builtinImports: 341, packageImports: 5,
       deferredPackageImports: 4, deferredLocalImports: 25 },
-    provider: { modules: 108, relativeImports: 324, builtinImports: 219, packageImports: 1,
+    provider: { modules: 108, relativeImports: 325, builtinImports: 220, packageImports: 1,
       deferredPackageImports: 3, deferredLocalImports: 3 },
     rpc: { modules: 72, relativeImports: 178, builtinImports: 127, packageImports: 1 },
     probes: { modules: 135, relativeImports: 426, builtinImports: 278, packageImports: 0,

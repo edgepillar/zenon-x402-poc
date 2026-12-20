@@ -7106,10 +7106,9 @@ successful retention of the payer and all captures.
    task closure together. Preserve partial evidence on any failure.
 
 This check leaves no reusable live journal. It starts no provider or
-RPC process and does not run the provider initialization CLI. Full
-execution still initializes the journal after both RPC listeners are
-ready. It needs independent support for atomic file replacements because
-each replacement changes the registered inode. G1 remains open.
+RPC process and does not run the provider initialization CLI. The full
+managed flow below creates its own journal after both RPC listeners are
+ready. G1 remains open.
 
 ## Allocate both fresh provider stores before their first writes
 
@@ -7138,8 +7137,8 @@ state for review and do not retry, adopt or remove the files.
 ### Reserve the managed store channels
 
 For a clean v11 fixture without retained SPV, the task owner can prepare
-a single-use command with managed payer, service, intake, spending and
-observer creation. Preparation reserves 53 capture files and starts no processes.
+a single-use command with managed payer, journal, service, intake, spending
+and observer creation. Preparation reserves 55 capture files and starts no processes.
 
 ```python
 command, run_once = runner["prepare_candidate_store_evidence"](
@@ -7148,13 +7147,38 @@ command, run_once = runner["prepare_candidate_store_evidence"](
 ```
 
 **Keep execution on hold** until the supervisor can also account for
-SQLite sidecars, journal initialization and atomic journal replacements. The journal-only check above retains
-its own evidence and cannot supply the live journal for this command.
+SQLite sidecars and atomic journal replacements. The journal-only check
+above retains its own evidence and cannot supply the live journal for this
+command.
 
 After separate approval and with that support, the owner would call
 `run_once(timeout=reviewed_seconds)` once. The owner handles the payer
-request after preflight and offer refusal. Only the fresh provider gets
-the first pair of store descriptors via `--store-request-fd` and
+request after preflight and offer refusal.
+
+Only the journal setup process receives `--journal-request-fd` and
+`--journal-reply-fd`. It checks that the destination is absent and sends
+`journal`, one space, the lowercase SHA-256 of the public setup profile
+bytes and one LF. The owner checks the 73-byte request, preflight profile
+pin, independent 141-byte initial state pin, private parent, device,
+capacity and operation budget. It registers and syncs the state and then
+the marker as in the separate check, leaving both in place. The reply
+contains `journal`, one space, the directory, state and marker inode numbers
+in decimal separated by colons and one LF (at most 71 bytes).
+
+The setup process independently checks the selected device and opens the
+registered pair read-only. Its normal exact listing, state, marker and
+close checks still apply. Without this descriptor pair the CLI keeps its
+exclusive initialization behavior. The runner checks both captures and
+the original files after setup, immediately before provider launch, before
+reading buyer credentials and before the first funding submission fragment.
+It checks again after provider exit and before recording the result.
+The owner checks before each provider store allocation. At retention
+it still requires the original pair. A later atomic replacement changes the
+registered identity and must put the task on hold until a supervisor can
+register that transition. Preserve partial state.
+
+Only the fresh provider gets the first pair of store descriptors via
+`--store-request-fd` and
 `--store-reply-fd`. Both files start empty, private and distinct. The
 provider appends the service request followed by the intake request.
 Each line contains the role, one space, the public provider profile's
@@ -7203,7 +7227,7 @@ No additional descriptors go to the refusal or recovery processes.
 The owner rechecks the transcripts and file identities before retaining results.
 Hold partial state on failure. A `RUNNER_EVIDENCE_MATCHED` result still
 reports `durableFilesRegisteredByRunner=false`. The owner creates these
-five databases separately from the runner's captures.
+five databases and the initial journal separately from the runner's captures.
 
 The channel and owner exchange have been tested with simulated files,
 processes and storage. Linux registration, SQLite durability,

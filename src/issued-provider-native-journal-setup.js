@@ -1,5 +1,7 @@
 // SOURCE/PARSER ONLY. Linux filesystem, pipe and signal execution is unqualified.
 import process, { hrtime } from 'node:process';
+import { createHash } from 'node:crypto';
+import { captureJournalChannel } from './sqlite-store-owner-channel.js';
 import { Buffer } from 'node:buffer';
 import {
   constants,
@@ -60,7 +62,7 @@ function view(s) {
  * Selected path identity is rechecked; this is not cross-process fencing.
  * No legacy journal load, rename, overwrite, adoption, unlink or rmdir is used.
  */
-function filesystemPorts(c, guard, clock, hold) {
+function filesystemPorts(c, guard, clock, hold, allocate) {
   if (
     process.platform !== 'linux'
     || typeof GETUID !== 'function'
@@ -85,6 +87,7 @@ function filesystemPorts(c, guard, clock, hold) {
     stateIdentity: null,
     markerIdentity: null,
     listing: { handle: null, opening: false, closeEntered: false },
+    allocation: null,
     mkdirEntered: false,
     mkdirReturned: false,
     closing: null,
@@ -132,7 +135,8 @@ function filesystemPorts(c, guard, clock, hold) {
     const s = fstatSync(frame.directory.fd, { bigint: true });
     directory(s);
     if (
-      !equal(s, frame.directoryIdentity)
+      (allocate && s.ino !== frame.allocation.directory)
+      || !equal(s, frame.directoryIdentity)
       || !equal(s, lstatSync(c.journal.directory, { bigint: true }))
       || !equal(s, lstatSync(fdPath('root') + '/' + basename(c.journal.directory), { bigint: true }))
     ) fail();
@@ -142,7 +146,8 @@ function filesystemPorts(c, guard, clock, hold) {
   function file(role, name) {
     const s = fstatSync(frame[role].fd, { bigint: true });
     if (
-      !s.isFile()
+      (allocate && s.ino !== frame.allocation[role])
+      || !s.isFile()
       || s.nlink !== 1n
       || s.uid !== uid
       || (s.mode & 0o7777n) !== 0o600n
@@ -153,10 +158,18 @@ function filesystemPorts(c, guard, clock, hold) {
     return s;
   }
 
-  function write(role, name, text) {
+  function prepareFile(role, name, text) {
     guard();
     leaf();
     const path = fdPath('directory') + '/' + name;
+    if (allocate) {
+      // The task owner has already synced both entries. Reopen only the
+      // reported pair, then run the same independent byte and listing checks.
+      const flags = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW;
+      frame[role + 'Identity'] = openRole(role, path, flags);
+      if (file(role, name).size !== BigInt(Buffer.byteLength(text))) fail();
+      return;
+    }
     const s = openRole(
       role,
       path,
@@ -266,7 +279,14 @@ function filesystemPorts(c, guard, clock, hold) {
       guard();
       root();
       frame.mkdirEntered = true;
-      mkdirSync(fdPath('root') + '/' + basename(c.journal.directory), { mode: 0o700, recursive: false });
+      const path = fdPath('root') + '/' + basename(c.journal.directory);
+      if (allocate) {
+        if (lstatSync(path, { bigint: true, throwIfNoEntry: false }) !== undefined) fail();
+        frame.allocation = allocate();
+        if (frame.allocation.directory === frame.rootIdentity.ino) fail();
+      } else {
+        mkdirSync(path, { mode: 0o700, recursive: false });
+      }
       frame.mkdirReturned = true;
       guard();
       root();
@@ -281,13 +301,13 @@ function filesystemPorts(c, guard, clock, hold) {
     }),
     writeState: protect(() => {
       if (!frame.mkdirReturned) fail();
-      write('state', initial.fileName, initial.serialized);
+      prepareFile('state', initial.fileName, initial.serialized);
     }),
     writeMarker: protect(() => {
       guard();
       if (file('state', initial.fileName).size !== BigInt(Buffer.byteLength(initial.serialized)))
         fail();
-      write('marker', initial.markerFileName, '');
+      prepareFile('marker', initial.markerFileName, '');
     }),
     verifyCreated: protect(() => {
       guard();
@@ -352,11 +372,14 @@ export async function runNativeIssuedProviderJournalSetup(args, readPackageState
     || types.isProxy(args)
     || Object.getPrototypeOf(args) !== Object.prototype
     || !Object.isFrozen(args)
-    || Reflect.ownKeys(args).length !== 4
     || typeof readPackageState !== 'function'
     || types.isProxy(readPackageState)
   ) fail();
-  for (const name of ['mode', 'profileFd', 'outputFd', 'bootstrapMs']) {
+  const names = ['mode', 'profileFd', 'outputFd', 'bootstrapMs'];
+  const managed = Object.hasOwn(args, 'journalRequestFd') || Object.hasOwn(args, 'journalReplyFd');
+  if (managed) names.push('journalRequestFd', 'journalReplyFd');
+  if (Reflect.ownKeys(args).length !== names.length) fail();
+  for (const name of names) {
     const d = Object.getOwnPropertyDescriptor(args, name);
     if (!d?.enumerable || !Object.hasOwn(d, 'value')) fail();
   }
@@ -374,7 +397,7 @@ export async function runNativeIssuedProviderJournalSetup(args, readPackageState
     || args.bootstrapMs > 60000
   ) fail();
   entered = true;
-  const frame = { pipes: null, pipesEntered: false, owner: null, ports: null, held: false, deadline: null },
+  const frame = { channel: null, pipes: null, pipesEntered: false, owner: null, ports: null, held: false, deadline: null },
     clock = F(() => A(CLOCK, hrtime, [])),
     signals = [];
 
@@ -433,22 +456,27 @@ export async function runNativeIssuedProviderJournalSetup(args, readPackageState
     }
     frame.deadline = clock() + BigInt(args.bootstrapMs) * 1000000n;
     guard();
+    if (managed) frame.channel = captureJournalChannel(args);
     frame.pipesEntered = true;
     frame.pipes = createNativeIssuedProviderOperatorPipes(args);
     guard();
     const bytes = await frame.pipes.readProfile(guard, remaining());
-    let profile;
+    let profile, allocate;
     try {
       guard();
       profile = decodeIssuedProviderJournalSetup(new TextDecoder('utf8', {
         fatal: true,
         ignoreBOM: true
       }).decode(bytes));
+      if (managed) {
+        const digest = createHash('sha256').update(bytes).digest('hex');
+        allocate = frame.channel.bind(profile.journal.directory, digest, guard);
+      }
     } finally {
       bytes.fill(0);
     }
     guard();
-    frame.ports = filesystemPorts(profile, guard, clock, hold);
+    frame.ports = filesystemPorts(profile, guard, clock, hold, allocate);
     frame.owner = createIssuedProviderJournalSetup(profile, frame.ports);
     stopping.attachControl(frame.owner.close);
     guard();
@@ -469,6 +497,11 @@ export async function runNativeIssuedProviderJournalSetup(args, readPackageState
       if (frame.pipes !== null && !await closed(frame.pipes.close()))
         fail();
       else if (frame.pipesEntered && frame.pipes === null) fail();
+    } catch {
+      hold();
+    }
+    try {
+      frame.channel?.close();
     } catch {
       hold();
     }
