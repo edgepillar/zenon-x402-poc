@@ -4907,28 +4907,35 @@ class ExchangeTests(unittest.TestCase):
                 packageFilesChecked=404, packageManifestsChecked=77, packageBytesChecked=2032787,
                 catalogsChecked=2, applicationProgramsExecuted=0, moduleAdmission="NOT_ESTABLISHED"))
 
-    def admission_example(self, *, retained=False, change=None, fault=None, failure=None, launches=0):
+    def admission_example(self, *, startup=False, retained=False, change=None, fault=None, failure=None, launches=0):
         scope, ports, pins, files, reads, _ = self.installation_inputs()
         scratch = Path("/managed")
-        output = scratch / "linux-package-admission"
+        mode = "package-startup" if startup else "package-admission"
+        output = scratch / ("linux-" + mode)
         node = Path("/runtime/node")
         runtime = scope["pin"](bytes(120))
         inputs = dict(version=1, nodePath=str(node), runtimeBinaryPin=runtime,
                       retainedFunding=retained, sourcePinsSha256=pins[retained])
+        if startup and fault != "missing-scope":
+            inputs["startup"] = "BOTH_CLI_PUBLIC_PROFILES"
         raw = scope["canonical_line"]({**inputs, **(change or {})})
         digest = scope["pin"](raw)["sha256"] if fault != "digest" else "0" * 64
         stdout, stderr = io.BytesIO(), io.StringIO()
         system = SimpleNamespace(platform="darwin" if fault == "platform" else "linux",
-                                 argv=["runner", "--check-package-admission", "--selection-sha256", digest],
+                                 argv=["runner", "--check-" + mode, "--selection-sha256", digest],
                                  stdin=SimpleNamespace(buffer=io.BytesIO(raw)), stdout=SimpleNamespace(buffer=stdout),
                                  stderr=stderr)
         read, lookup = ports["checked"], ports["optional_lstat"]
         results, calls = {}, []
         clock = SimpleNamespace(monotonic=lambda: 5)
+        executable = SimpleNamespace(st_dev=2, st_ino=3, st_uid=4, st_mode=0o700,
+                                     st_size=120, st_mtime_ns=10, st_ctime_ns=11)
 
         def directory(path):
             self.assertIn(path, (scratch, output))
             inode = 3 if fault == "replacement" and calls else 2
+            if fault == "cli-replacement" and len(calls) == 4:
+                inode = 4
             return SimpleNamespace(st_dev=1, st_ino=1 if path == scratch else inode)
 
         def stage(binary, repo, outdir, payload, deadline, environment, name):
@@ -4955,14 +4962,50 @@ class ExchangeTests(unittest.TestCase):
                 result = results[output / "buyer-admission.stdout.private.json"]
             results[output / (name + ".stdout.private.json")] = result * (2 if fault == "extra" else 1)
 
+        def profile(binary, repo, outdir, phase, profile_bytes, private, commands, expected, budget, deadline, env):
+            self.assertTrue(startup)
+            self.assertEqual((binary, repo, outdir, deadline), (node, HARNESS.resolve().parents[1], output, 65))
+            self.assertEqual(env, scope["acceptance_child_environment"](node, scratch))
+            self.assertEqual((profile_bytes, private, commands, expected, budget), (b"{}", b"", [], [], 10000))
+            self.assertEqual(len(reads), (len(calls) + 1) * 404)
+            provider = len(calls) == 3
+            self.assertEqual(phase, "provider-package-startup" if provider else "package-startup")
+            role = "provider-cli" if provider else "buyer-cli"
+            marker = (b"ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED\nISSUED_PROVIDER_HELD\n" if provider
+                      else b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n")
+            if fault == role + "-diagnostic":
+                marker = b"ISSUED_PROVIDER_HELD\n" if provider else b"API_CREDIT_OPERATOR_PACKAGES_REFUSED\n"
+            simulated = Transcript([("profile", b"{}"), *closed_streams(marker)], exit_code=4 if provider else 1)
+            simulated.expected_bootstrap_ms = budget
+            simulated.spawn = Mock(wraps=simulated.spawn)
+            with simulated.patched_ports(self.harness):
+                try:
+                    result = self.harness(binary, repo, outdir, phase, profile_bytes, private, commands, expected,
+                                          budget, deadline, env)
+                finally:
+                    simulated.spawn.assert_called_once()
+                    self.assertFalse(simulated.open_fds)
+                    self.assertEqual(simulated.spawn.call_args.args[0][1], scope["PROVIDER_ENTRY" if provider else "ENTRY"])
+                    calls.append(role)
+            if fault == role + "-files":
+                files[reads[-1]] = FileNotFoundError("unreported path")
+            if fault == role + "-identity":
+                executable.st_ino += 1
+            if fault == role + "-timeout":
+                clock.monotonic = lambda: 65
+            return result
+
         ports["binary_pin"].return_value = runtime
         ports.update(sys=system, time=clock, os=SimpleNamespace(environ={"SPV_TASK_SCRATCH": str(scratch)}),
+                     checked_stat=Mock(return_value=executable), exchange=profile,
                      private_store_directory=directory, bounded_stage=stage,
                      optional_lstat=lambda path: (True if fault == "exists" else None) if path == output else lookup(path),
                      checked=lambda path, cap, private=False: results[path] if private else read(path, cap))
-        with patch.dict(scope["cli"].__globals__, ports), patch.object(Path, "mkdir") as mkdir:
+        entries = ((), ("other",) if fault == "occupied" else ())
+        with patch.dict(scope["cli"].__globals__, ports), patch.object(Path, "mkdir") as mkdir, \
+                patch.object(Path, "iterdir", side_effect=entries):
             code = scope["cli"]()
-        self.assertEqual(calls, ["buyer", "provider"][:launches])
+        self.assertEqual(calls, ["buyer", "provider", "buyer-cli", "provider-cli"][:launches])
         if calls:
             mkdir.assert_called_once_with(mode=0o700)
         else:
@@ -4971,12 +5014,47 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual((code, stdout.getvalue()), (1, b""))
             self.assertEqual(stderr.getvalue(), f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={failure}\n")
             return
-        self.assertEqual((code, stderr.getvalue(), len(reads), ports["binary_pin"].call_count), (0, "", 3 * 404, 3))
-        self.assertEqual(json.loads(stdout.getvalue()), dict(version=1, status="PACKAGE_ADMISSIONS_MATCHED",
+        checks = 5 if startup else 3
+        self.assertEqual((code, stderr.getvalue(), len(reads), ports["binary_pin"].call_count),
+                         (0, "", checks * 404, checks))
+        expected = dict(version=1, status="PACKAGE_ADMISSIONS_MATCHED",
             selectionSha256=digest, sourcePinsSha256=pins[retained], retainedFunding=retained,
             runtimeBinaryPin=runtime, nodeVersion="24.19.0", packageFilesChecked=404,
             admissions=dict(buyer="READY", provider="READY"), admissionProcesses=2,
-            installedModuleExecution="NOT_TESTED", nativeAcceptance="NOT_ESTABLISHED"))
+            installedModuleExecution="NOT_TESTED", nativeAcceptance="NOT_ESTABLISHED")
+        if startup:
+            expected.update(status="PACKAGE_STARTUP_CHECKS_MATCHED", installedModuleExecution="CLI_STARTUP_ONLY",
+                            profileChecks=dict(buyer="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS",
+                                               provider="PROVIDER_PROFILE_DECODE_FAILURE_MATCHED"),
+                            providerStatus="HELD", applicationProcesses=2, credentialBytesProvided=0,
+                            tlsBytesProvided=0, commandFramesProvided=0)
+        self.assertEqual(json.loads(stdout.getvalue()), expected)
+
+    def test_managed_startup_requires_its_own_selection_and_an_empty_task(self):
+        self.admission_example(change=dict(startup="BOTH_CLI_PUBLIC_PROFILES"), failure="ADMISSION_SELECTION")
+        self.admission_example(startup=True, fault="missing-scope", failure="STARTUP_SELECTION")
+        for change in (dict(startup=True), dict(startup="buyer"), dict(profile="{}")):
+            self.admission_example(startup=True, change=change, failure="STARTUP_SELECTION")
+        self.admission_example(startup=True, fault="occupied", failure="ADMISSION_TASK")
+
+    def test_managed_startup_checks_two_admissions_then_both_cli_decoders(self):
+        for retained in (False, True):
+            self.admission_example(startup=True, retained=retained, launches=4)
+
+    def test_managed_startup_stops_on_admission_or_wrong_cli_diagnostic(self):
+        for fault, launches, stage in (
+                ("wrong-role", 2, "PROVIDER_ADMISSION_RESULT"), ("provider-files", 2, "PACKAGE_404_MISSING"),
+                ("buyer-cli-diagnostic", 3, "BUYER_CLI_STARTUP"), ("provider-cli-diagnostic", 4, "PROVIDER_CLI_STARTUP")):
+            with self.subTest(fault=fault):
+                self.admission_example(startup=True, fault=fault, launches=launches, failure=stage)
+
+    def test_managed_startup_rechecks_identity_files_and_deadline_after_each_cli(self):
+        for launches, role in enumerate(("buyer-cli", "provider-cli"), 3):
+            for kind, stage in (("files", "PACKAGE_404_MISSING"), ("identity", "RUNTIME_PIN"),
+                                ("timeout", "ADMISSION_DEADLINE")):
+                with self.subTest(role=role, kind=kind):
+                    self.admission_example(startup=True, fault=role + "-" + kind, launches=launches, failure=stage)
+        self.admission_example(startup=True, fault="cli-replacement", launches=4, failure="ADMISSION_TASK")
 
     def test_admission_reads_both_catalogs_around_two_separate_role_checks(self):
         for retained in (False, True):
