@@ -25,6 +25,9 @@ to close them by itself.
 
 ## Run the offline checks
 
+To check a first set of G1 inputs before selecting a Linux host, start
+with the [fresh purchase example](#check-a-fresh-purchase-before-acquiring-a-task).
+
 Use Python 3.10 or later and Node 24 from the repository root. No package
 installation or private fixtures are required.
 
@@ -4886,6 +4889,83 @@ For a measured refusal, `generator["CapacityError"]` carries
 `required_bytes`, `available_bytes` and `shortfall_bytes`. Before assembly
 the shortfall is a minimum. A matching observation reserves no space.
 Preserve any inventory and partial writes and propagate the failure.
+
+### Check a fresh purchase before acquiring a task
+
+Use Python 3.10+ and Node 24 at the repository root. Rehearse the
+input check with the built-in DATA example first.
+
+```sh
+python3 -I -S -B qualification/check-clean-preparation.py --fresh-example
+```
+
+Expect `FRESH_INPUTS_DATA_MATCHED`, `example: true`, 100 originals and
+four planned service batches. The example extracts the unsigned inputs
+from the existing DATA reference. It supplies no response to the checker.
+
+For a new synthetic purchase, keep the exact private
+[unsigned selection](#prepare-the-unsigned-funding-block) and prepare
+one separate options line. Use the [independent observations](#prepare-a-first-clean-fixture-set-from-the-unsigned-selection)
+with either a full inclusion or just its position. Choose the
+[workload](#try-a-custom-g1-workload-in-memory), policy, limits and
+[timing](#plan-the-observer-timing) for that purchase.
+
+```python
+import json
+
+options = dict(
+    version=1, requestId=chosen_grant_read_id, observations=observations,
+    workload=workload, batchSize=25, profileLimits=profile_limits,
+    reservedBytes=reserved_bytes, maxDatabaseBytes=max_database_bytes,
+    bootstrapMs=bootstrap_ms, totalMs=total_ms, issuedAt=issued_at,
+    firstStartMs=first_start_ms, lastStartMs=last_start_ms,
+)
+line = (json.dumps(options, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
+```
+
+Use a decimal string for `reservedBytes` and an integer for
+`maxDatabaseBytes`. For a fixed expiry replace both start bounds with
+`validUntil` in seconds. Review each input and its SHA-256 separately.
+Include the LF in the options digest. Each input is limited to 16 MiB.
+Pass the options first, then the unchanged selection through EOF.
+
+```bash
+set -euo pipefail
+cat -- "$FRESH_OPTIONS_LINE" "$UNSIGNED_SELECTION" |
+  python3 -I -S -B qualification/check-clean-preparation.py \
+    --fresh-inputs-sha256 "$REVIEWED_OPTIONS_SHA256" \
+    --selection-sha256 "$REVIEWED_UNSIGNED_SHA256"
+```
+
+Require exit zero, `FRESH_INPUTS_DATA_MATCHED` and `example: false`.
+The check decodes the profiles with simulated storage paths and a
+placeholder device, projects the unsigned block, then checks the
+observer pages and [provider reads](#check-provider-observations-before-the-first-response).
+At `LOOKUP_TRANSPORT`, check that the handshake fits the request and
+that the request plus close grace fits the buyer's service deadline.
+No input, transaction hash or path appears in the summary.
+
+Inside the trusted owner, read the same two inputs from a fresh stream
+with the same pins. Pass the returned keyword arguments directly to
+either fresh generator. For example, with the host inputs, readers and
+review functions from the [next section](#prepare-all-17-inputs-in-one-fresh-task),
+use the following call for v11.
+
+```python
+checked = generator["read_fresh_inputs"](
+    stream, inputs_sha256=reviewed_options_sha256, selection_sha256=reviewed_unsigned_sha256,
+)
+receipt, file_check = generator["generate_fresh_clean_fixtures"](
+    task, **checked, node_path=str(target_node), runtime_pin=reviewed_node_pin,
+    source_pins_sha256=reviewed_source_pins_sha256, parts=parts, mark_stage=record_stage,
+    **readers, **reviews,
+)
+```
+
+The result carries the original position and timing choices. The owner
+checks them again with the actual installation, paths, device, capacity
+and clock. No review is granted by the input check. It collects no
+responses, stages no files and leaves G1 open.
 
 ### Prepare all 17 inputs in one fresh task
 

@@ -126,6 +126,64 @@ class WorkloadExample(unittest.TestCase):
         for value in (b"private.", b"ServiceCredit", b"manifest.private", b"credential", b"/"):
             self.assertNotIn(value, output)
 
+    def test_fresh_example_and_private_input_cli_expose_counts_only(self):
+        cmd = (self.example["sys"].executable, "-I", "-S", "-B", "qualification/check-clean-preparation.py")
+        run = self.example["_capture"]
+        summary = dict(status="FRESH_INPUTS_DATA_MATCHED", originals=100, host="SIMULATED", authority="NONE",
+                       responsesCollected=0, installedPackagesChecked=0, stagedFiles=0, nativeExecutions=0, G1="OPEN")
+        status, output = run((*cmd, "--fresh-example"), b"", 1024)
+        self.assertEqual((status, json.loads(output)), (0, dict(summary, example=True, serviceBatches=4)))
+        line, selection = self.example["example_fresh_inputs"](GENERATOR)
+        spec = json.loads(line)
+        spec["observations"]["transport"].update(handshakeDeadlineMs=400, requestDeadlineMs=400, closeGraceMs=100)
+        spec.update(batchSize=23, workload=dict(originals=[
+            dict(requestId=f"private.{i}", maxCostUnits=i + 1) for i in range(100)]))
+        line = encode(spec)
+        args = (*cmd, "--fresh-inputs-sha256", pin(line)["sha256"], "--selection-sha256", pin(selection)["sha256"])
+        status, output = run(args, line + selection, 1024)
+        self.assertEqual((status, json.loads(output)), (0, dict(summary, example=False, serviceBatches=5)))
+        for raw in (line + selection[:-1], line + selection + selection, line + b" " + selection, line + line):
+            self.assertEqual(run(args, raw, 1024), (1, b""))
+        self.assertEqual(run((*args, "--candidate"), line + selection, 1024), (1, b""))
+
+    def test_fresh_inputs_refuse_unreviewed_or_extra_fields_before_projection(self):
+        line, selection = self.example["example_fresh_inputs"](GENERATOR)
+        spec = json.loads(line)
+        read = GENERATOR["read_fresh_inputs"]
+        with patch.dict(CANDIDATE["task_profile_templates"].__globals__, node_line=Mock(side_effect=AssertionError)) as env:
+            for raw in (b" " + line, line[:-1], b'{"version":1,' + line[1:],
+                        encode(dict(spec, parts={})), encode(dict(spec, validUntil=75)),
+                        encode(dict(spec, requestId="bad id")), encode(dict(spec, version=True)),
+                        encode(dict(spec, batchSize=True)), encode(dict(spec, maxDatabaseBytes=65535)),
+                        encode(dict(spec, workload=dict(originals=[])))):
+                with self.assertRaises(ValueError):
+                    read(io.BytesIO(raw + selection), inputs_sha256=pin(raw)["sha256"],
+                         selection_sha256=pin(selection)["sha256"])
+            with self.assertRaises(ValueError):
+                read(io.BytesIO(line + selection), inputs_sha256=pin(line[:-1])["sha256"],
+                     selection_sha256=pin(selection)["sha256"])
+            env["node_line"].assert_not_called()
+
+    def test_fresh_inputs_locate_inconsistent_observations_and_limits(self):
+        line, selection = self.example["example_fresh_inputs"](GENERATOR)
+        for path, value, expected in (
+                ("profileLimits.recoveryDeadlineMs", 60001, "PROFILE_LIMITS"),
+                ("lastStartMs", 9999, "OBSERVER_RANGE"),
+                ("observations.inclusionPosition.momentumHeight", 1, "OBSERVER_PLAN"),
+                ("observations.provider.networkInfo.numPeers", 0, "PROVIDER_OBSERVATIONS"),
+                ("observations.transport.handshakeDeadlineMs", 501, "LOOKUP_TRANSPORT")):
+            spec = json.loads(line)
+            target = spec
+            *prefix, name = path.split(".")
+            for key in prefix:
+                target = target[key]
+            target[name] = value
+            raw, stages = encode(spec), []
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                GENERATOR["read_fresh_inputs"](io.BytesIO(raw + selection), inputs_sha256=pin(raw)["sha256"],
+                    selection_sha256=pin(selection)["sha256"], mark_stage=stages.append)
+            self.assertEqual(stages[-1], expected)
+
     def test_handoff_example_keeps_the_same_positive_files_for_a_custom_workload(self):
         build = self.example["build_example_fixtures"]
         workload = dict(originals=[dict(requestId=f"row.{i}", maxCostUnits=i + 1) for i in range(100)])
@@ -2565,7 +2623,13 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
     def test_observer_range_reproduces_the_independently_timed_v12_fixture_set(self):
         self.check_fixture_flow(position_only=True, in_task=True, refusal=True, plan_timing=True)
 
-    def check_fixture_flow(self, *, position_only, in_task=False, refusal=False, plan_timing=False):
+    def test_fresh_inputs_preserve_the_selected_inclusion_and_expiry_through_v11_readback(self):
+        self.check_fixture_flow(position_only=False, in_task=True, preflight=True)
+
+    def test_fresh_inputs_preserve_the_position_and_start_range_through_v12_readback(self):
+        self.check_fixture_flow(position_only=True, in_task=True, refusal=True, plan_timing=True, preflight=True)
+
+    def check_fixture_flow(self, *, position_only, in_task=False, refusal=False, plan_timing=False, preflight=False):
         with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
             original, inputs, options, request = self.flow_inputs()
             if plan_timing:
@@ -2579,6 +2643,25 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 observations["inclusionPosition"] = position
                 self.assertNotIn(tx.encode(), original + encode(observations))
             initial = encode(observations)
+            if preflight:
+                timing = (dict(zip(("firstStartMs", "lastStartMs"), options.pop("start_range_ms")))
+                          if plan_timing else dict(validUntil=options.pop("valid_until")))
+                line = encode(dict(version=1, observations=inputs.pop("observations"), requestId=inputs.pop("request_id"),
+                    workload=options.pop("workload"), batchSize=options.pop("batch_size"),
+                    profileLimits=options.pop("profile_limits"), bootstrapMs=options.pop("bootstrap_ms"),
+                    totalMs=options.pop("total_ms"), issuedAt=options.pop("issued_at"),
+                    reservedBytes=options.pop("reserved_bytes"), maxDatabaseBytes=options.pop("max_database_bytes"),
+                    **timing))
+                with patch.dict(CANDIDATE, bind_fresh_task=Mock(side_effect=AssertionError)):
+                    checked = GENERATOR["read_fresh_inputs"](io.BytesIO(line + original),
+                        inputs_sha256=pin(line)["sha256"], selection_sha256=inputs.pop("selection_sha256"))
+                    CANDIDATE["bind_fresh_task"].assert_not_called()
+                self.assertEqual(checked["observations"], observations)
+                self.assertEqual(checked["selection"], original)
+                self.assertFalse(obs.packages)
+                self.task.write.assert_not_called()
+                original = checked.pop("selection")
+                options.update(checked)
             channel, messages, observer, _, response, headers, expected, material = self.retained_channel_case(request)
             if refusal:
                 reference = expected[2]
@@ -2650,6 +2733,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertNotIn("inclusionPosition", reviewed)
             self.assertLess(obs.stages.index("OBSERVER_PLAN"), obs.stages.index("BLOCK_RESPONSE"))
             self.assertLess(obs.stages.index("PROVIDER_OBSERVATIONS"), obs.stages.index("BLOCK_RESPONSE"))
+            self.assertLess(obs.stages.index("LOOKUP_TRANSPORT"), obs.stages.index("BLOCK_RESPONSE"))
             self.assertEqual([call[0] for call in visits.mock_calls], [
                 "review_unsigned", "read_block", "review_block_return", "review_commit_plan",
                 "review_lookup", "read_lookup", "review_observations",
@@ -2972,6 +3056,21 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                             callback.assert_not_called()
             self.task.write.assert_not_called()
             self.task.preserve.assert_not_called()
+
+    def test_fresh_lookup_deadlines_are_rechecked_before_reading_a_block(self):
+        with self.installed_task() as obs, self.fresh_layout():
+            original, inputs, options, _ = self.flow_inputs()
+            options.update(review_channel=Mock(), review_staging=Mock())
+            deadline = json.loads(original)["scenario"]["timing"]["serviceDeadlineMs"]
+            transport = inputs["observations"]["transport"]
+            transport.update(requestDeadlineMs=deadline - 1, closeGraceMs=2)
+            with self.assertRaises(ValueError):
+                GENERATOR["generate_fresh_clean_fixtures"](self.task, original, **inputs, **options)
+            self.assertEqual(obs.stages[-1], "LOOKUP_TRANSPORT")
+            inputs["read_block"].assert_not_called()
+            inputs["read_lookup"].assert_not_called()
+            self.task.preserve.assert_not_called()
+            self.task.write.assert_not_called()
 
     def test_provider_observations_check_the_last_available_poll_and_closed_unsigned_input(self):
         with self.installed_task() as obs:

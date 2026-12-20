@@ -149,6 +149,36 @@ def _snapshot_observations(observations):
     return decode(snapshot)
 
 
+def _observation_plan(observations, allow_position, mark_stage):
+    mark_stage("PURCHASE_OBSERVATIONS")
+    bind_position = allow_position and type(observations) is dict and "inclusionPosition" in observations
+    if bind_position:
+        require("inclusion" not in observations)
+        observations = observations.copy()
+        position = observations.pop("inclusionPosition")
+        require(type(position) is dict and set(position) == {"momentumHeight", "momentumHash"})
+        observations["inclusion"] = position
+    return _snapshot_observations(observations), bind_position
+
+
+def _check_observations(selected, unsigned, observed, bind_position, mark_stage):
+    # Only the private snapshot may acquire the projected transaction hash.
+    mark_stage("OBSERVER_PLAN")
+    if bind_position:
+        observed["inclusion"]["transactionHash"] = unsigned["hash"]
+    CANDIDATE["synthetic_observer_pages"](observed["observerPlan"], selected["scenario"], unsigned,
+                                           observed["inclusion"], observed["provider"])
+    CANDIDATE["check_provider_observations"](selected, unsigned, observed, mark_stage)
+    # The original grant lookup must fit the buyer's service deadline.
+    # The complete handoff still decodes and checks the returned query.
+    mark_stage("LOOKUP_TRANSPORT")
+    transport = observed["transport"]
+    require(all(type(value) is int and value > 0 for value in transport.values()))
+    deadline, grace = transport["requestDeadlineMs"], transport["closeGraceMs"]
+    require(transport["handshakeDeadlineMs"] <= deadline and grace <= 30000
+            and deadline + grace <= min(60000, selected["scenario"]["timing"]["serviceDeadlineMs"]))
+
+
 def prepare_fixture_purchase(selection, block_return, *, selection_sha256, block_return_sha256,
                              commit_plan_sha256, request_id, observations, review_lookup, read_lookup,
                              mark_stage=lambda _stage: None):
@@ -251,6 +281,53 @@ def generate_fresh_handoff_refusal_fixtures(task, selection, *, review_reference
                                     review_refusal=review_handoff_refusal, **options)
 
 
+def _require_request_id(value):
+    require(type(value) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", value))
+
+
+def read_fresh_inputs(stream, *, inputs_sha256, selection_sha256, mark_stage=lambda _stage: None):
+    """Check two private inputs before acquiring a host. Return fresh generator arguments only."""
+    mark_stage("FRESH_INPUTS")
+    require(type(inputs_sha256) is str and re.fullmatch(r"[0-9a-f]{64}", inputs_sha256))
+    line = stream.readline(LIMIT + 1)
+    require(0 < len(line) <= LIMIT and line.endswith(b"\n") and pin(line)["sha256"] == inputs_sha256)
+    spec = decode(line.decode("utf-8"))
+    require(type(spec) is dict and encode(spec) == line and type(spec.get("version")) is int
+            and spec["version"] == 1)
+    fields = {"version", "requestId", "observations", "workload", "batchSize", "profileLimits",
+              "bootstrapMs", "totalMs", "issuedAt", "reservedBytes", "maxDatabaseBytes"}
+    if "validUntil" in spec:
+        require(set(spec) == fields | {"validUntil"})
+        timing = dict(valid_until=spec["validUntil"])
+    else:
+        require(set(spec) == fields | {"firstStartMs", "lastStartMs"})
+        timing = dict(start_range_ms=(spec["firstStartMs"], spec["lastStartMs"]))
+    _require_request_id(spec["requestId"])
+    workload, originals, limits = _workload_inputs(
+        spec["workload"], spec["batchSize"], spec["profileLimits"], spec["bootstrapMs"])
+    observed, bind_position = _observation_plan(spec["observations"], True, mark_stage)
+    mark_stage("SELECTION")
+    selection = stream.read(LIMIT + 1)
+    selected = CANDIDATE["read_selection"](io.BytesIO(selection), selection_sha256, mark_stage)
+    policy = dict(expectedDevice="1", reservedBytes=spec["reservedBytes"], maxDatabaseBytes=spec["maxDatabaseBytes"])
+    mark_stage("SPENDING_POLICY")
+    RUNNER["spending_required_bytes"](policy)
+    _, templates, _ = _profile_window(selected["scenario"], originals, limits, spec["totalMs"],
+                                      spec["issuedAt"], timing.get("valid_until", _UNSET), mark_stage,
+                                      start_range_ms=timing.get("start_range_ms", _UNSET))
+    # Exercise the decoders with simulated paths. Never export those paths,
+    # the device, projection or derived inclusion in the owner's arguments.
+    CANDIDATE["check_fresh_profiles"](templates, Path("/simulated/new-task"), policy, mark_stage)
+    mark_stage("UNSIGNED_BLOCK")
+    unsigned = decode(CANDIDATE["prepare_unsigned_block"](selected))["originalUnsignedBlock"]
+    _check_observations(selected, unsigned, observed, bind_position, mark_stage)
+    return dict(selection=selection, selection_sha256=selection_sha256, request_id=spec["requestId"],
+                observations=spec["observations"], workload=workload, batch_size=spec["batchSize"],
+                profile_limits=limits, bootstrap_ms=spec["bootstrapMs"], total_ms=spec["totalMs"],
+                issued_at=spec["issuedAt"], reserved_bytes=spec["reservedBytes"],
+                max_database_bytes=spec["maxDatabaseBytes"], **timing)
+
+
 def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, observations,
                              node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
                              workload, batch_size, issued_at, valid_until=_UNSET, start_range_ms=_UNSET,
@@ -261,7 +338,7 @@ def _generate_fresh_fixtures(task, selection, *, selection_sha256, request_id, o
                              mark_stage=lambda _stage: None):
     mark_stage("FIXTURE_INPUTS")
     require(callable(read_block) and callable(read_lookup))
-    require(type(request_id) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", request_id))
+    _require_request_id(request_id)
     require(type(selection) is bytes and 0 < len(selection) <= LIMIT)
     workload, originals, profile_limits, runtime_pin, private_pins = _fixture_inputs(
         workload, batch_size, profile_limits, bootstrap_ms, runtime_pin, parts,
@@ -314,25 +391,10 @@ def _prepare_clean_stage(selection, selection_sha256, request_id, observations, 
                          read_signatures, retained_keys, review_unsigned, review_block_return, review_commit_plan,
                          review_lookup, review_observations, review_before_read, mark_stage, allow_position=False,
                          review_reference=None, review_refusal=None):
-    mark_stage("PURCHASE_OBSERVATIONS")
-    bind_position = allow_position and type(observations) is dict and "inclusionPosition" in observations
-    if bind_position:
-        require("inclusion" not in observations)
-        observations = observations.copy()
-        position = observations.pop("inclusionPosition")
-        require(type(position) is dict and set(position) == {"momentumHeight", "momentumHash"})
-        observations["inclusion"] = position
-    observed = _snapshot_observations(observations)
+    observed, bind_position = _observation_plan(observations, allow_position, mark_stage)
     mark_stage("FIXTURE_FUNDING")
     selected, unsigned, projection_pin = _review_unsigned(selection, selection_sha256, review_unsigned, mark_stage)
-    # Only a fresh position can acquire the approved transaction hash. Check
-    # the independent poll and pages before consuming the first response.
-    mark_stage("OBSERVER_PLAN")
-    if bind_position:
-        observed["inclusion"]["transactionHash"] = unsigned["hash"]
-    CANDIDATE["synthetic_observer_pages"](observed["observerPlan"], selected["scenario"], unsigned,
-                                           observed["inclusion"], observed["provider"])
-    CANDIDATE["check_provider_observations"](selected, unsigned, observed, mark_stage)
+    _check_observations(selected, unsigned, observed, bind_position, mark_stage)
     returned, plan = _collect_block(selection, selection_sha256, unsigned, projection_pin, read_block,
                                     review_block_return, mark_stage)
     mark_stage("COMMIT_REVIEW")
@@ -405,15 +467,20 @@ def generate_handoff_refusal_fixtures(task, stream, *, review_handoff_refusal, *
                               review_before_read=None, review_reference=None, **options)
 
 
-def _fixture_inputs(workload, batch_size, profile_limits, bootstrap_ms, runtime_pin, parts,
-                    review_channel, review_staging, mark_stage):
-    require(callable(review_channel) and callable(review_staging))
+def _workload_inputs(workload, batch_size, profile_limits, bootstrap_ms):
     require(type(batch_size) is int and 1 <= batch_size <= CANDIDATE["REQUEST_COUNT"])
     require(type(bootstrap_ms) is int and RUNNER["HISTORY_PAUSE_MS"] < bootstrap_ms <= 60000)
     require(type(profile_limits) is dict)
     profile_limits = dict(profile_limits)
     originals = CANDIDATE["service_workload"](workload)
     workload = dict(originals=originals) if "originals" in workload else dict(workload)
+    return workload, originals, profile_limits
+
+
+def _fixture_inputs(workload, batch_size, profile_limits, bootstrap_ms, runtime_pin, parts,
+                    review_channel, review_staging, mark_stage):
+    require(callable(review_channel) and callable(review_staging))
+    workload, originals, profile_limits = _workload_inputs(workload, batch_size, profile_limits, bootstrap_ms)
     require(type(runtime_pin) is dict)
     runtime_pin = dict(runtime_pin)
     mark_stage("PRIVATE_PINS")
