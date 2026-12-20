@@ -917,19 +917,6 @@ class ProbePurchaseWindowRefused(ValueError):
     """No service probe is outstanding. Withhold the result even after normal peer close."""
 
 
-def service_probe_time(window, previous_ms=0):
-    try:
-        now_ns = time.time_ns()
-    except (OSError, OverflowError) as error:
-        raise ProbePurchaseWindowRefused() from error
-    if type(now_ns) is not int:
-        raise ProbePurchaseWindowRefused()
-    now_ms = now_ns // 1_000_000
-    if not previous_ms <= now_ms < window["purchaseExpiresAtMs"]:
-        raise ProbePurchaseWindowRefused()
-    return now_ms
-
-
 def probe_ms_before_history(report, remaining_ms, reserved_ms):
     # The envelope itself requires at least one whole millisecond.
     if remaining_ms <= reserved_ms:
@@ -2030,6 +2017,39 @@ def funding_window_covers_budget(window, now_ms, budget_ms, service_pause_ms=0):
     return opens <= now_ms < closes
 
 
+class LivePurchaseWindow:
+    """Share one wall-clock history across the parent's live purchase checks."""
+
+    def __init__(self, terms):
+        self.terms = terms.copy()
+        self._last_ms = 0
+
+    def _sample_ms(self):
+        try:
+            now_ns = time.time_ns()
+        except (OSError, OverflowError):
+            return None
+        if type(now_ns) is not int:
+            return None
+        now_ms = now_ns // 1_000_000
+        if now_ms < self._last_ms:
+            return None
+        self._last_ms = now_ms
+        return now_ms
+
+    def funding_fits(self, budget_ms, pause_ms):
+        now_ms = self._sample_ms()
+        return now_ms is not None and funding_window_covers_budget(self.terms, now_ms, budget_ms, pause_ms)
+
+    def service_fits(self, pause_ms=0):
+        now_ms = self._sample_ms()
+        return now_ms is not None and now_ms + pause_ms < self.terms["purchaseExpiresAtMs"]
+
+    def require_probe_time(self):
+        if not self.service_fits():
+            raise ProbePurchaseWindowRefused()
+
+
 def admission_budget_fits(deadline, required_ms, *, recovery):
     if recovery:
         return remaining_whole_ms(deadline) >= required_ms + MIN_BEFORE_HISTORY_MS
@@ -2041,16 +2061,14 @@ def admission_budget_fits(deadline, required_ms, *, recovery):
 def require_observer_window(window, report, pause_ms):
     # Funding has replied. The observer still needs a current attestation
     # and the purchase must remain live through the service pause.
-    now_ms = time.time_ns() // 1_000_000
-    report["observerWindowRefused"] = not funding_window_covers_budget(window, now_ms, 0, pause_ms)
+    report["observerWindowRefused"] = not window.funding_fits(0, pause_ms)
     require(not report["observerWindowRefused"])
 
 
 def require_service_window(window, deadline, pause_ms, report, stage, offset, *, recovery):
     # The purchase covers only live service. Stopped history needs time
     # on the same monotonic deadline but may run after purchase expiry.
-    now_ms = time.time_ns() // 1000000
-    purchase_ok = 0 <= now_ms and now_ms + pause_ms < window["purchaseExpiresAtMs"]
+    purchase_ok = window.service_fits(pause_ms)
     budget_ok = admission_budget_fits(deadline, pause_ms, recovery=recovery)
     if not purchase_ok or not budget_ok:
         report["serviceWindowRefusal"] = dict(stage=stage, frameBytesWritten=offset, requiredPauseMs=pause_ms,
@@ -2232,8 +2250,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                 peer.require_running(); peer.watch(selector)
             timeout = min(0.05, deadline - now)
             if resume_service_at is not None:
-                require(output_read in selector.get_map() and child.poll() is None
-                        and time.time_ns() // 1000000 < funding_window["purchaseExpiresAtMs"])
+                require(output_read in selector.get_map() and child.poll() is None)
+                require_service_window(funding_window, deadline, 0, report, "PAUSE", 0, recovery=True)
                 if now >= resume_service_at:
                     selector.register(command_writer["fd"], selectors.EVENT_WRITE, command_writer)
                     resume_service_at = None
@@ -2257,10 +2275,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                         if spending_channel and writer["offset"] == 0:
                             outdir.check_journal()
                             outdir.check_spending()
-                        now_ms = time.time_ns() // 1000000
                         extra_ms = BUYER_SERVICE_PAUSE_MS if pause_before is not None else 0
-                        report["fundingWindowRefused"] = not funding_window_covers_budget(
-                            funding_window, now_ms, funding_budget_ms, extra_ms)
+                        report["fundingWindowRefused"] = not funding_window.funding_fits(funding_budget_ms, extra_ms)
                         report["fundingBudgetRefused"] = not admission_budget_fits(
                             deadline, funding_budget_ms + extra_ms, recovery=receipts is not None)
                         require(not report["fundingWindowRefused"] and not report["fundingBudgetRefused"])
@@ -4786,10 +4802,11 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
         durations[name] = offset - elapsed_us
         elapsed_us = offset
 
+    live_window = LivePurchaseWindow(funding_window)
+
     def require_funding_admission():
         mark_stage("FUNDING_WINDOW")
-        require(funding_window_covers_budget(funding_window, time.time_ns() // 1000000,
-                                             funding_budget_ms + observer_budget_ms, BUYER_SERVICE_PAUSE_MS)
+        require(live_window.funding_fits(funding_budget_ms + observer_budget_ms, BUYER_SERVICE_PAUSE_MS)
                 and admission_budget_fits(deadline, funding_and_pause_ms + observer_budget_ms, recovery=not refusal))
 
     def admit_startup(stage):
@@ -5027,7 +5044,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
         verify_sources(repo, manifest["sourcePins"])
         require(binary_pin(node) == expected_node)
         prepare_provider_observer(node, repo, outdir, probes["observer-preparation"], deadline, environment, provider,
-                                  funding_window)
+                                  live_window)
         check_observer_store()
         rpc.require_running()
         mark_stage("BUYER_EXCHANGE")
@@ -5089,7 +5106,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
         if refusal:
             run = exchange(node, repo, outdir, "handoff-refusal", data["runProfile"], credential,
                            commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
-                           funding_window=funding_window, funding_budget_ms=funding_budget_ms,
+                           funding_window=live_window, funding_budget_ms=funding_budget_ms,
                            refusal_pins=preflight["handoffRefusal"]["buyerPins"], observe_funding=observe_funding)
             require(run["status"] == "HANDOFF_REFUSAL_REPLY_MATCHED" and run["childObservedLive"] is False
                     and run["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_INDEX])
@@ -5100,7 +5117,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
                            commands, expected, manifest["bootstrapMs"], deadline, environment, peer=provider,
                            receipts=receipts, prepare_observer=prepare_observer,
                            observe_service_files=observe_service_files,
-                           funding_window=funding_window, funding_budget_ms=funding_budget_ms)
+                           funding_window=live_window, funding_budget_ms=funding_budget_ms)
             require(run["status"] == "PROCESS_PROTOCOL_PASS" and run["childObservedLive"] is False
                     and run["providerObserverPreparedBeforeActivation"] is True
                     and run["fundingSubmitBytesWritten"] == len(commands[FUNDING_SUBMIT_INDEX]))
@@ -5115,10 +5132,10 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
             provider.require_running()
             rpc.require_running()
             try:
-                probe_start_ms = service_probe_time(funding_window)
+                live_window.require_probe_time()
                 bounded_stage(node, repo, outdir, probes["service-negatives"], deadline, environment,
                               "service-negatives", peer=provider)
-                service_probe_time(funding_window, probe_start_ms)
+                live_window.require_probe_time()
             except (ProbeHistoryBudgetRefused, ProbePurchaseWindowRefused) as refusal_reason:
                 # The probe never started or its exit is known. Close the
                 # original peers once under the same deadline, then stop.

@@ -73,7 +73,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 48 |
-| Simulated exchange | 220 |
+| Simulated exchange | 225 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -2185,6 +2185,16 @@ Compare both batches before attributing any change to storage. A summary
 can survive a later replay or close failure. Check the process status and
 the separate recovery observations before interpreting the run.
 
+From the first funding admission through the final service-negative probe,
+the parent compares each purchase clock sample with the previous one in
+whole Unix milliseconds. Equal samples are allowed. A backwards step or an
+unavailable clock fails the current check even within the purchase window.
+The same comparison spans observer launch, provider activation, both
+batches, the pause and exact replay. A failure before the probe starts or
+after its known exit still allows normal peer close, but withholds recovery.
+The parent keeps the samples in memory for this run only. This check cannot
+authenticate the clock or detect changes between samples.
+
 The parent checks the purchase expiry and the monotonic deadline after
 observer preparation and before each write of ACTIVATE, handoff and service
 commands. This includes each remaining fragment after a partial write.
@@ -2212,7 +2222,8 @@ If this check refuses a write, the process outcome stays UNKNOWN and the
 parent sends no more commands. The private `serviceWindowRefusal` entry
 records the stage, bytes already sent in this frame, required service pause,
 `minimumRecoveryBootstrapMs`, `minimumBeforeHistoryMs` and which clock limits failed. A refusal at
-the pause boundary uses stage `PAUSE` and zero frame bytes. Funding writes
+the pause boundary uses stage `PAUSE` and zero frame bytes. Checks while
+waiting use the same stage without charging the full pause again. Funding writes
 use the separate `fundingWindowRefused` and `fundingBudgetRefused` fields.
 
 After matching the funding reply, the buyer exchange checks the current
