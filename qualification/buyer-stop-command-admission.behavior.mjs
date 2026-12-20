@@ -23,24 +23,50 @@ function held(r) {
   assert.equal(r.authority, 'NONE'); assert.equal(r.automaticRetry, false);
   assert.equal(r.nativeResourceRelease, 'NOT_ESTABLISHED');
 }
+// Supply the fields measured by the operator's channel reserve. No wallet
+// or preparation implementation is involved in the declared reply below.
+const challenge = F({ resourceUrl: 'https://service.invalid/data', paymentRequiredHeader: 'declared',
+  paymentRequired: F({ resource: F({}) }) });
 function command(operation) {
-  const input = operation === 'commit' || operation === 'submitFunding' ? { expectedPins: {} }
+  const input = operation === 'prepare' ? { challenge, plannerContext: { readInput: { accepted: {} } },
+    originalRequest: { requestId: 'request', contextId: 'context', requestBodyBase64: '', contextBase64: '' } }
+    : operation === 'commit' || operation === 'submitFunding' ? { expectedPins: {} }
     : operation === 'handoff' ? { originalPayment: 'declared', selectedGrantId: 'declared', paymentRequiredHeader: 'declared' }
     : operation === 'submitService' ? { grantId: 'declared', requestId: 'declared', originalRequestJson: '{}',
       originalBodyBase64: '', serviceResourceUrl: 'https://service.invalid/data', authorizationHeader: 'declared' } : {};
   return encode({ version: 1, id: 'queued-' + operation, operation, input }).slice(0, -1);
 }
 
-export function commandAdmissionFixture() {
+export function commandAdmissionFixture(target = 'prepare') {
+  // Commit and submit need a measured checkpoint from an earlier reply.
+  // Finish that prefix before suspending the read of the target command.
+  const prefix = target === 'submitFunding' ? ['prepare', 'commit'] : target === 'commit' ? ['prepare'] : [];
+  const entered = [];
   const read = deferred(), calls = { read: 0, write: 0, operation: 0, clientClose: 0, channelClose: 0 };
   let clientClosed = false, channelClosed = false, reading = false;
-  const enter = F(() => { calls.operation++; return Promise.reject(Error('declared method has no economic implementation')); });
-  const client = F({ prepareOriginalFunding: enter, commitOriginalFunding: enter, submitOriginalFunding: enter,
-    handoffToService: enter, submitOriginal: enter,
+  const method = name => F(async () => {
+    entered.push(name);
+    if (name === target) calls.operation++;
+    if (name === target && (name === 'prepare' || name === 'submitService')) throw Error('declared rejection');
+    if (name === 'prepare') return F({ phase: 'AWAITING_INDEPENDENT_PINS',
+      packet: F({ serializedCheckpoint: 'declared', pair: F({ challenge }), expectedPins: F({}) }) });
+    if (name === 'commit') return F({ phase: 'LOCAL_STORE_READBACK_MATCHED' });
+    if (name === 'submitFunding') return F({ phase: 'FUNDING_INTAKE_REJECTED', fundingIntakeStatus: 'PAYMENT_REJECTED' });
+    if (name === 'handoff') return F({ phase: 'SERVICE_CLIENT_OPEN_ORIGINAL_RESTORED' });
+    throw Error('unexpected command');
+  });
+  const client = F({ prepareOriginalFunding: method('prepare'), commitOriginalFunding: method('commit'),
+    submitOriginalFunding: method('submitFunding'), handoffToService: method('handoff'), submitOriginal: method('submitService'),
     close: F(() => { calls.clientClose++; clientClosed = true; return Promise.resolve(undefined); }),
     inspect: F(() => F({ sdk105FundingServiceLifecycleVersion: 1, phase: 'DECLARED', lifecycle: clientClosed ? 'CLOSED' : 'OPEN', held: false, publicOperationActive: false })) });
   const channel = F({
-    readCommand: F(() => { calls.read++; reading = true; return read.promise; }),
+    readCommand: F(() => {
+      const index = calls.read++;
+      if (index < prefix.length) return Promise.resolve(command(prefix[index]));
+      if (index > prefix.length) return Promise.resolve(null);
+      reading = true;
+      return read.promise;
+    }),
     writeResult: F(() => { calls.write++; return Promise.resolve(undefined); }),
     close: F(() => { calls.channelClose++; channelClosed = true; reading = false; read.resolve(null); return Promise.resolve(undefined); }),
     inspect: F(() => F({ buyerCommandLineChannelVersion: 1, lifecycle: channelClosed ? 'CLOSED' : 'OPEN', held: false, reading, writing: false }))
@@ -49,14 +75,18 @@ export function commandAdmissionFixture() {
     r.selection.release(); r.session = session({ client, channel, limits: r.selectedLimits }); return Promise.resolve(r.session);
   }, host: r => host(r.session) });
   f.controller = create(configuration(f));
-  return { f, calls, resolveRead: value => { reading = false; read.resolve(value); } };
+  return { f, calls, prefix, entered, resolveRead: value => { reading = false; read.resolve(value); } };
 }
 
 // The baseline wrapper uses this SAME fixture and canonical import graph against
 // the protected previous source. It is separate evidence, not a passing control.
 export async function observeQueuedCommand(operation, stop = true) {
-  const h = commandAdmissionFixture(), out = h.f.controller.run();
-  await flush(); assert.equal(h.calls.read, 1); assert.equal(h.f.session.inspect().activeKind, 'READ');
+  const h = commandAdmissionFixture(operation), out = h.f.controller.run();
+  await flush();
+  assert.equal(h.calls.read, h.prefix.length + 1);
+  assert.deepEqual(h.entered, h.prefix);
+  assert.equal(h.calls.write, h.prefix.length);
+  assert.equal(h.f.session.inspect().activeKind, 'READ');
   h.resolveRead(command(operation));
   if (stop) h.f.controller.requestStop();
   const closeRequestedBeforeYield = h.f.session.inspect().closeRequested;
@@ -68,10 +98,32 @@ for (const operation of ['prepare', 'commit', 'submitFunding', 'handoff', 'submi
   check('buyer-stop-fences-queued-' + operation + '-before-method-entry', async () => {
     const h = await observeQueuedCommand(operation); held(h.result);
     assert.equal(h.closeRequestedBeforeYield, true); assert.equal(h.calls.operation, 0);
-    assert.equal(h.f.session.inspect().admittedOperations, 0); assert.equal(h.calls.write, 0);
+    assert.deepEqual(h.entered, h.prefix);
+    assert.equal(h.f.session.inspect().admittedOperations, h.prefix.length);
+    assert.equal(h.calls.write, h.prefix.length);
     assert.equal(h.calls.clientClose, 1); assert.equal(h.calls.channelClose, 1);
     h.f.controller.requestStop(); assert.equal(h.f.controller.run(), h.out);
     assert.equal(h.calls.clientClose, 1); assert.equal(h.calls.channelClose, 1);
+  });
+  const id = operation === 'prepare' ? 'buyer-stop-without-stop-keeps-explicit-command-admission'
+    : 'buyer-without-stop-admits-queued-' + operation;
+  check(id, async () => {
+    const h = await observeQueuedCommand(operation, false);
+    // Two declared methods reject after entry. The other three return
+    // bounded DATA replies and the channel reaches EOF normally.
+    const rejects = operation === 'prepare' || operation === 'submitService';
+    if (rejects) held(h.result);
+    else {
+      assert.equal(h.result.status, 'CLOSED');
+      assert.equal(h.result.exitCode, 0);
+    }
+    assert.equal(h.closeRequestedBeforeYield, false);
+    assert.deepEqual(h.entered, [...h.prefix, operation]);
+    assert.equal(h.calls.operation, 1);
+    assert.equal(h.f.session.inspect().admittedOperations, h.prefix.length + 1);
+    assert.equal(h.calls.write, h.prefix.length + (rejects ? 0 : 1));
+    assert.equal(h.calls.clientClose, 1);
+    assert.equal(h.calls.channelClose, 1);
   });
 }
 check('buyer-stop-before-read-completion-revokes-the-same-session-synchronously', async () => {
@@ -79,11 +131,6 @@ check('buyer-stop-before-read-completion-revokes-the-same-session-synchronously'
   h.f.controller.requestStop(); assert.equal(h.f.session.inspect().closeRequested, true);
   h.resolveRead(command('prepare')); held(await out); assert.equal(h.calls.operation, 0);
   assert.equal(h.calls.clientClose, 1); assert.equal(h.calls.channelClose, 1);
-});
-check('buyer-stop-without-stop-keeps-explicit-command-admission', async () => {
-  const h = await observeQueuedCommand('prepare', false);
-  // The declared method deliberately rejects; method entry, not payment, is the assertion.
-  held(h.result); assert.equal(h.calls.operation, 1); assert.equal(h.f.session.inspect().admittedOperations, 1);
 });
 
 function pendingHostFixture(edit = null) {
