@@ -182,6 +182,46 @@ class WorkloadExample(unittest.TestCase):
         self.assertEqual(provider["terms"], original["selection"]["scenario"]["provider"]["terms"])
         self.assertNotIn(inputs["capabilityPublicKey"].encode(), raw)
 
+    def test_public_template_default_ports_preserve_the_entire_v1_document(self):
+        inputs = public_template_inputs()
+        status, original = public_template_cli(encode(inputs))
+        self.assertEqual(status, 0)
+        ports = dict(https=4443, buyerRpc=4444, providerRpc=35997)
+        self.assertEqual(public_template_cli(encode(dict(inputs, version=2, ports=ports))), (0, original))
+
+    def test_public_template_checks_the_entire_port_selection_before_projection(self):
+        inputs = public_template_inputs()
+        ports = dict(https=30443, buyerRpc=30444, providerRpc=30445)
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        invalid = [dict(inputs, ports=ports), dict(inputs, version=2), dict(inputs, version=True),
+                   dict(inputs, version=3, ports=ports)]
+        for bad in (None, list(ports.values()), dict(https=30443, buyerRpc=30444), dict(ports, host="localhost"),
+                    dict(ports, https=1023), dict(ports, providerRpc=65536), dict(ports, buyerRpc=True),
+                    dict(ports, https="30443"), dict(ports, buyerRpc=30445), dict(ports, https=30444)):
+            invalid.append(dict(inputs, version=2, ports=bad))
+        with patch.object(runpy, "run_path", side_effect=AssertionError) as projection:
+            for selection in invalid:
+                raw, out, errors = encode(selection), io.BytesIO(), io.StringIO()
+                with self.subTest(ports=selection.get("ports")), redirect_stderr(errors):
+                    self.assertEqual(main(["--public-template-sha256", pin(raw)["sha256"]], io.BytesIO(raw), out), 1)
+                    self.assertEqual(errors.getvalue(), "FRESH_INPUT_PREPARATION_UNKNOWN stage=PUBLIC_INPUTS\n")
+                    self.assertEqual(out.getvalue(), b"")
+            projection.assert_not_called()
+
+    def test_public_template_never_rebinds_an_existing_document_after_a_port_edit(self):
+        ports = dict(https=1024, buyerRpc=65535, providerRpc=30445)
+        status, raw = public_template_cli(encode(dict(public_template_inputs(), version=2, ports=ports)))
+        self.assertEqual(status, 0)
+        document = json.loads(raw)
+        scenario = document["selection"]["scenario"]
+        offer = scenario["provider"]["offer"]
+        resource = dict(resourceId=offer["resourceId"], resourceUrl="https://127.0.0.1:1024/funding")
+        digest = pin(b"zenon-x402-service-credit-resource-binding-v1\0" + encode(resource)[:-1])["sha256"]
+        self.assertEqual(offer["resourceBinding"], "sha256:" + digest)
+        self.assertEqual(offer, scenario["buyer"]["purchaseExpectation"]["offer"])
+        scenario["ports"]["https"] += 1
+        self.assertEqual(prepare_fresh_cli(encode(document)), (1, b""))
+
     def test_public_template_refuses_mismatched_or_shared_public_bytes_and_impossible_timing(self):
         inputs = public_template_inputs()
         for changes in (dict(payerPublicKey=b64encode(bytes([43]) * 32).decode()),
@@ -3106,7 +3146,30 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
         return pair, inputs, host, request, plan
 
     def test_public_template_reaches_all_v11_files_and_first_request_replay_on_memory_ports(self):
-        inputs = public_template_inputs()
+        self.stage_public_template(public_template_inputs())
+
+    def test_public_template_custom_ports_reach_rpc_funding_service_replay_and_recovery(self):
+        ports = dict(https=30443, buyerRpc=30444, providerRpc=30445)
+        self.stage_public_template(dict(public_template_inputs(), version=2, ports=ports))
+        buyer = json.loads(self.files["run-profile.json"])
+        provider = json.loads(self.files["provider-profile.json"])
+        rpc = json.loads(self.files["rpc-fixture.json"])
+        recovery = json.loads(self.files["recovery-profile.json"])
+        self.assertEqual((buyer["loopbackRead"]["port"], rpc["buyerPort"]), (30444, 30444))
+        self.assertEqual((provider["chain"]["rpcUrl"], rpc["providerPort"]), ("ws://127.0.0.1:30445/", 30445))
+        self.assertEqual(provider["transport"]["bind"]["port"], 30443)
+        origin = "https://127.0.0.1:30443"
+        funding = origin + "/funding"
+        service = origin + "/service-credit/v1/execute"
+        self.assertEqual(provider["funding"]["resourceUrl"], funding)
+        self.assertEqual(buyer["configuration"]["storeOptions"]["resourceUrl"], funding)
+        self.assertEqual(recovery["payerOptions"]["fundingResourceUrl"], funding)
+        self.assertEqual(recovery["payerOptions"]["custodyPolicy"]["serviceResourceUrl"], service)
+        commands = map(json.loads, self.files["run-commands.jsonl"].splitlines())
+        self.assertEqual([c["input"]["serviceResourceUrl"] for c in commands
+                          if c["operation"] in ("submitService", "replayService")], [service] * 101)
+
+    def stage_public_template(self, inputs):
         status, document = public_template_cli(encode(inputs))
         self.assertEqual(status, 0)
         status, pair = prepare_fresh_cli(document)
@@ -6814,7 +6877,7 @@ def preparation_shards(suite):
                 yield item
 
     ordered = sorted(cases(suite), key=lambda case: case.id())
-    if len(ordered) < 284 or len({case.id() for case in ordered}) != len(ordered):
+    if len(ordered) < 288 or len({case.id() for case in ordered}) != len(ordered):
         raise ValueError("Incomplete or duplicate preparation selection")
     # Interleave neighboring tests so a group of expensive cases does not
     # consume one job's entire budget. Keep each class together within a job.

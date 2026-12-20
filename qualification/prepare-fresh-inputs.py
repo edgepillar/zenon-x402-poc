@@ -31,10 +31,14 @@ def read_document(stream, digest):
 
 def read_public_inputs(stream, digest):
     inputs = read_pinned_json(stream, digest, 128 * 1024)
-    require(type(inputs) is dict and set(inputs) == {
+    require(type(inputs) is dict and type(inputs.get("version")) is int and inputs["version"] in (1, 2))
+    fields = {
         "version", "payerAddress", "payerPublicKey", "capabilityPublicKey", "observerPublicKey",
-        "publicCaPem", "firstStartMs", "lastStartMs"})
-    require(type(inputs["version"]) is int and inputs["version"] == 1)
+        "publicCaPem", "firstStartMs", "lastStartMs"}
+    if inputs["version"] == 2:
+        fields.add("ports")
+        GENERATOR["CANDIDATE"]["scenario_ports"](inputs.get("ports"))
+    require(set(inputs) == fields)
     for name in ("capabilityPublicKey", "observerPublicKey"):
         GENERATOR["_public_bytes"](inputs[name], 32)
     require(type(inputs["payerAddress"]) is str and len(inputs["payerAddress"]) == 40)
@@ -60,11 +64,20 @@ def apply_public_inputs(options, selected, inputs):
     record["publicKey"] = inputs["observerPublicKey"]
     authority = encode(record)[:-1].decode()
     requirement = provider["terms"]["requirement"]
-    payload = encode(dict(address=address, publicKey=inputs["payerPublicKey"], authorityRecord=authority,
-                          capabilityPublicKey=inputs["capabilityPublicKey"], toAddress=requirement["payTo"],
-                          tokenStandard=requirement["asset"]))
+    public = dict(address=address, publicKey=inputs["payerPublicKey"], authorityRecord=authority,
+                  capabilityPublicKey=inputs["capabilityPublicKey"], toAddress=requirement["payTo"],
+                  tokenStandard=requirement["asset"])
+    if inputs["version"] == 2:
+        require(provider["offer"] == expectation["offer"])
+        public.update(resourceId=provider["offer"]["resourceId"], httpsPort=inputs["ports"]["https"])
     result = GENERATOR["decode"](GENERATOR["CANDIDATE"]["node_line"](
-        ("qualification/prepare-clean-purchase.mjs", "--public-identities"), payload, 512))
+        ("qualification/prepare-clean-purchase.mjs", "--public-identities"), encode(public), 512))
+    if inputs["version"] == 2:
+        # Both sides must commit to the new funding URL before deriving any purchase bytes.
+        scenario["ports"] = dict(inputs["ports"])
+        binding = result.pop("resourceBinding")
+        for party in (provider, expectation):
+            party["offer"]["resourceBinding"] = binding
     require(set(result) == {"capabilityCommitment", "recordDigest"})
     buyer.update(expectedAddress=address, expectedPublicKey=inputs["payerPublicKey"], publicCaPem=inputs["publicCaPem"])
     buyer["policy"]["accountId"] = address
