@@ -49,6 +49,12 @@ def public_template_cli(raw, *, rehearse=False):
     return example["_capture"](cmd, raw, 2 * GENERATOR["LIMIT"])
 
 
+def allow_two_poll_waits(timing):
+    timing.update(fundingDeadlineMs=3000, serviceDeadlineMs=3000)
+    timing["client"]["requestDeadlineMs"] = 2500
+    timing["ingress"].update(requestResponseDeadlineMs=2300, idleSocketDeadlineMs=2400, closeGraceMs=3000)
+
+
 def declared_example():
     example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
     node, limit = example["node_line"], RUNNER["PREFLIGHT_INPUT_CAP"]
@@ -566,6 +572,26 @@ class WorkloadExample(unittest.TestCase):
         self.assertGreater(result["stagingBytes"], result["buyerChannelBytes"]["input"])
         for value in (key, public["payerAddress"].encode(), b"private.", b"/", b"ServiceCredit", b"sha256"):
             self.assertNotIn(value, raw)
+
+    def test_fresh_rehearsal_accounts_for_both_waits_before_collecting_responses(self):
+        line, selection, public_key = self.example["_rehearsal_example"](GENERATOR)
+        spec = json.loads(line)
+        spec["observations"]["provider"]["pollPlan"]["beforeConfirmation"] = ["MISSING", "PENDING"]
+        spec["lastStartMs"] = 70000
+        line, stages = encode(spec), []
+
+        def read(raw):
+            return GENERATOR["read_fresh_inputs"](io.BytesIO(line + raw), inputs_sha256=pin(line)["sha256"],
+                                                   selection_sha256=pin(raw)["sha256"], mark_stage=stages.append)
+
+        with self.assertRaises(ValueError):
+            read(selection)
+        self.assertEqual(stages[-1], "PROVIDER_OBSERVATIONS")
+        selected = json.loads(selection)
+        allow_two_poll_waits(selected["scenario"]["timing"])
+        result = self.example["rehearse_fresh"](GENERATOR, read(encode(selected)), public_key, stages.append)
+        self.assertEqual((result["originals"], result["exactReplays"], result["plannedWrites"]), (100, 1, 18))
+        self.assertEqual((result["responsesCollected"], result["nativeExecutions"], result["stagedFiles"]), (0, 0, 0))
 
     def test_fresh_rehearsal_requires_canonical_public_bytes_and_both_pins(self):
         public = public_template_inputs()
@@ -2103,12 +2129,16 @@ class CleanPreparation(unittest.TestCase):
         self.assertEqual(encode(json.loads(last)["accountBlock"]), encode(poll))
 
     def test_planned_poll_preserves_the_observer_across_earlier_misses_and_pending_lookups(self):
-        request = self.planned_poll_channel()
+        request = json.loads(encode(self.planned_poll_channel()))
         channel = request["channelInput"]
-        first = self.plan_cli(encode(request), "--plan-task-channel")
         cycle = json.loads(channel["rpcCycle"])
         cycle["provider"]["pollPlan"]["beforeConfirmation"] = ["MISSING", "PENDING"]
-        channel["rpcCycle"] = encode(cycle)[:-1].decode()
+        delayed = encode(cycle)[:-1].decode()
+        self.plan_cli(encode(dict(request, channelInput=dict(channel, rpcCycle=delayed))),
+                      "--plan-task-channel", failure="RPC_CYCLE")
+        allow_two_poll_waits(request["bundleInput"]["scenario"]["timing"])
+        first = self.plan_cli(encode(request), "--plan-task-channel")
+        channel["rpcCycle"] = delayed
         changed = self.plan_cli(encode(request), "--plan-task-channel")
         self.assertEqual(changed["expectedRpcCalls"]["/"], first["expectedRpcCalls"]["/"] + 2)
         self.assertNotEqual(changed["rpcFixturePin"], first["rpcFixturePin"])
@@ -4005,6 +4035,8 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                     (f"accountInfo.balanceInfoMap.{asset}.balance", "0"),
                     ("token", {}), ("pollPlan.basePlasma", -1),
                     ("pollPlan.beforeConfirmation", ["CONFIRMED"]),
+                    ("pollPlan.beforeConfirmation", ["MISSING"]),
+                    ("pollPlan.beforeConfirmation", ["PENDING"]),
                     ("pollPlan.beforeConfirmation", ["MISSING"] * 109)):
                 changed = json.loads(encode(host))
                 target = changed
@@ -4042,14 +4074,14 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.task.preserve.assert_not_called()
             self.task.write.assert_not_called()
 
-    def test_provider_observations_check_the_last_available_poll_and_closed_unsigned_input(self):
+    def test_provider_observations_check_poll_deadlines_and_closed_unsigned_input(self):
         with self.installed_task() as obs:
             raw, inputs, _, _ = self.flow_inputs()
             selected = json.loads(raw)
             unsigned = json.loads(CANDIDATE["prepare_unsigned_block"](selected))["originalUnsignedBlock"]
             observed = inputs["observations"]
-            # 17 reads, subscription refusal, publication, 108 polls and final confirmation.
-            observed["provider"]["pollPlan"]["beforeConfirmation"] = ["MISSING", "PENDING"] * 54
+            observed["provider"]["pollPlan"]["beforeConfirmation"] = ["MISSING", "PENDING"]
+            allow_two_poll_waits(selected["scenario"]["timing"])
             check = CANDIDATE["check_provider_observations"]
             reader = Mock(wraps=CANDIDATE["node_line"])
             with patch.dict(check.__globals__, node_line=reader):
@@ -4061,8 +4093,17 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertNotIn("buyer", data)
             self.assertNotIn("observerPlan", data)
             self.assertEqual(data["chain"], json.loads(self.selection["profiles"]["providerProfile"])["chain"])
+            self.assertEqual(data["pollBudget"], dict(fundingDeadlineMs=3000, requestDeadlineMs=2500,
+                                                      requestResponseDeadlineMs=2300, idleSocketDeadlineMs=2400))
             example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+            for key in data["pollBudget"]:
+                short = dict(data["pollBudget"], **{key: 2000})
+                with self.subTest(key=key):
+                    self.assertEqual(example["_capture"]((*example["NODE"], *args),
+                                     encode(dict(data, pollBudget=short)), limit), (1, b""))
             for invalid in (line[:-1], line + line, encode(dict(data, proof={})),
+                            encode(dict(data, accepted=dict(data["accepted"], maxTimeoutSeconds=2))),
+                            encode(dict(data, pollBudget=dict(data["pollBudget"], extra=3000))),
                             encode(dict(data, block=dict(unsigned, signature="unused"))),
                             encode(dict(data, providerPort=data["buyerPort"])),
                             encode(dict(data, inclusion=dict(data["inclusion"], momentumHeight=1)))):

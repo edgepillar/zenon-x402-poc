@@ -85,7 +85,7 @@ SUITES = {
     "negative": (40, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (90, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (44, "G1_BUYER_PURCHASE_WINDOW_DATA"),
-    "offer-refusal": (46, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
+    "offer-refusal": (47, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
     "original-grant-inspection": "qualification/original-grant-inspection.behavior.mjs",
@@ -287,6 +287,7 @@ REQUIRED = {
         "linux-rpc-planned-polls-preserve-order-and-count-the-last-confirmation-in-the-route-limit",
         "linux-rpc-planned-polls-refuse-mixed-results-and-inconsistent-confirmation",
         "linux-rpc-observations-preserve-pending-polls-up-to-the-route-limit",
+        "linux-clean-poll-delays-must-fit-every-funding-deadline",
         "linux-rpc-observations-require-matching-frontiers-balances-and-inclusion",
         "linux-rpc-observations-reject-mixed-inputs-and-oversized-expansion",
         "linux-funding-frames-match-all-four-reviewed-exchanges-and-channel-totals",

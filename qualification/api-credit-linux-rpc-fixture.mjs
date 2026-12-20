@@ -411,10 +411,22 @@ function requireConfirmation(confirmation, accepted, inclusion) {
       || confirmation.momentumHeight !== inclusion.momentumHeight || confirmation.momentumHash !== inclusion.momentumHash) refuse();
 }
 
+// The clean transcript refuses the subscription and never sends notifications.
+// waitForMomentumInclusion asks for one second after each unconfirmed poll.
+// Reserve those full waits plus room for the final lookup and HTTP reply.
+function requirePollBudget(waits, accepted, budget) {
+  const limits = fields(budget, ['fundingDeadlineMs', 'requestDeadlineMs', 'requestResponseDeadlineMs', 'idleSocketDeadlineMs']);
+  const delayMs = waits * 1000;
+  if (!Number.isSafeInteger(accepted.maxTimeoutSeconds) || accepted.maxTimeoutSeconds <= waits
+      || Object.values(limits).some(ms => !Number.isSafeInteger(ms) || ms <= delayMs)) {
+    throw new TypeError('FIXTURE_PROVIDER_POLL_BUDGET');
+  }
+}
+
 // Preparation only. Consume the exact provider read prefix in memory.
 // No payment checkpoint, block response or publication row exists yet.
 export async function checkUnsignedProviderObservations(text) {
-  const input = fields(parse(text, RPC_FIXTURE_MAX_BYTES), ['block', 'accepted', 'inclusion', 'chain',
+  const input = fields(parse(text, RPC_FIXTURE_MAX_BYTES), ['block', 'accepted', 'inclusion', 'chain', 'pollBudget',
     'buyerPort', 'providerPort', 'frontierMomentum', 'frontierAccountBlock', 'provider']);
   const { block, accepted, chain, inclusion, buyerPort, providerPort } = input;
   if (canonicalJson(input) !== text || block.signature !== '' || block.hash !== inclusion.transactionHash
@@ -426,6 +438,7 @@ export async function checkUnsignedProviderObservations(text) {
   // Leave room for the subscription refusal, publication and all lookups.
   const confirmation = plannedConfirmation(input.provider.pollPlan, ROUTES['/'].maximum - reads.length - 2);
   requireConfirmation(confirmation, accepted, inclusion);
+  requirePollBudget(input.provider.pollPlan.beforeConfirmation.length, accepted, input.pollBudget);
   const prefix = canonicalJson({ version: 1, buyerPort, providerPort, originalTransactionHash: block.hash,
     transcript: { '/rpc/first': [], '/rpc/second': [], '/rpc/account': [], '/': reads } });
   const fixture = createApiCreditLinuxRpcFixture(prefix, sha256Hex(prefix));
@@ -451,13 +464,17 @@ async function observeProviderReads(fixture, connection, { payload, accepted }, 
   const subscription = session.exchange('ledger.subscribe', ['accountBlocksByAddress', original.address]);
   if (subscription.error?.code !== -32601) refuse();
   if (session.read('ledger.publishRawTransaction', [original]) !== null) refuse();
+  let waits = 0;
   let observed = lookupOriginal();
-  while (observed?.confirmationDetail == null) observed = lookupOriginal();
+  while (observed?.confirmationDetail == null) {
+    waits++;
+    observed = lookupOriginal();
+  }
   const confirmation = normalizeConfirmationDetail(observed.confirmationDetail);
   requireConfirmation(confirmation, accepted, inclusion);
   const provider = fixture.inspect().counts['/'];
   if (provider.matched !== provider.expected) refuse();
-  return { lookupCalls: session.lookupCalls, confirmation };
+  return { lookupCalls: session.lookupCalls, waits, confirmation };
 }
 
 // Validate the independently reviewed clean transcript before either application
@@ -478,8 +495,14 @@ export async function checkCleanFundingRpcSelection(text, buyer, provider, comma
       || runPort === fixture.buyerPort || runPort === fixture.providerPort
       || original.hash !== fixture.originalTransactionHash || original.publicKey !== fundingOptions.expectedPublicKey
       || inclusion.transactionHash !== original.hash) refuse();
-  const { lookupCalls: providerLookupCalls, confirmation } =
+  const { lookupCalls: providerLookupCalls, confirmation, waits } =
     await observeProviderReads(fixture, providerConnection, payload, inclusion);
+  const { requestResponseDeadlineMs, idleSocketDeadlineMs } = provider.transport.limits;
+  requirePollBudget(waits, payload.accepted, {
+    fundingDeadlineMs: fundingOptions.deadlineMs,
+    requestDeadlineMs: fundingOptions.fundingTransportOptions.requestDeadlineMs,
+    requestResponseDeadlineMs, idleSocketDeadlineMs,
+  });
   // The final included record is larger than either earlier state. Use
   // the retained payment and the exact confirmation from the last lookup.
   const challenge = decodeB64Json(checkpoint.originalBytes.paymentRequirements, { maxEncodedBytes: 5464, maxDecodedBytes: 4096 });
