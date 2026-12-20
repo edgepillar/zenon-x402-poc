@@ -873,6 +873,47 @@ file checks and size differences. For `BUYER_SCOPE_NNN` or
 `package.json` paths absent from that role's catalog, including local
 scopes. The check stops at the first error and emits no partial receipt.
 
+#### Compare a pre-existing npm tree from another checkout
+
+Use this optional read-only diagnostic to investigate package drift before
+requesting a fresh installation. Supply the absolute physical directory
+**containing** `node_modules`. Use the source plan digest from the revision
+under review. Append `--retained-funding` for the retained plan.
+
+```sh
+python3 -I -S -B qualification/compare-package-tree.py \
+  --source-pins-sha256 "${REVIEWED_SOURCE_PINS_SHA256:?}" \
+  --installation-root "${EXISTING_CHECKOUT:?}"
+```
+
+The reviewed checkout supplies both catalogs and the source lock. Only
+the selected dependency files, their directory and scope information,
+and the existing `node_modules/.package-lock.json` are read from the other
+tree. That npm v3 lock must be present. Its entries never select paths.
+The comparison checks 404 files, 66 absent scopes and the nearest module
+types. Of the 77 manifests, 74 describe package roots (including nested
+copies) and three describe inner module scopes.
+
+On exit zero, `PACKAGE_TREE_COMPARED` reports differences in the boolean
+`dev` flag as one-based package manifest positions in the 404 rows.
+For example, a previous development dependency can have the same version
+and file bytes as a current runtime dependency. Inspect any differences
+before planning an installation. All other fields in each selected lock
+entry must agree. The archive integrity strings are compared as metadata.
+The command does not fetch or verify archives.
+
+On failure, `PACKAGE_NNN_LOCK` identifies a manifest whose name, version
+or lock entry needs inspection. `PACKAGE_SCOPE_NNN` counts only the sorted
+absent locations under `node_modules`. A changed root identity or hidden
+lock during the final recheck stops the comparison. Individual reads do
+not establish an atomic snapshot. The command never loads a module from
+the installation or substitutes that tree into the application. Repeat
+`--check-installed-packages` in the actual candidate checkout before any
+separately approved linking or admission.
+
+Run the diagnostic's memory tests with
+`python3 -I -S -B qualification/compare-package-tree.behavior.py`.
+
 #### Reserve package evidence before foreground capture
 
 Some task supervisors create their own stream files before starting the
@@ -965,7 +1006,7 @@ The selection has exactly five fields.
 | `sourcePinsSha256` | The reviewed source plan digest for the same revision and funding mode |
 | `retainedFunding` | Boolean matching the source plan's retained funding option |
 
-The clean and retained plans now contain 682 and 685 entries respectively.
+The clean and retained plans now contain 683 and 686 entries respectively.
 Both include the [admission program](../qualification/api-credit-linux-package-admission.mjs),
 [source linker](../qualification/full-package-smoke.mjs) and
 [dependency contract](../scripts/x402-runtime-dependency-contract.mjs).
