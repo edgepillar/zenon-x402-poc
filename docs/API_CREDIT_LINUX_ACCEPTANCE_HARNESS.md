@@ -591,9 +591,28 @@ above keep their original grouping.
 The [proposed workflow](../qualification/offline-integration.workflow.diff)
 selects the combined command for both PR merges and main pushes. Its
 15-minute offline job follows a successful combined run with the receipt
-tests, the 100-request preparation example, the complete candidate example
-and the in-memory staging tests. These checks have separate exit results and do not add to the
-combined command's counts.
+tests, the 100-request preparation example and the complete candidate
+example. It passes the checked Git tree ID to four preparation jobs.
+Each requires that same revision, tree and selected parents before and
+after its run. Each has a separate 15-minute budget. These checks have
+separate exit results and do not add to the combined command's counts.
+
+To reproduce the preparation selection locally, run all four groups or
+omit `--shard` for the original single-process suite.
+
+```sh
+for shard in 1 2 3 4; do
+  python3 -I -S -B qualification/api-credit-linux-clean-preparation.behavior.py --shard "$shard" || exit 1
+done
+```
+
+Each job discovers the complete suite, checks for at least 257 unique
+test IDs, sorts them and runs every fourth case starting at its own
+one-based position. New cases enter the same partition automatically.
+Skips, expected failures, unexpected successes and incomplete runs fail
+the group. A single passing group covers only its own selection. The
+matrix allows the other groups to finish if one fails.
+
 The proposed jobs require a successful Node version probe with the exact
 selected version line. The checkout helper only prints the tree ID after
 every Git command succeeds. The workflow remains an inactive patch.
@@ -613,7 +632,8 @@ cat qualification/offline-integration.workflow.diff qualification/durable-integr
   git apply --check --whitespace=error -
 ```
 
-The additional job requires the offline job to pass. It checks the same
+The additional job requires the offline job and all four preparation
+groups to pass. It checks the same
 revision, ordered PR parents and tree on a fresh hosted Ubuntu runner with
 Node 24.19.0. It uses the four-store reopen adapter, the spending restart
 schedule and seven test files directly, without installing packages.
@@ -1197,7 +1217,8 @@ the two guards and check missing loads and late refusals. These local
 checks do not run the proposed process pipeline or load the installed SDK.
 
 The [third workflow patch](../qualification/issued-x402-interop.workflow.diff)
-adds a separate job after the offline checks. All three patches are inactive.
+adds a separate job after the offline checks and all four preparation
+groups pass. All three patches are inactive.
 Check the combined proposal without installing dependencies or running jobs.
 
 ```sh

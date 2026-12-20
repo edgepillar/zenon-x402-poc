@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import runpy
 import stat
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -6044,5 +6045,40 @@ try {
         self.assertEqual(self.ports["checked"].call_count, 16)
 
 
+SHARDS = 4
+
+
+def preparation_shards(suite):
+    """Partition the same tests as the unfiltered runner, including new test classes."""
+    def cases(group):
+        for item in group:
+            if isinstance(item, unittest.TestSuite):
+                yield from cases(item)
+            else:
+                yield item
+
+    ordered = sorted(cases(suite), key=lambda case: case.id())
+    if len(ordered) < 257 or len({case.id() for case in ordered}) != len(ordered):
+        raise ValueError("Incomplete or duplicate preparation selection")
+    # Interleave neighboring tests so a group of expensive cases does not
+    # consume one job's entire budget. Keep each class together within a job.
+    return [ordered[offset::SHARDS] for offset in range(SHARDS)]
+
+
+def run_preparation_shard(suite, args):
+    if len(args) != 1 or args[0] not in {str(i) for i in range(1, SHARDS + 1)}:
+        raise SystemExit("Expected one preparation shard number")
+    selected = preparation_shards(suite)[int(args[0]) - 1]
+    result = unittest.TextTestRunner().run(unittest.TestSuite(selected))
+    if (not result.wasSuccessful() or result.testsRun != len(selected)
+            or result.skipped or result.expectedFailures):
+        return 1
+    print(f"Preparation shard {args[0]}/{SHARDS} passed {result.testsRun} tests")
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--shard"]:
+        suite = unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])
+        sys.exit(run_preparation_shard(suite, sys.argv[2:]))
     unittest.main()

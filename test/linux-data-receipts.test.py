@@ -6,6 +6,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -129,6 +130,55 @@ source scripts/test-offline-integration.sh node-version
                 cwd=CHECKS["ROOT"], capture_output=True, timeout=10,
             )
             self.assertEqual(result.returncode == 0, line == "v24.19.0\n" and status == 0, (line, status))
+
+
+class PreparationShardTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        directory = CHECKS["ROOT"] / "qualification"
+        cls.preparation = runpy.run_path(str(directory / "api-credit-linux-clean-preparation.behavior.py"))
+        cls.suite = unittest.defaultTestLoader.loadTestsFromModule(SimpleNamespace(**cls.preparation))
+        cls.proposal = (directory / "offline-integration.workflow.diff").read_text()
+
+    def test_proposed_matrix_runs_every_preparation_case_once(self):
+        prefix = "+        shard: "
+        (matrix,) = [json.loads(row[len(prefix):]) for row in self.proposal.splitlines() if row.startswith(prefix)]
+        shards = self.preparation["preparation_shards"](self.suite)
+        self.assertEqual(matrix, list(range(1, len(shards) + 1)))
+        self.assertIn('--shard "$SHARD"', self.proposal)
+        cases = [case.id() for group in self.suite for case in group]
+        selected = [case.id() for i in matrix for case in shards[i - 1]]
+        self.assertCountEqual(selected, cases)
+        self.assertEqual(len(selected), len(set(selected)))
+        self.assertLessEqual(max(map(len, shards)) - min(map(len, shards)), 1)
+        reordered = self.preparation["preparation_shards"](unittest.TestSuite(reversed(list(self.suite))))
+        self.assertEqual(shards, reordered)
+
+    def test_both_extensions_wait_for_all_preparation_jobs_on_the_offline_tree(self):
+        for name in ("durable-integration", "issued-x402-interop"):
+            patch = CHECKS["ROOT"] / "qualification" / (name + ".workflow.diff")
+            additions = [row[1:] for row in patch.read_text().splitlines() if row.startswith("+")]
+            self.assertIn("    needs: [offline, preparation]", additions)
+            self.assertIn("      EXPECTED_TREE: ${{ needs.offline.outputs.tree }}", additions)
+
+    def test_missing_and_duplicate_cases_or_invalid_shard_numbers_stop_before_execution(self):
+        truncated = unittest.TestSuite([case for group in self.suite for case in group][:256])
+        for suite in (truncated, unittest.TestSuite([self.suite, self.suite])):
+            with self.assertRaises(ValueError):
+                self.preparation["preparation_shards"](suite)
+        for args in ([], ["0"], ["01"], ["5"], ["1", "2"], ["-1"]):
+            with self.assertRaises(SystemExit):
+                self.preparation["run_preparation_shard"](self.suite, args)
+
+    def test_skipped_incomplete_or_failed_preparation_cannot_pass_a_shard(self):
+        count = len(self.preparation["preparation_shards"](self.suite)[0])
+        for field, value in (("skipped", [1]), ("expectedFailures", [1]), ("testsRun", count - 1),
+                             ("failures", [1]), ("errors", [1]), ("unexpectedSuccesses", [1])):
+            result = unittest.TestResult()
+            result.testsRun = count
+            setattr(result, field, value)
+            with self.subTest(field=field), patch.object(unittest.TextTestRunner, "run", return_value=result):
+                self.assertEqual(self.preparation["run_preparation_shard"](self.suite, ["1"]), 1)
 
 
 class ReceiptTests(unittest.TestCase):

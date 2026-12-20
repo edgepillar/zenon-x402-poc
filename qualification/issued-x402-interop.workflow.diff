@@ -1,14 +1,14 @@
 diff --git a/.github/workflows/integration.yml b/.github/workflows/integration.yml
 --- a/.github/workflows/integration.yml
 +++ b/.github/workflows/integration.yml
-@@ -163,3 +163,67 @@
+@@ -217,3 +217,67 @@
            tree=$(bash scripts/test-offline-integration.sh source-tree)
            test -n "$EXPECTED_TREE"
            test "$tree" = "$EXPECTED_TREE"
 +
 +  issued-interop:
 +    name: Issued funding POST with installed x402 core
-+    needs: offline
++    needs: [offline, preparation]
 +    runs-on: ubuntu-24.04
 +    timeout-minutes: 10
 +    defaults:
