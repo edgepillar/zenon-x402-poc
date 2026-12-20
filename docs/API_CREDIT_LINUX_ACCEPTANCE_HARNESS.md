@@ -856,6 +856,22 @@ of the eight [optional test files](#optional-package-test-suites) before a full
 It carries the pre-install digest across steps and compares the installed
 files before loading packages and again after the selected checks succeed.
 
+Select the scope explicitly when reviewing a future dispatch.
+
+| Scope | What would run on the fresh installation |
+| --- | --- |
+| `admission` (default) | Check the selected files and package scopes, link without evaluation, require both CLI admission gates to open and stay `READY`, then repeat the file checks. |
+| `runtime` | Also load the eight package entries and check the runtime exports. Each additional probe or test group still requires its own option. |
+
+Leave all eight options off for `admission`. The plan rejects mixed
+selections before installation, including either CLI startup option.
+It also refuses missing or unrecognized inputs and non-boolean flags.
+Each installed Node probe checks its mode against the same selection.
+An admission run still uses npm, executes the repository's admission
+code and registers hooks. It does not evaluate installed package bodies.
+Record skipped runtime checks as unobserved. Neither scope establishes
+Linux G1 acceptance.
+
 After the first comparison, `link-installed` checks each file's length
 and digest again. It links 168 ES modules, compiles 157 CommonJS sources
 without running them and parses 79 JSON files. It checks 414 static ESM requests
@@ -928,8 +944,9 @@ identifies an entry in `smokeImports`.
 
 Each CLI admission runs once in its own process because both install
 process-lifetime hooks. Both the opening and the subsequent state must be
-`READY`. A third process checks SDK, Noble, core and `ws` imports outside either
-hook. Both the package linker and the exports probe use
+`READY`. Only the `runtime` scope starts a third process to check SDK,
+Noble, core and `ws` imports outside either hook. Both the package linker
+and the exports probe use
 `--experimental-import-meta-resolve` for the
 [explicit parent URL](https://nodejs.org/api/esm.html#importmetaresolvespecifier).
 Each first checks that Node honors the supplied caller. It then resolves all
