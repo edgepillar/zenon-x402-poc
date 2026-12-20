@@ -351,10 +351,13 @@ At most 64 starts can remain, even counting every miss and refusal.
 
 For example, if reads 37 through 64 of a 100-item history take 280 ms,
 the owner requests a 721 ms delay including a 1 ms margin. Even if the
-interval has elapsed it yields for pending stops. It retains both handles,
-checks the guard on both sides of the wait and refuses an early timer
-before another read. Budget for the full 1,001 ms plus scheduling time.
-The owner never repeats a query.
+interval has elapsed it yields for pending stops. If the first alarm
+wakes at 999.75 ms, the owner requests one more millisecond. This
+correction requires forward clock progress and at most 5 ms left in the
+original window. Both handles stay open and the deadline guard runs
+after each alarm. A stop or a second early wake prevents read 65.
+Budget for the full 1,001 ms plus scheduling time. The owner never
+repeats a query.
 
 Both input formats bind every request to one payment selection before
 opening either store. The single-result, held-result and batch readers

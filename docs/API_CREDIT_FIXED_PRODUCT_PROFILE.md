@@ -280,8 +280,11 @@ While waiting, the reader keeps the operation slot and the captured
 input. It has no borrowed store record or reserved dispatch. After
 waking it checks the same live transport and reads history before
 considering new work. A record that appeared meanwhile can satisfy the
-request. A short wait or expired purchase blocks a fresh dispatch.
-Closing any reader cancels the wait for all of them.
+request. If the monotonic clock advanced but the first alarm woke up to
+5 ms early, the reader waits once for the remaining interval rounded up
+to a whole millisecond. A second early wake, a larger shortfall or an
+expired purchase blocks a fresh dispatch. Closing any reader cancels
+either wait for all of them.
 
 This state belongs to one application object in one process. Independent
 applications do not share it, even with identical purchase data. Reopening

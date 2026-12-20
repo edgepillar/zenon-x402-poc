@@ -7,6 +7,7 @@ import { types } from 'node:util';
 import { performance } from 'node:perf_hooks';
 import { setTimeout } from 'node:timers';
 import { MAX_REQUEST_STARTS_PER_WINDOW, REQUEST_START_WINDOW_MS } from './service-credit-http.js';
+import { serviceWindowCorrectionMs } from './api-credit-service-pacing.js';
 import {
   decodeApiCreditRecoveryInspectionProfile, consumeApiCreditRecoveryInspectionProfile,
   releaseApiCreditRecoveryInspectionProfile, consumeApiCreditRecordedHistoryProfile, consumeApiCreditQuarantinedResultProfile,
@@ -590,7 +591,15 @@ async function runInspection(configuration, recorded, history = null) {
           const delay = Math.max(1, REQUEST_START_WINDOW_MS + 1 - Math.floor(elapsed));
           await new NATIVE_PROMISE(resolve => setTimeout(resolve, delay));
           requireOpening();
-          const span = milliseconds() - prefixEnd;
+          let span = milliseconds() - prefixEnd;
+          const correction = serviceWindowCorrectionMs(elapsed, span);
+          if (correction) {
+            // Keep the same prefix, open handles and absolute deadline.
+            // No query has started since the first timer was armed.
+            await new NATIVE_PROMISE(resolve => setTimeout(resolve, correction));
+            requireOpening();
+            span = milliseconds() - prefixEnd;
+          }
           if (!Number.isFinite(span) || span < elapsed || span < REQUEST_START_WINDOW_MS) fail(frame.stage);
         }
         results.push(inspectOriginal(history[i]));

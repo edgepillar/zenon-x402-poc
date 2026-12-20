@@ -54,7 +54,7 @@ test('link both full role catalogs once from the selected bytes without installe
   });
   assert.deepEqual(result, {
     status: 'APPLICATION_SOURCES_LINKED',
-    buyer: { modules: 181, relativeImports: 485, builtinImports: 336, packageImports: 5,
+    buyer: { modules: 181, relativeImports: 486, builtinImports: 336, packageImports: 5,
       deferredPackageImports: 4, deferredLocalImports: 25 },
     provider: { modules: 107, relativeImports: 321, builtinImports: 215, packageImports: 1,
       deferredPackageImports: 3, deferredLocalImports: 3 },
@@ -203,7 +203,7 @@ test('top-level statements and dynamic imports remain unevaluated', async () => 
   const result = await linkApplicationSources(path => path === 'src/api-credit-module-source-guard.js'
     ? Buffer.concat([read(path), Buffer.from("\nthrow new Error('guard evaluation');")]) : selected(path));
   assert.equal(result.applicationsExecuted, 0);
-  assert.equal(result.buyer.relativeImports, 485);
+  assert.equal(result.buyer.relativeImports, 486);
 });
 
 test('each deferred launcher must exist in its own role even when the caller pins are updated', async () => {
