@@ -433,13 +433,13 @@ class ReceiptTests(unittest.TestCase):
                 self.assertEqual(report.get("simulatedCases"), simulated)
                 if simulated is None:
                     self.assertEqual(report["suites"]["ledger"], 62)
-                    self.assertEqual(report["suites"]["recorded-funding"], 101)
+                    self.assertEqual(report["suites"]["recorded-funding"], 105)
                     self.assertEqual(report["suites"]["recorded-result"], 110)
                     self.assertEqual(report["suites"]["expired-funding-history"], 28)
                     self.assertEqual(report["suites"]["response-provenance"], 108)
-                    self.assertEqual(report["suites"]["purchase-window"], 38)
+                    self.assertEqual(report["suites"]["purchase-window"], 44)
                     self.assertEqual(report["suites"]["provider"], 75)
-                    self.assertEqual(report["suites"]["operator-channel"], 87)
+                    self.assertEqual(report["suites"]["operator-channel"], 90)
                     paths = [call.args[0][-1] for call in run.call_args_list]
                     for name, minimum in (("original-grant-inspection", 22), ("issued-original-grant-admission", 28),
                                           ("active-original-results", 25)):

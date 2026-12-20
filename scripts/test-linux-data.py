@@ -73,7 +73,7 @@ SUITES = {
     "acceptance": (65, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),
     "ledger": (62, "G1_LINUX_LEDGER_ACCEPTANCE_DATA"),
     "recorded-result": (110, "G1_G2_RECORDED_RESULT_INSPECTION_DATA"),
-    "recorded-funding": (101, "RECORDED_FUNDING_MEMORY"),
+    "recorded-funding": (105, "RECORDED_FUNDING_MEMORY"),
     "original-grant-inspection": (22, "G2_ORIGINAL_GRANT_INSPECTION_DATA"),
     "issued-original-grant-admission": (28, "G2_ISSUED_ORIGINAL_GRANT_ADMISSION_DATA"),
     "active-original-results": (25, "G2_ACTIVE_ORIGINAL_RESULTS_DATA"),
@@ -83,8 +83,8 @@ SUITES = {
     "signer": (39, "G2_LINUX_SAME_OWNER_SIGNER_HISTORY_DATA"),
     "provider": (75, "G1_LINUX_PROVIDER_LIFECYCLE_SELECTION_DATA"),
     "negative": (40, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
-    "operator-channel": (87, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
-    "purchase-window": (38, "G1_BUYER_PURCHASE_WINDOW_DATA"),
+    "operator-channel": (90, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
+    "purchase-window": (44, "G1_BUYER_PURCHASE_WINDOW_DATA"),
     "offer-refusal": (44, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
@@ -186,6 +186,8 @@ REQUIRED = {
         "invalid clock readings retire only the selected profile without coercion or an override",
         "an unreliable service clock blocks new work across bindings without suppressing history",
         "a full window already elapsed before reader entry needs no second wait",
+        *(f"reader correction rechecks {change} before dispatch"
+          for change in ("ready", "still early", "close", "expiry", "new record", "invalid clock")),
         *(f"reader wait rechecks {change} before service entry"
           for change in ("expiry", "early wake", "close", "changed transport", "new record")),
         "the fixed buyer stops at the 65th service request without reporting an uncertain dispatch",
@@ -226,6 +228,8 @@ REQUIRED = {
         "operator-window-cancel-requires-the-selected-grant",
         "operator-window-cancel-requires-confirmed-close",
         "operator-window-refuses-an-early-alarm-without-submission",
+        *(f"operator-window-{mode}-before-command-admission"
+          for mode in ("jitter", "early-twice", "stop-correction")),
         "operator-window-does-not-attach-a-foreign-grant-to-the-prefix",
         "operator-window-requires-confirmed-close-for-the-refused-prefix",
         "operator-window-refuses-a-clock-regression-before-submission",
@@ -548,6 +552,10 @@ REQUIRED = {
         "history counts work within the admission window before read 65",
         "history with a covered window still yields for a stop",
         "history refuses an early timer before read 65",
+        "history completes the original window after a short wake",
+        "history refuses a second short wake without another read",
+        "history cannot extend a stopped window with a correction",
+        "history refuses a stalled or unreliable correction clock",
         "history checks one payment per inspection and derives terms only for a provider hit",
         "history checks the entire selection before either open",
         "history captures order before opening and skips a missing local original",

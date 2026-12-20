@@ -307,6 +307,44 @@ check('a full window already elapsed before reader entry needs no second wait', 
   assert.equal(r.starts, 65);
 });
 
+for (const mode of ['ready', 'still early', 'close', 'expiry', 'new record', 'invalid clock']) {
+  check('reader correction rechecks ' + mode + ' before dispatch', async () => {
+    const { f, r, next, first, alarms, starts } = await fullReaderWindow(true);
+    const input = r.request('item.65'), pending = next.submitOriginal(input);
+    const elapsed = mode === 'ready' ? 995 : 999.5;
+    clock.ms += elapsed;
+    alarms[0].wake();
+    await Promise.resolve();
+    assert.deepEqual(alarms.map(a => a.ms), [1001, Math.ceil(1000 - elapsed)]);
+    assert.deepEqual([r.reads, r.starts, r.reserves], [130, 64, 64]);
+    if (mode === 'close') {
+      const closing = r.root.close();
+      await assert.rejects(pending);
+      await closing;
+      assert.equal(alarms[1].cancelled, true);
+      alarms[1].wake();
+      assert.equal(r.reads, 130);
+    } else {
+      if (mode === 'expiry') now = expiresAt;
+      if (mode === 'new record') r.records.set(input.requestId,
+        r.recordForPayment(input, f.h.packet.expectedPins.binding.paymentHash));
+      clock.ms += mode === 'invalid clock' ? NaN : mode === 'still early' ? 0.25 : 1000 - elapsed;
+      alarms[1].wake();
+      await Promise.resolve();
+      assert.equal(alarms.length, 2);
+      if (mode === 'ready' || mode === 'new record') {
+        assert.equal((await pending).replayed, mode === 'new record');
+        if (mode === 'ready') assert.equal(starts[64], 1025);
+      } else {
+        await assert.rejects(pending, { code: 'SERVICE_WINDOW_CLOSED' });
+      }
+      assert.equal((await next.replayOriginal(first)).replayed, true);
+    }
+    const calls = mode === 'ready' ? 65 : 64;
+    assert.deepEqual([r.submissions, r.reserves, r.completes, alarms.length], [calls, calls, calls, 2]);
+  });
+}
+
 for (const mode of ['expiry', 'early wake', 'close', 'changed transport', 'new record']) {
   check('reader wait rechecks ' + mode + ' before service entry', async () => {
     const { f, r, next, first, alarms } = await fullReaderWindow(true);
@@ -325,7 +363,7 @@ for (const mode of ['expiry', 'early wake', 'close', 'changed transport', 'new r
       if (mode === 'changed transport') r.starts++;
       if (mode === 'new record') r.records.set(input.requestId,
         r.recordForPayment(input, f.h.packet.expectedPins.binding.paymentHash));
-      clock.ms += mode === 'early wake' ? 999.5 : alarm.ms;
+      clock.ms += mode === 'early wake' ? 994.99 : alarm.ms;
       alarm.wake();
       if (mode === 'new record') assert.equal((await pending).replayed, true);
       else await assert.rejects(pending, { code: mode === 'changed transport' ? 'UNKNOWN' : 'SERVICE_WINDOW_CLOSED' });

@@ -46,7 +46,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Acceptance | 65 |
 | Ledger | 62 |
 | Recorded result inspection | 110 |
-| Paired payer and provider history | 101 |
+| Paired payer and provider history | 105 |
 | [Original grant inspection](ISSUED_PROVIDER_OPERATOR_CLI.md#read-original-grant-without-service-admission) | 22 |
 | Original grant admission | 28 |
 | [Recorded results for active grants](ISSUED_PROVIDER_OPERATOR_CLI.md#explicit-original-result-only-admission) | 25 |
@@ -56,8 +56,8 @@ the target flow. The summary reports the actual platform and runtimes.
 | Signer history | 39 |
 | Provider | 75 |
 | Service negatives | 40 |
-| Buyer command channel | 87 |
-| Buyer purchase expiry and request pacing | 38 |
+| Buyer command channel | 90 |
+| Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 44 |
 | Simulated exchange | 154 |
 
@@ -745,7 +745,7 @@ Modules shared by both roles count once per role.
 
 | Role | Source modules | Static relative | Static builtin | Static package | Deferred package | Deferred local |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Buyer | 181 | 485 | 336 | 5 | 4 | 25 |
+| Buyer | 181 | 486 | 336 | 5 | 4 | 25 |
 | Provider | 107 | 321 | 215 | 1 | 3 | 3 |
 | RPC server | 72 | 178 | 127 | 1 | Out of scope | Out of scope |
 | Clean G1 helper programs (combined) | 135 | 423 | 278 | 0 | 3 | 8 |
@@ -2464,7 +2464,10 @@ For 100 originals the reader starts read 65 at least 1,000 ms after
 read 36 finishes. Reads 37 through 64 use part of that interval. The
 [admission calculation](API_CREDIT_RECORDED_SERVICE_RESULTS.md#inspect-several-originals-for-one-grant)
 still counts every position, including missing originals. The owner
-requests one timer of 1 to 1,001 ms. Scheduling can take longer.
+requests an initial delay of 1 to 1,001 ms. If the clock advanced and
+the alarm woke up to 5 ms early, it can request the remaining interval
+once, rounded up to the next millisecond. The original deadline and
+read 36 completion time still apply. Scheduling can take longer.
 
 For clean and retained funding runs, keep `bootstrapMs` above 1,001 and
 allow enough time for the maximum requested delay, reads and both closes.
@@ -2631,7 +2634,9 @@ physical reopen or verify real proofs.
 The [pacing checks](../qualification/api-credit-history-pacing.cases.mjs)
 use a declared monotonic clock with the in-memory stores. They check
 selections of 64, 65 and 100 originals, including a stop after a slow
-first batch and an early timer. Both failures close the pair before read 65.
+first batch, a short wake followed by the exact boundary, and a stop
+during the second wait. A stalled or regressing clock, an excessive
+shortfall or a second early wake closes the pair before read 65.
 
 Normal process exit is observed; no interruption or hardware durability claim
 is made. A second fixed ledger-probe process must return the identical complete

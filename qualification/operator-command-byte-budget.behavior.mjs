@@ -986,8 +986,8 @@ try {
 } finally { hook.deregister(); }
 
 async function serviceWindow(mode) {
- const early = ['early', 'other-grant', 'uncertain-close'].includes(mode);
- const cancel = ['stop', 'stop-ready', 'stop-inspect', 'stop-foreign', 'stop-unknown'].includes(mode);
+ const early = ['early', 'other-grant', 'uncertain-close', 'early-twice'].includes(mode);
+ const cancel = ['stop', 'stop-ready', 'stop-inspect', 'stop-foreign', 'stop-unknown', 'stop-correction'].includes(mode);
  const prefixLength = mode === 'stop-ready' ? 64 : 66;
  const missingClose = mode === 'uncertain-close' || mode === 'stop-unknown';
  // The pre-existing row occupies one of the 100 distinct custody slots.
@@ -1011,7 +1011,10 @@ async function serviceWindow(mode) {
   let late, serviceLines;
   clock.arm = (resume, ms) => {
    alarms.push([starts.length, h.replies.length, ms]);
-   if (cancel) {
+   if (alarms.length === 1 && ['jitter', 'early-twice', 'stop-correction'].includes(mode)) {
+    clock.now += 999.5;
+    queueMicrotask(resume);
+   } else if (cancel) {
     late = resume;
     const close = () => { owner.close().catch(() => {}); };
     if (mode === 'stop-ready') {
@@ -1020,7 +1023,7 @@ async function serviceWindow(mode) {
      queueMicrotask(() => { clock.now += ms; resume(); queueMicrotask(close); });
     } else queueMicrotask(close);
    } else {
-    clock.now += early ? ms - 1.5 : ms;
+    clock.now += mode === 'early-twice' ? 0.25 : early ? ms - 6.5 : ms;
     queueMicrotask(resume);
    }
    return resume;
@@ -1085,7 +1088,7 @@ async function serviceWindow(mode) {
    const replies = h.replies.slice(4).filter(row => row.operation !== 'inspect').map(row => canonicalJson(row) + '\n').join('');
    const matches = n => matchesPacedRefusal(owner.retainedResult(), canonicalJson(h.handoff()),
     serviceLines.slice(0, n).join(''), replies);
-   assert.equal(matches(prefixLength + 1), ['early', 'backwards', 'invalid'].includes(mode));
+   assert.equal(matches(prefixLength + 1), ['early', 'early-twice', 'backwards', 'invalid'].includes(mode));
    if (missingClose) assert.equal(view.clientClose, 'UNKNOWN');
    if (mode === 'other-grant') assert.notEqual(JSON.parse(serviceLines[66]).input.grantId, h.grant.grantId);
    assert.equal(matches(prefixLength), false);
@@ -1096,7 +1099,7 @@ async function serviceWindow(mode) {
    const recover = (input = issued, output = replies, original = retained) =>
     cancelledHistory(profile, input, output, original);
    const refusal = { message: 'API_CREDIT_SERVICE_RECOVERY_INPUTS_UNAVAILABLE' };
-   if (mode === 'stop' || mode === 'stop-inspect' || mode === 'stop-ready') {
+   if (['stop', 'stop-inspect', 'stop-ready', 'stop-correction'].includes(mode)) {
     assert.equal(result.status, 'CLOSED');
     const unanswered = stoppedHistory(profile, issued, replies);
     assert.equal(JSON.parse(unanswered.recordedHistoryText).requests.length, 65);
@@ -1155,6 +1158,11 @@ check('operator-window-cancel-requires-confirmed-close', async () => {
 check('operator-window-refuses-an-early-alarm-without-submission', async () => {
  assert.deepEqual(await serviceWindow('early'), [[64, 70, 1001]]);
 });
+for (const mode of ['jitter', 'early-twice', 'stop-correction']) {
+ check('operator-window-' + mode + '-before-command-admission', async () => {
+  assert.deepEqual(await serviceWindow(mode), [[64, 70, 1001], [64, 70, 1]]);
+ });
+}
 check('operator-window-does-not-attach-a-foreign-grant-to-the-prefix', async () => {
  assert.deepEqual(await serviceWindow('other-grant'), [[64, 70, 1001]]);
 });

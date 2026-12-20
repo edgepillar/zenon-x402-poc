@@ -26,7 +26,7 @@ try {
 } finally { hook.deregister(); }
 
 export async function checkHistoryPacing(check, paired) {
-  async function run(count, perRead, expectedDelay, { early = false, stop = false } = {}) {
+  async function run(count, perRead, expectedDelay, { wakes = [], correction, stopAt, refuse = false } = {}) {
     const { fixture, payer, trace } = await paired('matched', 1);
     const { selection, payerOptions, backendOptions, authorizationHeader } = fixture.raw;
     // Count even a miss conservatively. It still brackets the original with
@@ -46,13 +46,13 @@ export async function checkHistoryPacing(check, paired) {
     };
     clock.wait = (resume, delay) => {
       delays.push([completed(), delay]);
-      waited += early ? delay - 1.25 : delay;
-      expired = stop;
+      waited += wakes[delays.length - 1] ?? delay;
+      expired = delays.length === stopAt;
       resume();
     };
     const requireOpening = Object.freeze(() => { if (expired) throw Error('declared stop'); });
     const pending = inspect({ profiles, ports: fixture.recordedPorts, requireOpening });
-    if (early || stop) {
+    if (refuse || stopAt) {
       await assert.rejects(pending, { stage: 'ADMISSION_WINDOW' });
       assert.equal(completed(), 64);
     } else {
@@ -61,9 +61,11 @@ export async function checkHistoryPacing(check, paired) {
       assert.ok(results.every(r => r.status === 'CLIENT_ORIGINAL_NOT_RECORDED'));
       assert.equal(completed(), count);
     }
-    assert.deepEqual(delays, expectedDelay === null ? [] : [[64, expectedDelay]]);
+    const expected = expectedDelay === null ? [] : [[64, expectedDelay]];
+    if (correction) expected.push([64, correction]);
+    assert.deepEqual(delays, expected);
     if (count <= 64) assert.deepEqual(samples, []);
-    else assert.deepEqual(samples, stop ? [count - 64, 64] : [count - 64, 64, 64]);
+    else assert.deepEqual(samples, [count - 64, 64, ...Array(expected.length - (stopAt ? 1 : 0)).fill(64)]);
     assert.equal(fixture.backendReads, 0);
     assert.equal(payer.trace.at(-1), 'close');
     assert.equal(trace.at(-1), 'close');
@@ -78,6 +80,22 @@ export async function checkHistoryPacing(check, paired) {
     await run(100, 10.125, 718);
     await run(100, 40, 1);
   });
-  await check('history with a covered window still yields for a stop', () => run(100, 40, 1, { stop: true }));
-  await check('history refuses an early timer before read 65', () => run(100, 10, 721, { early: true }));
+  await check('history with a covered window still yields for a stop', () => run(100, 40, 1, { stopAt: 1 }));
+  await check('history refuses an early timer before read 65', () =>
+    run(100, 10, 721, { wakes: [714.99], refuse: true }));
+  await check('history completes the original window after a short wake', async () => {
+    await run(100, 10, 721, { wakes: [719.75, 0.25], correction: 1 });
+    await run(65, 0, 1001, { wakes: [995], correction: 5 });
+  });
+  await check('history refuses a second short wake without another read', () =>
+    run(100, 10, 721, { wakes: [719.75, 0.125], correction: 1, refuse: true }));
+  await check('history cannot extend a stopped window with a correction', async () => {
+    await run(100, 10, 721, { wakes: [719.75], stopAt: 1 });
+    await run(100, 10, 721, { wakes: [719.75], correction: 1, stopAt: 2 });
+  });
+  await check('history refuses a stalled or unreliable correction clock', async () => {
+    // The last 28 reads already took 997.5 ms. A stale sample cannot earn another delay.
+    for (const step of [0, -0.5, NaN]) await run(100, 35.625, 4, { wakes: [step], refuse: true });
+    await run(100, 10, 721, { wakes: [719.75, -1], correction: 1, refuse: true });
+  });
 }
