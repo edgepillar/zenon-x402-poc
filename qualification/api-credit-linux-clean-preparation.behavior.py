@@ -364,6 +364,84 @@ class WorkloadExample(unittest.TestCase):
             self.assertEqual(run(args, raw, 1024), (1, b""))
         self.assertEqual(run((*args, "--candidate"), line + selection, 1024), (1, b""))
 
+    def test_fresh_rehearsal_example_checks_the_full_transcript_without_staging(self):
+        cmd = (sys.executable, "-I", "-S", "-B", "qualification/check-clean-preparation.py")
+        status, raw = self.example["_capture"]((*cmd, "--rehearse-fresh", "--fresh-example"), b"", 1024)
+        self.assertEqual(status, 0)
+        result = json.loads(raw)
+        self.assertEqual((result["status"], result["example"]), ("FRESH_REHEARSAL_DATA_MATCHED", True))
+        self.assertEqual((result["commands"], result["replies"], result["originals"], result["exactReplays"]),
+                         (106, 105, 100, 1))
+        self.assertEqual((result["manifestVersion"], result["plannedWrites"], result["serviceBatches"]), (11, 18, 4))
+        self.assertEqual((result["host"], result["authority"], result["G1"]), ("SIMULATED", "NONE", "OPEN"))
+        for key in ("stagedFiles", "responsesCollected", "signaturesVerified", "installedPackagesChecked",
+                    "nativeExecutions"):
+            self.assertEqual(result[key], 0)
+
+    def test_fresh_rehearsal_respects_the_private_pair_and_partial_last_batch(self):
+        public = public_template_inputs()
+        status, document = public_template_cli(encode(public))
+        self.assertEqual(status, 0)
+        spec = json.loads(document)
+        options = spec["options"]
+        del options["firstStartMs"], options["lastStartMs"]
+        options.update(batchSize=23, validUntil=options["issuedAt"] + 60, workload=dict(originals=[
+            dict(requestId=f"private.{100 - i}", maxCostUnits=i + 1) for i in range(100)]))
+        status, pair = prepare_fresh_cli(encode(spec))
+        self.assertEqual(status, 0)
+        line, selection = pair.splitlines(keepends=True)
+        args = (sys.executable, "-I", "-S", "-B", "qualification/check-clean-preparation.py", "--rehearse-fresh",
+                "--fresh-inputs-sha256", pin(line)["sha256"], "--selection-sha256", pin(selection)["sha256"])
+        key = public["capabilityPublicKey"].encode()
+        status, raw = self.example["_capture"](args, key + b"\n" + pair, 1024)
+        self.assertEqual(status, 0)
+        result = json.loads(raw)
+        self.assertEqual((result["example"], result["serviceBatches"], result["originals"]), (False, 5, 100))
+        self.assertGreater(result["stagingBytes"], result["buyerChannelBytes"]["input"])
+        for value in (key, public["payerAddress"].encode(), b"private.", b"/", b"ServiceCredit", b"sha256"):
+            self.assertNotIn(value, raw)
+
+    def test_fresh_rehearsal_requires_canonical_public_bytes_and_both_pins(self):
+        public = public_template_inputs()
+        status, document = public_template_cli(encode(public))
+        self.assertEqual(status, 0)
+        spec = json.loads(document)
+        line, selection = encode(spec["options"]), encode(spec["selection"])
+        args = ["--rehearse-fresh", "--fresh-inputs-sha256", pin(line)["sha256"],
+                "--selection-sha256", pin(selection)["sha256"]]
+        key = public["capabilityPublicKey"].encode()
+        pair = line + selection
+        for prefix, data in [(b"", pair), (key + b"=\n", pair), (key + b"\r\n", pair),
+                             (b"A" * 43 + b"\n", pair), (key + b"\n", line + b" " + selection),
+                             (key + b"\n", pair + b"\n"), (key + b"\n", b" " + pair)]:
+            with self.assertRaises(ValueError):
+                self.example["run_example"](args, io.BytesIO(prefix + data))
+        with self.assertRaises(ValueError):
+            self.example["run_example"](["--rehearse-fresh"], io.BytesIO(pair))
+
+    def test_fresh_rehearsal_rejects_a_missing_write_on_readback_without_opening_a_task(self):
+        stages = []
+        assemble = CANDIDATE["assemble_task_channel"]
+
+        def incomplete(*args):
+            raw, staging, manifest = assemble(*args)
+            report = json.loads(staging)
+            report["writes"].pop(1)
+            return raw, encode(report), manifest
+
+        unavailable = Mock(side_effect=AssertionError("unexpected host or task access"))
+        with patch.dict(CANDIDATE, assemble_task_channel=incomplete), patch.dict(
+                GENERATOR["RUNNER"], check_installed_packages=unavailable, binary_pin=unavailable,
+                private_store_directory=unavailable,
+                spending_available_bytes=unavailable):
+            line, selection, public_key = self.example["_rehearsal_example"](GENERATOR)
+            options = GENERATOR["read_fresh_inputs"](io.BytesIO(line + selection), inputs_sha256=pin(line)["sha256"],
+                                                     selection_sha256=pin(selection)["sha256"])
+            with self.assertRaises(ValueError):
+                self.example["_rehearse_fresh"](GENERATOR, options, public_key, stages.append)
+        unavailable.assert_not_called()
+        self.assertEqual(stages[-1], "REHEARSAL_READBACK")
+
     def test_fresh_inputs_refuse_unreviewed_or_extra_fields_before_projection(self):
         line, selection = self.example["example_fresh_inputs"](GENERATOR)
         spec = json.loads(line)
@@ -6714,7 +6792,7 @@ def preparation_shards(suite):
                 yield item
 
     ordered = sorted(cases(suite), key=lambda case: case.id())
-    if len(ordered) < 280 or len({case.id() for case in ordered}) != len(ordered):
+    if len(ordered) < 284 or len({case.id() for case in ordered}) != len(ordered):
         raise ValueError("Incomplete or duplicate preparation selection")
     # Interleave neighboring tests so a group of expensive cases does not
     # consume one job's entire budget. Keep each class together within a job.
