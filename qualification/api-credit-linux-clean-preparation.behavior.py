@@ -3324,6 +3324,55 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                 options[name].clear()
             self.check_planned_stage(obs, stage, host, request, channel, observer, options["review_observer"], expected)
 
+    def test_planned_store_handoff_rechecks_the_original_candidate_without_launch(self):
+        with self.installed_task() as obs, ExitStack() as registration, ExitStack() as reads:
+            raw, options, host, request, channel, observer, expected = self.planned_clean_case()
+            stage = GENERATOR["prepare_planned_clean_fixtures"](raw, **options)
+            plan = json.loads(expected[1])
+            opens = int(plan["fundingStartWindowMs"]["opensAt"])
+            registration.enter_context(self.fresh_layout())
+
+            def channel_review(actual, line):
+                self.assertEqual((actual, line), (request, channel))
+                registration.close()
+                return pin(line)["sha256"]
+
+            def stage_review(selection, line):
+                self.assertEqual((selection, line), tuple(expected[:2]))
+                obs.now = opens - 1
+                reads.enter_context(self.staged_files(obs))
+                return pin(line)["sha256"]
+
+            self.task.exchange_registered = self.task.run = Mock(side_effect=AssertionError("unexpected launch"))
+            prepare = Mock(return_value=object())
+            receipt, report, reserve = stage(self.task, **host, review_channel=channel_review,
+                                             review_staging=stage_review, prepare_stores=prepare)
+            self.assertFalse(report["fundingWindowFitsAtCheck"])
+            prepare.assert_not_called()
+            receipt["manifestPin"].clear()
+            report.clear()
+            obs.now = opens
+            packages = len(obs.packages)
+            self.assertIs(reserve(), prepare.return_value)
+            self.assertEqual(len(obs.packages) - packages, 404)
+            with self.assertRaises(ValueError):
+                reserve()
+            prepare.assert_called_once_with(self.task, manifest_sha256=pin(expected[2])["sha256"])
+            self.task.run.assert_not_called()
+            options["review_observer"].assert_called_once_with(observer)
+            self.assertEqual(self.task.write.call_count, 18)
+
+    def test_missing_exchange_stops_the_planned_handoff_before_layout_writes(self):
+        with self.installed_task() as obs:
+            raw, options, host, *_ = self.planned_clean_case()
+            stage = GENERATOR["prepare_planned_clean_fixtures"](raw, **options)
+            forbidden = Mock(side_effect=AssertionError("unexpected review or reservation"))
+            with self.assertRaises(ValueError):
+                stage(self.task, **host, review_channel=forbidden, review_staging=forbidden, prepare_stores=forbidden)
+            self.assertEqual(obs.stages[-1], "STORE_OWNER")
+            self.task.write.assert_not_called()
+            forbidden.assert_not_called()
+
     def check_planned_stage(self, obs, stage, host, request, channel, observer, review_observer, expected):
         with ExitStack() as registration, ExitStack() as reads:
             self.assertFalse(obs.packages)
@@ -7555,6 +7604,143 @@ try {
                          (floor, 0, floor))
         self.assertEqual((len(self.files), self.task.write.call_count), (14, 14))
         self.assertEqual(self.ports["checked"].call_count, 16)
+
+
+class StoreHandoff(unittest.TestCase):
+    """Observe the gap between staging, reservation and return without any real files or owner."""
+
+    def setUp(self):
+        self.root = Path("/synthetic")
+        self.exchange = Mock()
+        self.task = SimpleNamespace(scratch=self.root, exchange_registered=self.exchange)
+        self.plan = dict(version=2, manifestVersion=11, manifestPin=pin(b"reviewed manifest"),
+                         sourcePinsSha256="a" * 64, runtimeBinaryPin=pin(b"reviewed node"),
+                         requiredAfterStagingBytes="10737483776",
+                         fundingStartWindowMs=dict(opensAt="1000", closesBefore="2000"))
+        self.required = int(self.plan["requiredAfterStagingBytes"])
+        self.spending = dict(allowedRoot=str(self.root / "budget"))
+        self.report = {key: self.plan[key] for key in
+                       ("manifestVersion", "manifestPin", "sourcePinsSha256", "runtimeBinaryPin")}
+        self.report.update(status="CANDIDATE_FILE_CHECKS_MATCHED", spendingFixtureDeviceObservation="MATCH",
+                           spendingRequiredFreeBytes=str(self.required), spendingAvailableFreeBytes=str(self.required),
+                           spendingCapacityFitsAtCheck=True, fundingWindowFitsAtCheck=True)
+        self.prepare = Mock(return_value=object())
+        self.read = Mock(return_value=self.report)
+        self.available = Mock(return_value=self.required)
+        self.now = 1000
+        self.stages = []
+        self.dirs = {self.root / name: SimpleNamespace(st_dev=7, st_ino=i)
+                     for i, name in enumerate(("", *CANDIDATE["LAYOUT_NAMES"]), start=1)}
+        clock = SimpleNamespace(time_ns=lambda: self.now * 1000000)
+        ports = ExitStack()
+        self.addCleanup(ports.close)
+        ports.enter_context(patch.dict(os.environ, SPV_TASK_SCRATCH=str(self.root)))
+        ports.enter_context(patch.dict(GENERATOR["_store_handoff"].__globals__, time=clock))
+        ports.enter_context(patch.dict(GENERATOR["RUNNER"], private_store_directory=self.dirs.__getitem__,
+                                       check_staged_candidate=self.read, spending_available_bytes=self.available))
+        self.layout = CANDIDATE["task_layout"](self.task, self.root)
+
+    def handoff(self):
+        return GENERATOR["_store_handoff"](self.task, self.layout, self.plan, self.spending,
+                                           self.prepare, self.stages.append)
+
+    def refuse(self, stage, *, prepared=False, error=ValueError):
+        reserve = self.handoff()
+        with self.assertRaises(error) as refusal:
+            reserve()
+        self.assertEqual(self.stages[-1], stage)
+        with self.assertRaises(ValueError):
+            reserve()
+        self.assertEqual(self.prepare.call_count, int(prepared))
+        self.exchange.assert_not_called()
+        return refusal.exception
+
+    def test_last_permitted_millisecond_and_exact_capacity(self):
+        reserve = self.handoff()
+        self.now = 1999
+        self.assertIs(reserve(), self.prepare.return_value)
+        self.assertEqual(self.available.call_count, 2)
+        self.prepare.assert_called_once_with(self.task, manifest_sha256=self.plan["manifestPin"]["sha256"])
+
+    def test_replaced_directory_stops_before_readback(self):
+        self.dirs[self.root / "provider/observers"].st_ino += 1
+        self.refuse("STAGED_TASK")
+        self.read.assert_not_called()
+
+    def test_different_runtime_from_readback(self):
+        self.report["runtimeBinaryPin"] = pin(b"other")
+        self.refuse("STAGED_FILE_CHECK")
+
+    def test_fixture_device_mismatch(self):
+        self.report["spendingFixtureDeviceObservation"] = "FILE_DEVICE_DIFFERS"
+        self.refuse("STORE_DEVICE")
+
+    def test_exchange_support_lost_before_reservation(self):
+        self.task.exchange_registered = None
+        self.refuse("STORE_OWNER")
+
+    def test_short_readback_cannot_be_replaced_with_a_later_larger_measurement(self):
+        self.report.update(spendingAvailableFreeBytes=str(self.required - 1), spendingCapacityFitsAtCheck=False)
+        caught = self.refuse("STORE_CAPACITY", error=GENERATOR["CapacityError"])
+        self.assertEqual(caught.shortfall_bytes, 1)
+        self.available.assert_not_called()
+
+    def test_space_falls_after_readback(self):
+        self.available.return_value = self.required - 1
+        self.refuse("STORE_CAPACITY", error=GENERATOR["CapacityError"])
+
+    def test_space_falls_during_reservation(self):
+        self.available.side_effect = [self.required, self.required - 1]
+        self.refuse("STORE_CAPACITY", prepared=True, error=GENERATOR["CapacityError"])
+
+    def test_early_readback_cannot_authorize_reservation(self):
+        self.report["fundingWindowFitsAtCheck"] = False
+        self.refuse("STORE_WINDOW")
+
+    def test_clock_moves_before_open_after_readback(self):
+        self.now = 999
+        self.refuse("STORE_WINDOW")
+
+    def test_exclusive_cutoff_reached_before_reservation(self):
+        self.now = 2000
+        self.refuse("STORE_WINDOW")
+
+    def test_exclusive_cutoff_reached_during_reservation(self):
+        self.prepare.side_effect = lambda *a, **kw: setattr(self, "now", 2000)
+        self.refuse("STORE_WINDOW", prepared=True)
+
+    def test_stage_recorder_cannot_carry_the_reservation_past_the_cutoff(self):
+        def record(stage):
+            if stage == "STORE_RESERVATION":
+                self.now = 2000
+        reserve = GENERATOR["_store_handoff"](self.task, self.layout, self.plan, self.spending, self.prepare, record)
+        with self.assertRaises(ValueError):
+            reserve()
+        self.prepare.assert_not_called()
+
+    def test_directory_changes_during_reservation(self):
+        self.prepare.side_effect = lambda *a, **kw: setattr(self.dirs[self.root / "budget"], "st_ino", 9)
+        self.refuse("STORE_OWNER", prepared=True)
+
+    def test_directory_changes_during_the_final_measurement(self):
+        def change_parent(_):
+            self.dirs[self.root / "funding"].st_ino += 9
+            return self.required
+        self.available.side_effect = change_parent
+        self.refuse("STORE_OWNER")
+
+    def test_owner_failure_preserves_original_error_and_consumes_handoff(self):
+        failure = OSError("reservation failed")
+        self.prepare.side_effect = failure
+        self.assertIs(self.refuse("STORE_RESERVATION", prepared=True, error=OSError), failure)
+
+    def test_wrong_manifest_or_refusal_plan_cannot_produce_a_handoff(self):
+        for version, manifest in ((3, 12), (2, 12), (3, 11)):
+            self.plan.update(version=version, manifestVersion=manifest)
+            with self.assertRaises(ValueError):
+                self.handoff()
+        self.read.assert_not_called()
+        self.prepare.assert_not_called()
 
 
 SHARDS = 4

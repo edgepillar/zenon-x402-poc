@@ -5880,6 +5880,49 @@ The first call reads no installed packages, private frames or task
 directories. Neither call generates keys, signs requests or runs the
 applications.
 
+#### Defer the clean store reservation until the start window
+
+Choose this form **instead of** the two-result staging call above when
+the same trusted owner will also [reserve the managed store channels](#reserve-the-managed-store-channels).
+The default call still returns just the receipt and file check. The v12
+refusal flow cannot reserve clean stores.
+
+```python
+receipt, file_check, reserve_once = stage(
+    task, node_path=str(target_node), runtime_pin=reviewed_node_pin, parts=parts,
+    review_channel=review_channel, review_staging=review_staging,
+    prepare_stores=owner_prepare_stores,
+)
+
+# Keep the original task open. Call once inside the reviewed start window.
+reservation = reserve_once()
+```
+
+Supply a trusted reservation function accepting the original task and
+the keyword `manifest_sha256`. It must only prepare the owner resources
+and return the unlaunched reservation. The task must support
+`exchange_registered` before staging. A callable method alone cannot
+establish SQLite sidecar accounting or permission to execute.
+
+The staging report may be early. At reservation time the generator
+rechecks the manifest, runtime, sources, installed packages and staged
+files against the original review. Private binary inputs still receive
+metadata checks only. The generator then checks the original directories,
+space and clock around the owner call. It never requests new responses.
+
+| Last stage | Condition to check |
+| --- | --- |
+| `STAGED_TASK` or `STAGED_FILE_CHECK` | The original task, directory identities and reviewed pins must still match. |
+| `STORE_DEVICE` | The run profile and its directory must match the selected device. |
+| `STORE_OWNER` | All five directories and the managed exchange method must remain available. |
+| `STORE_SPACE_READ` or `STORE_CAPACITY` | Refresh the spending measurement. A measured shortfall carries the required and available bytes. |
+| `STORE_WINDOW` | The start time includes `opensAt` and excludes `closesBefore`. |
+| `STORE_RESERVATION` | Check the final binding and clock, then the owner's reservation outcome. |
+
+The first attempt consumes the handoff even if a check fails. A late
+failure can leave registered files. Preserve them for review and propagate
+the error without retrying. This handoff grants no launch permission.
+
 #### Prepare a payment mismatch before opening a task
 
 Use a separate purchase selection and fresh task for this case. The

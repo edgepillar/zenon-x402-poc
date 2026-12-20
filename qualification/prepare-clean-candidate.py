@@ -2199,6 +2199,12 @@ def _stage_and_check(task, selection_bytes, plan, parts, mark_stage, captured_ma
     layout = task_layout(task, scratch, expected_layout)
     require(str(layout[0][1]) == plan["expectedDevice"])
     staged = _stage_reviewed(task, selection_bytes, plan, parts, mark_stage, captured_manifest, layout=layout)
+    return staged, check_reviewed_files(task, layout, plan, mark_stage)
+
+
+def check_reviewed_files(task, layout, plan, mark_stage):
+    """Read the staged bytes against the original review without reserving outputs."""
+    scratch = layout[0][0]
     mark_stage("STAGED_TASK")
     task_layout(task, scratch, layout)
     report = RUNNER["check_staged_candidate"](scratch, plan["manifestPin"]["sha256"], mark_stage)
@@ -2212,7 +2218,7 @@ def _stage_and_check(task, selection_bytes, plan, parts, mark_stage, captured_ma
         require(report["executionMode"] == RUNNER["REFUSAL_MODE"]
                 and report["handoffRefusalSha256"] == plan["handoffRefusalSha256"]
                 and "recordedHistoryInputPin" not in report)
-    return staged, report
+    return report
 
 
 def _stage_installed(task, scratch, inputs, parts, mark_stage, layout):

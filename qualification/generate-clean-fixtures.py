@@ -304,13 +304,14 @@ def _planned_stage(purchase_bytes, options, review_messages, responses, *, revie
 
     pending = [(purchase_bytes, read_groups, keys)]
 
-    def stage(task, *, node_path, runtime_pin, parts, review_channel, review_staging):
+    def stage(task, *, node_path, runtime_pin, parts, review_channel, review_staging, prepare_stores=None):
         require(bool(pending))
         raw, read, retained = pending.pop()
         with io.BytesIO(raw) as stream:
             return _generate_fixtures(
                 task, stream, **options, node_path=node_path, runtime_pin=runtime_pin, parts=parts,
                 review_channel=review_channel, review_staging=review_staging, provision_layout=True,
+                prepare_stores=prepare_stores,
                 read_groups=read, retained_keys=retained, review_before_read=None,
                 review_reference=review_reference, review_refusal=review_refusal)
 
@@ -732,12 +733,63 @@ def _channel_space(root, request, channel, private_bytes):
     return spending, minimum
 
 
+def _store_handoff(task, layout, plan, spending, prepare_stores, mark_stage):
+    """Return one deferred reservation. Never retain response readers or launch the command."""
+    require(plan["version"] == 2 and plan["manifestVersion"] == RUNNER["MANIFEST_VERSION"])
+    root = layout[0][0]
+    required = int(plan["requiredAfterStagingBytes"])
+    opens = int(plan["fundingStartWindowMs"]["opensAt"])
+    closes = int(plan["fundingStartWindowMs"]["closesBefore"])
+    pending = [prepare_stores]
+
+    def check_binding():
+        require(callable(getattr(task, "exchange_registered", None)))
+        CANDIDATE["task_layout"](task, root, layout)
+
+    def check_owner(*, reserving):
+        mark_stage("STORE_OWNER")
+        check_binding()
+        mark_stage("STORE_SPACE_READ")
+        available = RUNNER["spending_available_bytes"](spending)
+        mark_stage("STORE_CAPACITY")
+        CANDIDATE["require_capacity"](required, available)
+        mark_stage("STORE_OWNER")
+        check_binding()
+        mark_stage("STORE_WINDOW")
+        require(opens <= time.time_ns() // 1_000_000 < closes)
+        if reserving:
+            # The stage recorder can also consume time. Leave no callback
+            # between the last binding and clock checks and the reservation.
+            mark_stage("STORE_RESERVATION")
+            check_binding()
+            require(opens <= time.time_ns() // 1_000_000 < closes)
+
+    def reserve():
+        require(bool(pending))
+        prepare = pending.pop()
+        # Staging may precede the start window. Never reuse the old observations.
+        report = CANDIDATE["check_reviewed_files"](task, layout, plan, mark_stage)
+        mark_stage("STORE_DEVICE")
+        require(report["spendingFixtureDeviceObservation"] == "MATCH")
+        mark_stage("STORE_CAPACITY")
+        CANDIDATE["require_capacity"](required, int(report["spendingAvailableFreeBytes"]))
+        require(report["spendingCapacityFitsAtCheck"] is True)
+        mark_stage("STORE_WINDOW")
+        require(report["fundingWindowFitsAtCheck"] is True)
+        check_owner(reserving=True)
+        result = prepare(task, manifest_sha256=plan["manifestPin"]["sha256"])
+        check_owner(reserving=False)
+        return result
+
+    return reserve
+
+
 def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, observations_sha256,
                        node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
                        workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
                        parts, review_channel, review_staging, review_refusal, read_responses=None, read_groups,
                        retained_keys, review_before_read, review_reference, provision_layout=False, before_layout=None,
-                       mark_stage=lambda _stage: None):
+                       mark_stage=lambda _stage: None, prepare_stores=None):
     """Use the compact purchase stream, independent reviews and synthetic responses.
 
     Select exactly one reader. read_responses receives service batch lines,
@@ -745,6 +797,10 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
     Both receive the observer line. Any refusal escapes the task without retry.
     """
     mark_stage("FIXTURE_INPUTS")
+    if prepare_stores is not None:
+        mark_stage("STORE_OWNER")
+        require(review_refusal is None and provision_layout is True and callable(prepare_stores)
+                and callable(getattr(task, "exchange_registered", None)))
     require((read_responses is None and callable(read_groups))
             or (read_groups is None and callable(read_responses)))
     workload, originals, profile_limits, runtime_pin, private_pins = _fixture_inputs(
@@ -862,6 +918,9 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         return CANDIDATE["stage_and_check_handoff_refusal"](
             task, selection, staging, staging_sha256=staging_digest, handoff_refusal_sha256=selector_digest,
             parts=parts, mark_stage=mark_stage, expected_layout=layout)
-    return CANDIDATE["stage_and_check_installation"](
+    staged = CANDIDATE["stage_and_check_installation"](
         task, selection, staging, staging_sha256=staging_digest, parts=parts, mark_stage=mark_stage,
         expected_layout=layout)
+    if prepare_stores is None:
+        return staged
+    return (*staged, _store_handoff(task, layout, plan, spending, prepare_stores, mark_stage))
