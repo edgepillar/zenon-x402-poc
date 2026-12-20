@@ -21,6 +21,7 @@ RUNNER = CANDIDATE["RUNNER"]
 require, pin, decode = CANDIDATE["require"], CANDIDATE["pin"], CANDIDATE["decode"]
 encode, LIMIT = CANDIDATE["encode"], CANDIDATE["LIMIT"]
 check_fresh_task = CANDIDATE["check_fresh_task"]
+CapacityError = CANDIDATE["CapacityError"]
 LayoutCapacityError = CANDIDATE["LayoutCapacityError"]
 
 
@@ -429,6 +430,22 @@ def _profile_window(scenario, originals, profile_limits, total_ms, issued_at, va
     return window, templates
 
 
+def _channel_space(root, request, channel, private_pins):
+    """Count only bytes already fixed by this purchase and the two bound profiles."""
+    host = decode(decode(request)["hostReceipt"])
+    budget, _ = CANDIDATE["task_roots"](root)
+    spending = dict(allowedRoot=str(budget), filePolicy=host["filePolicy"])
+    floor = RUNNER["spending_required_bytes"](spending["filePolicy"])
+    plan = decode(channel)
+    # Service headers can be shorter than the projected input. Only count
+    # the funding commands. The full reply count already includes funding.
+    fixed = (plan["fundingCommandsPin"], plan["rpcFixturePin"], *plan["taskProfilePins"].values(),
+             *private_pins.values())
+    minimum = floor + sum(row["bytes"] for row in fixed) + plan["buyerChannelBytes"]["output"]
+    CANDIDATE["require_capacity"](minimum, int(host["availableBytes"]))
+    return spending, minimum
+
+
 def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, observations_sha256,
                        node_path, runtime_pin, source_pins_sha256, reserved_bytes, max_database_bytes,
                        workload, batch_size, issued_at, valid_until, profile_limits, bootstrap_ms, total_ms,
@@ -464,6 +481,7 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
     mark_stage("FIXTURE_TASK")
     root = task.scratch
     initial = RUNNER["private_store_directory"](root)
+    required_bytes = None
 
     def check_owner():
         mark_stage("FIXTURE_TASK")
@@ -472,6 +490,11 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         require((current.st_dev, current.st_ino) == (initial.st_dev, initial.st_ino))
         mark_stage("PRIVATE_PINS")
         require(RUNNER["synthetic_fixture_pins"](parts) == private_pins)
+        if required_bytes is not None:
+            mark_stage("FIXTURE_SPACE_READ")
+            available = RUNNER["spending_available_bytes"](spending)
+            mark_stage("FIXTURE_CAPACITY")
+            CANDIDATE["require_capacity"](required_bytes, available)
         mark_stage("FUNDING_WINDOW")
         require(time.time_ns() // 1_000_000 < closes_before_ms)
 
@@ -482,6 +505,8 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         purchase_input=purchase, provision_layout=provision_layout, mark_stage=mark_stage,
         layout_closes_before_ms=closes_before_ms if provision_layout else None, layout_messages=layout_messages,
         before_layout=before_layout)
+    mark_stage("CHANNEL_CAPACITY")
+    spending, required_bytes = _channel_space(root, request, channel, private_pins)
     check_owner()
     mark_stage("CHANNEL_REVIEW")
     channel_digest = review_channel(request, channel)
@@ -523,9 +548,15 @@ def _generate_fixtures(task, stream, *, selection_sha256, material_sha256, obser
         observer_response=response, profile_limits=profile_limits, bootstrap_ms=bootstrap_ms, total_ms=total_ms,
         parts=parts, refusal=review_refusal is not None, mark_stage=mark_stage,
         review_reference=checked_reference if review_reference is not None else None)
-    check_owner()
     mark_stage("STAGING_REVIEW")
     plan = decode(staging)
+    # The manifest and all 17 inputs are now known, including the larger
+    # manifest in the separate handoff refusal flow.
+    total = int(plan["requiredBeforeStagingBytes"])
+    require(total >= required_bytes)
+    required_bytes = total
+    check_owner()
+    mark_stage("STAGING_REVIEW")
     if review_reference is not None:
         mark_stage("HANDOFF_REFERENCE_REVIEW")
         require(reviewed_pin is not None and encode(plan.get("referenceManifestPin")) == encode(reviewed_pin))
