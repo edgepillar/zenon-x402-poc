@@ -73,7 +73,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 48 |
-| Simulated exchange | 249 |
+| Simulated exchange | 256 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -1011,7 +1011,8 @@ require a compatible owner and their original directory checks.
 
 The Linux path is unexecuted. Use a separately approved, fresh, empty
 task per check. In the owner process, choose exactly one of `links`,
-`admission`, `exports` or `startup`. Prepare the corresponding reviewed selection
+`admission`, `exports`, `startup` or [`readiness`](#check-both-applications-on-one-installation).
+Prepare the corresponding reviewed selection
 described below. The selection includes the digest of the current source
 plan. Regenerate that plan after changing the runner. Keep the task open
 through retention. Use a trusted supervisor that retains both streams
@@ -1045,6 +1046,7 @@ and storage reserves. Keep command paths and all receipts private.
 | `admission` | `linux-package-admission` | 8 |
 | `exports` | `linux-package-exports` | 14 |
 | `startup` | `linux-package-startup` | 16 |
+| `readiness` | `linux-package-readiness` | 22 |
 
 Give the returned command unchanged to the bounded foreground supervisor
 in the same task. It supplies `SPV_TASK_SCRATCH` and may keep its own
@@ -1055,7 +1057,7 @@ runner locks and fills the start record before any child launch. Writers
 only append to the selected empty files after checking the opened
 descriptors. Extra names in the reserved directory stop the check.
 
-For all four reserved modes the runner reads back the selection, start
+For every reserved mode the runner reads back the selection, start
 record and every output before each child and before reporting success.
 It compares completed files against the bytes captured from each process
 and requires all remaining slots to be empty. This includes the exact
@@ -1241,6 +1243,51 @@ Preserve partial observations on failure. Only exit zero with
 `PACKAGE_STARTUP_CHECKS_MATCHED` records both decoder observations.
 The provider remains `HELD`. No valid profile, private fixture, database
 operation, network exchange, payment or native G1 result is established.
+
+#### Check both applications on one installation
+
+Use `readiness` when one approved Linux task must cover the package
+links, both admissions, the installed exports and both CLI decoders.
+Separate `exports` and `startup` tasks each run two admission processes.
+The combined path runs that pair once. It needs its own reviewed selection
+and an existing installation. It starts no install or funding operation.
+
+Build the private selection with the same Node path, runtime pin,
+source plan digest and funding variant used for the intended candidate.
+Review all eight fields and pin the exact bytes before reserving the task.
+
+```python
+selection = runner["canonical_line"](dict(
+    version=2, nodePath=str(target_node), runtimeBinaryPin=reviewed_node_pin,
+    sourcePinsSha256=reviewed_source_pins_sha256, retainedFunding=False,
+    links="G1_SOURCES_WITHOUT_EVALUATION", exports="SDK_NOBLE_X402_WS",
+    startup="BOTH_CLI_PUBLIC_PROFILES",
+))
+```
+
+Use the [owner reservation](#reserve-package-evidence-before-foreground-capture)
+with `mode="readiness"`. The version 1 selections keep their original
+scopes. Direct stdin cannot start this sequence. Six processes share
+one 60-second deadline. Each step requires the earlier captures to match.
+
+| Order | Required result |
+| --- | --- |
+| 1 | Link the selected sources without evaluating installed packages. |
+| 2 and 3 | Observe buyer and provider `READY` in separate processes. |
+| 4 | Check all eight installed exports under the source guard. |
+| 5 and 6 | Observe the buyer and provider public profile refusals and the provider's `HELD` status. |
+
+Before the first process and after each exit the runner checks the
+runtime and all 404 selected package files. It compares file identities
+on both sides of each content scan. A replacement with identical bytes
+still stops the sequence. The diagnostic `PACKAGE_NNN_IDENTITY` identifies
+the file by its position in the plan. The private report contains no raw
+installation identities. Changes between observations may go undetected.
+
+Require `PACKAGE_READINESS_CHECKS_MATCHED`, `packageFileIdentitiesMatched`
+set to true, all 22 retained files, the owner's matching record and
+successful task closure. A simulation exercised this path. Native Linux
+execution, operational profiles, installed interop and G1 remain unverified.
 
 #### Proposed hosted package check
 
