@@ -7016,6 +7016,58 @@ The provider, RPC fixture and payer setup never start in this mode.
 It does not test the v12 payment handoff, recovery or service delivery.
 `productAcceptance` remains `NOT_ESTABLISHED`.
 
+## Reserve process evidence for a full candidate
+
+The task owner can register the runner's entire output directory after
+staging and the file-only check. This is a source implementation with
+simulated process and storage tests. It has not run on Linux.
+
+**Do not launch with a supervisor that cannot separately account for the
+durable files.** The reservation covers only the runner's captures.
+Database creation, SQLite sidecars, journal initialization and atomic
+journal replacements need their own ownership support. The first database
+and journal paths must still start absent. No placeholder, later directory
+scan or capture receipt grants ownership of those files.
+
+For a separately approved task with that support, load the runner in
+the owner and select exactly one mode. Preparation returns a command and
+a single-use completion callback. It does not start any process.
+
+```python
+command, finish = runner["prepare_candidate_evidence"](
+    task, python=reviewed_python, manifest_sha256=reviewed_manifest_sha256,
+    mode="clean",
+)
+```
+
+| Mode | Manifest | Files under `linux-cli-acceptance` | Final result version |
+| --- | --- | ---: | ---: |
+| `clean` | v11 without retained SPV | 45 | 36 |
+| `handoff-refusal` | v12 | 32 | 38 |
+
+Each set includes a selection, start marker, inputs, result and the
+process and stream records for the selected path. Reserve up to 256 KiB
+for the selection, 2 MiB for the buyer exchange output, 256 KiB plus
+one byte for clean recovery output and 64 KiB per other file. Allow
+separately for fixtures, supervisor output, storage overhead, time for
+readback, the spending floor and other reservations.
+
+The returned command binds both digests and the execution mode. Only
+that command can use the reserved files. It compares the preflight
+and offer refusal captures before payer setup. Each probe read checks
+its own stream while other processes may still be writing. The final
+readback requires every selected writer to have closed and its actual
+bytes to match. The command emits a private JSON receipt instead of
+the ordinary completion line.
+
+Apply the [owner checks](#reserve-package-evidence-before-foreground-capture)
+to the unmodified command and its actual receipt. Require
+`RUNNER_EVIDENCE_MATCHED`, retention of all reserved files, a private
+`linux-cli-acceptance.json` record and successful task closure.
+`durableFilesRegisteredByRunner` remains false and `productAcceptance`
+remains `NOT_ESTABLISHED`. Preserve partial evidence on failure. Never
+retry the reservation or reuse the task.
+
 ## Future managed invocation
 
 Before attempting a full run, confirm that the task owner can account
@@ -7033,10 +7085,11 @@ ELF64 for x86-64 or ARM64. On Linux the target must match the host. An
 offline file check on another system accepts either target. These checks
 cannot establish the Node version or verify dynamic library availability.
 
-Both modes require the output path to be absent before the first runtime
-read. The file check samples it again before reporting success. Execution
-uses exclusive directory creation, so a competing creator stops the run
-without replacing any evidence. A successful check reserves no path.
+The file check and ordinary execution require the output path to be
+absent before the first runtime read. The file check samples it again
+before reporting success. Ordinary execution uses exclusive directory
+creation. The separate reserved command above verifies the exact existing
+directory and registered files. A successful file check reserves no path.
 
 On a caught failure the runner exits with status 1 and writes
 `API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN` followed by a separate `stage=` line

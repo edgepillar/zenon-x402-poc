@@ -3130,7 +3130,254 @@ class ExchangeTests(unittest.TestCase):
             "offer-refusal.process.private.json", "preflight.stdout.private.json"))
         self.exercise_candidate([(1010000, 0, stage, case) for case, stage in cases], offer_only=True)
 
-    def exercise_candidate(self, cases, *, preflight_only=False, offer_only=False):
+    def test_registered_execution_preserves_exact_clean_and_refusal_outputs(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", case) for case in ("complete", "refusal-ok")],
+                                capture_fault="matched")
+
+    def test_registered_execution_cannot_change_modes_or_reuse_a_reservation(self):
+        for fault in ("wrong-plan", "other-mode", "occupied", "changed-id", "wrong-selection", "short-reservation"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "EXECUTION_RESERVATION", "complete")], capture_fault=fault)
+
+    def test_registered_execution_withholds_success_on_partial_or_changed_captures(self):
+        for fault in ("missing", "short-write", "extra", "rewritten", "owner-drift", "child-failure",
+                      "preflight-drift", "refusal-drift", "payer-drift"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "EXECUTION_EVIDENCE", "complete")], capture_fault=fault)
+
+    def test_registered_execution_routes_buyer_pipes_to_owned_files_only(self):
+        scope = runpy.run_path(str(HARNESS))
+        folder, captures = Path("/declared"), {}
+        files = SimpleNamespace(mode="clean", folder=folder, open=lambda path: capture_file(captures, path.name))
+        owned = scope["_ExecutionOutputs"](files)
+        buyer = scope["exchange"]
+        marker = b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"
+        proc = Transcript([("profile", PROFILE), *closed_streams(marker)], exit_code=1)
+        with proc.patched_ports(buyer):
+            report = buyer("node", Path("."), owned, "offer-refusal", PROFILE, b"", [], [], 100, 5, {})
+        self.assertEqual(report["status"], "PUBLIC_PROFILE_REFUSAL_PROCESS_PASS")
+        self.assertFalse(proc.open_fds or proc.files_created)
+        self.assertEqual(captures, {"offer-refusal.process.private.json": scope["canonical_line"](report),
+                                    "offer-refusal.output.private.bin": b"", "offer-refusal.stdout.private.bin": b"",
+                                    "offer-refusal.stderr.private.bin": marker})
+        self.assertEqual(owned.captured, {name: scope["pin"](raw) for name, raw in captures.items()})
+        with self.assertRaises(ValueError), owned.open(folder / "run.output.private.bin") as stream:
+            stream.write(b"a" * scope["CAPS"]["runReplies"])
+            stream.write(b"b")
+
+    def execution_capture(self, scope, manifest, data, fault):
+        # Use the real owner reservation, candidate flow, writers, final readback
+        # and retention. Each declared process supplies only in-memory output.
+        ports = scope["main"].__globals__
+        pin, encode = scope["pin"], scope["canonical_line"]
+        root = Path("/owned")
+        folder = root / "linux-cli-acceptance"
+        refusal = manifest["version"] == 12
+        mode = "handoff-refusal" if refusal else "clean"
+        manifest["fixturePins"].update({k: pin(v) for k, v in data.items()})
+        manifest["fixturePins"]["rpcTls"] = pin(b"x" * scope["PRIVATE_FIXTURE_SIZES"]["rpcTls"][0])
+        manifest["fixturePins"]["providerTls"] = pin(b"test-frame")
+        raw = encode(manifest)
+        system = SimpleNamespace(platform="linux", stdout=SimpleNamespace(buffer=io.BytesIO()), stderr=io.StringIO())
+        slots, ids, retained, calls = {}, {}, {}, []
+        read, probe, exchange, ledger = (ports[k] for k in ("checked", "bounded_stage", "exchange", "ledger_stage"))
+        provider_ctor, rpc_ctor = ports["ProviderProcess"], ports["RpcFixtureProcess"]
+        provider, rpc = provider_ctor.return_value, rpc_ctor.return_value
+
+        def write(relative, value, *, disposable):
+            path = root / relative
+            self.assertFalse(disposable)
+            self.assertEqual(path.parent, folder)
+            self.assertNotIn(path.name, slots)
+            if fault == "short-reservation" and len(slots) == 5:
+                raise OSError("declared write stop")
+            slots[path.name] = value
+            ids[path.name] = len(slots) + 1
+            return path
+
+        def preserve(path, *, expected_sha, expected_bytes):
+            self.assertEqual(path.parent, folder)
+            retained[path.name] = slots.pop(path.name)
+            self.assertEqual(pin(retained[path.name]), dict(sha256=expected_sha, bytes=expected_bytes))
+            return pin(retained[path.name])
+
+        def checked(path, cap, private):
+            if path.parent == folder:
+                self.assertTrue(private)
+                self.assertLessEqual(len(slots[path.name]), cap)
+                return slots[path.name]
+            if path == root / "manifest.private.json":
+                return raw
+            if path == root / scope["FILES"]["providerTls"]:
+                return b"test-frame"
+            return read(path, cap, private)
+
+        def info(path, cap, private):
+            size = len(slots[path.name])
+            if size > cap:
+                raise ValueError("occupied")
+            return SimpleNamespace(st_dev=7, st_ino=ids[path.name], st_uid=12, st_nlink=1,
+                                   st_mode=stat.S_IFREG | 0o600, st_size=size, st_mtime_ns=10, st_ctime_ns=11)
+
+        def record(outdir, name, *, bounded=False):
+            calls.append(name)
+            self.assertIsInstance(outdir, scope["_ExecutionOutputs"])
+            writer = scope["evidence_writer"](outdir)
+            for kind in ("process", "stdout", "stderr", "output"):
+                if kind == "output" and (bounded or name == "rpc-fixture"):
+                    continue
+                ext = "json" if kind == "process" or (bounded and kind == "stdout") else "bin"
+                key = f"{name}.{kind}.private.{ext}"
+                if key == "provider.stderr.private.bin" and fault == "missing":
+                    continue
+                payload = b"{}\n" if kind == "process" else b""
+                if name == "observer-preparation" and kind == "stdout":
+                    payload = encode(dict(authority="NONE", status="RETAINED_OBSERVER_READY", version=1))
+                elif bounded and kind == "stdout" and (name not in ("ledger-before", "ledger-after") or refusal):
+                    payload = read(folder / key, 65536, True)
+                if key in ("run.output.private.bin", "recovery.output.private.bin"):
+                    payload = b"r" * 70000
+                with writer(outdir / key) as stream:
+                    stream.write(payload[:5])
+                    stream.flush()
+                    stream.write(payload[5:])
+            if name == "recovery":
+                if fault == "extra":
+                    slots["other"] = b"unknown"
+                if fault == "rewritten":
+                    slots["run.output.private.bin"] = b"s" * 70000
+            if name == "offer-refusal" and fault == "refusal-drift":
+                slots["offer-refusal.process.private.json"] = b"[]\n"
+            if (name, fault) in (("preflight", "preflight-drift"), ("payer-setup", "payer-drift")):
+                # Still valid JSON. It must match the captured bytes before use.
+                slots[name + ".stdout.private.json"] += b" "
+
+        def stage(*args, **kwargs):
+            if args[6] != "observer-preparation":
+                probe(*args, **kwargs)
+            record(args[2], args[6], bounded=True)
+
+        def buyer(*args, **kwargs):
+            result = exchange(*args, **kwargs)
+            record(args[2], args[3])
+            if args[3] == "run":
+                kwargs["prepare_observer"]()
+            return result
+
+        def stopped(*args):
+            result = ledger(*args)
+            record(args[2], args[6], bounded=True)
+            return result
+
+        def stream(path, flags):
+            stop = fault == "short-write" and path.name == "result.private.json"
+            return capture_file(slots, path.name, incomplete="short" if stop else None)
+
+        task = SimpleNamespace(scratch=root, write=write, preserve=preserve, record=Mock(),
+                               store=SimpleNamespace(object=Mock()))
+        files = SimpleNamespace(**vars(ports["os"]), O_WRONLY=1, O_APPEND=2, O_NONBLOCK=4, O_NOFOLLOW=8,
+                                open=lambda path, flags: path, fstat=lambda path: info(path, 0, True),
+                                fdopen=stream, close=Mock(), lockf=Mock(), F_TLOCK=2)
+        directory = SimpleNamespace(st_dev=7, st_ino=1, st_uid=12, st_mode=stat.S_IFDIR | 0o700)
+        with patch.dict(ports, sys=system, os=files, read_manifest=scope["read_manifest"], checked=checked,
+                        checked_stat=info, bounded_stage=stage, exchange=buyer, ledger_stage=stopped,
+                        fresh_file=Mock(side_effect=AssertionError), save=Mock(side_effect=AssertionError),
+                        private_store_directory=lambda p: SimpleNamespace(st_dev=7, st_ino=1 if p == root else 2)), \
+                patch.object(Path, "stat", return_value=directory), \
+                patch.object(Path, "iterdir", lambda path: (path / name for name in slots)):
+            options = dict(python="/runtime/python", manifest_sha256=pin(raw)["sha256"], mode=mode)
+            prepare = scope["prepare_candidate_evidence"]
+            if fault == "wrong-plan":
+                with self.assertRaises(ValueError):
+                    prepare(task, **dict(options, mode="handoff-refusal"))
+                self.assertFalse(slots)
+                return
+            if fault == "short-reservation":
+                with self.assertRaises(OSError):
+                    prepare(task, **options)
+                self.assertEqual(len(slots), 5)
+                self.assertFalse(retained or calls)
+                return
+            command, finish = prepare(task, **options)
+            self.assertEqual(len(slots), 32 if refusal else 45)
+            self.assertFalse(calls)
+            self.assertEqual(command[5], scope["REFUSAL_MODE"] if refusal else "--execute-candidate")
+            system.argv = command[4:]
+            if fault == "occupied":
+                slots["result.private.json"] = b"original"
+            if fault == "changed-id":
+                ids["provider.process.private.json"] += 100
+            if fault == "other-mode":
+                system.argv[1] = scope["REFUSAL_MODE"]
+            if fault == "wrong-selection":
+                system.argv[3] = "0" * 64
+            # Keep the simulated child boundaries and the actual candidate order.
+            rpc.start.side_effect = self.record_start(
+                rpc.start.side_effect, lambda: record(rpc_ctor.call_args.args[0], "rpc-fixture"))
+            provider.start.side_effect = self.record_start(
+                provider.start.side_effect, lambda: record(provider_ctor.call_args.args[2], "provider"))
+            code = scope["cli"]()
+            output = system.stdout.buffer.getvalue()
+            stops = {"preflight-drift": ("PREFLIGHT", ["preflight"]),
+                     "refusal-drift": ("EXECUTION_READBACK", ["preflight", "offer-refusal"]),
+                     "payer-drift": ("PAYER_SETUP", ["preflight", "offer-refusal", "payer-setup"])}
+            if fault in stops:
+                stage_name, expected_calls = stops[fault]
+                self.assertEqual((code, output, calls), (1, b"", expected_calls))
+                self.assertIn("stage=" + stage_name, system.stderr.getvalue())
+                task.record.assert_not_called()
+                self.assertFalse(retained)
+                return
+            if fault in ("occupied", "changed-id", "other-mode", "wrong-selection",
+                         "extra", "rewritten", "missing", "short-write"):
+                self.assertEqual((code, output), (1, b""))
+                if fault in ("occupied", "changed-id", "other-mode", "wrong-selection"):
+                    self.assertFalse(calls)
+                    self.assertIn("stage=EXECUTION_RESERVATION", system.stderr.getvalue())
+                else:
+                    self.assertIn("stage=" + ("RESULT" if fault == "short-write" else "EXECUTION_EVIDENCE"),
+                                  system.stderr.getvalue())
+                task.record.assert_not_called()
+                self.assertFalse(retained)
+                return
+            self.assertEqual((code, system.stderr.getvalue()), (0, ""))
+            result = json.loads(output)
+            self.assertEqual(result["registeredFiles"], {k: pin(v) for k, v in slots.items()})
+            self.assertEqual(result["status"], "RUNNER_EVIDENCE_MATCHED")
+            self.assertEqual(result["productAcceptance"], "NOT_ESTABLISHED")
+            self.assertFalse(result["durableFilesRegisteredByRunner"])
+            self.assertEqual(json.loads(slots["result.private.json"])["version"], 38 if refusal else 36)
+            self.assertEqual("run" in calls, not refusal)
+            self.assertEqual("recovery" in calls, not refusal)
+            self.assertEqual("handoff-refusal" in calls, refusal)
+            first = list(calls)
+            self.assertEqual(scope["cli"](), 1)
+            self.assertEqual(calls, first)
+            receipt = dict(state="COMPLETE", actual_exit=0, output_complete=True, reason=None, argv=command,
+                           stdout=pin(output), stderr=pin(b""))
+            if fault in ("owner-drift", "child-failure"):
+                if fault == "owner-drift":
+                    slots["result.private.json"] += b" "
+                else:
+                    receipt["actual_exit"] = 1
+                with self.assertRaises(ValueError):
+                    finish(receipt)
+                task.record.assert_not_called()
+                self.assertFalse(retained)
+                return
+            self.assertEqual(finish(receipt), result)
+            self.assertEqual(set(retained), set(result["registeredFiles"]))
+            self.assertFalse(slots)
+            self.assertEqual(task.record.call_args.args[0], "linux-cli-acceptance.json")
+
+    @staticmethod
+    def record_start(start, observe):
+        def wrapped(*args, **kwargs):
+            observe()
+            return start(*args, **kwargs)
+        return wrapped
+
+    def exercise_candidate(self, cases, *, preflight_only=False, offer_only=False, capture_fault=None):
         events = self.STARTUP_EVENTS
         scope = runpy.run_path(str(HARNESS))
         main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
@@ -3576,6 +3823,9 @@ class ExchangeTests(unittest.TestCase):
                         "exchange": exchange,
                 }), patch.object(Path, "mkdir"), patch.object(Path, "lstat", return_value=SimpleNamespace(
                         st_dev=7, st_uid=12, st_mode=stat.S_IFDIR | 0o700)):
+                    if capture_fault is not None:
+                        self.execution_capture(scope, manifest, data, capture_fault)
+                        continue
                     if preflight_only or offer_only:
                         self.staged_preflight(scope, manifest, data, receipt, drift, expected_stage, offer=offer_only)
                         self.assertFalse(trace or buyer_credentials or saved or live_reads)
