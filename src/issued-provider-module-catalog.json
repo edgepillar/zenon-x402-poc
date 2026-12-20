@@ -2559,8 +2559,8 @@
     },
     {
       "path": "src/issued-provider-journal-setup.js",
-      "bytes": 7898,
-      "sha256": "e87513cb8374ea1c1edb8f4b715db6c550247a4b63c2012da3fc5ff92d4deee1",
+      "bytes": 10456,
+      "sha256": "c7c4627ee2ced08a8d1c4eccf66612589728427233d4c716a93c3c4e20206410",
       "format": "module"
     },
     {
@@ -2577,8 +2577,8 @@
     },
     {
       "path": "src/issued-provider-native-operator.js",
-      "bytes": 16404,
-      "sha256": "729aa322ca72274832f967fdf95c33eff22ab8045c94deba162970201ffe6748",
+      "bytes": 19755,
+      "sha256": "a980af2bb75fac100fa2b0cef36a13e7347e1d1682cf7c85786f9b2ff35e78cb",
       "format": "module"
     },
     {
@@ -2589,8 +2589,8 @@
     },
     {
       "path": "src/issued-provider-operator-bootstrap.js",
-      "bytes": 26934,
-      "sha256": "0fa3cca2b7bfc8a73b21584fe54f4d0724c2a4506798ca9cf4d7c6684d1bbdc3",
+      "bytes": 29927,
+      "sha256": "fbcfb94fcfd4394ee78953ca5222f2ab0fb3ce20150b18537295348434622338",
       "format": "module"
     },
     {
@@ -2607,8 +2607,8 @@
     },
     {
       "path": "src/issued-provider-owned-configuration.js",
-      "bytes": 8612,
-      "sha256": "d92fdabd6fcd1ebbe89583990db3a984b0017f083a551c7ae668924a9ff58189",
+      "bytes": 10102,
+      "sha256": "b2fc5f31386c919dd55cb2692d22fe8f5d0cb310cbccc800ebfa3fd64ba6186d",
       "format": "module"
     },
     {
