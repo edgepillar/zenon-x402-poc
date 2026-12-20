@@ -765,8 +765,23 @@ def prepare_probe_inputs(data, total_ms):
     return selections, maximum_bytes
 
 
-def begin_launch(report, deadline):
+class ProbeHistoryBudgetRefused(ValueError):
+    """No probe child has started. Leave the live peers available for close."""
+
+
+def probe_ms_before_history(report, remaining_ms):
+    # The envelope itself requires at least one whole millisecond.
+    if remaining_ms <= MIN_HISTORY_BOOTSTRAP_MS:
+        report.update(historyBudgetRefused=True, remainingWholeMs=max(0, remaining_ms),
+                      minimumRecoveryBootstrapMs=MIN_HISTORY_BOOTSTRAP_MS)
+        raise ProbeHistoryBudgetRefused()
+    return remaining_ms - MIN_HISTORY_BOOTSTRAP_MS
+
+
+def begin_launch(report, deadline, *, reserve_history=False):
     started = time.monotonic()
+    if reserve_history:
+        probe_ms_before_history(report, int((deadline - started) * 1000))
     require(started < deadline)
     report["launchEntered"] = True
     return started
@@ -833,10 +848,14 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             owned.callback(selector.close)
             if peer is not None:
                 peer.require_running()
+            reserve_history = not refusal and stage in ("service-negatives", "ledger-before")
             if stage in PROBE_INPUT_CAPS:
-                remaining = int((deadline - time.monotonic()) * 1000)
-                payload = b"".join(probe_payload_parts(stage, payload, remaining))
-            launch_start = begin_launch(report, deadline)
+                opening_ms = remaining_whole_ms(deadline)
+                if reserve_history:
+                    opening_ms = probe_ms_before_history(report, opening_ms)
+                payload = b"".join(probe_payload_parts(stage, payload, opening_ms))
+            # Framing can copy up to 9 MiB. Recheck before entering Popen.
+            launch_start = begin_launch(report, deadline, reserve_history=reserve_history)
             child = subprocess.Popen([str(node), *commands[stage]], cwd=repo, env=environment,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      close_fds=True, shell=False)
@@ -3213,8 +3232,17 @@ def _candidate(args, mark_stage, *, task_scratch=None):
             verify_sources(repo, manifest["sourcePins"]); require(binary_pin(node) == expected_node)
             provider.require_running()
             rpc.require_running()
-            bounded_stage(node, repo, outdir, probes["service-negatives"], deadline, environment,
-                          "service-negatives", peer=provider)
+            try:
+                bounded_stage(node, repo, outdir, probes["service-negatives"], deadline, environment,
+                              "service-negatives", peer=provider)
+            except ProbeHistoryBudgetRefused:
+                # The buyer has exited and no probe was launched. Use the
+                # original deadline for normal close, then withhold the result.
+                mark_stage("PROVIDER_RPC_CLOSE")
+                provider.close(receipts)
+                rpc.finish()
+                mark_stage("SERVICE_REFUSALS")
+                raise
             negative = read_service_refusals(
                 checked(outdir / "service-negatives.stdout.private.json", 4096, True), preflight)
             finish_phase("serviceRefusals", time.monotonic())

@@ -1129,7 +1129,7 @@ class ExchangeTests(unittest.TestCase):
         scope = runpy.run_path(str(HARNESS))
         stage = scope["bounded_stage"]
         selection = b'{"declared":"selection"}'
-        for deadline, expected_ms in ((4, 2250), (1.7505, None)):
+        for deadline, expected_ms in ((4, 1248), (2.7535, 1), (2.7525, None), (1.7505, None)):
             with self.subTest(deadline=deadline):
                 clock = SimpleNamespace(now=0)
                 files = {}
@@ -1156,14 +1156,51 @@ class ExchangeTests(unittest.TestCase):
                           deadline, {}, "service-negatives", peer)
                 if expected_ms is None:
                     launch.assert_not_called()
+                    frame.assert_not_called()
                 else:
                     launch.assert_called_once()
                     self.assertIs(frame.call_args.args[1], selection)
                     self.assertEqual(frame.call_args.args[-1], expected_ms)
                 report = json.loads(files["service-negatives.process.private.json"])
+                if expected_ms is None:
+                    self.assertTrue(report["historyBudgetRefused"])
+                    self.assertEqual(report["remainingWholeMs"], int((deadline - 1.75) * 1000))
+                    self.assertEqual(report["minimumRecoveryBootstrapMs"], 1002)
                 self.assertEqual(report["launchEntered"], expected_ms is not None)
                 self.assertFalse(report["launchReturned"])
                 selector.close.assert_called_once()
+
+    def test_history_reserve_applies_until_launch_only_for_probes_before_recovery(self):
+        scope = runpy.run_path(str(HARNESS))
+        stage = scope["bounded_stage"]
+        for name, refusal, reserved in (("service-negatives", False, True), ("ledger-before", False, True),
+                                        ("ledger-after", False, False), ("ledger-before", True, False)):
+            with self.subTest(name=name, refusal=refusal):
+                files = {}
+                launch = Mock(side_effect=OSError("declared launch failure"))
+                clock = SimpleNamespace(now=0)
+
+                def frame(label, data, opening_ms):
+                    parts = scope["probe_payload_parts"](label, data, opening_ms)
+                    self.assertEqual(json.loads(b"".join(parts))["maximumOpenMs"], 998 if reserved else 2000)
+                    clock.now = 0.9975  # Only 1,002 whole ms remain after framing.
+                    return parts
+
+                with patch.dict(stage.__globals__, {
+                    "fresh_file": lambda path: capture_file(files, path.name), "probe_payload_parts": frame,
+                    "time": SimpleNamespace(monotonic=lambda: clock.now),
+                    "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
+                    "selectors": SimpleNamespace(DefaultSelector=Mock()),
+                }), self.assertRaises(scope["ProbeHistoryBudgetRefused"] if reserved else OSError):
+                    stage("node", Path("/repo"), Path("/out"), b"{}", 2, {}, name,
+                          peer=Mock() if name == "service-negatives" else None, refusal=refusal)
+                report = json.loads(files[name + ".process.private.json"])
+                self.assertEqual(launch.call_count, int(not reserved))
+                self.assertEqual(report["launchEntered"], not reserved)
+                self.assertEqual(report["status"], "UNKNOWN")
+                if reserved:
+                    self.assertEqual(report["remainingWholeMs"], 1002)
+                    self.assertEqual(report["inputBytesWritten"], 0)
 
     def test_buyer_transcript_requires_the_unanswered_close_and_deferred_receipts(self):
         scope = runpy.run_path(str(HARNESS))
@@ -2652,6 +2689,10 @@ class ExchangeTests(unittest.TestCase):
         self.exercise_candidate([(1010000, 0, "PREFLIGHT", "bad-refusal-order"),
                                  (1010000, 0, "SERVICE_REFUSALS", "wrong-authorization")])
 
+    def test_insufficient_time_after_replay_still_closes_provider_and_rpc(self):
+        self.exercise_candidate([(1010000, 0, "SERVICE_REFUSALS", "late-probe"),
+                                 (1010000, 0, "PROVIDER_RPC_CLOSE", "late-probe-close-failed")])
+
     def exercise_candidate(self, cases):
         events = self.STARTUP_EVENTS
         scope = runpy.run_path(str(HARNESS))
@@ -2682,7 +2723,8 @@ class ExchangeTests(unittest.TestCase):
                 complete = drift in ("complete", "retained-complete", "late-ledger", "changed-payer-after-close",
                                      "usage-unavailable", "usage-no-baseline", "usage-regressed",
                                      "journal-size-change", "changed-service-after-close",
-                                     "changed-intake-after-close", "wrong-authorization")
+                                     "changed-intake-after-close", "wrong-authorization",
+                                     "late-probe", "late-probe-close-failed")
                 argv[1] = scope["SPV_MODE"] if retained else "--execute-candidate"
                 if retained:
                     fixture_window["maximumInitialAgeSeconds"] = 5
@@ -2782,6 +2824,14 @@ class ExchangeTests(unittest.TestCase):
                         trace.append("stopped")
                     elif _args[-1] == "service-negatives":
                         self.assertIs(peer, provider)
+                        if drift in ("late-probe", "late-probe-close-failed"):
+                            clock.now = _args[4] - 1.0025
+                            with patch.dict(main.__globals__, {
+                                "fresh_file": lambda path: capture_file(saved, path.name),
+                                "selectors": SimpleNamespace(DefaultSelector=Mock()),
+                                "subprocess": SimpleNamespace(Popen=Mock(side_effect=AssertionError("late launch")), PIPE=None),
+                            }):
+                                scope["bounded_stage"](*_args, peer=peer)
                         clock.now += 0.0625
                     elif _args[-1] == "payer-setup":
                         self.assertIsNone(peer)
@@ -3016,6 +3066,9 @@ class ExchangeTests(unittest.TestCase):
                     return {"ledger": {"receiptCodesDigest": pin(encode([c.decode() for c in codes])[:-1])["sha256"]}}
 
                 def finish_rpc():
+                    provider.close.assert_called_once_with(codes)
+                    if drift == "late-probe-close-failed":
+                        raise ValueError("declared failure")
                     clock.now += 0.09375
                     return {}
 
@@ -3074,7 +3127,8 @@ class ExchangeTests(unittest.TestCase):
                         else:
                             self.assertIsInstance(diagnostic, scope["LateFundingReply"])
                             self.assertEqual(diagnostic.expires_at, expires_at)
-                    self.assertEqual(samples, [False, True] if complete and drift != "wrong-authorization" else [])
+                    self.assertEqual(samples, [False, True] if complete and drift not in (
+                        "wrong-authorization", "late-probe", "late-probe-close-failed") else [])
                     self.assertEqual(live_reads.count(databases[0]), 3 if complete else {
                         "live-payer": 2, "live-service": 2, "live-intake": 2, "aliased-service": 1,
                     }.get(drift, 0))
@@ -3113,6 +3167,15 @@ class ExchangeTests(unittest.TestCase):
                                 self.assertNotIn("recoveryFileBytes", result)
                                 self.assertEqual(result["buyerClose"], "UNKNOWN")
                                 self.assertEqual(result["G1Acceptance"], "NOT_ESTABLISHED")
+                    elif drift in ("late-probe", "late-probe-close-failed"):
+                        self.assertEqual(trace[-1], "run")
+                        self.assertEqual(buyer_credentials, [bytearray(32)])
+                        provider.close.assert_called_once_with(codes)
+                        rpc.finish.assert_called_once()
+                        self.assertNotIn("LEDGER_BEFORE", stages)
+                        report = json.loads(saved["service-negatives.process.private.json"])
+                        self.assertTrue(report["historyBudgetRefused"])
+                        self.assertFalse(report["launchEntered"])
                     elif drift == "wrong-authorization":
                         self.assertEqual(trace[-1], "run")
                         self.assertEqual(buyer_credentials, [bytearray(32)])
