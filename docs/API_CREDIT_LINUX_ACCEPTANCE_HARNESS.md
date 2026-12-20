@@ -525,12 +525,13 @@ The separate P0 selection allows spending and payer writers to advance
 the same file. Both selections require the spending capacity floor plus
 196,608 bytes for this synthetic configuration with zero reserved bytes. Neither runs in the DATA command.
 
-### Two spending writers and a fresh reader
+### Two spending writers and a fresh owner
 
 The [reservation schedule](../qualification/spending-reservation-race.fixture.mjs)
-covers two workers for the same synthetic account. Both start from an
-empty four-table grant recovery store. One loads revision zero, then waits
-outside its transaction. The other reserves one unit and closes. In the
+covers two workers for the same synthetic account. In the first two
+cases they use an empty four-table grant recovery store. One loads
+revision zero, then waits outside its transaction. The other reserves
+one unit and closes. In the
 first case it leaves the original RESERVED. In the second it records an
 UNKNOWN outcome before closing.
 
@@ -539,29 +540,46 @@ for the same original in the first case and for a different original in
 the second. Two units fit the daily budget, so the ceiling alone cannot
 explain these refusals. A lock error cannot pass as a conflict.
 
-After both writers close, a third worker opens the same store. On the
-next accounting day it must find exactly one unresolved unit in both
+After both writers close, a third worker opens the same grant recovery
+store. On the next accounting day it must find exactly one unresolved unit in both
 total and daily exposure, with the original identifier, digest, terms,
 status and revision intact. It must refuse the same and a different
 original on separate admission attempts without changing the journal.
 
-The offline checks run this schedule on distinct handles over one memory
+The third case uses a separate two-table budget store with a daily limit
+of two units and a lifetime limit of three. It records synthetic SPENT
+observations without exercising signer or grant custody. The first worker
+spends one unit and waits at revision two. Its peer spends the last daily
+unit at revision four. The first worker must lose its competing write
+with a conflict, leaving both original records intact.
+
+On restart, the owner must reject a repeat of the winning original and refuse
+the competing request at the daily limit. On day two, daily exposure
+returns to zero. The winning original remains ineligible. The competing
+request can now spend one unit, after which the lifetime limit blocks a
+fourth original despite one unit of daily headroom. Each refusal must
+preserve the journal bytes.
+
+The offline checks run these schedules on distinct handles over one memory
 statement port. They also test fragmented control messages, premature
 results, unconfirmed exits and substitution of another original with the
 same exposure. No process or database is created by these cases.
 
 The [proposed Linux entry](../qualification/spending-reservation-race.linux.draft.mjs)
-uses one coordinator for both cases and three Node children per case, at most two
+uses one coordinator for three cases and three Node children per case, at most two
 children active at a time. The first creates a fresh private database.
 Only a complete ready line permits the second to start. The coordinator
 requires matching receipts, EOF and successful exits before restart.
 It checks the original directory and file identities throughout. Each
-worker checks for absent signer and grant records and a returned close.
+worker checks for a returned close. Grant recovery workers check for
+absent signer and grant records. Budget workers require both custody
+interfaces to be absent.
 Before opening storage, each worker checks the selected directory device
 and available blocks against the same file policy as the reopen smoke.
 An insufficient observation reports available and required bytes on stderr.
 The worker's failure stage distinguishes a device mismatch, an unavailable
-filesystem observation and insufficient space. A later coordinator failure
+filesystem observation and insufficient space. During the exercise it
+identifies the selected case and worker role. A later coordinator failure
 does not supersede that diagnostic. The owner still rechecks storage.
 This is a controlled overlap of writer lifetimes, without simultaneous
 SQLite transactions, process termination or a change of owner epoch.

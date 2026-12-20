@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { checkSpendingReopens, checkSpendingStorage, spendingOptions } from '../qualification/sqlite-reopen.fixture.mjs';
 import { test } from 'node:test';
-import { exerciseSpendingOwner, exerciseSpendingWorker, readSpendingBarrier, runSpendingRace, spendingCases } from '../qualification/spending-reservation-race.fixture.mjs';
+import {
+  exerciseSpendingOwner, exerciseSpendingWorker, readSpendingBarrier, runSpendingRace, spendingCases, spendingRaceOptions,
+} from '../qualification/spending-reservation-race.fixture.mjs';
 import {
   captureOriginalFundingSpendingFileProfile, requireOriginalFundingSpendingFileCapacity,
 } from '../src/original-funding-spending-file-profile.js';
@@ -495,10 +497,13 @@ test('a competing journal loses the reservation and reopening preserves unresolv
 });
 
 for (const status of spendingCases) {
-  test('separate spending handles fence a stale peer and preserve ' + status + ' on restart', async () => {
-    const f = fixture(true);
+  test('separate spending handles fence a stale peer and check restart for ' + status, async () => {
+    const f = status === 'LAST_UNIT' ? spendingBudgetFixture({ maxTotal: '3' }) : fixture(true);
     const { policy, databasePath } = f.existing;
-    const { existing } = spendingOptions({ databasePath, allowedRoot: '/declared' }, 1n);
+    const { createOptions, existing, openOwner } = spendingRaceOptions(spendingFileOwner, status,
+      { databasePath, allowedRoot: '/declared' }, 1n);
+    assert.deepEqual(createOptions.storageProfile, f.create);
+    assert.deepEqual(existing.storageProfile, f.existing);
     const events = [], opens = [];
     files.set(databasePath, { opens, port: f.port });
     try {
@@ -513,7 +518,7 @@ for (const status of spendingCases) {
           finally { writer.close(); connection.close(); }
           assert.equal(writer.snapshot().held, false);
         } else {
-          const owner = spendingFileOwner.openOriginalFundingSpendingGrantRecoveryFileOwner(existing);
+          const owner = openOwner(existing);
           await exerciseSpendingOwner(role, selected, owner, policy, commitPeer);
         }
         events.push('close ' + role);
@@ -526,8 +531,31 @@ for (const status of spendingCases) {
   });
 }
 
+test('a full daily budget with a different last-unit winner cannot pass restart', async () => {
+  const f = spendingBudgetFixture({ maxTotal: '3' });
+  const { policy } = f.existing;
+  const writer = f.openWriter(f.database, f.existing);
+  const journal = createOriginalFundingSpendingReservations(policy, writer);
+  try {
+    for (const id of ['a', 'd']) {
+      const request = original(policy, id);
+      journal.reserveSingleOriginal(request, 1);
+      journal.observe(id, request.originalDigest, 'SPENT', 1);
+    }
+    assert.equal(journal.inspect(1).dailyExposure, '2');
+  } finally { journal.close(); writer.close(); }
+  const reopened = f.openWriter(f.database, f.existing);
+  try {
+    const before = reopened.load(policy.accountId);
+    await assert.rejects(exerciseSpendingWorker('restart', 'LAST_UNIT', reopened, policy), error =>
+      error.code === 'ERR_ASSERTION' && error.actual?.reservations?.[1]?.paymentId === 'd'
+        && error.expected?.reservations?.[1]?.paymentId === 'b');
+    assert.equal(reopened.load(policy.accountId), before);
+  } finally { reopened.close(); }
+});
+
 test('a missing barrier or unconfirmed writer exit prevents a spending restart', async () => {
-  assert.deepEqual(spendingCases, ['RESERVED', 'UNKNOWN']);
+  assert.deepEqual(spendingCases, ['RESERVED', 'UNKNOWN', 'LAST_UNIT']);
   for (const failure of ['no peer', 'winner', 'stale', 'restart']) {
     const entered = [];
     await assert.rejects(runSpendingRace('UNKNOWN', async (role, status, commitPeer) => {
@@ -557,12 +585,12 @@ test('a spending winner cannot confirm exit when its database close is uncertain
   } finally { files.delete(databasePath); }
 });
 
-test('spending worker accepts fragmented evidence only after the empty-state barrier', async () => {
+test('spending worker accepts fragmented evidence only after the starting revision barrier', async () => {
   const events = [];
   async function* frames() {
-    yield Buffer.from('EMP');
+    yield Buffer.from('REA');
     assert.deepEqual(events, []);
-    yield Buffer.from('TY\n');
+    yield Buffer.from('DY\n');
     assert.deepEqual(events, ['committed']);
     yield Buffer.from('stale RE');
     yield Buffer.from('SERVED\n');
@@ -573,13 +601,13 @@ test('spending worker accepts fragmented evidence only after the empty-state bar
 });
 
 test('a partial or premature spending result cannot launch another writer', async () => {
-  for (const bytes of ['EMPTY', 'EMPTY\ns', 'EMPTY\nstale UNKNOWN\n', 'stale UNKNOWN\n', 'EMPTY\r\n']) {
+  for (const bytes of ['READY', 'READY\ns', 'READY\nstale UNKNOWN\n', 'stale UNKNOWN\n', 'READY\r\n', 'EMPTY\n']) {
     let launched = false;
     await assert.rejects(readSpendingBarrier([Buffer.from(bytes)], 'stale UNKNOWN', () => { launched = true; }));
     assert.equal(launched, false);
   }
   for (const bytes of ['', 'stale RESERVED\n', 'stale UNKNOWN\n\n', 'winner UNKNOWN\n']) {
-    const chunks = [Buffer.from('EMPTY\n'), Buffer.from(bytes)];
+    const chunks = [Buffer.from('READY\n'), Buffer.from(bytes)];
     await assert.rejects(readSpendingBarrier(chunks, 'stale UNKNOWN', async () => {}));
   }
 });

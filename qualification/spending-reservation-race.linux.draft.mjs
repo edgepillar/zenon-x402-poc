@@ -6,8 +6,10 @@ import { isAbsolute, join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { captureOriginalFundingSpendingFileProfile } from '../src/original-funding-spending-file-profile.js';
-import { checkSpendingStorage, spendingOptions } from './sqlite-reopen.fixture.mjs';
-import { exerciseSpendingOwner, readSpendingBarrier, runSpendingRace, spendingCases } from './spending-reservation-race.fixture.mjs';
+import { checkSpendingStorage } from './sqlite-reopen.fixture.mjs';
+import {
+  exerciseSpendingOwner, readSpendingBarrier, runSpendingRace, spendingCases, spendingRaceOptions,
+} from './spending-reservation-race.fixture.mjs';
 
 const scratch = process.env.SPV_TASK_SCRATCH;
 const roles = ['stale', 'winner', 'restart'];
@@ -51,12 +53,12 @@ function identity(status, empty = false) {
 }
 
 async function worker(role, status, selected) {
-  assert.ok(roles.includes(role));
+  assert.ok(roles.includes(role) && spendingCases.includes(status));
   const creating = role === 'stale';
   stage = 'SPENDING_IMPORT';
-  const { openOriginalFundingSpendingGrantRecoveryFileOwner } = await import('../src/original-funding-spending-file-owner.js');
+  const api = await import('../src/original-funding-spending-file-owner.js');
   stage = 'SPENDING_PROFILE';
-  const { createOptions, existing } = spendingOptions(selection(status), privateDirectory(scratch).dev);
+  const { createOptions, existing, openOwner } = spendingRaceOptions(api, status, selection(status), privateDirectory(scratch).dev);
   assert.equal(identity(status, creating), selected);
   const options = creating ? createOptions : existing;
   checkSpendingStorage(captureOriginalFundingSpendingFileProfile(options), {
@@ -64,13 +66,13 @@ async function worker(role, status, selected) {
     mark: name => { stage = name; }, warn: line => process.stderr.write(line),
   });
   stage = creating ? 'SPENDING_CREATE' : 'SPENDING_REOPEN';
-  const owner = openOriginalFundingSpendingGrantRecoveryFileOwner(options);
-  stage = 'SPENDING_EXERCISE';
+  const owner = openOwner(options);
+  stage = 'SPENDING_EXERCISE_' + status + '_' + role.toUpperCase();
   let id = selected;
   await exerciseSpendingOwner(role, status, owner, existing.storageProfile.policy, async () => {
     id = identity(status);
     assert.ok(id.startsWith(selected + ':'));
-    process.stdout.write('EMPTY\n');
+    process.stdout.write('READY\n');
     await readSpendingBarrier(process.stdin, 'COMMITTED');
     assert.equal(identity(status), id);
   });
@@ -79,7 +81,7 @@ async function worker(role, status, selected) {
 }
 
 // The stale process waits without an open transaction. Only after a
-// confirmed winner exit may it try its original revision-zero reservation.
+// confirmed winner exit may it try its reservation at the old revision.
 async function scenario(status) {
   stage = 'SPENDING_MKDIR';
   mkdirSync(selection(status).allowedRoot, { mode: 0o700 });

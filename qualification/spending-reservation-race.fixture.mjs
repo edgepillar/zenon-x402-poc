@@ -1,10 +1,22 @@
-// One deterministic stale-writer schedule. The peer reads revision zero
-// before the winner opens. No transaction is kept open across the barrier.
+// The peer reads the starting revision before the winner opens.
+// No transaction is kept open across the barrier.
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createOriginalFundingSpendingReservations } from '../src/original-funding-spending-reservations.js';
+import { spendingOptions } from './sqlite-reopen.fixture.mjs';
 
-export const spendingCases = Object.freeze(['RESERVED', 'UNKNOWN']);
+export const spendingCases = Object.freeze(['RESERVED', 'UNKNOWN', 'LAST_UNIT']);
+
+// Synthetic SPENT observations belong only in the two-table budget store.
+// Grant recovery requires actual signer and grant records for a spend.
+export function spendingRaceOptions(api, scenario, spending, device) {
+  assert.ok(spendingCases.includes(scenario));
+  const budget = scenario === 'LAST_UNIT';
+  const options = spendingOptions(spending, device, budget ? '3' : undefined);
+  const openOwner = budget ? api.openOriginalFundingSpendingFileOwner
+    : api.openOriginalFundingSpendingGrantRecoveryFileOwner;
+  return { ...options, openOwner };
+}
 
 function input(policy, id) {
   return { paymentId: id, originalDigest: 'sha256:' + id.repeat(64), network: policy.network,
@@ -26,8 +38,63 @@ function expectHeld(journal, request, day, reason) {
   assert.throws(() => journal.reserve(request, day), { message: 'ORIGINAL_FUNDING_SPENDING_HELD' });
 }
 
+async function exerciseLastUnit(role, backend, policy, commitPeer) {
+  const spent = (id, day) => ({ ...input(policy, id), reservedDay: day, status: 'SPENT', spentDay: day });
+  const first = spent('a', 1), winner = spent('b', 1), next = spent('c', 2);
+  const journal = createOriginalFundingSpendingReservations(policy, backend);
+  function checkRows(reservations) {
+    assert.deepEqual(JSON.parse(backend.load(policy.accountId)), { version: 1, policy,
+      revision: reservations.length * 2, lastDay: reservations.at(-1).spentDay, reservations });
+  }
+  function checkSpent(day, daily, ...rows) {
+    const view = journal.inspect(day);
+    assert.deepEqual([view.revision, view.totalExposure, view.dailyExposure, view.unresolved, view.authority],
+      [rows.length * 2, String(rows.length), String(daily), 0, 'NONE']);
+    checkRows(rows);
+  }
+  function spend(id, day) {
+    const request = input(policy, id);
+    assert.deepEqual(journal.reserveSingleOriginal(request, day),
+      { paymentId: id, originalDigest: request.originalDigest, status: 'RESERVED' });
+    journal.observe(id, request.originalDigest, 'SPENT', day);
+  }
+  function deny(id, day, reason) {
+    const before = backend.load(policy.accountId);
+    assert.throws(() => journal.reserveSingleOriginal(input(policy, id), day),
+      { message: 'ORIGINAL_FUNDING_SPENDING_' + reason });
+    assert.equal(journal.snapshot().held, false);
+    assert.equal(backend.load(policy.accountId), before);
+  }
+  try {
+    if (role === 'stale') {
+      assert.equal(journal.inspect(1).revision, 0);
+      spend('a', 1);
+      checkSpent(1, 1, first);
+      await commitPeer();
+      // The old journal's first operation after the barrier must be the competing write.
+      expectHeld(journal, input(policy, 'c'), 1, 'CONFLICT');
+      checkRows([first, winner]);
+    } else if (role === 'winner') {
+      checkSpent(1, 1, first);
+      spend('b', 1);
+      checkSpent(1, 2, first, winner);
+    } else {
+      assert.equal(role, 'restart');
+      checkSpent(1, 2, first, winner);
+      deny('b', 1, 'ORIGINAL_ALREADY_RESERVED');
+      deny('c', 1, 'DAILY_LIMIT');
+      checkSpent(2, 0, first, winner);
+      deny('b', 2, 'ORIGINAL_ALREADY_RESERVED');
+      spend('c', 2);
+      checkSpent(2, 1, first, winner, next);
+      deny('d', 2, 'TOTAL_LIMIT');
+    }
+  } finally { journal.close(); }
+}
+
 export async function exerciseSpendingWorker(role, status, backend, policy, commitPeer) {
   assert.ok(spendingCases.includes(status));
+  if (status === 'LAST_UNIT') return exerciseLastUnit(role, backend, policy, commitPeer);
   const winner = input(policy, 'a'), other = input(policy, 'b');
   const open = () => createOriginalFundingSpendingReservations(policy, backend);
   if (role === 'restart') {
@@ -72,9 +139,14 @@ export async function exerciseSpendingWorker(role, status, backend, policy, comm
 export async function exerciseSpendingOwner(role, status, owner, policy, commitPeer) {
   try {
     await exerciseSpendingWorker(role, status, owner.backend, policy, commitPeer);
-    for (const key of ['a', 'b']) {
-      assert.equal(owner.signerCustody.readSignerRecord(key), null);
-      assert.equal(owner.grantQueryCustody.read(key), null);
+    if (status === 'LAST_UNIT') {
+      assert.equal(owner.signerCustody, undefined);
+      assert.equal(owner.grantQueryCustody, undefined);
+    } else {
+      for (const key of ['a', 'b']) {
+        assert.equal(owner.signerCustody.readSignerRecord(key), null);
+        assert.equal(owner.grantQueryCustody.read(key), null);
+      }
     }
   } finally {
     assert.equal(owner.revoke(), undefined);
@@ -90,7 +162,7 @@ export async function exerciseSpendingOwner(role, status, owner, policy, commitP
 // Never release a worker on a partial ready line or on an early result.
 // Byte comparison avoids decoding an invalid byte as an ASCII marker.
 export async function readSpendingBarrier(stream, final, onReady) {
-  const ready = onReady ? 'EMPTY\n' : '';
+  const ready = onReady ? 'READY\n' : '';
   const expected = Buffer.from(ready + final + '\n');
   let offset = 0;
   for await (const chunk of stream) {
