@@ -253,15 +253,42 @@ def example_purchase_request(request, account_block):
                 purchaseInput=purchase)
 
 
-def example_purchase_observations(purchase, lookup_sha256):
+def example_observer_plan(pages):
     """Select the labels and page breaks only. The independent reference retains the complete headers."""
-    pages = purchase["observerPages"]
-    plan = dict(version=1, checkpointTimestamp=pages["checkpoint"]["timestamp"],
+    return dict(version=1, checkpointTimestamp=pages["checkpoint"]["timestamp"],
                 checkpointPreviousHash=pages["checkpoint"]["previousHash"],
                 pages=[[dict(hash=row["hash"], timestamp=row["timestamp"]) for row in page] for page in pages["pages"]])
+
+
+def example_purchase_observations(purchase, lookup_sha256):
     return dict(version=1, lookupSha256=lookup_sha256, proof=purchase["query"]["proof"],
                 transport=purchase["transport"], inclusion=purchase["inclusion"],
-                provider=purchase["provider"], observerPlan=plan)
+                provider=purchase["provider"], observerPlan=example_observer_plan(purchase["observerPages"]))
+
+
+def example_fresh_inputs(generator):
+    """Extract the pre-response inputs only from the built-in DATA reference."""
+    encode = generator["encode"]
+    host = partial(generator["CANDIDATE"]["task_host_selection"], Path("/simulated/new-task"))
+    reference = example_selection(generator["RUNNER"], task_host=host)
+    request = example_request_selection(reference, encode, channel=True)
+    scenario = example_scenario_input(request["bundleInput"], derive_purchase=True)["scenario"]
+    inputs = request["channelInput"]
+    cycle = json.loads(example_poll_cycle(inputs["rpcCycle"], encode))
+    selection = dict(version=1, scenario=scenario, funding=example_funding_inputs(inputs),
+                     observations={k: cycle[k] for k in ("frontierMomentum", "frontierAccountBlock", "buyer")})
+    grant = json.loads(example_funding_plan(inputs, encode))
+    pages = json.loads(example_observer_pages(reference, encode))
+    inclusion, = [row for page in pages["pages"] for row in page if row["content"]]
+    observed = dict(transport=grant["transport"], provider=cycle["provider"], observerPlan=example_observer_plan(pages),
+                    inclusionPosition=dict(momentumHeight=inclusion["height"], momentumHash=inclusion["hash"]))
+    policy = json.loads(reference["hostSelection"])
+    options = dict(version=1, requestId=grant["query"]["requestId"], observations=observed,
+                   workload=request["workload"], batchSize=25, bootstrapMs=reference["bootstrapMs"],
+                   totalMs=reference["totalMs"], issuedAt=15, firstStartMs=10000, lastStartMs=74499,
+                   reservedBytes=policy["reservedBytes"], maxDatabaseBytes=policy["maxDatabaseBytes"],
+                   profileLimits=dict(recoveryDeadlineMs=500, journalOperationBudgetMs=1000, maximumUnresolvedAgeDays=1))
+    return encode(options), encode(selection)
 
 
 def example_planned_candidate(selection, request_input, projected, candidate):
@@ -574,9 +601,30 @@ def check_candidate(workload=None, *, handoff_refusal=False):
     return build_example_fixtures(workload, handoff_refusal=handoff_refusal)[0]
 
 
-def run_example(args, stream):
+def check_fresh(args, stream, mark_stage):
+    generator = runpy.run_path(str(ROOT / "qualification/generate-clean-fixtures.py"))
+    if args == ["--fresh-example"]:
+        line, selection = example_fresh_inputs(generator)
+        inputs_sha256, selection_sha256 = (generator["pin"](raw)["sha256"] for raw in (line, selection))
+        stream = io.BytesIO(line + selection)
+    elif len(args) == 4 and args[0] == "--fresh-inputs-sha256" and args[2] == "--selection-sha256":
+        inputs_sha256, selection_sha256 = args[1], args[3]
+    else:
+        raise ValueError()
+    result = generator["read_fresh_inputs"](stream, inputs_sha256=inputs_sha256, selection_sha256=selection_sha256,
+                                           mark_stage=mark_stage)
+    count = generator["CANDIDATE"]["REQUEST_COUNT"]
+    return dict(status="FRESH_INPUTS_DATA_MATCHED", example=args[0] == "--fresh-example",
+                originals=count, serviceBatches=(count + result["batch_size"] - 1) // result["batch_size"],
+                host="SIMULATED", responsesCollected=0, installedPackagesChecked=0, stagedFiles=0,
+                nativeExecutions=0, authority="NONE", G1="OPEN")
+
+
+def run_example(args, stream, mark_stage=lambda _stage: None):
     if not args:
         return check()
+    if args[0] in ("--fresh-inputs-sha256", "--fresh-example"):
+        return check_fresh(args, stream, mark_stage)
     if args[0] not in ("--candidate", "--handoff-refusal"):
         raise ValueError()
     refusal = args[0] == "--handoff-refusal"
@@ -594,8 +642,10 @@ def run_example(args, stream):
 
 
 if __name__ == "__main__":
+    stages = []
     try:
-        print(json.dumps(run_example(sys.argv[1:], sys.stdin.buffer)))
+        print(json.dumps(run_example(sys.argv[1:], sys.stdin.buffer, stages.append)))
     except Exception:
-        print("CLEAN_PREPARATION_DATA_UNKNOWN", file=sys.stderr)
+        detail = " stage=" + stages[-1] if stages else ""
+        print("CLEAN_PREPARATION_DATA_UNKNOWN" + detail, file=sys.stderr)
         sys.exit(1)
