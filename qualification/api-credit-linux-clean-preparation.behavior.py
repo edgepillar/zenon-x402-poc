@@ -1,6 +1,6 @@
 """Exercise the real DATA producer, manifest builder and owner with a memory-only task."""
 from base64 import b64decode, b64encode, urlsafe_b64decode, urlsafe_b64encode
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 import io
 from functools import partial
 import json
@@ -19,6 +19,13 @@ BUILDER = runpy.run_path(str(HERE / "prepare-clean-manifest.py"))
 GENERATOR = runpy.run_path(str(HERE / "generate-clean-fixtures.py"))
 CANDIDATE = GENERATOR["CANDIDATE"]
 encode, pin = RUNNER["canonical_line"], RUNNER["pin"]
+
+
+def prepare_fresh_cli(raw=None):
+    example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+    cmd = (example["sys"].executable, "-I", "-S", "-B", "qualification/prepare-fresh-inputs.py")
+    args = ("--template",) if raw is None else ("--document-sha256", pin(raw)["sha256"])
+    return example["_capture"]((*cmd, *args), b"ignored" if raw is None else raw, 2 * GENERATOR["LIMIT"])
 
 
 def declared_example():
@@ -125,6 +132,69 @@ class WorkloadExample(unittest.TestCase):
             self.assertEqual(report[key], 0)
         for value in (b"private.", b"ServiceCredit", b"manifest.private", b"credential", b"/"):
             self.assertNotIn(value, output)
+
+    def test_editable_template_round_trips_and_applies_the_chosen_workload(self):
+        status, raw = prepare_fresh_cli()
+        self.assertEqual(status, 0)
+        document = json.loads(raw)
+        line, selection = self.example["example_fresh_inputs"](GENERATOR)
+        self.assertEqual(document, dict(options=json.loads(line), selection=json.loads(selection)))
+        self.assertEqual(prepare_fresh_cli(raw), (0, line + selection))
+        document["options"].update(batchSize=23, workload=dict(originals=[
+            dict(requestId=f"edited.{i}", maxCostUnits=i + 1) for i in range(100)]))
+        edited = json.dumps(document, indent=1).encode()
+        self.assertEqual(prepare_fresh_cli(edited), (0, encode(document["options"]) + selection))
+
+    def test_document_requires_exact_review_and_private_output_before_projection(self):
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        raw = b'{"options":{"requestId":"private.example"},"selection":{}}'
+        args = ["--document-sha256", pin(raw)["sha256"]]
+        with patch.dict(main.__globals__, DOCUMENT_LIMIT=len(raw),
+                        GENERATOR=dict(GENERATOR, read_fresh_inputs=Mock(side_effect=AssertionError))) as env:
+            for flags, data, tty, stage in (
+                    (["--template", *args], raw, False, "ARGUMENTS"),
+                    (["--template"], raw, True, "PRIVATE_OUTPUT"),
+                    (args, raw, True, "PRIVATE_OUTPUT"),
+                    (args, raw[:-1] + b" ", False, "DOCUMENT"),
+                    (["--document-sha256", pin(raw + b" ")["sha256"]], raw + b" ", False, "DOCUMENT"),
+                    (["--document-sha256", args[1].upper()], raw, False, "DOCUMENT")):
+                stream, output, errors = io.BytesIO(data), io.BytesIO(), io.StringIO()
+                with patch.object(output, "isatty", return_value=tty), redirect_stderr(errors):
+                    self.assertEqual(main(flags, stream, output), 1)
+                self.assertEqual(output.getvalue(), b"")
+                self.assertEqual(errors.getvalue(), "FRESH_INPUT_PREPARATION_UNKNOWN stage=" + stage + "\n")
+                if tty or stage == "ARGUMENTS":
+                    self.assertEqual(stream.tell(), 0)
+            env["GENERATOR"]["read_fresh_inputs"].assert_not_called()
+
+    def test_partial_capture_cannot_report_success(self):
+        main = runpy.run_path(str(HERE / "prepare-fresh-inputs.py"))["main"]
+        raw = encode(dict(options={}, selection={}))
+        args = ["--document-sha256", pin(raw)["sha256"]]
+        for failure in ("short", "flush"):
+            output, errors = Mock(), io.StringIO()
+            output.isatty.return_value = False
+            output.write.side_effect = lambda payload: len(payload) - int(failure == "short")
+            if failure == "flush":
+                output.flush.side_effect = OSError("private.example")
+            with patch.dict(main.__globals__["GENERATOR"], read_fresh_inputs=Mock()), redirect_stderr(errors):
+                self.assertEqual(main(args, io.BytesIO(raw), output), 1)
+            output.write.assert_called_once_with(b"{}\n{}\n")
+            self.assertEqual(errors.getvalue(), "FRESH_INPUT_PREPARATION_UNKNOWN stage=PRIVATE_OUTPUT\n")
+
+    def test_edited_document_rejects_ambiguity_missing_data_and_late_failure_without_output(self):
+        line, selection = self.example["example_fresh_inputs"](GENERATOR)
+        document = dict(options=json.loads(line), selection=json.loads(selection))
+        raw = encode(document)
+        for invalid in (raw + raw, b"\xff", encode(dict(document, response={})), encode(dict(options=document["options"])),
+                        raw.replace(b'"batchSize":', b'"batchSize":25,"batchSize":', 1),
+                        raw.replace(b'"batchSize":25', b'"batchSize":25.0', 1),
+                        raw.replace(b'"batchSize":25', b'"batchSize":NaN', 1),
+                        encode(dict(document, selection=dict(document["selection"], parts={})))):
+            self.assertNotEqual(invalid, raw)
+            self.assertEqual(prepare_fresh_cli(invalid), (1, b""))
+        document["options"]["observations"]["inclusionPosition"]["momentumHeight"] = 1
+        self.assertEqual(prepare_fresh_cli(encode(document)), (1, b""))
 
     def test_fresh_example_and_private_input_cli_expose_counts_only(self):
         cmd = (self.example["sys"].executable, "-I", "-S", "-B", "qualification/check-clean-preparation.py")
@@ -2652,8 +2722,11 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
                     totalMs=options.pop("total_ms"), issuedAt=options.pop("issued_at"),
                     reservedBytes=options.pop("reserved_bytes"), maxDatabaseBytes=options.pop("max_database_bytes"),
                     **timing))
+                document = dict(options=json.loads(line), selection=json.loads(original))
+                status, pair = prepare_fresh_cli(json.dumps(document, indent=2).encode())
+                self.assertEqual((status, pair), (0, line + original))
                 with patch.dict(CANDIDATE, bind_fresh_task=Mock(side_effect=AssertionError)):
-                    checked = GENERATOR["read_fresh_inputs"](io.BytesIO(line + original),
+                    checked = GENERATOR["read_fresh_inputs"](io.BytesIO(pair),
                         inputs_sha256=pin(line)["sha256"], selection_sha256=inputs.pop("selection_sha256"))
                     CANDIDATE["bind_fresh_task"].assert_not_called()
                 self.assertEqual(checked["observations"], observations)

@@ -4926,6 +4926,46 @@ Expect `FRESH_INPUTS_DATA_MATCHED`, `example: true`, 100 originals and
 four planned service batches. The example extracts the unsigned inputs
 from the existing DATA reference. It supplies no response to the checker.
 
+To start from one editable document, direct each command's file
+descriptor 3 to a **separate private capture** under the owner's storage
+policy. Both commands refuse terminal output. Keep the captures out of
+logs and discard no evidence on failure. Use only complete output from
+a successful command.
+
+```bash
+python3 -I -S -B qualification/prepare-fresh-inputs.py --template >&3
+```
+
+The template uses built-in DATA only and ignores stdin. Edit its
+`options` and `selection` objects together for a **new synthetic**
+purchase. Replace the example identities, timing, observations and
+policy with independently selected inputs. Keep nested JSON strings
+as strings. Never include secrets, responses or host paths. Keep the
+existing two-input route below for previously pinned selection bytes.
+Reformatting such a selection can change its digest.
+
+Review the exact UTF-8 document (at most 32 MiB) and its SHA-256.
+The converter checks that digest before parsing, rejects duplicate
+members and non-integer JSON numbers, and runs the full fresh input
+check before writing either line. It supplies no missing values.
+
+```bash
+python3 -I -S -B qualification/prepare-fresh-inputs.py \
+  --document-sha256 "$REVIEWED_DOCUMENT_SHA256" < "$FRESH_DOCUMENT" >&3
+```
+
+The second capture contains canonical options followed by the unsigned
+selection, each on one LF-terminated line of at most 16 MiB. Review and
+pin each line independently, including its LF. Use that same capture
+for the check below and the owner's `read_fresh_inputs` call. The
+document digest grants no approval for either line or for execution.
+
+```bash
+python3 -I -S -B qualification/check-clean-preparation.py \
+  --fresh-inputs-sha256 "$REVIEWED_OPTIONS_SHA256" \
+  --selection-sha256 "$REVIEWED_UNSIGNED_SHA256" < "$FRESH_PAIR"
+```
+
 For a new synthetic purchase, keep the exact private
 [unsigned selection](#prepare-the-unsigned-funding-block) and prepare
 one separate options line. Use the [independent observations](#prepare-a-first-clean-fixture-set-from-the-unsigned-selection)
