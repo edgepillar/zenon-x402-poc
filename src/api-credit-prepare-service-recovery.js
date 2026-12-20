@@ -39,6 +39,13 @@ export function prepareApiCreditStoppedServiceRecoveryInputs(firstProfileText, i
   return prepare(firstProfileText, issuedText, completedText, 'stopped');
 }
 
+/** The clean reference exchange has no lost replies or prior cache hits.
+ * Check these before reducing the wire transcript to distinct requests. */
+export function prepareApiCreditCleanServiceRecoveryInputs(firstProfileText, issuedText, completedText) {
+  if (arguments.length !== 3 || new.target) refuse();
+  return prepare(firstProfileText, issuedText, completedText, 'clean');
+}
+
 /** Include the final refused submit in the transcript, but never query it
  * as a dispatched request. Only the same stopped buyer can establish this. */
 export function prepareApiCreditRefusedServiceRecoveryInputs(firstProfileText, issuedText, completedText, retained) {
@@ -98,7 +105,7 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
     const { selectedGrantId: grantId } = selection;
     const { maxCommands, maxLineBytes, maxInputBytes, maxOutputBytes } = captureBuyerApiCreditCommandLimits();
     const count = Math.min(100, payerOptions.custodyPolicy.maxRequests, backendOptions.limits.maxRequests);
-    const interrupted = mode === 'interrupted', stopped = mode === 'stopped';
+    const interrupted = mode === 'interrupted', stopped = mode === 'stopped', clean = mode === 'clean';
     const cancelled = mode === 'cancelled', undispatched = mode === 'refused' || cancelled;
     const batch = mode === 'held-batch', heldHistory = batch || mode === 'held-history';
     const quarantine = mode === 'quarantine' || mode === 'held-result' || heldHistory;
@@ -107,6 +114,7 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
     const commands = lines(commandsText, maxInputBytes, mode === 'originals' ? count : maxCommands - 4);
     const replies = lines(repliesText, maxOutputBytes, commands.length);
     if (!commands.length || replies.length < commands.length - 1) refuse();
+    if (clean && (commands.length !== 101 || replies.length !== commands.length)) refuse();
     if (undispatched) {
       const matches = cancelled ? matchesBuyerApiCreditServiceCancellation : matchesBuyerApiCreditServiceRefusal;
       if (!replies.length || replies.length !== commands.length - 1
@@ -126,13 +134,14 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
       if (ids.has(id)) refuse();
       ids.add(id);
       const final = index === commands.length - 1;
+      if (clean && operation !== (final ? 'replayService' : 'submitService')) refuse();
       // A held request must end in a new, unanswered submission. A missing
       // reply to a history read cannot select a different original for it.
       const allowRepeat = mode !== 'originals' && !((quarantine || undispatched) && final);
       const reply = index < replies.length ? replies[index] + '\n' : null;
       if (allowRepeat && operation === 'replayService') {
         const prior = originals.get(input.requestId);
-        if (!prior) refuse();
+        if (!prior || (clean && prior.position !== 1)) refuse();
         const replay = captureApiCreditServiceReplayCommand(prior.captured, id);
         if (replay.line !== line + '\n') refuse();
         if (reply !== null) decodeApiCreditServiceCommandResult(replay, reply);
@@ -143,7 +152,7 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
           || input.serviceResourceUrl !== payerOptions.custodyPolicy.serviceResourceUrl) refuse();
       const { requestId, originalRequestJson, serviceResourceUrl } = input;
       const prior = originals.get(requestId);
-      if (prior && !allowRepeat) refuse();
+      if (prior && (clean || !allowRepeat)) refuse();
       if (!index && (requestId !== requestKey.requestId || input.authorizationHeader !== authorizationHeader)) refuse();
       const original = captureApiCreditServiceCommand({ id, serviceResourceUrl, originalRequestJson,
         authorizationHeader: input.authorizationHeader, maxLineBytes });
@@ -165,7 +174,7 @@ function prepare(firstProfileText, commandsText, repliesText, mode, retained) {
       if (requests.length >= count) refuse();
       // A first sighting from an older session cannot count as a callback
       // in the selected FRESH provider's measured close.
-      if (heldHistory && result?.replayed) refuse();
+      if ((heldHistory || clean) && result?.replayed) refuse();
       requests.push({ requestId, authorizationHeader: input.authorizationHeader });
       receipts.push({ requestId, resultCode, ...(batch && { requestDigest: sha256Hex(originalRequestJson) }) });
       originals.set(requestId, { captured: original, position: requests.length });

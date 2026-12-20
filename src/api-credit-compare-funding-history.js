@@ -14,6 +14,8 @@ import { captureApiCreditOriginalGrantPayment } from './api-credit-original-gran
 import { captureApiCreditRecordedResultInspectionOutput, captureApiCreditQuarantinedResultOutput } from './api-credit-recorded-result-inspection.js';
 import { quarantinedHistorySelection } from './api-credit-quarantined-history.js';
 import { RECORDED_HISTORY_LINE_BYTES } from './api-credit-recovery-inspection-profile.js';
+import { prepareApiCreditCleanServiceRecoveryInputs } from './api-credit-prepare-service-recovery.js';
+import { captureBuyerApiCreditCommandLimits } from './buyer-original-funding-command.js';
 import { snapshotOriginalServiceRequestCustodyKey } from './service-credit-original-request-custody-contract.js';
 import { ISSUED_RECEIPT_COST_POLICY } from './service-credit-execution-receipt.js';
 
@@ -36,6 +38,16 @@ const QUARANTINED = { bytes: MAX_BYTES + SELECTION_BYTES + RESULT_BYTES + 2 * CO
 // Select its format explicitly. Never infer a fallback from a failed query.
 const PROVIDER_ISSUED = { bytes: ISSUED.bytes + CONTROL_BYTES, min: 8, max: 8 };
 const PROVIDER_QUARANTINED = { bytes: QUARANTINED.bytes + CONTROL_BYTES, min: 8, max: 8 };
+// Replace the detached selection with a first-request profile, both wire
+// streams and the exact recorded-history input used by the stopped reader.
+const { maxInputBytes, maxOutputBytes } = captureBuyerApiCreditCommandLimits();
+const SERVICE_FRAMES = MAX_REQUESTS + 1;
+const CLEAN_LINES = PROVIDER_ISSUED.min - 1 + 2 + 2 * SERVICE_FRAMES;
+const CLEAN = {
+  bytes: PROVIDER_ISSUED.bytes - SELECTION_BYTES + 65536 + 1 + maxInputBytes + maxOutputBytes
+    + RECORDED_HISTORY_LINE_BYTES + 1,
+  min: CLEAN_LINES, max: CLEAN_LINES,
+};
 const FAILURE = 'FUNDING_HISTORY_COMPARISON_UNAVAILABLE';
 function refuse() { throw new TypeError(FAILURE); }
 
@@ -294,13 +306,37 @@ function compare(frames, format) {
   }
 }
 
+function compareClean(frames) {
+  const firstCommand = 5, firstReply = firstCommand + SERVICE_FRAMES;
+  const history = firstReply + SERVICE_FRAMES;
+  const pair = prepareApiCreditCleanServiceRecoveryInputs(frames[4],
+    frames.slice(firstCommand, firstReply).join('\n') + '\n',
+    frames.slice(firstReply, history).join('\n') + '\n');
+  if (pair.recordedHistoryText !== frames[history]) refuse();
+  // Only the original buyer transcript can select request IDs and codes.
+  // The normal eight-frame comparison validates the grant, batch and close.
+  const report = compare([...frames.slice(0, 4), pair.serviceSelectionText, ...frames.slice(history + 1)], PROVIDER_ISSUED);
+  const payment = JSON.parse(frames[0]).originalPayment;
+  const recovery = JSON.parse(frames[4]).selection;
+  // Clean V6 funding moves through preparation, the attempt fence and BOUND.
+  // Every subsequent dispatch leaves an intent even with a local response.
+  if (canonicalJson(payment) !== canonicalJson(recovery.originalPayment)
+      || report.revision !== 3 || report.ambiguityLatched
+      || report.serviceHistory.localResponses !== MAX_REQUESTS
+      || report.serviceHistory.observations.some(row => !row.localReconciliationRequired)) refuse();
+  return Object.freeze({ ...report, cleanServiceTranscript: Object.freeze({
+    originalReplies: MAX_REQUESTS, exactReplayPosition: 1, replayDispatchRequested: false,
+    recordedHistoryInput: 'MATCHED', G1Acceptance: 'NOT_ESTABLISHED',
+  }) });
+}
+
 function compareFrames(text, format) {
   try {
     if (typeof text !== 'string' || text.length > format.bytes || Buffer.byteLength(text) > format.bytes) refuse();
     // Allow the trailing empty segment and one more to detect overflow.
     const frames = text.split('\n', format.max + 2);
     if (frames.pop() !== '' || frames.length > format.max || frames.length < format.min) refuse();
-    return compare(frames, format);
+    return format === CLEAN ? compareClean(frames) : compare(frames, format);
   } catch {
     refuse();
   }
@@ -349,6 +385,13 @@ export function compareApiCreditProviderIssuedHistory(text) {
   return compareFrames(text, PROVIDER_ISSUED);
 }
 
+/** Complete clean service exchange, including the first original's replay.
+ * This compares private records and cannot establish execution provenance. */
+export function compareApiCreditCleanProviderHistory(text) {
+  if (arguments.length !== 1 || new.target) refuse();
+  return compareFrames(text, CLEAN);
+}
+
 /** Keep the payer hold and final cache observation separate from a clean batch. */
 export function compareApiCreditProviderQuarantinedIssuedHistory(text) {
   if (arguments.length !== 1 || new.target) refuse();
@@ -365,6 +408,7 @@ if (import.meta.main) {
       else if (process.argv[2] === '--issued-history') format = ISSUED;
       else if (process.argv[2] === '--quarantined-issued-history') format = QUARANTINED;
       else if (process.argv[2] === '--provider-issued-history') format = PROVIDER_ISSUED;
+      else if (process.argv[2] === '--provider-clean-history') format = CLEAN;
       else if (process.argv[2] === '--provider-quarantined-issued-history') format = PROVIDER_QUARANTINED;
       else if (process.argv[2] === '--service-history') format = SERVICE;
       else refuse();

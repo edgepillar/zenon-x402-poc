@@ -19,7 +19,7 @@ import { prepareApiCreditServiceRecoveryInputs as prepare, prepareApiCreditStopp
   prepareApiCreditQuarantinedResultInspection as prepareHeldResult } from '../src/api-credit-prepare-service-recovery.js';
 import { decodeApiCreditRecordedHistoryProfile, decodeApiCreditRecordedResultProfile as resultProfile,
   decodeApiCreditRecoveryInspectionProfile as ordinary, consumeApiCreditRecoveryInspectionProfile as consumeOrdinary } from '../src/api-credit-recovery-inspection-profile.js';
-import { compareApiCreditServiceHistory, compareApiCreditIssuedHistory,
+import { compareApiCreditServiceHistory, compareApiCreditIssuedHistory, compareApiCreditCleanProviderHistory,
   compareApiCreditProviderIssuedHistory, compareApiCreditProviderQuarantinedIssuedHistory,
   compareApiCreditQuarantinedIssuedHistory as compareHeld } from '../src/api-credit-compare-funding-history.js';
 import { purchasedGrantRecoveryFixture } from './purchased-grant-recovery.fixture.mjs';
@@ -85,6 +85,54 @@ async function inspect(pair, payer, originals, backend) {
   return results;
 }
 
+function checkCleanHistory(text, report) {
+  const matched = compareApiCreditCleanProviderHistory(text);
+  assert.deepEqual(matched, { ...report, cleanServiceTranscript: {
+    originalReplies: 100, exactReplayPosition: 1, replayDispatchRequested: false,
+    recordedHistoryInput: 'MATCHED', G1Acceptance: 'NOT_ESTABLISHED',
+  } });
+  assert.ok(Object.isFrozen(matched) && Object.isFrozen(matched.cleanServiceTranscript));
+  assert.doesNotMatch(canonicalJson(matched), /sha256:|[0-9a-f]{64}|requestId|grantId|ServiceCredit |\.sqlite/);
+
+  const frames = text.slice(0, -1).split('\n');
+  assert.equal(frames.length, 211);
+  assert.ok(frames.map(JSON.parse).map(canonicalJson).join('\n') + '\n' === text);
+  const reject = raw => assert.throws(() => compareApiCreditCleanProviderHistory(raw),
+    { name: 'TypeError', message: 'FUNDING_HISTORY_COMPARISON_UNAVAILABLE' });
+  reject(text.slice(0, -1));
+  reject(text + '\n');
+  reject(frames.toSpliced(206, 1).join('\n') + '\n');
+  reject('x'.repeat(3 * 1024 * 1024));
+  const change = edit => {
+    const rows = frames.map(JSON.parse);
+    edit(rows);
+    reject(rows.map(canonicalJson).join('\n') + '\n');
+  };
+  // An otherwise valid replay of the second request must not pass as the
+  // first. Keep its own proof, cached receipt and command correlation.
+  change(rows => {
+    rows[105].input = rows[6].input;
+    rows[206].result = { ...rows[107].result, replayed: true, newDispatchRequested: false };
+  });
+  change(rows => { rows[105].operation = rows[206].operation = 'submitService'; });
+  change(rows => { rows[105].id = rows[206].id = rows[5].id; });
+  change(rows => { rows[206].result.newDispatchRequested = true; });
+  change(rows => {
+    const { resultCode, responseJson } = rows[107].result;
+    Object.assign(rows[206].result, { resultCode, responseJson });
+  });
+  change(rows => { Object.assign(rows[155].result, { replayed: true, newDispatchRequested: false }); });
+  change(rows => { rows[105].input.authorizationHeader = rows[6].input.authorizationHeader; });
+  change(rows => { rows[207].requests[49].authorizationHeader = rows[207].requests[50].authorizationHeader; });
+  change(rows => { rows[1].ambiguityLatched = true; });
+  change(rows => { rows[1].revision++; });
+  change(rows => { rows[3].result.record.consumedUnits--; rows[3].result.record.availableUnits++; });
+  change(rows => { Object.assign(rows[208][99], { responseJson: null, source: 'BACKEND_CACHE' }); });
+  change(rows => { Object.assign(rows[208][99], { status: 'CACHED_SUCCESS', localReconciliationRequired: false }); });
+  change(rows => { rows[210].result.executionCalls++; });
+  change(rows => { rows[210].result.receiptCodesDigest = '0'.repeat(64); });
+}
+
 // Use the buyer's saved wires, the stopped rows and two real provider
 // control replies on DATA ports. There is no second HTTP grant query.
 export async function inspectStoppedProviderReceipts({ input, payer, row, backend, closeFrames }) {
@@ -120,9 +168,14 @@ export async function inspectStoppedProviderReceipts({ input, payer, row, backen
   assert.equal(report.providerRead.operation, 'READ_ORIGINAL_GRANT');
   assert.equal(report.serviceDelivery, 'NOT_ESTABLISHED');
   assert.equal(report.authority, 'NONE');
+  const clean = [canonicalJson(envelope), canonicalJson(funding), ...grant, input.recoveryProfile,
+    payer.issued.slice(0, -1), payer.delivered.slice(0, -1), pair.recordedHistoryText,
+    canonicalJson(results), closeFrames].join('\n');
+  checkCleanHistory(clean, report);
   assert.equal(trace.includes('update'), false);
   assert.equal(row.envelope, initial);
   assert.deepEqual(files.get(selection.databasePath), before);
+  return clean;
 }
 
 async function requireQuarantine(input, payer, originals, quarantined, original) {

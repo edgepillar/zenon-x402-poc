@@ -364,6 +364,14 @@ async function freshLedger(loss, { interleaved = false, providerRead = false } =
   } finally { store.close(); }
 }
 
+// Explicit synthetic input for the comparison CLI. The ordinary DATA
+// reporter must never include the private wire format in its JSON output.
+export async function createCleanProviderHistoryFixture() {
+  const session = await freshLedger();
+  const { inspectStoppedProviderReceipts } = await import('./api-credit-service-loss.fixture.mjs');
+  return inspectStoppedProviderReceipts(session);
+}
+
 async function checkReceiptHistory() {
   const r = await freshLedger();
   const provider = JSON.parse(r.before), execution = JSON.parse(r.execution);
