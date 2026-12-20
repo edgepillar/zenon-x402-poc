@@ -169,8 +169,11 @@ async function prepare() {
   const mode = process.argv[2];
   if (process.stdout.isTTY || (process.argv.length !== 2
       && (process.argv.length !== 3 || !['--grant-query', '--original-payment', '--unsigned-block',
-        '--capability-messages', '--observer-message', '--task-profiles'].includes(mode)))) throw new TypeError();
-  const limit = mode === '--task-profiles' ? 2 * (262144 + 1) : mode ? 524288 : 131072;
+        '--capability-messages', '--observer-message', '--task-profiles', '--provider-observations'].includes(mode)))) {
+    throw new TypeError();
+  }
+  const limit = mode === '--provider-observations' ? 2 * 1024 * 1024
+    : mode === '--task-profiles' ? 2 * (262144 + 1) : mode ? 524288 : 131072;
   const chunks = [];
   let bytes = 0;
   for await (const chunk of process.stdin) {
@@ -179,6 +182,13 @@ async function prepare() {
     chunks.push(chunk);
   }
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks, bytes));
+  if (mode === '--provider-observations') {
+    if (!text.endsWith('\n')) throw new TypeError();
+    const { checkUnsignedProviderObservations } = await import('./api-credit-linux-rpc-fixture.mjs');
+    await checkUnsignedProviderObservations(text.slice(0, -1));
+    process.stdout.write('CLEAN_PROVIDER_OBSERVATIONS_MATCHED\n');
+    return;
+  }
   if (mode === '--task-profiles') {
     await checkTaskProfiles(text);
     process.stdout.write('CLEAN_TASK_PROFILES_MATCHED\n');

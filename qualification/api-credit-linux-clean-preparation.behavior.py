@@ -2649,6 +2649,7 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             self.assertEqual(reviewed["inclusion"], inclusion)
             self.assertNotIn("inclusionPosition", reviewed)
             self.assertLess(obs.stages.index("OBSERVER_PLAN"), obs.stages.index("BLOCK_RESPONSE"))
+            self.assertLess(obs.stages.index("PROVIDER_OBSERVATIONS"), obs.stages.index("BLOCK_RESPONSE"))
             self.assertEqual([call[0] for call in visits.mock_calls], [
                 "review_unsigned", "read_block", "review_block_return", "review_commit_plan",
                 "review_lookup", "read_lookup", "review_observations",
@@ -2935,6 +2936,68 @@ process.stdout.write(JSON.stringify(digest) + '\\n');
             for name in ("read_block", "read_lookup", "read_messages", "review_block_return", "review_observations"):
                 inputs[name].assert_not_called()
             self.assertFalse(obs.packages)
+            self.task.write.assert_not_called()
+
+    def test_provider_observations_stop_both_fresh_paths_before_responses_and_layout(self):
+        with self.installed_task() as obs, self.fresh_layout():
+            original, inputs, options, _ = self.flow_inputs()
+            options.update(review_channel=Mock(), review_staging=Mock())
+            observed = inputs["observations"]
+            host = observed["provider"]
+            asset, = host["accountInfo"]["balanceInfoMap"]
+            for path, value in (
+                    ("networkInfo.numPeers", 0), ("syncInfo.state", 0), ("heightTwo.list", []),
+                    ("unconfirmed.more", True), ("accountInfo.accountHeight", 0),
+                    (f"accountInfo.balanceInfoMap.{asset}.balance", "0"),
+                    ("token", {}), ("pollPlan.basePlasma", -1),
+                    ("pollPlan.beforeConfirmation", ["CONFIRMED"]),
+                    ("pollPlan.beforeConfirmation", ["MISSING"] * 109)):
+                changed = json.loads(encode(host))
+                target = changed
+                *prefix, field = path.split(".")
+                for key in prefix:
+                    target = target[key]
+                target[field] = value
+                args = dict(inputs, **options, observations=dict(observed, provider=changed))
+                for refusal in (False, True):
+                    name = "generate_fresh_clean_fixtures"
+                    if refusal:
+                        name = "generate_fresh_handoff_refusal_fixtures"
+                        args.update(review_reference=Mock(), review_handoff_refusal=Mock())
+                    with self.subTest(path=path, refusal=refusal), self.assertRaises(ValueError):
+                        GENERATOR[name](self.task, original, **args)
+                    self.assertEqual(obs.stages[-1], "PROVIDER_OBSERVATIONS")
+                    for key, callback in args.items():
+                        if key.startswith(("read_", "review_")) and key != "review_unsigned":
+                            callback.assert_not_called()
+            self.task.write.assert_not_called()
+            self.task.preserve.assert_not_called()
+
+    def test_provider_observations_check_the_last_available_poll_and_closed_unsigned_input(self):
+        with self.installed_task() as obs:
+            raw, inputs, _, _ = self.flow_inputs()
+            selected = json.loads(raw)
+            unsigned = json.loads(CANDIDATE["prepare_unsigned_block"](selected))["originalUnsignedBlock"]
+            observed = inputs["observations"]
+            # 17 reads, subscription refusal, publication, 108 polls and final confirmation.
+            observed["provider"]["pollPlan"]["beforeConfirmation"] = ["MISSING", "PENDING"] * 54
+            check = CANDIDATE["check_provider_observations"]
+            reader = Mock(wraps=CANDIDATE["node_line"])
+            with patch.dict(check.__globals__, node_line=reader):
+                check(selected, unsigned, observed, obs.stages.append)
+            args, line, limit = reader.call_args.args
+            data = json.loads(line)
+            self.assertEqual(data["block"], unsigned)
+            self.assertEqual(data["block"]["signature"], "")
+            self.assertNotIn("buyer", data)
+            self.assertNotIn("observerPlan", data)
+            self.assertEqual(data["chain"], json.loads(self.selection["profiles"]["providerProfile"])["chain"])
+            example = runpy.run_path(str(HERE / "check-clean-preparation.py"))
+            for invalid in (line[:-1], line + line, encode(dict(data, proof={})),
+                            encode(dict(data, block=dict(unsigned, signature="unused"))),
+                            encode(dict(data, providerPort=data["buyerPort"])),
+                            encode(dict(data, inclusion=dict(data["inclusion"], momentumHeight=1)))):
+                self.assertEqual(example["_capture"]((*example["NODE"], *args), invalid, limit), (1, b""))
             self.task.write.assert_not_called()
 
     def test_fixture_flow_keeps_the_position_selected_before_unsigned_review(self):
