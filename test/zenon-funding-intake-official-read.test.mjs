@@ -10,23 +10,27 @@ const intakeUrl = new URL('../src/service-credit-zenon-funding-intake-sqlite-sto
 const historyUrl = intakeUrl + '?declared-observer';
 const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   export const file = { inode: 2n, mtime: 1n, sidecars: [] };
-  export const constants = { O_DIRECTORY: 1, O_NOFOLLOW: 2, O_CREAT: 4, O_EXCL: 8, O_RDWR: 16, O_RDONLY: 0 };
+  export const constants = { O_DIRECTORY: 1, O_NOFOLLOW: 2, O_CREAT: 4, O_EXCL: 8, O_RDWR: 16, O_RDONLY: 0, O_NONBLOCK: 32 };
   export const realpathSync = path => path;
   export const readdirSync = () => ['intake.sqlite', ...file.sidecars];
   export function lstatSync(path) {
     const directory = path === '/declared';
+    if (file.managed && !directory && (path !== file.managed || !file.created)) {
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    }
     return {
       dev: 1n, ino: directory ? 1n : file.inode, uid: BigInt(process.getuid()),
       mode: directory ? 0o700n : 0o600n, nlink: 1n,
-      size: 4096n, mtimeNs: file.mtime, ctimeNs: 1n,
+      size: file.managed && !directory ? 0n : 4096n, mtimeNs: file.mtime, ctimeNs: 1n,
       isDirectory: () => directory, isFile: () => !directory, isSymbolicLink: () => false,
     };
   }
-  export function openSync(path) {
+  export function openSync(path, flags) {
     if (!file.create) throw new Error('unexpected file operation');
+    if (file.managed && path !== '/declared' && (path !== file.managed || flags !== 50)) throw new Error('unexpected open');
     return path;
   }
-  export function fchmodSync() {}
+  export function fchmodSync() { if (file.managed) throw new Error('unexpected permission change'); }
   export function fstatSync(path) { return lstatSync(path); }
   export function fsyncSync(path) {
     if (path === '/declared' && file.failDirectorySync) throw new Error('declared directory sync failure');
@@ -34,6 +38,7 @@ const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   export function closeSync() {}
 `);
 const databasePortUrl = 'data:text/javascript,' + encodeURIComponent(`
+  // Keep this module identity separate from the ledger's in-memory database.
   export const databasePort = {};
   export class DatabaseSync {
     constructor(path, options) {
@@ -351,9 +356,196 @@ function withStoppedDatabase(options, run) {
     file.mtime = 1n;
     file.sidecars = [];
     delete file.create;
+    delete file.managed;
+    delete file.created;
     delete file.failDirectorySync;
   }
 }
+
+function freshIntake(options = stoppedConfiguration) {
+  file.create = true;
+  file.managed = options.databasePath;
+  return path => {
+    assert.equal(path, file.managed);
+    assert.equal(file.created, undefined);
+    file.created = true;
+    return '1:2:1';
+  };
+}
+
+const createManaged = intake.createZenonFundingIntakeOfficialCustodySqliteStoreWithAllocator;
+test('only a fresh allocation can initialize the official custody tables', () => {
+  withStoppedDatabase({ officialEmpty: true }, trace => {
+    const allocate = freshIntake();
+    const store = createManaged(stoppedConfiguration, path => {
+      assert.deepEqual(trace, []);
+      const receipt = allocate(path);
+      assert.throws(() => intake.openZenonFundingIntakeOfficialCustodySqliteStore(stoppedConfiguration),
+        { code: 'ZENON_FUNDING_INTAKE_STORE_QUARANTINED' });
+      return receipt;
+    });
+    store.close();
+    assert.deepEqual(trace[0], ['open', stoppedConfiguration.databasePath, false]);
+    assert.ok(trace.includes(officialTables[2].sql));
+    assert.deepEqual(trace.slice(-2), ['close', 'isOpen']);
+    assert.throws(() => createManaged(stoppedConfiguration, allocate), { code: 'ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE' });
+    assert.equal(trace.filter(Array.isArray).length, 1);
+  });
+});
+
+test('managed intake rejects any reserved sibling before and after the owner runs', () => {
+  for (const timing of ['before', 'after']) withStoppedDatabase({}, trace => {
+    const allocate = freshIntake();
+    if (timing === 'before') file.sidecars.push('intake.sqlite-other');
+    assert.throws(() => createManaged(stoppedConfiguration, path => {
+      file.sidecars.push('intake.sqlite-other');
+      return allocate(path);
+    }), { code: 'ZENON_FUNDING_INTAKE_STORE_UNEXPECTED_SIDECAR' });
+    assert.equal(file.created === true, timing === 'after');
+    assert.deepEqual(trace, []);
+  });
+});
+
+test('managed intake refuses hooks, stale owner receipts and generation changes before its first statement', () => {
+  withStoppedDatabase({}, trace => {
+    const allocate = freshIntake();
+    assert.throws(() => createManaged({ ...stoppedConfiguration, testHooks: {} }, allocate),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_INVALID_CONFIGURATION' });
+    assert.equal(file.created, undefined);
+    assert.throws(() => createManaged(stoppedConfiguration, path => { allocate(path); return '1:3:1'; }),
+      { code: 'ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE' });
+    assert.deepEqual(trace, []);
+  });
+  withStoppedDatabase({ open() { file.mtime++; } }, trace => {
+    assert.throws(() => createManaged(stoppedConfiguration, freshIntake()), { code: 'ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE' });
+    assert.deepEqual(trace, [['open', stoppedConfiguration.databasePath, false], 'close', 'isOpen']);
+  });
+});
+
+// Exercise the real owner, both store factories and execution setup. Supply
+// captured configuration directly and stop at the provider factory boundary.
+async function providerOnMemoryPorts() {
+  const app = new URL('../src/x402-issued-funding-grant-owned-native-application.js', import.meta.url).href;
+  const owner = new URL('./issued-provider-store-owner.js', app).href;
+  const excluded = new Map([
+    ['./issued-provider-funding-resource-admission.js', ['admitRetainedIssuedProviderFundingResource']],
+    ['./service-credit-zenon-funding-provider-attestation.js', ['parseZenonFundingProviderAttestationAuthorityRecord']],
+    ['./x402-issued-funding-grant-native-recovery-application.js', ['restoreIssuedFundingGrantNativeApplication']],
+    ['./x402-issued-funding-grant-native-journal-recovery.js',
+      ['restoreIssuedFundingGrantNativeJournalRecovery', 'restoreIssuedFundingGrantNativeWitnessedJournalRecovery']],
+    ['./official-funding-post-original-journal-observation.js', ['isOriginalJournalReplyBudget']],
+  ]);
+  const substitute = source => ({ url: 'data:text/javascript,' + encodeURIComponent(source), shortCircuit: true });
+  const hook = registerHooks({
+    resolve(name, context, next) {
+      if (context.parentURL === app || context.parentURL === owner) {
+        if (excluded.has(name)) {
+          return substitute(excluded.get(name).map(key => 'export function ' + key + '(){throw Error()}').join('\n'));
+        }
+        if (name === './issued-provider-owned-configuration.js') {
+          return substitute(`export function captureIssuedProviderOwnedConfiguration(configuration) {
+            return { configuration, methods: Object.freeze(['resumeOriginalSettlement']), release: configuration.release };
+          }`);
+        }
+        if (name === './x402-issued-funding-grant-native-application.js') {
+          return substitute(`export function createIssuedFundingGrantNativeApplication(options) {
+            options.transport.stop(options);
+            throw new Error('declared end of memory test');
+          }`);
+        }
+        if (!['./issued-provider-store-owner.js', './issued-provider-database-paths.js', './issued-provider-execution-setup.js',
+          './service-credit-sqlite-store.js', './service-credit-zenon-funding-intake-sqlite-store.js',
+          'node:util', './canonical.js'].includes(name)) throw Error('unexpected owner dependency');
+      }
+      return next(name, context);
+    },
+  });
+  try { return await import(app); } finally { hook.deregister(); }
+}
+
+test('fresh provider allocates service then intake only after confirming durable execution setup', async () => {
+  const ledger = await import('../qualification/service-credit-ledger-memory.fixture.mjs');
+  const { createOwnedIssuedFundingGrantNativeApplication: ordinary,
+    createOwnedIssuedFundingGrantNativeApplicationWithAllocator: managed } = await providerOnMemoryPorts();
+  for (const stop of ['service', 'setup', 'intake', 'provider']) {
+    const servicePath = '/declared/' + stop + '-ledger.sqlite';
+    const intakePath = '/declared/' + stop + '-intake.sqlite';
+    const serviceStore = {
+      databasePath: servicePath, allowedRoot: '/declared', deriveCost: ledger.deriveCost, now: () => 2_000_000_000_000,
+      maxOffers: 1, maxGrants: 1, maxRequests: 100, maxStateBytes: 1048576, busyTimeoutMs: 5000,
+    };
+    const intakeStore = { ...stoppedConfiguration, databasePath: intakePath };
+    const calls = [];
+    let released = 0;
+    const config = {
+      applicationMode: 'FRESH', storageMode: 'CREATE_NEW', serviceStore, intakeStore,
+      executionSetup: { ledgerId: 'ledger.local', capacity: 100,
+        policy: { policyId: 'execution.fixed', policyVersion: 1, maxDurationMs: 5000 } },
+      offer: {
+        modelVersion: 1, costPolicyId: 'fixed', providerId: 'provider', serviceId: 'service', resourceId: 'resource',
+        resourceBinding: 'sha256:' + 'e'.repeat(64), offerId: 'offer', offerVersion: 1,
+        fundingPolicyId: 'funding', fundingPolicyVersion: 1,
+      },
+      service: { selectedDurationMs: 1000 }, funding: { intake: { observerRoot: '/declared/observer' } },
+      release() { released++; },
+      transport: { stop(options) {
+        assert.equal(options.service.store, options.funding.intake.serviceCreditStore);
+        assert.ok(options.funding.intake.store instanceof intake.ZenonFundingIntakeSqliteStore);
+        calls.push('provider');
+      } },
+    };
+    const refuse = () => { calls.push('unexpected'); };
+    assert.throws(() => ordinary(config, refuse));
+    assert.throws(() => managed({ ...config, applicationMode: 'RECORDED', storageMode: 'OPEN_EXISTING' }, refuse));
+    assert.equal(released, 1);
+    const row = {};
+    const failAt = [];
+    const trace = ledger.useDatabase({ readOnly: false, compoundWrites: true, row, failAt, onRead() {
+      if (stop === 'setup' && JSON.parse(row.envelope).revision === 1 && failAt.length === 0) {
+        failAt.push('UPDATE service_credit_ledger SET envelope = ? WHERE singleton = 1 AND envelope = ?');
+      }
+    } });
+    Object.assign(ledger.allocation, { path: servicePath, size: 0n, events: [] });
+    let startup, controller;
+    try {
+      withStoppedDatabase({ officialEmpty: true }, intakeTrace => {
+        const allocate = freshIntake(intakeStore);
+        controller = managed(config, (role, path) => {
+          calls.push([role, path]);
+          if (role === 'service') {
+            ledger.files.set(path, 800n);
+            return stop === 'service' ? 'wrong' : '1:800:1';
+          }
+          assert.equal(JSON.parse(row.envelope).executionState.ledgerId, 'ledger.local');
+          assert.deepEqual(intakeTrace, []);
+          const receipt = allocate(path);
+          return stop === 'intake' ? 'wrong' : receipt;
+        });
+        assert.deepEqual(calls, []);
+        startup = controller.start();
+      });
+      await assert.rejects(startup, /ISSUED_PROVIDER_START_UNKNOWN/);
+      const reachedIntake = stop === 'intake' || stop === 'provider';
+      const expected = [['service', servicePath]];
+      if (reachedIntake) expected.push(['intake', intakePath]);
+      if (stop === 'provider') expected.push('provider');
+      assert.deepEqual(calls, expected);
+      assert.equal(trace.filter(item => item === 'update').length, stop === 'service' ? 0 : reachedIntake ? 2 : 1);
+      if (stop === 'setup') assert.equal(trace.at(-1), 'ROLLBACK');
+      const state = controller.snapshot();
+      assert.equal(state.held, true);
+      assert.equal(state.intakeOpenCalls, Number(reachedIntake));
+      assert.equal(state.providerOpenCalls, Number(stop === 'provider'));
+      assert.equal(state.providerStartCalls, 0);
+      await assert.rejects(controller.start());
+      assert.deepEqual(calls, expected);
+      assert.equal(released, 1);
+    } finally {
+      ledger.files.delete(servicePath);
+      for (const key of Object.keys(ledger.allocation)) delete ledger.allocation[key];
+    }
+  }
+});
 
 test('a stopped inspection refuses any SQLite sidecar before it opens a connection', () => {
   withStoppedDatabase({}, trace => {

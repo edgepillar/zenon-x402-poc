@@ -2847,8 +2847,8 @@
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 126116,
-      "sha256": "da8b69cfb28d224bd37514559a90b91e634f68d935504726d8461e753ef0dc0f",
+      "bytes": 127479,
+      "sha256": "079d37a93ae0d740835b27681a4d6bc99f0e6d81329822d48334eeacb75dcf92",
       "format": "module"
     },
     {
@@ -2871,8 +2871,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-intake-sqlite-store.js",
-      "bytes": 47146,
-      "sha256": "715b577a47b32d50d750cb7ead74fd7b3fc93f176b6d1ffb78ecea92882bcd09",
+      "bytes": 48484,
+      "sha256": "47cf153bdf4370a2931cf32bfa4f8c75e83f18a1e2a8b462c9e8ed3d67d6dbb7",
       "format": "module"
     },
     {
@@ -2907,8 +2907,8 @@
     },
     {
       "path": "src/sqlite-database-open-state.js",
-      "bytes": 957,
-      "sha256": "64c758c5d7e80a98bffcf33c7eda6366d1e496e42ed45e9710cc4dd7426fd3d4",
+      "bytes": 3668,
+      "sha256": "116b5983475993f8f1a57c6c2f689e9570a856f8992303f3c82b6015e68a2ce2",
       "format": "module"
     },
     {
@@ -2955,8 +2955,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-owned-native-application.js",
-      "bytes": 7995,
-      "sha256": "aa19c94edd6ed896d2b870c73e0916aa4f72de4a01a97abb422ef22b6def4ba1",
+      "bytes": 9262,
+      "sha256": "11246395efa2b4e0d0801db96215b1c2ba345450ca805971255a4f049e490879",
       "format": "module"
     },
     {

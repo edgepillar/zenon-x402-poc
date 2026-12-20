@@ -8,7 +8,12 @@ import { canonicalJson } from './canonical.js';
 import { captureIssuedProviderOwnedConfiguration } from './issued-provider-owned-configuration.js';
 import { admitRecordedIssuedProviderStore, createIssuedProviderStoreOwner } from './issued-provider-store-owner.js';
 import { ServiceCreditSqliteStore } from './service-credit-sqlite-store.js';
-import { ZenonFundingIntakeSqliteStore,createZenonFundingIntakeOfficialCustodySqliteStore,openZenonFundingIntakeOfficialCustodySqliteStore } from './service-credit-zenon-funding-intake-sqlite-store.js';
+import {
+  ZenonFundingIntakeSqliteStore,
+  createZenonFundingIntakeOfficialCustodySqliteStore,
+  createZenonFundingIntakeOfficialCustodySqliteStoreWithAllocator,
+  openZenonFundingIntakeOfficialCustodySqliteStore,
+} from './service-credit-zenon-funding-intake-sqlite-store.js';
 import { createIssuedFundingGrantNativeApplication } from './x402-issued-funding-grant-native-application.js';
 import { restoreIssuedFundingGrantNativeApplication } from './x402-issued-funding-grant-native-recovery-application.js';
 import { restoreIssuedFundingGrantNativeJournalRecovery,restoreIssuedFundingGrantNativeWitnessedJournalRecovery } from './x402-issued-funding-grant-native-journal-recovery.js';
@@ -16,6 +21,7 @@ import { restoreIssuedFundingGrantNativeJournalRecovery,restoreIssuedFundingGran
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply;
 const SERVICE=ServiceCreditSqliteStore.prototype,INTAKE=ZenonFundingIntakeSqliteStore.prototype;
 const CREATE=D(ServiceCreditSqliteStore,'create').value,OPEN=D(ServiceCreditSqliteStore,'openExisting').value;
+const CREATE_OWNED = D(ServiceCreditSqliteStore, 'createWithAllocator').value;
 const REGISTER=D(SERVICE,'registerOffer').value,LEDGER=D(SERVICE,'getDurableLedgerSnapshot').value,SCLOSE=D(SERVICE,'close').value,ICLOSE=D(INTAKE,'close').value;
 const SNAPSHOT=D(SERVICE,'getDurableExecutionSnapshot').value,INITIALIZE=D(SERVICE,'initializeDurableExecution').value,LOAD=D(INTAKE,'loadBound').value;
 const ACTIVE=new Set();
@@ -28,8 +34,24 @@ function brand(v,prototype,name,fn){if(v===null||typeof v!=='object'||types.isPr
  * The canonical-path lease is process-local, not physical/cross-process fencing.
  * Journal, witness, observer and facilitator capabilities remain borrowed. */
 export function createOwnedIssuedFundingGrantNativeApplication(configuration){
- if(arguments.length!==1)fail();const lease=captureIssuedProviderOwnedConfiguration(configuration),c=lease.configuration;
- if(c.executionSetup===null){lease.release();fail();}
+ if(arguments.length!==1)fail();
+ return createOwner(configuration, null);
+}
+
+// Only the explicit new-store owner can supply the synchronous allocation
+// capability. It never comes from a profile or a recorded recovery request.
+export function createOwnedIssuedFundingGrantNativeApplicationWithAllocator(configuration, allocate) {
+ if (arguments.length !== 2 || typeof allocate !== 'function' || types.isProxy(allocate)
+     || types.isAsyncFunction(allocate) || types.isGeneratorFunction(allocate)) fail();
+ return createOwner(configuration, allocate);
+}
+
+function createOwner(configuration, allocate) {
+ const lease=captureIssuedProviderOwnedConfiguration(configuration),c=lease.configuration;
+ if (c.executionSetup === null || (allocate !== null && (c.applicationMode !== 'FRESH' || c.storageMode !== 'CREATE_NEW'))) {
+   lease.release();
+   fail();
+ }
  const paths = issuedProviderDatabasePaths(c.serviceStore, c.intakeStore, c.funding.intake.observerRoot);
  if (paths === null) { lease.release(); fail(); }
  const frame={paths,service:null,executionSetup:null,intake:null,root:null,opening:null,claimed:false,released:false};
@@ -39,8 +61,14 @@ export function createOwnedIssuedFundingGrantNativeApplication(configuration){
    if(ACTIVE.size>=16||[...ACTIVE].some(other=>issuedProviderDatabasePathsOverlap(frame.paths,other.paths)))return 'REFUSED';
    ACTIVE.add(frame);frame.claimed=true;return 'CLAIMED';}),
   openServiceStore:F(()=>{
-   if(!frame.claimed||frame.released||frame.service!==null||D(ServiceCreditSqliteStore,c.storageMode==='CREATE_NEW'?'create':'openExisting')?.value!==(c.storageMode==='CREATE_NEW'?CREATE:OPEN))fail();
-   frame.service=A(c.storageMode==='CREATE_NEW'?CREATE:OPEN,ServiceCreditSqliteStore,[c.serviceStore]);
+   if (!frame.claimed || frame.released || frame.service !== null) fail();
+   const fresh = c.storageMode === 'CREATE_NEW';
+   const method = allocate ? 'createWithAllocator' : fresh ? 'create' : 'openExisting';
+   const factory = allocate ? CREATE_OWNED : fresh ? CREATE : OPEN;
+   if (D(ServiceCreditSqliteStore, method)?.value !== factory) fail();
+   const args = [c.serviceStore];
+   if (allocate) args.push(path => allocate('service', path));
+   frame.service = A(factory, ServiceCreditSqliteStore, args);
    brand(frame.service,SERVICE,'close',SCLOSE);
    if (c.storageMode === 'OPEN_EXISTING') {
     return admitRecordedIssuedProviderStore(frame.service, F({
@@ -67,7 +95,15 @@ export function createOwnedIssuedFundingGrantNativeApplication(configuration){
    return frame.service;
   }),
   openIntakeStore:F(()=>{if(!frame.claimed||frame.released||frame.service===null||frame.intake!==null)fail();
-   frame.intake=(c.storageMode==='CREATE_NEW'?createZenonFundingIntakeOfficialCustodySqliteStore:openZenonFundingIntakeOfficialCustodySqliteStore)(c.intakeStore);
+   if (allocate) {
+     frame.intake = createZenonFundingIntakeOfficialCustodySqliteStoreWithAllocator(
+       c.intakeStore, path => allocate('intake', path),
+     );
+   } else {
+     const open = c.storageMode === 'CREATE_NEW' ? createZenonFundingIntakeOfficialCustodySqliteStore
+       : openZenonFundingIntakeOfficialCustodySqliteStore;
+     frame.intake = open(c.intakeStore);
+   }
    brand(frame.intake,INTAKE,'close',ICLOSE);return frame.intake;
   }),
   openProvider:F(async(service,intake)=>{

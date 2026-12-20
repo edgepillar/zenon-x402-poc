@@ -7111,6 +7111,35 @@ execution still initializes the journal after both RPC listeners are
 ready. It needs independent support for atomic file replacements because
 each replacement changes the registered inode. G1 remains open.
 
+## Allocate both fresh provider stores before their first writes
+
+The explicit application factory
+`createOwnedIssuedFundingGrantNativeApplicationWithAllocator(configuration, allocate)`
+accepts only a fresh provider creating new stores. The ordinary one-argument
+factory and recorded recovery paths retain their existing ownership rules.
+Profiles cannot select an allocator.
+
+On start, the application claims its paths and calls
+`allocate('service', path)`. Only after registering the offer and reading
+back the initialized execution state can it call `allocate('intake', path)`.
+Both calls are synchronous. The trusted owner must independently check the
+role and pinned destination, exclusively create and register a new empty
+file, then return the decimal string `dev:ino:ctimeNs` for that file.
+Neither callback can redirect the open. The receipt alone cannot prove
+registration with the task manager.
+
+Each file must be a single-link regular file with mode 0600 directly under
+its private 0700 parent. The stores check identity and absence of SQLite
+sidecars, sync the descriptor, and recheck the file and parent before the
+first statement. The intake also reserves all siblings starting with its
+basename and a hyphen. A failed startup holds the attempt. Preserve partial
+state for review and do not retry, adopt or remove the files.
+
+Memory tests substitute the captured configuration, filesystem, database
+and provider transport. They stop at the provider factory. The operator
+still needs a task-owner channel for these calls. Linux registration,
+SQLite durability, interprocess fencing and G1 acceptance remain open.
+
 ## Reserve process evidence for a full candidate
 
 The task owner can register the runner's entire output directory after

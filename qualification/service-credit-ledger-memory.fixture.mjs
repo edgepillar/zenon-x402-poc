@@ -9,23 +9,37 @@ import { InMemoryServiceCreditModel, SERVICE_CREDIT_MODEL_VERSION } from '../src
 const storeUrl = new URL('../src/service-credit-sqlite-store.js', import.meta.url).href;
 const filePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   export const files = new Map(), roots = new Set(['/declared']);
-  export const constants = {};
+  export const allocation = {};
+  export const constants = { O_DIRECTORY: 1, O_NOFOLLOW: 2, O_NONBLOCK: 4, O_RDWR: 8, O_RDONLY: 0 };
   export const realpathSync = path => path;
   export function lstatSync(path) {
     const directory = roots.has(path);
-    const inode = directory ? 1n : files.get(path);
+    const inode = directory ? (allocation.directoryInode ?? 1n) : files.get(path);
     if (inode === undefined) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
     return {
       dev: 1n, ino: inode, uid: BigInt(process.getuid()), gid: 1n, nlink: 1n,
-      mode: directory ? 0o700n : 0o600n, size: 4096n, mtimeNs: 1n, ctimeNs: 1n,
+      mode: directory ? 0o700n : 0o600n, size: path === allocation.path ? allocation.size : 4096n,
+      mtimeNs: 1n, ctimeNs: 1n,
       isDirectory: () => directory, isFile: () => !directory, isSymbolicLink: () => false,
+      ...(path === allocation.path ? allocation.attributes : {}),
     };
   }
-  function unavailable() { throw new Error('unexpected file operation'); }
-  export {
-    unavailable as closeSync, unavailable as fchmodSync, unavailable as fstatSync,
-    unavailable as fsyncSync, unavailable as openSync,
-  };
+  export function fchmodSync() { throw new Error('unexpected permission change'); }
+  export function openSync(path, flags) {
+    if (!allocation.path || (path !== allocation.path && path !== '/declared')) throw new Error('unexpected open');
+    allocation.events.push(['open', path, flags]);
+    return path;
+  }
+  export function fstatSync(path) {
+    const stat = lstatSync(path);
+    if (allocation.drift) stat.ino++;
+    return stat;
+  }
+  export function fsyncSync(path) {
+    allocation.events.push(['sync', path]);
+    if (allocation.failSync) throw new Error('declared failure');
+  }
+  export function closeSync(path) { allocation.events.push(['close', path]); }
 `);
 const databasePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   export const databasePort = {};
@@ -107,7 +121,8 @@ try {
   hooks.deregister();
 }
 assert.equal(intercepted.size, 4, 'store must use the memory ports and counters');
-const { files, roots } = await import(filePortUrl);
+const { files, roots, allocation } = await import(filePortUrl);
+export { allocation };
 const { databasePort } = await import(databasePortUrl);
 const deriveCost = () => 1;
 const ledgerState = new InMemoryServiceCreditModel({ deriveCost }).exportState();
@@ -139,6 +154,7 @@ function useDatabase({
   const selected = () => observe ? observe(row.envelope) : row.envelope;
   const trace = [];
   const rows = new Map([
+    ['PRAGMA journal_mode = DELETE', { journal_mode: 'delete' }],
     ['PRAGMA journal_mode', { journal_mode: 'delete' }],
     ['PRAGMA busy_timeout', { timeout: busyTimeoutMs }],
     ['PRAGMA synchronous', { synchronous: 2 }],
@@ -163,6 +179,7 @@ function useDatabase({
   ]);
   databasePort.open = (path, options) => {
     trace.push(['open', path]);
+    allocation.onOpen?.();
     assert.equal(options.readOnly, readOnly);
     let opened = true;
     let transaction = null;
@@ -191,6 +208,15 @@ function useDatabase({
       },
       prepare(sql) {
         if (failAt.includes(sql)) throw new Error('declared read failure');
+        if (path === allocation.path && sql === `INSERT INTO ${table}(singleton, envelope) VALUES (1, ?)`) {
+          return { run(text) {
+            assert.equal(transaction, 'BEGIN IMMEDIATE');
+            assert.equal(readOnly, false);
+            assert.equal(text, row.envelope);
+            trace.push('initialize');
+            return { changes: 1 };
+          } };
+        }
         if (compoundWrites && sql === `UPDATE ${table} SET envelope = ? WHERE singleton = 1 AND envelope = ?`) {
           return { run(next, previous) {
             assert.equal(readOnly, false);

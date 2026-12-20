@@ -24,7 +24,7 @@ import {
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual, types as utilTypes } from 'node:util';
-import { readOwnedSqliteOpenState } from './sqlite-database-open-state.js';
+import { allocateFreshSqliteFile, readOwnedSqliteOpenState, sqliteFileAllocationPending } from './sqlite-database-open-state.js';
 import { canonicalJson } from './canonical.js';
 import {
   createServiceCreditOriginalFundingGrantResult,
@@ -471,6 +471,7 @@ function sameIdentity(left, right) {
 }
 
 function requireNoLedgerFileHold(databasePath, identity) {
+  if (sqliteFileAllocationPending(databasePath)) failStore('SERVICE_CREDIT_STORE_QUARANTINED');
   for (const hold of LEDGER_FILE_HOLDS) {
     if (hold.databasePath === databasePath || (identity && sameIdentity(hold.identity, identity))) {
       failStore('SERVICE_CREDIT_STORE_QUARANTINED');
@@ -663,7 +664,7 @@ function inspectHotJournal(configuration, uid) {
   }
 }
 
-function openDatabase(configuration, ownership, creating, readOnly = false) {
+function openDatabase(configuration, ownership, creating, readOnly = false, allocation = null) {
   const before = ownership.identity;
   let database;
   try {
@@ -683,6 +684,9 @@ function openDatabase(configuration, ownership, creating, readOnly = false) {
       || (hotJournal ? !sameIdentity(before, after) : !sameInitialGeneration(before, after))
     ) {
       failStore('SERVICE_CREDIT_STORE_UNSAFE_FILE');
+    }
+    if (allocation !== null) {
+      try { allocation.recheck(); } catch { failStore('SERVICE_CREDIT_STORE_UNSAFE_FILE'); }
     }
     configureConnection(database, configuration.busyTimeoutMs, creating, readOnly);
     return database;
@@ -1550,12 +1554,34 @@ export class ServiceCreditSqliteStore {
   }
 
   static create(options) {
+    return ServiceCreditSqliteStore.#create(options, null);
+  }
+
+  static createWithAllocator(options, allocate) {
+    if (arguments.length !== 2 || typeof allocate !== 'function' || options === null
+        || typeof options !== 'object' || utilTypes.isProxy(options) || Object.hasOwn(options, 'testHooks')) {
+      failStore('SERVICE_CREDIT_STORE_INVALID_CONFIGURATION');
+    }
+    return ServiceCreditSqliteStore.#create(options, allocate);
+  }
+
+  static #create(options, allocate) {
     const configuration = captureConfiguration(options);
     requireNoLedgerFileHold(configuration.databasePath);
     const boundary = validatePathBoundary(configuration);
-    const before = createExclusiveDatabaseFile(configuration, boundary);
+    let allocation = null;
+    if (allocate !== null) {
+      if (boundary.parent !== configuration.allowedRoot) failStore('SERVICE_CREDIT_STORE_UNSAFE_DIRECTORY');
+      try {
+        allocation = allocateFreshSqliteFile(configuration, allocate, {
+          constants: fsConstants, lstatSync, realpathSync, openSync, fstatSync, fsyncSync, closeSync,
+        });
+      } catch { failStore('SERVICE_CREDIT_STORE_UNSAFE_FILE'); }
+      requireNoLedgerFileHold(configuration.databasePath, allocation.identity);
+    }
+    const before = allocation === null ? createExclusiveDatabaseFile(configuration, boundary) : allocation.identity;
     const ownership = ledgerConnectionOwnership(configuration.databasePath, before);
-    const database = openDatabase(configuration, ownership, true);
+    const database = openDatabase(configuration, ownership, true, false, allocation);
     const store = new ServiceCreditSqliteStore(
       CONSTRUCTOR_TOKEN,
       configuration,
