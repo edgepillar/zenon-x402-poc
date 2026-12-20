@@ -3184,6 +3184,31 @@ class ExchangeTests(unittest.TestCase):
     def test_managed_stores_link_payer_and_ordered_provider_requests_through_recovery(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-ok")
 
+    def test_managed_stores_stop_before_first_ledger_with_a_rollback_journal(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-rollback")
+
+    def test_managed_stores_stop_before_recovery_on_new_sibling(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-before-recovery")
+
+    def test_managed_stores_bind_stopped_metadata_to_the_owner_readback(self):
+        self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-closed-drift")
+
+    def test_managed_stores_refuse_all_five_sibling_prefixes_after_exit(self):
+        for index, suffix in enumerate(("journal", "wal", "shm", "backup", "journal")):
+            with self.subTest(index=index):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")],
+                                        capture_fault=f"stores-orphan-{index}-{suffix}")
+
+    def test_managed_store_plan_requires_exact_stopped_bytes_and_agreed_history(self):
+        for fault in ("short", "long", "history"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-retain-" + fault)
+
+    def test_managed_store_retention_never_completes_after_partial_promotion(self):
+        for fault in ("wrong", "sidecar", "changed", "reappeared", "readback", "late-sidecar"):
+            with self.subTest(fault=fault):
+                self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-retain-" + fault)
+
     def test_managed_revisions_require_manager_support_before_registration(self):
         self.exercise_candidate([(1010000, 0, "RESULT", "complete")], capture_fault="stores-no-exchange")
 
@@ -3771,6 +3796,8 @@ class ExchangeTests(unittest.TestCase):
         messages = [threading.Event(), threading.Event()]
         initialized = set()
         allocated = []
+        durable = {}
+        sidecars = set()
         answered = threading.Event()
         payer = root / "payer.sqlite"
 
@@ -3828,7 +3855,30 @@ class ExchangeTests(unittest.TestCase):
             ids[path.name] = len(slots) + 1
             return path
 
+        def image(path):
+            if path.parent == journal:
+                return journal_files[path]
+            self.assertIn(path, allocated)
+            return bytes([allocated.index(path)]) * (4096 if path == payer else 8192)
+
         def preserve(path, *, expected_sha=None, expected_bytes):
+            if stores and path.parent != folder:
+                self.assertFalse(slots)
+                self.assertNotIn(path, durable)
+                self.assertEqual(task.record.call_args.args[0], "linux-store-plan.json")
+                raw_image = image(path)
+                self.assertEqual(pin(raw_image), dict(sha256=expected_sha, bytes=expected_bytes))
+                durable[path] = raw_image
+                if path.parent == journal:
+                    del journal_files[path]
+                if path == marker:
+                    if fault == "stores-retain-sidecar":
+                        sidecars.add(spending.with_name(spending.name + "-journal"))
+                    if fault == "stores-retain-reappeared":
+                        journal_files[marker] = b""
+                if path == payer and fault == "stores-retain-wrong":
+                    return pin(b"X" * len(raw_image))
+                return pin(raw_image)
             if managed and path == payer:
                 self.assertEqual((expected_bytes, allocated, slots), (4096, [payer], {}))
                 retained["payer"] = b"D" * 4096
@@ -3965,11 +4015,25 @@ class ExchangeTests(unittest.TestCase):
         def stopped(*args):
             result = ledger(*args)
             record(args[2], args[6], bounded=True)
+            if fault == "stores-before-recovery" and args[6] == "ledger-before":
+                sidecars.add(spending.with_name(spending.name + "-other"))
             return result
 
         rejected = threading.Event()
 
         def stream(path, flags):
+            if stores and flags == "rb" and path.parent != folder:
+                class Image(io.BytesIO):
+                    def fileno(self):
+                        return path
+                content = image(path)
+                if path == payer and fault == "stores-retain-short":
+                    content = content[:-1]
+                if path == payer and fault == "stores-retain-long":
+                    content += b"X"
+                if path == state and fault == "stores-retain-history":
+                    content = b"X" * len(content)
+                return Image(content)
             if stores and path.name == rev_request:
                 return contextlib.nullcontext(SimpleNamespace(fileno=lambda: 18))
             if stores and path.name == rev_reply:
@@ -4019,11 +4083,23 @@ class ExchangeTests(unittest.TestCase):
                                store=SimpleNamespace(object=Mock()))
         if stores and fault != "stores-no-exchange":
             task.exchange_registered = swap
+
+            def readback(digest, *, expected_bytes):
+                if durable:
+                    self.assertEqual(len(durable), 7 + versions)
+                    self.assertIn(dict(sha256=digest, bytes=expected_bytes), [pin(value) for value in durable.values()])
+                    if fault == "stores-retain-readback":
+                        raise ValueError("STORE_READBACK")
+                    if fault == "stores-retain-late-sidecar" and digest == pin(durable[observer])["sha256"]:
+                        sidecars.add(observer.with_name(observer.name + "-journal"))
+
+            task.store.object.side_effect = readback
         files = SimpleNamespace(**vars(ports["os"]), O_WRONLY=1, O_APPEND=2, O_NONBLOCK=4, O_NOFOLLOW=8, O_RDONLY=0,
                                 open=lambda path, flags: {reply: 12, store_reply: 13, spending_reply: 14, observer_reply: 15,
                                                          journal_reply: 17, rev_reply: 19}.get(path.name, path)
                                 if not flags & 1 else path,
-                                fstat=lambda path: info({12: folder / reply, 13: folder / store_reply,
+                                fstat=lambda path: image_stat(path) if isinstance(path, Path) and path.parent != folder
+                                else info({12: folder / reply, 13: folder / store_reply,
                                                         14: folder / spending_reply, 15: folder / observer_reply, 17: folder / journal_reply,
                                                         19: folder / rev_reply}.get(path, path), 0, True),
                                 fdopen=stream, close=Mock(), lockf=Mock(), F_TLOCK=2)
@@ -4034,12 +4110,20 @@ class ExchangeTests(unittest.TestCase):
                         _sync_owner_entry=Mock(),
                         private_store_directory=lambda p: SimpleNamespace(st_dev=7, st_ino={root: 1, journal: 81}.get(p, 2))), \
                 patch.object(Path, "stat", return_value=directory), \
-                patch.object(Path, "iterdir", lambda path: iter(journal_files) if path == journal else (path / name for name in slots)):
+                patch.object(Path, "iterdir", lambda path: iter(journal_files) if path == journal
+                             else (path / name for name in slots) if path == folder
+                             else (entry for entry in sidecars if entry.parent == path)):
             options = dict(python="/runtime/python", manifest_sha256=pin(raw)["sha256"], mode=mode)
             if managed:
                 original = ports["database_identity"]
 
+                def image_stat(path):
+                    device, inode, uid, mode, size, mtime, ctime = observe(path)
+                    return SimpleNamespace(st_dev=device, st_ino=inode, st_uid=uid, st_mode=mode, st_nlink=1,
+                                           st_size=size, st_mtime_ns=mtime, st_ctime_ns=ctime)
+
                 def observe(path):
+                    self.assertNotIn(path, durable)
                     if stores and path in journal_files:
                         if fault == "stores-open-receipt":
                             self.assertFalse(foreground_returned)
@@ -4049,34 +4133,36 @@ class ExchangeTests(unittest.TestCase):
                                 or (fault == "stores-journal-replaced" and slots["result.private.json"] and path == state)):
                             inode = 99
                         mtime = 101 if fault == "stores-mtime-drift" and changes and path == state else 100
+                        if fault == "stores-retain-changed" and path == state and marker in durable:
+                            mtime += 1
                         # The last exchange may change ctime on either name.
                         moved = stop_at and len(changes) == stop_at and path in (state, root / changes[-1])
-                        return (7, inode, 12, 0o600, len(journal_files[path]), mtime, 202 if moved else 201)
+                        return (7, inode, 12, stat.S_IFREG | 0o600, len(journal_files[path]), mtime, 202 if moved else 201)
                     if stores and path == observer:
                         self.assertIn(observer, allocated)
                         inode = 47 if fault == "stores-observer-replaced" and slots.get("result.private.json") else 46
-                        return (7, inode, 12, 0o600, 8192 if path in initialized else 0, 100, 201)
+                        return (7, inode, 12, stat.S_IFREG | 0o600, 8192 if path in initialized else 0, 100, 201)
                     if stores and path == spending:
                         self.assertIn(spending, allocated)
                         inode = 47 if fault == "stores-spending-replaced" and slots.get("result.private.json") else 43
-                        return (7, inode, 12, 0o600, 8192 if path in initialized else 0, 100, 201)
+                        return (7, inode, 12, stat.S_IFREG | 0o600, 8192 if path in initialized else 0, 100, 201)
                     if stores and path in store_paths and (not provider.start.called or "provider" not in calls
-                                                          or slots.get("result.private.json")):
+                                                          or slots.get("result.private.json") or foreground_returned):
                         self.assertIn(path, allocated)
                         inode = 44 + store_paths.index(path)
                         if fault == "stores-replaced" and slots["result.private.json"]:
                             inode += 1
-                        return (7, inode, 12, 0o600, 8192 if path in initialized else 0, 100, 201)
+                        return (7, inode, 12, stat.S_IFREG | 0o600, 8192 if path in initialized else 0, 100, 201)
                     if path != payer:
                         return original(path)
-                    if stores and "provider" in calls and not slots.get("result.private.json"):
+                    if stores and "provider" in calls and not slots.get("result.private.json") and not foreground_returned:
                         return original(path)
                     self.assertEqual(allocated[:1], [payer])
                     if "payer-setup" in calls:
                         inode, size = (43 if fault == "allocation-replaced" else 42), (0 if fault == "allocation-empty" else 4096)
                     else:
                         inode, size = 42, int(fault == "allocation-nonempty")
-                    return (7, inode, 12, 0o600, size, 100, 201)
+                    return (7, inode, 12, stat.S_IFREG | 0o600, size, 100, 201)
 
                 def foreground(argv, **kwargs):
                     nonlocal foreground_returned
@@ -4093,6 +4179,13 @@ class ExchangeTests(unittest.TestCase):
                         elif stop_at or fault == "stores-stale-candidate":
                             self.assertEqual(code, 1)
                             self.assertNotIn("recovery", calls)
+                        elif fault in ("stores-rollback", "stores-before-recovery"):
+                            self.assertEqual(code, 1)
+                            self.assertIn("stage=" + ("STOPPED_STORES" if fault == "stores-rollback" else "RECOVERY"),
+                                          system.stderr.getvalue())
+                            self.assertEqual("ledger-before" in calls, fault == "stores-before-recovery")
+                            self.assertNotIn("recovery", calls)
+                            self.assertFalse(slots["result.private.json"])
                         elif fault in ("stores-closed-journal", "stores-edited-history"):
                             self.assertEqual(code, 1)
                             self.assertTrue(provider.close.called)
@@ -4118,6 +4211,10 @@ class ExchangeTests(unittest.TestCase):
                             slots["selection.private.json"] = b"x" * len(slots["selection.private.json"])
                         if fault == "stores-reply-drift":
                             slots[rev_reply] = slots[rev_reply].replace(b":201", b":202")
+                        if fault.startswith("stores-orphan-"):
+                            index, suffix = fault.removeprefix("stores-orphan-").split("-")
+                            db = (payer, spending, *store_paths, observer)[int(index)]
+                            sidecars.add(db.with_name(db.name + "-" + suffix))
                         foreground_returned = True
                         return dict(state="STREAMS_UNKNOWN" if fault == "stores-open-receipt" else "COMPLETE",
                                     actual_exit=code, output_complete=True, reason=None, argv=argv,
@@ -4136,6 +4233,8 @@ class ExchangeTests(unittest.TestCase):
 
                 task.run = Mock(side_effect=foreground)
                 ports["database_identity"] = observe
+                if stores:
+                    ports["check_reserved_siblings"] = scope["check_reserved_siblings"]
                 if fault == "allocation-occupied":
                     ports["optional_lstat"] = lambda path: True if path == payer and slots.get(request) else None
                 rpc.start.side_effect = self.record_start(
@@ -4191,14 +4290,42 @@ class ExchangeTests(unittest.TestCase):
                         self.assertEqual(len(changes), versions)
                         self.assertEqual(retained[rev_reply].count(b"\n"), 1 + versions * 2)
                         self.assertEqual(retained[journal_reply], b"journal 81:82:83\n")
-                        self.assertEqual(journal_files[marker], b"")
-                        self.assertEqual(journal_files[state], encode(dict(revision=versions)))
+                        self.assertFalse(journal_files)
+                        self.assertEqual(len(durable), 7 + versions)
+                        self.assertEqual(durable[marker], b"")
+                        self.assertEqual(durable[state], encode(dict(revision=versions)))
+                        plan = task.record.call_args_list[-2].args[1]
+                        complete = result["retainedStores"]
+                        self.assertEqual(complete["canonicalPlanSha256"], pin(encode(plan))["sha256"])
+                        self.assertEqual(complete["images"], plan["images"])
+                        self.assertEqual(plan["closedStoresSha256"], result["closedStoresSha256"])
+                        self.assertEqual(plan["result"], pin(retained["result.private.json"]))
+                        self.assertEqual(plan["images"]["journalMarker"], pin(b""))
+                        self.assertEqual(len(complete["images"]), len(durable))
+                        self.assertEqual(task.store.object.call_count, 2 + len(durable))
+                        self.assertEqual(complete["status"], "STOPPED_IMAGES_RETAINED")
+                        self.assertEqual(complete["productAcceptance"], "NOT_ESTABLISHED")
+                        task.record.assert_called_with("linux-store-retention.json", complete)
+                        for role, path in zip(scope["DATABASE_ROLES"], (payer, spending, *store_paths, observer), strict=True):
+                            self.assertEqual(plan["images"][role], pin(durable[path]))
                         for n in range(1, versions + 1):
                             expected = INITIAL_JOURNAL.encode() if n == 1 else encode(dict(revision=n - 1))
-                            self.assertEqual(journal_files[journal / f".settlement-journal.{n}.pending"], expected)
+                            self.assertEqual(durable[journal / f".settlement-journal.{n}.pending"], expected)
+                            self.assertEqual(plan["images"][f"journal{n-1}"], pin(expected))
+                        self.assertEqual(plan["images"][f"journal{versions}"], pin(durable[state]))
                         self.assertEqual(retained[observer_reply], b"observer 7:46:201\n")
                         self.assertEqual(retained[spending_reply], b"spending 7:43:201\n")
                         self.assertEqual(retained[store_reply], b"service 7:44:201\nintake 7:45:201\n")
+                    elif fault.startswith("stores-retain-"):
+                        with self.assertRaises(ValueError):
+                            run(timeout=100)
+                        held = fault.removeprefix("stores-retain-")
+                        count = {"short": 0, "long": 0, "history": 0, "wrong": 6, "sidecar": 1,
+                                 "changed": 1, "reappeared": 1, "readback": 10, "late-sidecar": 10}[held]
+                        self.assertEqual(len(retained), 57)
+                        self.assertEqual(len(durable), count)
+                        self.assertEqual([call.args[0] for call in task.record.call_args_list],
+                                         ["linux-cli-acceptance.json"] + (["linux-store-plan.json"] if count else []))
                     else:
                         with self.assertRaises(ValueError) as caught:
                             run(timeout=100)
@@ -4729,6 +4856,11 @@ class ExchangeTests(unittest.TestCase):
 
                 def closed_files(paths):
                     self.assertEqual(paths, databases)
+                    if capture_fault and capture_fault.startswith("stores-"):
+                        journal = (7, 51, 12, stat.S_IFREG | 0o600, 512, 100, 200) if capture_fault == "stores-rollback" else None
+                        changed = capture_fault == "stores-closed-drift"
+                        return tuple(((7, 42 + i, 12, stat.S_IFREG | 0o600, 4096 if i == 0 else 8192, 100,
+                                       202 if i == 2 and changed else 201), journal if i == 2 else None) for i in range(5))
                     inode = 43 if drift == "changed-payer-after-close" else 42
                     size = 1024 if drift == "journal-size-change" and "recovery" in trace else 512
                     journal = (7, 51, 12, 0o600, size, 100, 200)
