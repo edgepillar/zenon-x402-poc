@@ -969,8 +969,167 @@ function enqueue(filePath, operation) {
   return running;
 }
 
+// The owner registers an empty file and later exchanges two registered names.
+// Only the application handles the serialized record. Neither a pathname nor
+// journal bytes are accepted from the owner. This path is for a fresh run.
+function managedRevisions(journal, { device, directory, state, marker }, reserve, exchange) {
+  const ids = [directory, state, marker];
+  if (process.platform !== 'linux' || typeof process.getuid !== 'function' ||
+      !fsConstants.O_DIRECTORY || !fsConstants.O_NOFOLLOW || !fsConstants.O_NONBLOCK ||
+      dirname(journal.directory) !== journal.allowedRoot || journal.directory === journal.allowedRoot ||
+      typeof device !== 'bigint' || device < 0n || new Set(ids).size !== 3 ||
+      ids.some(id => typeof id !== 'bigint' || id <= 0n) ||
+      typeof reserve !== 'function' || typeof exchange !== 'function') {
+    journalError('journal_configuration_invalid');
+  }
+  const initial = createSettlementJournalInitialization(journal.maxRecords, journal.maxFileBytes);
+  const uid = BigInt(process.getuid());
+  const flags = fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
+  const used = new Set(ids);
+  const markerPin = { ino: marker, size: 0n };
+  let rootPin;
+  const image = (ino, text) => ({ ino, size: BigInt(Buffer.byteLength(text)), digest: sha256Hex(text) });
+  let current = image(state, initial.serialized);
+  let revision = 0;
+  let held = false;
+
+  function requireMatch(ok) {
+    if (!ok) journalError('journal_managed_held');
+  }
+
+  function check(s, expected, folder = false) {
+    requireMatch(s.dev === device && s.ino === expected.ino && s.uid === uid &&
+      (folder ? s.isDirectory() && (s.mode & 0o7777n) === 0o700n :
+        s.isFile() && s.nlink === 1n && (s.mode & 0o7777n) === 0o600n &&
+        s.size === expected.size && typeof s.ctimeNs === 'bigint' &&
+        (expected.ctimeNs === undefined || expected.ctimeNs === s.ctimeNs)));
+    return s.ctimeNs;
+  }
+
+  const stat = path => lstat(path, { bigint: true });
+  const descriptor = handle => handle.stat({ bigint: true });
+  async function checkPaths(base) {
+    const root = await stat(journal.allowedRoot);
+    rootPin ??= { ino: root.ino };
+    check(root, rootPin, true);
+    requireMatch(await realpath(journal.directory) === journal.directory);
+    check(await stat(journal.directory), { ino: directory }, true);
+    markerPin.ctimeNs = check(await stat(join(base, INITIALIZATION_MARKER_FILE_NAME)), markerPin);
+  }
+
+  async function inspect(path, expected) {
+    const ctimeNs = check(await stat(path), expected);
+    const pinned = { ...expected, ctimeNs };
+    const handle = await open(path, flags | fsConstants.O_RDONLY);
+    try {
+      check(await descriptor(handle), pinned);
+      const bytes = Buffer.alloc(Number(expected.size) + 1);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (bytesRead === 0) break;
+        offset += bytesRead;
+      }
+      requireMatch(BigInt(offset) === expected.size &&
+        createHash('sha256').update(bytes.subarray(0, offset)).digest('hex') === expected.digest);
+      check(await descriptor(handle), pinned);
+      check(await stat(path), pinned);
+      return { text: bytes.toString('utf8', 0, offset), ctimeNs };
+    } finally {
+      await handle.close();
+    }
+  }
+
+  async function withDirectory(operation) {
+    if (held) throw fixedJournalFailure('journal_managed_held');
+    try {
+      await assertSafeDirectory(journal.directory, journal.allowedRoot, true);
+      const dir = await open(journal.directory, flags | fsConstants.O_DIRECTORY | fsConstants.O_RDONLY);
+      try {
+        check(await descriptor(dir), { ino: directory }, true);
+        const base = '/proc/self/fd/' + dir.fd;
+        await checkPaths(base);
+        const live = join(base, JOURNAL_FILE_NAME);
+        const observed = await inspect(live, current);
+        current.ctimeNs = observed.ctimeNs;
+        const value = await operation({ dir, base, live, text: observed.text });
+        await checkPaths(base);
+        return value;
+      } finally {
+        await dir.close();
+      }
+    } catch {
+      // A lost reply may follow a completed exchange. Never replay or clean up.
+      held = true;
+      throw fixedJournalFailure('journal_managed_held');
+    }
+  }
+
+  const read = () => withDirectory(({ text }) => {
+    const data = validateJournal(JSON_PARSE(text), journal.maxRecords, journal.maxFileBytes);
+    requireMatch(data.revision === revision);
+    return data;
+  });
+
+  const write = (next, serialized) => withDirectory(async ({ dir, base, live }) => {
+    requireMatch(next === revision + 1 && Number.isSafeInteger(next));
+    const pending = join(base, '.settlement-journal.' + next + '.pending');
+    try {
+      await stat(pending);
+      journalError('journal_managed_held');
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+    const candidate = image(undefined, serialized);
+    const request = Object.freeze({
+      revision: next, previous: current.ino, previousDigest: current.digest,
+      bytes: Number(candidate.size), digest: candidate.digest,
+    });
+    const receipt = reserve(request);
+    requireMatch(typeof receipt === 'string' && /^[1-9]\d{0,19}:[1-9]\d{0,19}$/.test(receipt));
+    const [ino, ctimeNs] = receipt.split(':').map(BigInt);
+    requireMatch(!used.has(ino));
+    used.add(ino);
+    const empty = { ino, ctimeNs, size: 0n };
+    candidate.ino = ino;
+    await checkPaths(base);
+    check(await stat(pending), empty);
+    const handle = await open(pending, flags | fsConstants.O_WRONLY);
+    try {
+      check(await descriptor(handle), empty);
+      await handle.writeFile(serialized, { encoding: 'utf8' });
+      await handle.sync();
+      check(await descriptor(handle), candidate);
+    } finally {
+      await handle.close();
+    }
+    const staged = await inspect(pending, candidate);
+    await inspect(live, current);
+    await checkPaths(base);
+    const ack = exchange(Object.freeze({
+      ...request, candidate: ino, candidateTime: staged.ctimeNs, previousTime: current.ctimeNs,
+    }));
+    requireMatch(ack === request.digest);
+    await dir.sync();
+    // Exchange may change both ctimes. Verify both images under their new
+    // names before advancing the in-process cursor.
+    await inspect(pending, { ...current, ctimeNs: undefined });
+    candidate.ctimeNs = (await inspect(live, candidate)).ctimeNs;
+    current = candidate;
+    revision = next;
+  });
+  return Object.freeze({ read, write });
+}
+
 export class SettlementJournal {
   #existingOnly;
+  #managed;
+
+  static forManagedRevisions(options, identity, reserve, exchange) {
+    const journal = new SettlementJournal({ ...options, existingOnly: true });
+    journal.#managed = managedRevisions(journal, identity, reserve, exchange);
+    return Object.freeze(journal);
+  }
 
   constructor({
     directory = DEFAULT_JOURNAL_DIRECTORY,
@@ -1005,7 +1164,7 @@ export class SettlementJournal {
 
   async #withWriter(operation) {
     return enqueue(this.filePath, async () => {
-      await assertSafeDirectory(
+      if (!this.#managed) await assertSafeDirectory(
         this.directory,
         this.allowedRoot,
         this.#existingOnly,
@@ -1015,6 +1174,7 @@ export class SettlementJournal {
   }
 
   async #read() {
+    if (this.#managed) return this.#managed.read();
     let handle;
     try {
       const initialized = await this.#hasInitializationMarker();
@@ -1099,12 +1259,13 @@ export class SettlementJournal {
     let failure = null;
     let cleanupFailed = false;
     try {
-      if (this.#existingOnly && !await this.#hasInitializationMarker()) {
+      if (!this.#managed && this.#existingOnly && !await this.#hasInitializationMarker()) {
         journalError('journal_state_missing');
       }
       validateJournalStructure(data, this.maxRecords);
       defineOwnData(data, 'checksum', checksumFor(data, this.maxFileBytes));
       const serialized = serializeJournalFile(data, this.maxRecords, this.maxFileBytes);
+      if (this.#managed) return await this.#managed.write(data.revision, serialized);
       if (this.#existingOnly) {
         let stat;
         try {
