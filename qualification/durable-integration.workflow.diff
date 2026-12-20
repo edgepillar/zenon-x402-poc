@@ -9,23 +9,14 @@ diff --git a/.github/workflows/integration.yml b/.github/workflows/integration.y
  on:
    pull_request:
      branches: [main]
-@@ -17,6 +17,8 @@
- jobs:
-   offline:
-     name: Source, recovery and Linux DATA
-+    outputs:
-+      tree: ${{ steps.source.outputs.tree }}
-     runs-on: ubuntu-24.04
-     timeout-minutes: 15
-     defaults:
-@@ -78,3 +80,86 @@
+@@ -134,3 +134,86 @@
            tree=$(bash scripts/test-offline-integration.sh source-tree)
            test -n "$EXPECTED_TREE"
            test "$tree" = "$EXPECTED_TREE"
 +
 +  durable:
 +    name: SQLite reopen and durable service credit
-+    needs: offline
++    needs: [offline, preparation]
 +    runs-on: ubuntu-24.04
 +    timeout-minutes: 25
 +    defaults:

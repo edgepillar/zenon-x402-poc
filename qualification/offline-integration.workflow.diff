@@ -2,7 +2,7 @@ diff --git a/.github/workflows/integration.yml b/.github/workflows/integration.y
 new file mode 100644
 --- /dev/null
 +++ b/.github/workflows/integration.yml
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,136 @@
 +name: Offline integration
 +
 +on:
@@ -22,6 +22,8 @@ new file mode 100644
 +jobs:
 +  offline:
 +    name: Source, recovery and Linux DATA
++    outputs:
++      tree: ${{ steps.source.outputs.tree }}
 +    runs-on: ubuntu-24.04
 +    timeout-minutes: 15
 +    defaults:
@@ -73,12 +75,65 @@ new file mode 100644
 +          python3 -I -S -B test/linux-data-receipts.test.py
 +          python3 -I -S -B qualification/check-clean-preparation.py
 +          python3 -I -S -B qualification/check-clean-preparation.py --candidate
-+          python3 -I -S -B qualification/api-credit-linux-clean-preparation.behavior.py
 +
 +      - name: Verify the same clean checkout
 +        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
 +        env:
 +          EXPECTED_TREE: ${{ steps.source.outputs.tree }}
++        run: |
++          set -euo pipefail
++          tree=$(bash scripts/test-offline-integration.sh source-tree)
++          test -n "$EXPECTED_TREE"
++          test "$tree" = "$EXPECTED_TREE"
++
++  preparation:
++    name: G1 preparation / shard ${{ matrix.shard }}
++    needs: offline
++    strategy:
++      fail-fast: false
++      matrix:
++        shard: [1, 2, 3, 4]
++    runs-on: ubuntu-24.04
++    timeout-minutes: 15
++    defaults:
++      run:
++        shell: bash
++    env:
++      SOURCE_REVISION: ${{ github.sha }}
++      VERIFY_PR_PARENTS: ${{ github.event_name == 'pull_request' }}
++      PR_BASE_REVISION: ${{ github.event.pull_request.base.sha || '' }}
++      PR_HEAD_REVISION: ${{ github.event.pull_request.head.sha || '' }}
++      EXPECTED_TREE: ${{ needs.offline.outputs.tree }}
++    steps:
++      - name: Check out the same revision
++        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
++        with:
++          ref: ${{ github.sha }}
++          persist-credentials: false
++
++      - name: Set up Node.js
++        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
++        with:
++          node-version: '24.19.0'
++          check-latest: false
++          package-manager-cache: false
++
++      - name: Verify runtime and the offline job's tree
++        id: source
++        run: |
++          set -euo pipefail
++          bash scripts/test-offline-integration.sh node-version
++          python3 -I -S -B -c 'import sys; sys.exit(sys.version_info < (3, 10))'
++          tree=$(bash scripts/test-offline-integration.sh source-tree)
++          [[ $tree =~ ^[0-9a-f]{40}$ && $tree == "$EXPECTED_TREE" ]]
++
++      - name: Run one complete in-memory preparation shard
++        env:
++          SHARD: ${{ matrix.shard }}
++        run: python3 -I -S -B qualification/api-credit-linux-clean-preparation.behavior.py --shard "$SHARD"
++
++      - name: Verify the same clean checkout after preparation
++        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
 +        run: |
 +          set -euo pipefail
 +          tree=$(bash scripts/test-offline-integration.sh source-tree)
