@@ -47,6 +47,15 @@ PACKAGE_ADMISSION = "qualification/api-credit-linux-package-admission.mjs"
 PACKAGE_LINKER = "qualification/full-package-smoke.mjs"
 DEPENDENCY_CONTRACT = "scripts/x402-runtime-dependency-contract.mjs"
 ADMISSION_ROLES = {"buyer-admission": "buyer", "provider-admission": "provider"}
+PACKAGE_STEPS = {
+    "links": ("links",),
+    "admission": ("admission",),
+    "exports": ("links", "admission", "exports"),
+    "startup": ("admission", "startup"),
+    "readiness": ("links", "admission", "exports", "startup"),
+}
+PACKAGE_SCOPES = {"links": "G1_SOURCES_WITHOUT_EVALUATION", "exports": "SDK_NOBLE_X402_WS",
+                  "startup": "BOTH_CLI_PUBLIC_PROFILES"}
 STAGED_CHECKS = {"preflight": "--preflight-candidate", "offer-refusal": "--check-candidate-offer-refusal"}
 PREFLIGHT = "qualification/api-credit-linux-acceptance-preflight.mjs"
 PAYER_SETUP = "qualification/api-credit-linux-payer-setup.mjs"
@@ -813,7 +822,21 @@ def source_pin_plan(repo, *, retained_funding=False):
     return rows
 
 
-def check_installed_packages(repo, expected, retained_funding, mark_stage):
+def _match_package_files(repo, packages, identities, mark_stage):
+    # Keep one private observation across all six children. A second install
+    # can match every digest while replacing the files a previous child saw.
+    for position, name in enumerate(packages, 1):
+        mark_stage(f"PACKAGE_{position:03d}_IDENTITY")
+        try:
+            info = checked_stat(repo / name, source_cap(name), False)
+        except FileNotFoundError:
+            mark_stage(f"PACKAGE_{position:03d}_MISSING")
+            raise
+        observed = (*identity(info), info.st_ctime_ns)
+        require(observed == identities.setdefault(name, observed))
+
+
+def check_installed_packages(repo, expected, retained_funding, mark_stage, *, identities=None):
     """Compare the installation to a preselected G1 plan without loading a module."""
     mark_stage("SOURCE_PLAN")
     require(re.fullmatch(r"[a-f0-9]{64}", expected) is not None)
@@ -822,10 +845,14 @@ def check_installed_packages(repo, expected, retained_funding, mark_stage):
     packages = {row["path"]: row["bytes"] for row in rows if row["path"].startswith("node_modules/")}
     manifests = sum(name.endswith("/package.json") for name in packages)
     require(len(packages) == 404 and manifests == 77)
+    if identities is not None:
+        _match_package_files(repo, packages, identities, mark_stage)
     mark_stage("SOURCE_PINS")
     selected = verify_sources(repo, rows, mark_stage=mark_stage)
     # A shared outer plan alone cannot prove that each role selects every package.
     require(selected.keys() == CATALOG_PROFILES.keys() and all(names == list(packages) for names in selected.values()))
+    if identities is not None:
+        _match_package_files(repo, packages, identities, mark_stage)
     mark_stage("PACKAGE_REPORT")
     return dict(version=1, status="INSTALLED_PACKAGE_FILES_MATCHED", sourcePinsSha256=expected,
                 retainedFunding=retained_funding, sourceFilesChecked=len(rows) - len(packages),
@@ -2338,7 +2365,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
     if package_files is not None:
-        require(profile_refusal and package_files.mode == ("offer-refusal" if name == "offer-refusal" else "startup"))
+        allowed = ("offer-refusal",) if name == "offer-refusal" else ("startup", "readiness")
+        require(profile_refusal and package_files.mode in allowed)
     open_output = evidence_writer(outdir) if package_files is None else package_files.open
     report_file = open_output(outdir / (name + ".process.private.json"))
     owned = ExitStack()
@@ -3334,19 +3362,15 @@ def check_cli_startup(node, repo, outdir, role, deadline, environment, *, captur
 
 
 def _package_selection(selection, mode):
-    require(sys.platform == "linux" and type(selection) is dict and mode in ("links", "admission", "exports", "startup"))
+    require(sys.platform == "linux" and type(selection) is dict and mode in PACKAGE_STEPS)
     fields = {"version", "nodePath", "runtimeBinaryPin", "sourcePinsSha256", "retainedFunding"}
-    if mode == "links":
-        fields.add("links")
-        require(selection.get("links") == "G1_SOURCES_WITHOUT_EVALUATION")
-    elif mode == "exports":
-        fields.add("exports")
-        require(selection.get("exports") == "SDK_NOBLE_X402_WS")
-    elif mode == "startup":
-        fields.add("startup")
-        require(selection.get("startup") == "BOTH_CLI_PUBLIC_PROFILES")
+    # A v1 approval for a single mode cannot select the combined sequence.
+    for name, value in PACKAGE_SCOPES.items():
+        if mode in (name, "readiness"):
+            fields.add(name)
+            require(selection.get(name) == value)
     require(set(selection) == fields
-            and type(selection["version"]) is int and selection["version"] == 1
+            and type(selection["version"]) is int and selection["version"] == (2 if mode == "readiness" else 1)
             and type(selection["retainedFunding"]) is bool)
     require_pin(selection["runtimeBinaryPin"], 120, 268435456)
     require(re.fullmatch(r"[a-f0-9]{64}", selection["sourcePinsSha256"]))
@@ -3384,12 +3408,18 @@ def _reserved_slots(mode):
                 exchanges.extend(["run", "recovery"])
             else:
                 exchanges.append("handoff-refusal")
+    elif mode in STAGED_CHECKS:
+        probes = ["preflight"]
+        exchanges = ["offer-refusal"] if mode == "offer-refusal" else []
     else:
-        require(mode in ("links", "admission", "exports", "startup") or mode in STAGED_CHECKS)
-        probes = {"links": ["package-links"], "preflight": ["preflight"], "offer-refusal": ["preflight"],
-                  "exports": ["package-links", *ADMISSION_ROLES, "package-exports"]}.get(mode, ADMISSION_ROLES)
-        exchanges = {"startup": ("package-startup", "provider-package-startup"),
-                     "offer-refusal": ("offer-refusal",)}.get(mode, ())
+        require(mode in PACKAGE_STEPS)
+        steps = PACKAGE_STEPS[mode]
+        probes = ["package-links"] if "links" in steps else []
+        if "admission" in steps:
+            probes.extend(ADMISSION_ROLES)
+        if "exports" in steps:
+            probes.append("package-exports")
+        exchanges = ("package-startup", "provider-package-startup") if "startup" in steps else ()
     for stage in probes:
         for suffix in ("process.private.json", "stdout.private.json", "stderr.private.bin"):
             yield stage + "." + suffix
@@ -3787,14 +3817,18 @@ def _package_result(selection, digest, mode):
     if mode == "links":
         return dict(report, **_package_link_result(), linkProcesses=1, admissionProcesses=0)
     report.update(admissions={role: "READY" for role in ADMISSION_ROLES.values()}, admissionProcesses=2)
-    if mode == "exports":
-        return dict(report, status="PACKAGE_EXPORT_CHECKS_MATCHED", linkProcesses=1, exportProcesses=1,
-                    installedModuleExecution="EXPORT_CHECK_ONLY", exports=_package_export_result())
-    if mode == "startup":
+    if "exports" in PACKAGE_STEPS[mode]:
+        report.update(linkProcesses=1, exportProcesses=1, exports=_package_export_result())
+        if mode == "exports":
+            return dict(report, status="PACKAGE_EXPORT_CHECKS_MATCHED", installedModuleExecution="EXPORT_CHECK_ONLY")
+    if "startup" in PACKAGE_STEPS[mode]:
         profiles = dict(buyer="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS", provider="PROVIDER_PROFILE_DECODE_FAILURE_MATCHED")
-        return dict(report, status="PACKAGE_STARTUP_CHECKS_MATCHED", profileChecks=profiles,
-                    installedModuleExecution="CLI_STARTUP_ONLY", applicationProcesses=2,
-                    providerStatus="HELD", credentialBytesProvided=0, tlsBytesProvided=0, commandFramesProvided=0)
+        report.update(profileChecks=profiles, applicationProcesses=2, providerStatus="HELD",
+                      credentialBytesProvided=0, tlsBytesProvided=0, commandFramesProvided=0)
+        if mode == "readiness":
+            return dict(report, status="PACKAGE_READINESS_CHECKS_MATCHED", links=_package_link_result(),
+                        installedModuleExecution="EXPORT_AND_CLI_STARTUP", packageFileIdentitiesMatched=True)
+        return dict(report, status="PACKAGE_STARTUP_CHECKS_MATCHED", installedModuleExecution="CLI_STARTUP_ONLY")
     require(mode == "admission")
     return dict(report, status="PACKAGE_ADMISSIONS_MATCHED", installedModuleExecution="NOT_TESTED")
 
@@ -3811,7 +3845,9 @@ def _package_export_result():
 def check_package_host(selection, digest, mark_stage, mode, *, package_files=None):
     """Run only the selected link, hook, export or public profile checks on a pinned Linux host."""
     node = _package_selection(selection, mode)
-    require(mode != "exports" or package_files is not None)
+    steps = PACKAGE_STEPS[mode]
+    require("exports" not in steps or package_files is not None)
+    require(package_files is None or package_files.mode == mode)
     runtime = selection["runtimeBinaryPin"]
     strict_task = mode != "admission" or package_files is not None
     repo = Path(__file__).resolve().parents[1]
@@ -3839,9 +3875,11 @@ def check_package_host(selection, digest, mark_stage, mode, *, package_files=Non
 
     mark_stage("RUNTIME_PIN")
     executable = executable_identity() if strict_task else None
+    identities = {} if mode == "readiness" else None
 
     def verify():
-        files = check_installed_packages(repo, selection["sourcePinsSha256"], selection["retainedFunding"], mark_stage)
+        files = check_installed_packages(repo, selection["sourcePinsSha256"], selection["retainedFunding"], mark_stage,
+                                         identities=identities)
         mark_stage("RUNTIME_PIN")
         if strict_task:
             require(executable_identity() == executable)
@@ -3907,15 +3945,15 @@ def check_package_host(selection, digest, mark_stage, mode, *, package_files=Non
 
     require(files["sourcePinsSha256"] == selection["sourcePinsSha256"]
             and files["retainedFunding"] is selection["retainedFunding"] and files["packageFilesChecked"] == 404)
-    if mode in ("links", "exports"):
+    if "links" in steps:
         check_line("package-links", "PACKAGE_LINKS", b"link\n", _package_link_result())
-    if mode != "links":
+    if "admission" in steps:
         for stage, role in ADMISSION_ROLES.items():
             check_line(stage, role.upper() + "_ADMISSION", (role + "\n").encode("ascii"),
                        dict(nodeVersion="24.19.0", role=role, status="READY"))
-    if mode == "exports":
+    if "exports" in steps:
         check_line("package-exports", "PACKAGE_EXPORTS", b"exports\n", _package_export_result())
-    if mode == "startup":
+    if "startup" in steps:
         profiles = {}
         for role in ADMISSION_ROLES.values():
             readback()
@@ -3925,7 +3963,7 @@ def check_package_host(selection, digest, mark_stage, mode, *, package_files=Non
             require(verify() == files)
     mark_stage(mode.upper() + "_REPORT")
     report = _package_result(selection, digest, mode)
-    if mode == "startup":
+    if "startup" in steps:
         require(profiles == report["profileChecks"])
     if package_files is not None:
         report.update(registeredFiles=readback(complete=True), reservationSha256=package_files.digest)
@@ -4924,11 +4962,11 @@ def main(mark_stage=lambda _stage: None):
         return
     selections = {"--prepare-candidate-manifest": "MANIFEST_PREPARATION", "--prepare-host-inputs": "HOST_SELECTION",
                   "--check-package-links": "LINKS_SELECTION", "--check-package-admission": "ADMISSION_SELECTION",
-                  "--check-package-exports": "EXPORTS_SELECTION",
+                  "--check-package-exports": "EXPORTS_SELECTION", "--check-package-readiness": "READINESS_SELECTION",
                   "--check-package-startup": "STARTUP_SELECTION"}
     if len(args) in (3, 5) and args[0] in selections and args[1] == "--selection-sha256":
         mark_stage(selections[args[0]])
-        require(args[0] != "--check-package-exports" or len(args) == 5)
+        require(args[0] not in ("--check-package-exports", "--check-package-readiness") or len(args) == 5)
         require(re.fullmatch(r"[a-f0-9]{64}", args[2]) is not None)
         package_files = None
         if len(args) == 5:

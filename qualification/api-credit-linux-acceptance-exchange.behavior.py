@@ -7420,6 +7420,13 @@ class ExchangeTests(unittest.TestCase):
             selection["startup"] = "BOTH_CLI_PUBLIC_PROFILES"
         if mode == "exports" and fault != "missing-scope":
             selection["exports"] = "SDK_NOBLE_X402_WS"
+        if mode == "readiness":
+            selection.update(version=2, links="G1_SOURCES_WITHOUT_EVALUATION", exports="SDK_NOBLE_X402_WS",
+                             startup="BOTH_CLI_PUBLIC_PROFILES")
+            if fault == "v1":
+                selection["version"] = 1
+            if fault in ("omit-links", "omit-exports", "omit-startup"):
+                del selection[fault.removeprefix("omit-")]
         if fault == "mixed-scope":
             selection["startup"] = "BOTH_CLI_PUBLIC_PROFILES"
         raw = scope["canonical_line"](selection)
@@ -7446,16 +7453,36 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(path, folder)
             return (folder / name for name in content)
 
+        repo = HARNESS.resolve().parents[1]
+        packages = {repo / name: (index, name)
+                    for index, name in enumerate(sorted(n for n in sources if n.startswith("node_modules/")), 1)}
+        observations = []
+
         def info(path, cap, private):
+            ctime = 10
             if path == node:
                 size, inode = 120, 3
+            elif path in packages:
+                self.assertEqual(mode, "readiness")
+                self.assertFalse(private)
+                index, name = packages[path]
+                observations.append(index)
+                if isinstance(sources[name], Exception):
+                    raise sources[name]
+                size, inode = len(sources[name]), 1000 + index
+                if fault == "reinstall" and len(calls) == 2 and index == 404:
+                    inode += 1000
+                if fault == "during-scan" and len(reads) == 404 and index == 1:
+                    ctime += 1
+                if fault == "last-scan" and len(calls) == 6 and index == 1:
+                    inode += 1000
             else:
                 self.assertTrue(private)
                 self.assertEqual(path.parent, folder)
                 size, inode = len(content[path.name]), ids[path.name]
             scope["require"](size <= cap)
             return SimpleNamespace(st_dev=1, st_ino=inode, st_uid=2, st_mode=stat.S_IFREG | 0o600, st_size=size,
-                                   st_nlink=1, st_mtime_ns=9, st_ctime_ns=10)
+                                   st_nlink=1, st_mtime_ns=9, st_ctime_ns=ctime)
 
         def descriptor(path, flags):
             self.assertEqual(flags, 15)
@@ -7478,6 +7505,8 @@ class ExchangeTests(unittest.TestCase):
 
         def probe(binary, repo, outdir, payload, deadline, env, name, *, package_files):
             role = name.split("-")[0]
+            if mode == "readiness":
+                self.assertEqual(deadline, 65)
             if name == "package-links":
                 result = dict(applicationsExecuted=0, moduleAdmission="NOT_ESTABLISHED", nodeVersion="24.19.0",
                               packageFiles=404, packagesEvaluated=0, status="SELECTED_PACKAGE_SOURCES_LINKED")
@@ -7525,6 +7554,11 @@ class ExchangeTests(unittest.TestCase):
         def profile(binary, repo, outdir, phase, public, private, commands, expected, budget, deadline, env,
                     *, package_files):
             provider = phase == "provider-package-startup"
+            if mode == "readiness":
+                self.assertEqual((public, private, commands, expected), (b"{}", b"", [], []))
+                self.assertEqual(deadline, 65)
+                self.assertEqual(calls, ["package-links", "buyer-admission", "provider-admission", "package-exports"]
+                                 + (["package-startup"] if provider else []))
             marker = (b"ISSUED_PROVIDER_PUBLIC_PROFILE_DECODE_FAILED\nISSUED_PROVIDER_HELD\n" if provider
                       else b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n")
             if fault == "startup-warning":
@@ -7537,6 +7571,8 @@ class ExchangeTests(unittest.TestCase):
             self.assertFalse(ports.files_created)
             self.assertFalse(ports.open_fds)
             calls.append(phase)
+            if fault == "buyer-deadline" and not provider:
+                clock.monotonic = lambda: 65
             if fault == "startup-marker":
                 content[phase + ".stderr.private.bin"] = marker.lower()
             if fault == "startup-output":
@@ -7564,7 +7600,8 @@ class ExchangeTests(unittest.TestCase):
             def reserve():
                 return scope["reserve_package_check"](task, mode=mode, selection=raw, selection_sha256=digest)
 
-            if fault in ("occupied", "during", "wrong-mode", "missing-scope", "mixed-scope"):
+            if fault in ("occupied", "during", "wrong-mode", "missing-scope", "mixed-scope",
+                         "omit-links", "omit-exports", "omit-startup", "v1"):
                 if fault == "occupied":
                     siblings.append(root / "previous")
                 if fault == "wrong-mode":
@@ -7582,7 +7619,7 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(command[:5], ["/runtime/python", "-I", "-S", "-B", str(HARNESS.resolve())])
                 args = command[5:]
                 paths = tuple(folder / name for name in content)
-            self.assertEqual(len(paths), {"links": 5, "admission": 8, "exports": 14, "startup": 16}[mode])
+            self.assertEqual(len(paths), {"links": 5, "admission": 8, "exports": 14, "startup": 16, "readiness": 22}[mode])
             self.assertEqual(set(paths), {folder / name for name in content})
             with self.assertRaises(ValueError):
                 reserve()
@@ -7624,9 +7661,20 @@ class ExchangeTests(unittest.TestCase):
             self.assertEqual(json.loads(content["started.private.json"]), dict(reservationSha256=args[-1]))
             self.assertEqual(set(opened), set(content) - {"selection.private.json"})
             self.assertEqual(len(opened), len(set(opened)))
-            self.assertEqual(len(calls), {"links": 1, "admission": 2, "exports": 4, "startup": 4}[mode])
-            if mode == "exports":
-                self.assertEqual(report["status"], "PACKAGE_EXPORT_CHECKS_MATCHED")
+            self.assertEqual(len(calls), {"links": 1, "admission": 2, "exports": 4, "startup": 4, "readiness": 6}[mode])
+            if mode == "readiness":
+                self.assertEqual(report["status"], "PACKAGE_READINESS_CHECKS_MATCHED")
+                self.assertEqual(report["links"]["packagesEvaluated"], 0)
+                self.assertIs(report["packageFileIdentitiesMatched"], True)
+                self.assertEqual(observations, list(range(1, 405)) * 14)
+                self.assertEqual(report["profileChecks"], dict(buyer="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS",
+                                 provider="PROVIDER_PROFILE_DECODE_FAILURE_MATCHED"))
+                self.assertEqual(report["providerStatus"], "HELD")
+                self.assertEqual([report[key] for key in ("credentialBytesProvided", "tlsBytesProvided",
+                                 "commandFramesProvided")], [0, 0, 0])
+            if mode in ("exports", "readiness"):
+                if mode == "exports":
+                    self.assertEqual(report["status"], "PACKAGE_EXPORT_CHECKS_MATCHED")
                 self.assertEqual(report["admissions"], {"buyer": "READY", "provider": "READY"})
                 self.assertEqual(report["exports"]["checkedEntries"], 8)
                 self.assertEqual(report["exports"]["applicationsExecuted"], 0)
@@ -7675,7 +7723,7 @@ class ExchangeTests(unittest.TestCase):
             receipt["stderr"] = pin(b"unexpected\n")
         elif fault == "truncated":
             receipt["stdout"] = pin(stdout[:-1])
-        elif fault in ("marker", "missing", "wrong-result", "extra"):
+        elif fault in ("marker", "missing", "wrong-result", "extra", "wrong-installation"):
             if fault == "marker":
                 content["started.private.json"] = b"{}\n"
                 report["registeredFiles"]["started.private.json"] = pin(b"{}\n")
@@ -7683,6 +7731,8 @@ class ExchangeTests(unittest.TestCase):
                 del report["registeredFiles"][last]
             elif fault == "extra":
                 report["registeredFiles"]["unexpected"] = pin(b"")
+            elif fault == "wrong-installation":
+                report["packageFileIdentitiesMatched"] = False
             else:
                 report["nativeAcceptance"] = "PASS"
             receipt["stdout"] = pin(scope["canonical_line"](report))
@@ -7718,6 +7768,40 @@ class ExchangeTests(unittest.TestCase):
     def test_managed_exports_check_both_roles_before_loading_and_retain_the_four_processes(self):
         for retained in (False, True):
             self.reserved_package("exports", completion="success", retained=retained)
+
+    def test_package_readiness_combines_six_probes_in_one_registered_task(self):
+        for retained in (False, True):
+            self.reserved_package("readiness", completion="success", retained=retained)
+
+    def test_package_readiness_requires_a_separate_full_selection_and_reservation(self):
+        for fault in ("wrong-mode", "omit-links", "omit-exports", "omit-startup", "v1"):
+            self.reserved_package("readiness", fault=fault)
+        self.reserved_package("readiness", fault="no-reservation", failure="READINESS_SELECTION")
+
+    def test_package_readiness_requires_the_same_selected_files_through_both_cli_checks(self):
+        for fault, count, index in (("during-scan", 0, 1), ("reinstall", 2, 404), ("last-scan", 6, 1)):
+            with self.subTest(fault=fault):
+                self.reserved_package("readiness", fault=fault, failure=f"PACKAGE_{index:03d}_IDENTITY", launches=count)
+
+    def test_package_readiness_stops_before_startup_on_a_missing_export_or_failed_admission(self):
+        for fault, count, stage in (("package-links", 1, "PACKAGE_LINKS_RESULT"),
+                                    ("buyer-admission", 2, "BUYER_ADMISSION_RESULT"),
+                                    ("provider-admission", 3, "PROVIDER_ADMISSION_RESULT"),
+                                    ("few-exports", 4, "PACKAGE_EXPORTS_RESULT"),
+                                    ("late-installation", 4, "PACKAGE_404_MISSING")):
+            with self.subTest(fault=fault):
+                self.reserved_package("readiness", fault=fault, failure=stage, launches=count)
+
+    def test_package_readiness_requires_all_captures_through_the_last_profile(self):
+        for fault, count in (("after-load", 4), ("startup-output", 5), ("startup-previous", 6)):
+            self.reserved_package("readiness", fault=fault, failure="PACKAGE_EVIDENCE", launches=count)
+
+    def test_package_readiness_uses_one_deadline_across_the_last_two_children(self):
+        self.reserved_package("readiness", fault="buyer-deadline", failure="ADMISSION_DEADLINE", launches=5)
+
+    def test_package_readiness_requires_complete_owner_receipt_and_retention(self):
+        for fault in ("wrong-result", "wrong-installation", "missing", "partial"):
+            self.reserved_package("readiness", completion=fault)
 
     def test_managed_exports_never_inherit_admission_or_startup_scope(self):
         for fault in ("missing-scope", "mixed-scope", "wrong-mode"):
