@@ -4,6 +4,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { canonicalJson, sha256Hex } from '../src/canonical.js';
 import { createServiceCreditCapabilitySigningBytes, deriveServiceCreditCapabilityCommitment } from '../src/service-credit-capability.js';
+import { deriveServiceCreditResourceBinding } from '../src/service-credit-activation.js';
 import { encodeB64Json } from '../src/x402-wire.js';
 import { captureApiCreditPurchaseExpectation } from '../src/api-credit-purchase-expectation.js';
 import { captureApiCreditOriginalGrantPayment } from '../src/api-credit-original-grant-query-profile.js';
@@ -166,11 +167,21 @@ async function checkTaskProfiles(text) {
   }
 }
 
+function fundingUrl(httpsPort) {
+  if (!Number.isInteger(httpsPort) || httpsPort < 1024 || httpsPort > 65535) throw new TypeError();
+  return 'https://127.0.0.1:' + httpsPort + '/funding';
+}
+
 // Only public DATA from a new template. Match the declared payer bytes using
 // the same user-address layout as dynamic-plasma-user-send-key-binding.js.
 function publicIdentities(text) {
-  const { address, publicKey, capabilityPublicKey, authorityRecord, toAddress, tokenStandard } = JSON.parse(text);
+  const { address, publicKey, capabilityPublicKey, authorityRecord, toAddress, tokenStandard,
+    resourceId, httpsPort } = JSON.parse(text);
   const fields = { address, publicKey, capabilityPublicKey, authorityRecord, toAddress, tokenStandard };
+  if (httpsPort !== undefined || resourceId !== undefined) {
+    if (typeof resourceId !== 'string' || !Number.isInteger(httpsPort)) throw new TypeError();
+    Object.assign(fields, { resourceId, httpsPort });
+  }
   if (canonicalJson(fields) + '\n' !== text || typeof publicKey !== 'string' || address === toAddress
       || typeof authorityRecord !== 'string') throw new TypeError();
   const payer = Buffer.from(publicKey, 'base64');
@@ -185,7 +196,11 @@ function publicIdentities(text) {
   projectStoredZenonFundingAuthorityProfile(authorityRecord, recordDigest);
   const observer = JSON.parse(authorityRecord).publicKey;
   if (new Set([payer.toString('base64url'), capabilityPublicKey, observer]).size !== 3) throw new TypeError();
-  return { capabilityCommitment, recordDigest };
+  const result = { capabilityCommitment, recordDigest };
+  if (httpsPort !== undefined) {
+    result.resourceBinding = deriveServiceCreditResourceBinding({ resourceId, resourceUrl: fundingUrl(httpsPort) });
+  }
+  return result;
 }
 
 async function prepare() {
@@ -249,9 +264,8 @@ async function prepare() {
       Object.assign(input.candidate, { originalUnsignedBlock, accountBlock, expectedPins });
     }
   }
-  if (text !== canonicalJson(input) + '\n'
-      || !Number.isInteger(httpsPort) || httpsPort < 1024 || httpsPort > 65535) throw new TypeError();
-  const resourceUrl = 'https://127.0.0.1:' + httpsPort + '/funding';
+  if (text !== canonicalJson(input) + '\n') throw new TypeError();
+  const resourceUrl = fundingUrl(httpsPort);
 
   // Compare the record to the buyer's selected digest without importing a key.
   const authorityProfile = projectStoredZenonFundingAuthorityProfile(

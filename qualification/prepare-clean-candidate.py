@@ -98,6 +98,13 @@ def prepare_task_purchase(buyer, provider, https_port):
     return pair
 
 
+def scenario_ports(ports):
+    require(type(ports) is dict and set(ports) == {"https", "buyerRpc", "providerRpc"})
+    require(all(type(p) is int and 1024 <= p <= 65535 for p in ports.values())
+            and len(set(ports.values())) == 3)
+    return ports
+
+
 def scenario_fields(scenario):
     def fields(value, names):
         require(type(value) is dict and set(value) == set(names.split()))
@@ -105,9 +112,7 @@ def scenario_fields(scenario):
 
     fields(scenario, "version ports buyer provider timing")
     require(type(scenario["version"]) is int and scenario["version"] in (1, 2))
-    ports = fields(scenario["ports"], "https buyerRpc providerRpc")
-    require(all(type(p) is int and 1024 <= p <= 65535 for p in ports.values())
-            and len(set(ports.values())) == 3)
+    ports = scenario_ports(scenario["ports"])
     purchase_fields = ("paymentRequiredHeader purchaseExpectationJson" if scenario["version"] == 1
                        else "purchaseExpectation")
     buyer = fields(scenario["buyer"], purchase_fields + " publicCaPem expectedPublicKey expectedAddress "

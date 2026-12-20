@@ -606,7 +606,7 @@ for shard in 1 2 3 4; do
 done
 ```
 
-Each job discovers the complete suite, checks for at least 284 unique
+Each job discovers the complete suite, checks for at least 288 unique
 test IDs, sorts them and runs every fourth case starting at its own
 one-based position. New cases enter the same partition automatically.
 Skips, expected failures, unexpected successes and incomplete runs fail
@@ -5134,17 +5134,32 @@ Reformatting such a selection can change its digest.
 For a new v11 purchase, use the following command **in place of**
 `--template` to avoid editing the repeated payer fields, capability
 commitments and observer record digest by hand. Supply a reviewed UTF-8
-JSON object of at most 128 KiB with exactly these fields.
+JSON object of at most 128 KiB. Version 1 takes exactly the common fields
+below. Version 2 also requires the `ports` object.
 
 | Field | Value |
 | --- | --- |
-| `version` | Integer 1 |
+| `version` | Integer 1 for the example ports or 2 for an explicit selection |
 | `payerAddress` | Zenon user address of the synthetic payer |
 | `payerPublicKey` | 32 public bytes in padded standard Base64 |
 | `capabilityPublicKey` | 32 public bytes in unpadded Base64url for lookup and service requests |
 | `observerPublicKey` | 32 public bytes in unpadded Base64url for the synthetic observer |
 | `publicCaPem` | One public CA certificate in PEM with LF endings, including the final LF, at most 65,536 bytes |
 | `firstStartMs`, `lastStartMs` | Inclusive Unix millisecond bounds for the funding checks |
+
+Version 1 uses HTTPS port 4443, buyer RPC port 4444 and provider RPC
+port 35997. To use another set, select version 2 and add one member
+such as `"ports": {"https": 30443, "buyerRpc": 30444, "providerRpc": 30445}`.
+Supply exactly three distinct integers from 1024 through 65535. All
+three addresses stay on IPv4 loopback. Preparation opens no sockets
+and makes no claim that the ports are available.
+
+The HTTPS port determines the funding URL. The builder derives both
+offers' resource binding from that URL and the existing resource ID
+before preparing the purchase. For a different port, start a fresh
+template and review it before collecting any responses. Editing only
+the HTTPS port in an existing document leaves the previous binding in
+place and fails conversion. Do not reuse earlier proofs or checkpoints.
 
 Use three distinct, disposable public values. Keep private keys, the
 credential, TLS frames and all responses out of this input. The tool
@@ -5164,7 +5179,7 @@ record. The schedule calculation below sets `issuedAt` and checks both
 bounds. The PEM check covers framing and encoding only.
 
 The result is **one editable document**. Review the generated identities,
-the unchanged example terms, observations, timing and limits. Use
+ports, resource binding, unchanged example terms, observations, timing and limits. Use
 `--document-sha256` on the reviewed result before
 [collecting responses](#prepare-a-complete-purchase-before-opening-a-task).
 The template supplies no proof of key ownership, certificate trust,
