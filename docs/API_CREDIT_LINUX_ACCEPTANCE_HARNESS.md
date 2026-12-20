@@ -6976,7 +6976,53 @@ evidence. Never reuse a reservation. The result grants no execution
 authority. A separately selected full run repeats its own preflight.
 Runtime acceptance, replay, recovery and physical release remain open.
 
+## Check a staged offer refusal before opening stores
+
+To isolate a buyer startup failure, use a separate staged v11 or v12
+task with the same installation, inputs and limits as the
+[proof check](#check-staged-proofs-before-starting-the-applications).
+This mode requires its own approval for both the Node preflight and
+one buyer CLI invocation. Allow for nine registered files of up to
+64 KiB each, plus the supervisor's captures and directory overhead.
+Only simulated storage and process tests have exercised this mode.
+
+```python
+command, finish = runner["prepare_candidate_offer_refusal"](
+    task, python=reviewed_python, manifest_sha256=reviewed_manifest_sha256,
+)
+# Only after separate approval for this command and its task limits
+receipt = task.run(command, timeout=approved_timeout, stdout_limit=65536, retain_argv=True)
+result = finish(receipt)
+```
+
+Preparation binds the changed offer profile to the two reviewed input
+files. It reserves the selection, start marker, three preflight records
+and four buyer records under `linux-candidate-offer-refusal`. Pass the
+returned `--check-candidate-offer-refusal` command unchanged. A proof-only
+reservation cannot start the buyer. The runner repeats the preflight and
+checks the captured result against the selected profile before launch.
+
+The buyer receives only the changed public profile. The credential and
+command pipes supply zero bytes. Require exit 1, empty output and stdout,
+and exactly `API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED` with a final LF.
+The only optional prefix is the recognized SQLite warning for that
+child. EOF or a generic startup failure cannot establish this result.
+The runner rechecks the inputs, captured bytes, time and space before
+returning `CANDIDATE_OFFER_REFUSAL_MATCHED`. Require the single-use
+completion call, private `linux-candidate-offer-refusal.json` record and
+successful task closure. Preserve all partial evidence on failure.
+
+The provider, RPC fixture and payer setup never start in this mode.
+It does not test the v12 payment handoff, recovery or service delivery.
+`productAcceptance` remains `NOT_ESTABLISHED`.
+
 ## Future managed invocation
+
+Before attempting a full run, confirm that the task owner can account
+for new database files and journals at creation. The selected paths
+must start absent. A supervisor requiring their file identities before
+launch cannot close the full run under that contract. Do not precreate
+placeholders or adopt unknown files.
 
 The runner can check the selected manifest, runtime binary, source tree and
 text fixtures before native execution. Supply the manifest digest retained

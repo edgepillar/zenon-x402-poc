@@ -2910,12 +2910,14 @@ class ExchangeTests(unittest.TestCase):
                                  (1010000, 0, "SERVICE_REFUSALS_WINDOW", "unavailable-probe-clock"),
                                  (1010000, 0, "RESULT", "last-live-ms")])
 
-    def staged_preflight(self, scope, manifest, data, receipt, fault, expected_stage):
+    def staged_preflight(self, scope, manifest, data, receipt, fault, expected_stage, *, offer):
         # Run the owner, foreground entry and the bounded pipe loop with
         # simulated files and one declared Node reply. No real proof is supplied.
         pin, encode = scope["pin"], scope["canonical_line"]
         root = Path("/owned")
-        folder = root / "linux-candidate-preflight"
+        folder = root / ("linux-candidate-offer-refusal" if offer else "linux-candidate-preflight")
+        prepare = scope["prepare_candidate_offer_refusal" if offer else "prepare_candidate_preflight"]
+        count = 9 if offer else 5
         private = scope["PRIVATE_FIXTURE_SIZES"]
         manifest["fixturePins"] = {**{k: pin(v) for k, v in data.items()},
                                    **{k: pin(bytes(low)) for k, (low, _) in private.items()}}
@@ -2980,6 +2982,36 @@ class ExchangeTests(unittest.TestCase):
                 ports["time"].time_ns = lambda: 1010000 * 1000000
             return captured
 
+        def offer_exchange(node, repo, outdir, name, profile, credential, commands, expected,
+                           budget, deadline, env, *, package_files):
+            self.assertEqual(calls, ["preflight"])
+            self.assertEqual((outdir, name, credential, commands, expected), (folder, "offer-refusal", b"", [], []))
+            self.assertEqual(profile, rejected)
+            calls.append(name)
+            marker = b"API_CREDIT_OPERATOR_PUBLIC_PROFILE_REFUSED\n"
+            if fault == "generic":
+                marker = b"API_CREDIT_OPERATOR_BOOTSTRAP_REFUSED\n"
+            if fault in ("warning", "foreign-warning"):
+                marker = scope["sqlite_warning"](1 if fault == "warning" else 2) + marker
+            proc = Transcript([("profile", profile), *closed_streams(marker)], exit_code=0 if fault == "exit" else 1)
+            proc.expected_bootstrap_ms = budget
+            with proc.patched_ports(self.harness):
+                result = self.harness(node, repo, outdir, name, profile, credential, commands, expected,
+                                      budget, deadline, env, package_files=package_files)
+            self.assertFalse(proc.open_fds or proc.files_created)
+            self.assertEqual(result["stderrPin"], pin(marker))
+            if fault.startswith("alter-"):
+                slots[fault.removeprefix("alter-")] += b" "
+            if fault == "late-manifest":
+                inputs["manifest.private.json"] += b" "
+            if fault == "late-window":
+                ports["time"].time_ns = lambda: 1010000 * 1000000
+            return result
+
+        if offer:
+            rejected = data["runProfile"].replace(b'\"offerVersion\\":7', b'\"offerVersion\\":8')
+            self.assertNotEqual(rejected, data["runProfile"])
+            receipt["offerRefusalProfilePin"] = pin(rejected)
         kept = {}
 
         def preserve(path, *, expected_sha, expected_bytes):
@@ -2997,21 +3029,25 @@ class ExchangeTests(unittest.TestCase):
         directory = SimpleNamespace(st_dev=7, st_ino=1, st_uid=12, st_mode=stat.S_IFDIR | 0o700)
         with patch.dict(ports, sys=system, os=files, read_manifest=scope["read_manifest"],
                         read_fixture_inputs=scope["read_fixture_inputs"], checked_stat=stat_file, checked=read,
-                        fixture_paths=Mock(return_value=()), bounded_stage=probe, exchange=Mock(side_effect=AssertionError),
+                        fixture_paths=Mock(return_value=()), bounded_stage=probe,
+                        offer_refusal_plan=scope["offer_refusal_plan"] if offer else ports["offer_refusal_plan"],
+                        exchange=offer_exchange if offer else Mock(side_effect=AssertionError),
                         private_store_directory=lambda path: SimpleNamespace(st_dev=7, st_ino=1 if path == root else 2)), \
                 patch.object(Path, "stat", return_value=directory), \
                 patch.object(Path, "iterdir", lambda path: (path / name for name in slots)):
             options = dict(python="/runtime/python", manifest_sha256=pin(initial)["sha256"])
-            if fault == "retained":
+            if fault in ("retained", "unchanged", "boolean", "unsafe-integer", "extra-field", "duplicate"):
                 with self.assertRaises(ValueError):
-                    scope["prepare_candidate_preflight"](task, **options)
+                    prepare(task, **options)
                 self.assertFalse(slots or calls)
                 return
-            command, finish = scope["prepare_candidate_preflight"](task, **options)
-            self.assertEqual(len(slots), 5)
+            command, finish = prepare(task, **options)
+            self.assertEqual(len(slots), count)
             self.assertFalse(calls)
-            self.assertEqual(command[5], "--preflight-candidate")
+            self.assertEqual(command[5], "--check-candidate-offer-refusal" if offer else "--preflight-candidate")
             system.argv = command[4:]
+            if fault == "other-mode":
+                system.argv[1] = "--preflight-candidate" if offer else "--check-candidate-offer-refusal"
             if fault == "digest":
                 system.argv[-1] = "0" * 64
             if fault == "no-reservation":
@@ -3020,10 +3056,13 @@ class ExchangeTests(unittest.TestCase):
                 inputs["manifest.private.json"] += b" "
             code = scope["cli"]()
             output = system.stdout.buffer.getvalue()
-            if expected_stage != "PREFLIGHT_RESULT":
+            if expected_stage not in ("PREFLIGHT_RESULT", "OFFER_REFUSAL_RESULT"):
                 self.assertEqual(system.stderr.getvalue(), "API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage=" + expected_stage + "\n")
                 self.assertEqual((code, output), (1, b""))
-                self.assertEqual(len(calls), int(expected_stage not in ("PREFLIGHT_RESERVATION", "MANIFEST")))
+                count_calls = 0 if expected_stage in ("PREFLIGHT_RESERVATION", "OFFER_REFUSAL_RESERVATION", "MANIFEST") else 1
+                if expected_stage in ("OFFER_REFUSAL", "OFFER_REFUSAL_READBACK") or fault == "late-window":
+                    count_calls = 2
+                self.assertEqual(len(calls), count_calls)
                 if fault == "before":
                     inputs["manifest.private.json"] = initial
                     self.assertEqual(scope["cli"](), 1)
@@ -3031,21 +3070,29 @@ class ExchangeTests(unittest.TestCase):
                 self.assertFalse(kept)
                 task.record.assert_not_called()
                 return
-            self.assertEqual((code, system.stderr.getvalue(), calls), (0, "", ["preflight"]))
+            expected_calls = ["preflight", "offer-refusal"] if offer else ["preflight"]
+            self.assertEqual((code, system.stderr.getvalue(), calls), (0, "", expected_calls))
             result = json.loads(output)
-            self.assertEqual(result["status"], "CANDIDATE_PREFLIGHT_MATCHED")
+            if offer:
+                self.assertEqual(result["status"], "CANDIDATE_OFFER_REFUSAL_MATCHED")
+                self.assertEqual(result["changedProfilePin"], pin(rejected))
+                self.assertEqual(result["buyerExit"], 1)
+                self.assertFalse(result["providerStarted"])
+                self.assertEqual((result["credentialBytesProvided"], result["commandFramesProvided"]), (0, 0))
+            else:
+                self.assertEqual(result["status"], "CANDIDATE_PREFLIGHT_MATCHED")
             self.assertEqual(result["manifestPin"], pin(initial))
             self.assertEqual(result["manifestVersion"], manifest["version"])
             self.assertEqual(result["registeredFiles"], {k: pin(v) for k, v in slots.items()})
             self.assertEqual(result["productAcceptance"], "NOT_ESTABLISHED")
-            self.assertEqual(result["applicationProgramsExecuted"], 0)
+            self.assertEqual(result["applicationProgramsExecuted"], int(offer))
             self.assertFalse(result["privateFixtureContentsChecked"])
             self.assertEqual(scope["cli"](), 1)
-            self.assertEqual(calls, ["preflight"])
+            self.assertEqual(calls, expected_calls)
             self.assertEqual(finish(dict(state="COMPLETE", actual_exit=0, output_complete=True, reason=None,
                                          argv=command, stdout=pin(output), stderr=pin(b""))), result)
-            self.assertEqual(task.record.call_args.args[0], "linux-candidate-preflight.json")
-            self.assertEqual((len(kept), len(slots)), (5, 0))
+            self.assertEqual(task.record.call_args.args[0], folder.name + ".json")
+            self.assertEqual((len(kept), len(slots)), (count, 0))
 
     def test_staged_preflight_stops_before_both_applications_and_retains_one_result(self):
         self.exercise_candidate([(1010000, 0, "PREFLIGHT_RESULT", case) for case in ("clean", "refusal-ok")],
@@ -3063,7 +3110,27 @@ class ExchangeTests(unittest.TestCase):
                  ("changed-stream", "PREFLIGHT_READBACK")]
         self.exercise_candidate([(1010000, 0, stage, case) for case, stage in cases], preflight_only=True)
 
-    def exercise_candidate(self, cases, *, preflight_only=False):
+    def test_staged_offer_runs_only_the_public_buyer_after_preflight(self):
+        self.exercise_candidate([(1010000, 0, "OFFER_REFUSAL_RESULT", case)
+                                 for case in ("clean", "warning", "refusal-ok")], offer_only=True)
+
+    def test_staged_offer_binds_the_mode_and_requires_one_changed_offer_version(self):
+        cases = [(case, "OFFER_REFUSAL_RESERVATION") for case in (
+            "retained", "unchanged", "boolean", "unsafe-integer", "extra-field", "duplicate", "digest", "no-reservation")]
+        cases.extend([("other-mode", "PREFLIGHT_RESERVATION"), ("offer", "OFFER_REFUSAL_INPUTS"),
+                      ("proofs", "PREFLIGHT"), ("expired", "FUNDING_WINDOW"), ("changed-stream", "PREFLIGHT_READBACK")])
+        self.exercise_candidate([(1010000, 0, stage, case) for case, stage in cases], offer_only=True)
+        self.exercise_candidate([(1010000, 0, "OFFER_REFUSAL_RESERVATION", "other-mode")], preflight_only=True)
+
+    def test_staged_offer_requires_exact_exit_marker_and_retained_bytes(self):
+        cases = [(case, "OFFER_REFUSAL") for case in ("exit", "generic", "foreign-warning")]
+        cases.extend([("late-window", "FUNDING_WINDOW"), ("late-manifest", "OFFER_REFUSAL_READBACK")])
+        cases.extend(("alter-" + slot, "OFFER_REFUSAL_READBACK") for slot in (
+            "offer-refusal.stderr.private.bin", "offer-refusal.stdout.private.bin", "offer-refusal.output.private.bin",
+            "offer-refusal.process.private.json", "preflight.stdout.private.json"))
+        self.exercise_candidate([(1010000, 0, stage, case) for case, stage in cases], offer_only=True)
+
+    def exercise_candidate(self, cases, *, preflight_only=False, offer_only=False):
         events = self.STARTUP_EVENTS
         scope = runpy.run_path(str(HARNESS))
         main, pin, encode = (scope[name] for name in ("main", "pin", "canonical_line"))
@@ -3103,6 +3170,18 @@ class ExchangeTests(unittest.TestCase):
                 data = {key: b"{}" for key in scope["CAPS"]}
                 data.update(history)
                 data.update(timing_fixture_data(encode, 100, fixture_window))
+                if offer_only:
+                    run = json.loads(data["runProfile"])
+                    purchase = json.loads(run["purchaseExpectationJson"])
+                    purchase["offer"] = dict(offerVersion=7)
+                    run["purchaseExpectationJson"] = encode(purchase)[:-1].decode()
+                    data["runProfile"] = encode(run)[:-1]
+                    version = {"unchanged": 7, "boolean": True, "unsafe-integer": 2**53}.get(drift, 8)
+                    selected = dict(offerRefusalVersion=1, offerVersion=version)
+                    if drift == "extra-field":
+                        selected["amount"] = 0
+                    data["offerRefusalProfile"] = (b'{"offerRefusalVersion":1,"offerVersion":8,"offerVersion":8}'
+                                                   if drift == "duplicate" else encode(selected)[:-1])
                 preparation = json.loads(data["observerPreparation"])
                 record = declared_funding_record(digest, expires_at)
                 if drift == "late-expiry-drift":
@@ -3497,8 +3576,8 @@ class ExchangeTests(unittest.TestCase):
                         "exchange": exchange,
                 }), patch.object(Path, "mkdir"), patch.object(Path, "lstat", return_value=SimpleNamespace(
                         st_dev=7, st_uid=12, st_mode=stat.S_IFDIR | 0o700)):
-                    if preflight_only:
-                        self.staged_preflight(scope, manifest, data, receipt, drift, expected_stage)
+                    if preflight_only or offer_only:
+                        self.staged_preflight(scope, manifest, data, receipt, drift, expected_stage, offer=offer_only)
                         self.assertFalse(trace or buyer_credentials or saved or live_reads)
                         construct_provider.assert_not_called()
                         rpc.start.assert_not_called()
