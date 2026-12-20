@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { checkApplicationImports, checkAssetResolution, checkFundingReceipts, checkInstalledExports, checkInteropReceipt,
-  checkIssuedExchange, checkRpcServer, packageDispatch,
+  checkIssuedExchange, checkRpcServer, managedExportsLine, packageDispatch,
   fullPackagePlan, installApplicationGuard, installSmokeGuard } from '../qualification/full-package-smoke.mjs';
 import { admissionLine, requireReady } from '../qualification/api-credit-linux-package-admission.mjs';
 import { staticImportSpecifiers } from './helpers/service-credit-source-boundaries.js';
@@ -494,6 +494,77 @@ function smokeExample({ rpcOnly = false } = {}) {
     result: { format: 'commonjs', source: Buffer.from(child) },
     resolveChild: result => hooks.resolve('./child.cjs', { parentURL: targets.get('znn-typescript-sdk') }, () => result) };
 }
+
+function exportHost() {
+  return {
+    platform: 'linux', versions: { node: '24.19.0' }, permission: { has: () => false },
+    env: { SPV_TASK_SCRATCH: '/managed', WS_NO_BUFFER_UTIL: '1', WS_NO_UTF_8_VALIDATE: '1' },
+    stdin: [Buffer.from('exp'), Buffer.from('orts\n')],
+    execArgv: [
+      '--no-addons', '--no-experimental-sqlite', '--experimental-import-meta-resolve', '--permission',
+      '--allow-fs-read=src', '--allow-fs-read=qualification',
+      '--allow-fs-read=scripts/x402-runtime-dependency-contract.mjs', '--allow-fs-read=node_modules',
+      '--allow-fs-read=package.json', '--allow-fs-read=package-lock.json',
+    ],
+  };
+}
+
+test('managed exports read through EOF and check eight inert entries against both catalogs', async () => {
+  const host = exportHost();
+  const chunks = host.stdin;
+  let ended = false;
+  host.stdin = (async function* () { yield* chunks; ended = true; })();
+  const sample = smokeExample();
+  const loaded = [];
+  const result = await managedExportsLine(host, {
+    resolve(name, parent) {
+      assert.ok(ended);
+      const [specifier, caller, url] = sample.requests.shift();
+      assert.deepEqual([name, parent], [specifier, caller]);
+      return url;
+    },
+    install: sample.install,
+    load(name) {
+      assert.equal(sample.requests.length, 0);
+      loaded.push(name);
+      return sample.load(name);
+    },
+  });
+  assert.deepEqual(loaded, Object.keys(sample.modules));
+  assert.equal(result, '{"applicationsExecuted":0,"checkedEntries":8,"nodeVersion":"24.19.0",'
+    + '"status":"INSTALLED_EXPORTS_MATCHED"}\n');
+});
+
+test('managed exports reject link or hosted requests and altered permissions before resolution', async () => {
+  const { env, execArgv } = exportHost();
+  let calls = 0;
+  for (const change of [
+    { stdin: [] }, { stdin: [Buffer.from('link\n')] }, { stdin: [Buffer.from('exports')] },
+    { stdin: [Buffer.from('exports\n'), Buffer.from('\n')] }, { stdin: Object.assign(exportHost().stdin, { isTTY: true }) },
+    { platform: 'darwin' }, { versions: { node: '24.22.3' } }, { env: { ...env, SPV_TASK_SCRATCH: '' } },
+    { env: { ...env, WS_NO_BUFFER_UTIL: '0' } }, { env: { ...env, WS_NO_UTF_8_VALIDATE: undefined } },
+    { env: { ...env, X402_PACKAGE_SMOKE: 'hosted' } }, { env: { ...env, X402_PACKAGE_INPUTS: '{}' } },
+    { execArgv: execArgv.slice(1) }, { execArgv: [...execArgv, '--experimental-vm-modules'] },
+    { execArgv: [...execArgv, '--allow-fs-read=test'] },
+    ...['child', 'fs.write'].map(name => ({ permission: { has: value => name === value } })),
+  ]) {
+    await assert.rejects(managedExportsLine({ ...exportHost(), ...change }, { resolve() { calls++; } }));
+  }
+  assert.equal(calls, 0);
+});
+
+test('managed exports do not report success after a missing SDK or x402 method', async () => {
+  for (const [entry, field] of [['znn-typescript-sdk', 'Address'], ['@x402/core/http', 'encodePaymentRequiredHeader']]) {
+    const sample = smokeExample();
+    assert.ok(Object.hasOwn(sample.modules[entry], field));
+    delete sample.modules[entry][field];
+    let stage;
+    await assert.rejects(managedExportsLine(exportHost(), {
+      resolve: () => sample.requests.shift()[2], load: sample.load, install: sample.install,
+    }, value => { stage = value; }));
+    assert.equal(stage, 'exports-' + (entry.startsWith('@') ? 'x402-' : 'sdk-') + field);
+  }
+});
 
 test('all application and smoke targets must resolve from their own parents before imports', async () => {
   const { requests, modules, install, load } = smokeExample();

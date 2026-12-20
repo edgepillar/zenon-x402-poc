@@ -942,14 +942,17 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
     if stage in ADMISSION_ROLES:
         require(payload == (ADMISSION_ROLES[stage] + "\n").encode("ascii"))
         commands[stage] = ("--no-addons", "--no-experimental-sqlite", PACKAGE_ADMISSION)
-    if stage == "package-links":
-        require(payload == b"link\n")
+    if stage in ("package-links", "package-exports"):
+        linking = stage == "package-links"
+        require(payload == (b"link\n" if linking else b"exports\n"))
+        require(linking or package_files is not None)
+        vm = ("--experimental-vm-modules", "--disable-warning=ExperimentalWarning") if linking else ()
         commands[stage] = (
-            "--no-addons", "--no-experimental-sqlite", "--experimental-import-meta-resolve",
-            "--experimental-vm-modules", "--disable-warning=ExperimentalWarning", "--permission",
+            "--no-addons", "--no-experimental-sqlite", "--experimental-import-meta-resolve", *vm, "--permission",
             "--allow-fs-read=src", "--allow-fs-read=qualification",
             "--allow-fs-read=" + DEPENDENCY_CONTRACT, "--allow-fs-read=node_modules",
-            "--allow-fs-read=package.json", "--allow-fs-read=package-lock.json", PACKAGE_LINKER, "--managed-links",
+            "--allow-fs-read=package.json", "--allow-fs-read=package-lock.json", PACKAGE_LINKER,
+            "--managed-links" if linking else "--managed-exports",
         )
     require(stage in commands)
     if refusal:
@@ -967,8 +970,8 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
     diagnostics = bytearray()
     sizes = {"stdout": 0, "stderr": 0}
     # Reserve all evidence files before acquiring a process.
-    require(package_files is None or stage in ADMISSION_ROLES or stage in ("package-links", "preflight"))
-    capture = hashlib.sha256() if package_files is not None and stage == "preflight" else None
+    require(package_files is None or stage in ADMISSION_ROLES or stage in ("package-links", "package-exports", "preflight"))
+    capture = hashlib.sha256() if package_files is not None else None
     open_output = fresh_file if package_files is None else package_files.open
     report_file = open_output(outdir / (stage + ".process.private.json"))
     try:
@@ -1091,9 +1094,9 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
                 report.update(inputBytesWritten=offset, stdoutBytes=sizes["stdout"], stderrBytes=sizes["stderr"])
                 write_json(report_file, report)
     if capture is not None:
-        return {"preflight.process.private.json": pin(canonical_line(report)),
-                "preflight.stdout.private.json": dict(bytes=sizes["stdout"], sha256=capture.hexdigest()),
-                "preflight.stderr.private.bin": pin(b"")}
+        return {stage + ".process.private.json": pin(canonical_line(report)),
+                stage + ".stdout.private.json": dict(bytes=sizes["stdout"], sha256=capture.hexdigest()),
+                stage + ".stderr.private.bin": pin(b"")}
 
 
 def reject_json_constant(_value):
@@ -3026,11 +3029,14 @@ def check_cli_startup(node, repo, outdir, role, deadline, environment, **outputs
 
 
 def _package_selection(selection, mode):
-    require(sys.platform == "linux" and type(selection) is dict and mode in ("links", "admission", "startup"))
+    require(sys.platform == "linux" and type(selection) is dict and mode in ("links", "admission", "exports", "startup"))
     fields = {"version", "nodePath", "runtimeBinaryPin", "sourcePinsSha256", "retainedFunding"}
     if mode == "links":
         fields.add("links")
         require(selection.get("links") == "G1_SOURCES_WITHOUT_EVALUATION")
+    elif mode == "exports":
+        fields.add("exports")
+        require(selection.get("exports") == "SDK_NOBLE_X402_WS")
     elif mode == "startup":
         fields.add("startup")
         require(selection.get("startup") == "BOTH_CLI_PUBLIC_PROFILES")
@@ -3043,8 +3049,9 @@ def _package_selection(selection, mode):
 
 
 def _reserved_slots(mode):
-    require(mode in ("links", "admission", "startup", "preflight"))
-    stages = {"links": ["package-links"], "preflight": ["preflight"]}.get(mode, ADMISSION_ROLES)
+    require(mode in ("links", "admission", "exports", "startup", "preflight"))
+    stages = {"links": ["package-links"], "preflight": ["preflight"],
+              "exports": ["package-links", *ADMISSION_ROLES, "package-exports"]}.get(mode, ADMISSION_ROLES)
     for stage in stages:
         for suffix in ("process.private.json", "stdout.private.json", "stderr.private.bin"):
             yield stage + "." + suffix
@@ -3240,6 +3247,9 @@ def _package_result(selection, digest, mode):
     if mode == "links":
         return dict(report, **_package_link_result(), linkProcesses=1, admissionProcesses=0)
     report.update(admissions={role: "READY" for role in ADMISSION_ROLES.values()}, admissionProcesses=2)
+    if mode == "exports":
+        return dict(report, status="PACKAGE_EXPORT_CHECKS_MATCHED", linkProcesses=1, exportProcesses=1,
+                    installedModuleExecution="EXPORT_CHECK_ONLY", exports=_package_export_result())
     if mode == "startup":
         profiles = dict(buyer="PUBLIC_PROFILE_REFUSAL_PROCESS_PASS", provider="PROVIDER_PROFILE_DECODE_FAILURE_MATCHED")
         return dict(report, status="PACKAGE_STARTUP_CHECKS_MATCHED", profileChecks=profiles,
@@ -3254,9 +3264,14 @@ def _package_link_result():
                 packageFiles=404, packagesEvaluated=0, status="SELECTED_PACKAGE_SOURCES_LINKED")
 
 
+def _package_export_result():
+    return dict(applicationsExecuted=0, checkedEntries=8, nodeVersion="24.19.0", status="INSTALLED_EXPORTS_MATCHED")
+
+
 def check_package_host(selection, digest, mark_stage, mode, *, package_files=None):
-    """Run only the selected link, hook or public profile checks on a pinned Linux host."""
+    """Run only the selected link, hook, export or public profile checks on a pinned Linux host."""
     node = _package_selection(selection, mode)
+    require(mode != "exports" or package_files is not None)
     runtime = selection["runtimeBinaryPin"]
     strict_task = mode != "admission" or package_files is not None
     repo = Path(__file__).resolve().parents[1]
@@ -3315,9 +3330,11 @@ def check_package_host(selection, digest, mark_stage, mode, *, package_files=Non
     require(_directory_id(scratch) == original)
     environment = acceptance_child_environment(node, scratch)
 
+    captures = {}
+
     def check_line(stage, label, payload, expected):
         mark_stage(label)
-        bounded_stage(node, repo, outdir, payload, deadline, environment, stage, **outputs)
+        captured = bounded_stage(node, repo, outdir, payload, deadline, environment, stage, **outputs)
         mark_stage("ADMISSION_TASK")
         require(_directory_id(scratch) == original and _directory_id(outdir) == reserved)
         if package_files is not None:
@@ -3325,18 +3342,31 @@ def check_package_host(selection, digest, mark_stage, mode, *, package_files=Non
         mark_stage(label + "_RESULT")
         raw = checked(outdir / (stage + ".stdout.private.json"), 4096, True)
         require(raw == canonical_line(expected))
+        if mode == "exports":
+            require(captured[stage + ".stdout.private.json"] == pin(raw))
+            captures.update(captured)
         require(verify() == files)
 
     require(files["sourcePinsSha256"] == selection["sourcePinsSha256"]
             and files["retainedFunding"] is selection["retainedFunding"] and files["packageFilesChecked"] == 404)
-    if mode == "links":
+    if mode in ("links", "exports"):
         check_line("package-links", "PACKAGE_LINKS", b"link\n", _package_link_result())
+    if mode == "links":
         mark_stage("LINKS_REPORT")
         return _package_result(selection, digest, mode)
 
     for stage, role in ADMISSION_ROLES.items():
         check_line(stage, role.upper() + "_ADMISSION", (role + "\n").encode("ascii"),
                    dict(nodeVersion="24.19.0", role=role, status="READY"))
+    if mode == "exports":
+        mark_stage("PACKAGE_EVIDENCE")
+        pins = package_files.read_pins()
+        require(all(pins[name] == value for name, value in captures.items()))
+        check_line("package-exports", "PACKAGE_EXPORTS", b"exports\n", _package_export_result())
+        mark_stage("PACKAGE_EVIDENCE")
+        pins = package_files.evidence_pins()
+        require(captures == {name: pins[name] for name in _reserved_slots(mode)})
+        return _package_result(selection, digest, mode)
     if mode == "startup":
         profiles = {}
         for role in ADMISSION_ROLES.values():
@@ -3420,9 +3450,11 @@ def main(mark_stage=lambda _stage: None):
         return
     selections = {"--prepare-candidate-manifest": "MANIFEST_PREPARATION", "--prepare-host-inputs": "HOST_SELECTION",
                   "--check-package-links": "LINKS_SELECTION", "--check-package-admission": "ADMISSION_SELECTION",
+                  "--check-package-exports": "EXPORTS_SELECTION",
                   "--check-package-startup": "STARTUP_SELECTION"}
     if len(args) in (3, 5) and args[0] in selections and args[1] == "--selection-sha256":
         mark_stage(selections[args[0]])
+        require(args[0] != "--check-package-exports" or len(args) == 5)
         require(re.fullmatch(r"[a-f0-9]{64}", args[2]) is not None)
         package_files = None
         if len(args) == 5:

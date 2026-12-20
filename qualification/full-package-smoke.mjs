@@ -1,5 +1,5 @@
 // The default source plan never reads node_modules. The managed Linux
-// linker and the inactive hosted proposal have distinct entry conditions.
+// checks and the inactive hosted proposal have distinct entry conditions.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync, readSync, realpathSync } from 'node:fs';
@@ -978,9 +978,9 @@ function linkInstalled(mark, withSuites = false) {
   }, mark, withSuites);
 }
 
-// A managed host can check its resolver before running either application.
-// Accept only the fixed request through EOF. No hosted dispatch or suite inputs.
-export async function managedLinkLine(runtime, link) {
+// No hosted dispatch or suite inputs. The source linker needs VM modules.
+// The separate export check evaluates installed code without those flags.
+async function managedRequest(runtime, request) {
   assert.equal(runtime.platform, 'linux');
   assert.equal(runtime.versions.node, '24.19.0');
   assert.ok(runtime.env.SPV_TASK_SCRATCH && !runtime.stdin.isTTY);
@@ -988,14 +988,19 @@ export async function managedLinkLine(runtime, link) {
   assert.equal(runtime.env.X402_PACKAGE_INPUTS, undefined);
   assert.deepEqual(runtime.execArgv, [
     '--no-addons', '--no-experimental-sqlite', '--experimental-import-meta-resolve',
-    '--experimental-vm-modules', '--disable-warning=ExperimentalWarning', '--permission',
+    ...(request === 'link' ? ['--experimental-vm-modules', '--disable-warning=ExperimentalWarning'] : []),
+    '--permission',
     '--allow-fs-read=src', '--allow-fs-read=qualification',
     '--allow-fs-read=scripts/x402-runtime-dependency-contract.mjs', '--allow-fs-read=node_modules',
     '--allow-fs-read=package.json', '--allow-fs-read=package-lock.json',
   ]);
   assert.equal(runtime.permission.has('child'), false);
   assert.equal(runtime.permission.has('fs.write'), false);
-  assert.equal(await readReceipts(runtime.stdin, 5), 'link\n');
+  assert.equal(await readReceipts(runtime.stdin, request.length + 1), request + '\n');
+}
+
+export async function managedLinkLine(runtime, link) {
+  await managedRequest(runtime, 'link');
   const result = await link();
   assert.equal(result.status, 'SELECTED_PACKAGE_SOURCES_LINKED');
   assert.equal(result.packageRowsSha256, PACKAGES);
@@ -1013,6 +1018,15 @@ export async function managedLinkLine(runtime, link) {
   return JSON.stringify({ applicationsExecuted: 0, moduleAdmission: result.moduleAdmission,
     nodeVersion: runtime.versions.node, packageFiles: modules + commonjs + json, packagesEvaluated: 0,
     status: result.status }) + '\n';
+}
+
+export async function managedExportsLine(runtime, { resolve, load, install }, mark) {
+  assert.equal(runtime.env.WS_NO_BUFFER_UTIL, '1');
+  assert.equal(runtime.env.WS_NO_UTF_8_VALIDATE, '1');
+  await managedRequest(runtime, 'exports');
+  await checkInstalledExports(resolve, load, install, mark);
+  return JSON.stringify({ applicationsExecuted: 0, checkedEntries: Object.keys(smokeImports).length,
+    nodeVersion: runtime.versions.node, status: 'INSTALLED_EXPORTS_MATCHED' }) + '\n';
 }
 
 export async function checkInstalledExports(resolve, load, install, mark = () => {}) {
@@ -1343,6 +1357,12 @@ if (import.meta.main) {
     } else if (mode === '--managed-links') {
       stage = 'managed-links';
       process.stdout.write(await managedLinkLine(process, () => linkInstalled(name => { stage = name; })));
+    } else if (mode === '--managed-exports') {
+      stage = 'managed-exports';
+      process.stdout.write(await managedExportsLine(process, {
+        resolve: import.meta.resolve, load: name => import(name),
+        install: (packages, targets) => installSmokeGuard(packages, targets, registerHooks),
+      }, name => { stage = name; }));
     } else {
       assert.equal(process.env.X402_PACKAGE_SMOKE, 'hosted');
       assert.equal(process.platform, 'linux');
