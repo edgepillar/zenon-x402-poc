@@ -101,6 +101,11 @@ PROBE_INPUT_CAPS = {
 BUYER_INITIAL_COMMANDS = ("prepare", "commit", "submitFunding", "handoff")
 FIRST_SERVICE_REPLY = len(BUYER_INITIAL_COMMANDS)
 DISTINCT_SERVICE_REQUESTS = 100
+PREFLIGHT_REFUSALS = {
+    f"API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT_REFUSED\nstage={step}\n".encode("ascii"): f"PREFLIGHT_{step}"
+    for step in ("SELECTION", "HANDOFF", "OBSERVER", "ATTESTATION", "RPC", "PROOF_INPUTS", "GRANT",
+                 "QUERY_PROOF", "SUMMARY", *(f"SERVICE_PROOF_{n:03d}" for n in range(1, DISTINCT_SERVICE_REQUESTS + 1)))
+}
 # Offer, execution setup, grant, then prepare/fence/complete per original.
 CLEAN_LEDGER_REVISION = 3 + 3 * DISTINCT_SERVICE_REQUESTS
 CLEAN_PAYER_EPOCH = 3  # Empty V6 setup, funding and service handoff.
@@ -842,6 +847,12 @@ def prepare_probe_inputs(data, total_ms):
     return selections, maximum_bytes
 
 
+class PreflightRefused(ValueError):
+    def __init__(self, marker):
+        self.stage = PREFLIGHT_REFUSALS[marker]
+        super().__init__(self.stage)
+
+
 class ProbeHistoryBudgetRefused(ValueError):
     """No probe child has started. Leave the live peers available for close."""
 
@@ -1034,6 +1045,13 @@ def bounded_stage(node, repo, outdir, payload, deadline, environment, stage, pee
             child_exit = child.wait(timeout=remaining)
             report.update(childExit=child_exit, childObservedLive=False, launchToExitUs=elapsed_since_us(launch_start))
             require(offset == len(payload) and not report["inputPipeClosedEarly"])
+            # Attribute only a complete refusal from this child. Never relay stderr or exception text.
+            if stage == "preflight" and child_exit == 1 and sizes["stdout"] == 0 and time.monotonic() < deadline:
+                marker = bytes(diagnostics)
+                if marker in PREFLIGHT_REFUSALS and (refusal or PREFLIGHT_REFUSALS[marker] != "PREFLIGHT_HANDOFF"):
+                    error = PreflightRefused(marker)
+                    report["refusalStage"] = error.stage
+                    raise error
             if (stage == "service-negatives" and child_exit == 1 and sizes["stdout"] == 0
                     and diagnostics == b"API_CREDIT_LINUX_NEGATIVE_PROBE_WINDOW_REFUSED\n"):
                 report["purchaseWindowRefused"] = True
@@ -3634,6 +3652,8 @@ def cli():
         main(mark_stage)
     except Exception as error:
         # Raw data, private paths, credentials, proofs and exception text stay private.
+        if stage == "PREFLIGHT" and type(error) is PreflightRefused:
+            stage = error.stage
         print(f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={stage}", file=sys.stderr)
         if stage == "SPENDING_CAPACITY" and type(error) is CapacityError:
             print(f"spending-available-bytes={error.available_bytes} spending-required-bytes={error.required_bytes} "

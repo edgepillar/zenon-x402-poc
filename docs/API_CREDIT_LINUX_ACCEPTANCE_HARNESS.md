@@ -58,8 +58,8 @@ the target flow. The summary reports the actual platform and runtimes.
 | Service negatives | 40 |
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
-| Public offer refusal and fixture preparation | 44 |
-| Simulated exchange | 158 |
+| Public offer refusal and fixture preparation | 46 |
+| Simulated exchange | 160 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -6677,6 +6677,32 @@ On a caught failure the runner exits with status 1 and writes
 `API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN` followed by a separate `stage=` line
 to standard error. The stage locates the last attempted step and does
 not imply successful completion, rollback or permission to retry.
+
+During execution, a specific `PREFLIGHT_` stage identifies the check
+in progress when the Node preflight stopped. The same label appears as
+`refusalStage` in the private preflight process report. Use the suffix
+to locate the relevant part of the reviewed input.
+
+| Suffix | Inspect |
+| --- | --- |
+| `SELECTION` | The complete positive transcript and public refusal profiles |
+| `HANDOFF` | The v12 alternative derived from that transcript |
+| `OBSERVER` | The observer selection, replay and purchase data |
+| `ATTESTATION` | The observer envelope and its initial verification time |
+| `RPC` | The four RPC routes and their binding to the purchase and inclusion |
+| `PROOF_INPUTS` | The original query and service proof inputs extracted from the commands |
+| `GRANT` | The predicted grant, workload and selected grant ID |
+| `QUERY_PROOF` | The capability proof for the original grant lookup |
+| `SERVICE_PROOF_001` through `SERVICE_PROOF_100` | The indicated original in submission order |
+| `SUMMARY` | The final preflight summary and its encoding |
+
+For example, `PREFLIGHT_SERVICE_PROOF_064` refers to the 64th
+`submitService` in `run-commands.jsonl`, independent of proof batch
+size. The final replay has no separate number. A label does not identify
+the cause of rejection. The runner accepts a label only after sending
+the complete input and observing EOF, exit 1, empty stdout and the exact
+bounded diagnostic before the deadline. An ambiguous failure stays at
+`PREFLIGHT`. The runner keeps the result unknown in either case.
 
 During host preparation, initial execution and subsequent startup checks,
 `SPENDING_SPACE_READ` means the runner could not validate the directory,

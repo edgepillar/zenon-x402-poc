@@ -85,7 +85,7 @@ SUITES = {
     "negative": (40, "G1_LINUX_SERVICE_NEGATIVE_DATA"),
     "operator-channel": (90, "G1_OPERATOR_COMMAND_BYTE_BUDGET_DATA"),
     "purchase-window": (44, "G1_BUYER_PURCHASE_WINDOW_DATA"),
-    "offer-refusal": (44, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
+    "offer-refusal": (46, "G1_LINUX_PUBLIC_OFFER_REFUSAL_DATA"),
 }
 SUITE_FILES = {
     "original-grant-inspection": "qualification/original-grant-inspection.behavior.mjs",
@@ -280,6 +280,8 @@ REQUIRED = {
         "operator-byte-budget-selected-limits-drive-the-actual-100-call-and-replay-data-session",
     },
     "offer-refusal": {
+        "linux-preflight-separates-selection-and-observer-refusals-before-verification",
+        "linux-preflight-numbers-the-query-and-100-service-proof-inputs-in-submission-order",
         "linux-rpc-observations-reproduce-all-four-routes-and-their-pins",
         "linux-rpc-planned-polls-reproduce-the-original-lookup-without-copying-the-block",
         "linux-rpc-planned-polls-preserve-order-and-count-the-last-confirmation-in-the-route-limit",
@@ -772,7 +774,7 @@ def validate_recovery(path, result):
 def validate_exchange(result):
     require(set(result) == {"scope", "cases", "passed", "nativeExecutions"}
             and result["scope"] == "SIMULATED_TRANSCRIPT" and result["passed"] is True
-            and type(result["cases"]) is int and result["cases"] >= 158
+            and type(result["cases"]) is int and result["cases"] >= 160
             and type(result["nativeExecutions"]) is int and result["nativeExecutions"] == 0,
             "incomplete simulated exchange")
     return result["cases"]
