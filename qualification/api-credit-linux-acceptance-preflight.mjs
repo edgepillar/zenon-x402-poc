@@ -46,37 +46,56 @@ export function prepareLinuxHandoffRefusal(input) {
   return refusalSelection(captureApiCreditOfferRefusalAcceptanceSelection(input), input);
 }
 
-export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs, handoffRefusal = false) {
+// The index is the submission position, independent of request IDs and proof batches.
+export function* preflightCapabilityChecks(originalGrantQuery, service) {
+  if (service.length !== 100) throw new TypeError('SERVICE_COUNT');
+  yield ['QUERY_PROOF', originalGrantQuery];
+  for (const [index, proof] of service.entries()) {
+    yield ['SERVICE_PROOF_' + String(index + 1).padStart(3, '0'), proof];
+  }
+}
+
+export async function summarizeLinuxAcceptancePreflight(input, scratch, nowMs, handoffRefusal = false, mark = () => {}) {
+  mark('SELECTION');
   if (typeof handoffRefusal !== 'boolean') throw new TypeError('SELECTION');
   const nowEpochSeconds = Math.floor(nowMs / 1000);
   const { observerPreparation, rpcFixture, ...base } = input;
   const selection = captureApiCreditOfferRefusalAcceptanceSelection(base);
   const { summary } = selection;
+  if (handoffRefusal) mark('HANDOFF');
   const alternative = handoffRefusal ? refusalSelection(selection, base) : {};
+  mark('OBSERVER');
   const { providerProfile, providerActivation } = base;
   const selected = selectObserverPreparation({ providerProfile, providerActivation, observerPreparation }, scratch, nowEpochSeconds);
   replaySelectedObserver(selected);
   const buyer = JSON.parse(base.runProfile);
   const purchase = JSON.parse(buyer.purchaseExpectationJson);
   const { authorityRecord, request, envelope } = selected.attestation;
+  mark('ATTESTATION');
   verifyZenonFundingProviderAttestationEnvelope({
     authorityRecord, request, envelope, nowEpochSeconds, replayMode: 'INITIAL',
   });
+  mark('RPC');
   const commands = base.commands.trimEnd().split('\n').map(JSON.parse);
   const provider = JSON.parse(providerProfile);
   const rpcSelection = await checkCleanFundingRpcSelection(rpcFixture, buyer, provider, commands,
     request.unsignedFundingEvidence.inclusionEvidence);
+  mark('PROOF_INPUTS');
   const { originalFunding, originalGrantQuery, service } = captureLinuxFixtureProofInputs(
     commands, purchase.selection.capabilityCommitment,
   );
+  mark('GRANT');
   const workload = grantWorkload(provider, service.map(row => row.request));
   const { grantId: predictedGrantId, minimumProviderStateBytes } = await predictFixtureGrantIdentity(
     selected, purchase, buyer.configuration.storeOptions.resourceUrl, nowMs, originalFunding,
     workload,
   );
   if (predictedGrantId !== commands[3].input.selectedGrantId) throw new TypeError('SELECTED_GRANT_MISMATCH');
-  verifyServiceCreditCapability(originalGrantQuery);
-  for (const proofInput of service) verifyServiceCreditCapability(proofInput);
+  for (const [step, proof] of preflightCapabilityChecks(originalGrantQuery, service)) {
+    mark(step);
+    verifyServiceCreditCapability(proof);
+  }
+  mark('SUMMARY');
   const observerPreparationPin = {
     bytes: Buffer.byteLength(observerPreparation),
     sha256: createHash('sha256').update(observerPreparation).digest('hex'),
@@ -319,7 +338,7 @@ const preparations = new Map([
   ['--prepare-clean-fixtures', ['CLEAN_FIXTURES_PREPARED', prepareLinuxCleanFixtures, 2]],
 ]);
 
-async function run() {
+async function run(mark) {
   const args = process.argv.slice(2);
   const preparation = args.length === 1 && preparations.get(args[0]);
   const preparing = Boolean(preparation);
@@ -351,14 +370,18 @@ async function run() {
     process.stdout.write(line);
     return;
   }
-  const summary = await summarizeLinuxAcceptancePreflight(input, process.env.SPV_TASK_SCRATCH, Date.now(), handoffRefusal);
+  const summary = await summarizeLinuxAcceptancePreflight(input, process.env.SPV_TASK_SCRATCH, Date.now(), handoffRefusal, mark);
   process.stdout.write(JSON.stringify(summary) + '\n');
 }
 
 if (import.meta.main) {
+  let stage;
   try {
-    await run();
+    await run(step => { stage = step; });
   } catch {
-    process.stderr.write('API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT_REFUSED\n'); process.exitCode = 1;
+    // Keep preparation modes and early runtime/input failures on the generic marker.
+    const detail = stage === undefined ? '' : `stage=${stage}\n`;
+    process.stderr.write('API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT_REFUSED\n' + detail);
+    process.exitCode = 1;
   }
 }

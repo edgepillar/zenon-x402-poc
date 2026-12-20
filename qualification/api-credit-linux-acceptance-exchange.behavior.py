@@ -2172,13 +2172,50 @@ class ExchangeTests(unittest.TestCase):
             ("observer-preparation", marker, False, 1, b"", False),
         ))
 
-    def check_probe_exits(self, cases):
+    def test_preflight_refusal_needs_the_complete_marker_and_terminal_failure(self):
+        prefix = b"API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT_REFUSED\nstage="
+        for step in ("SELECTION", "OBSERVER", "ATTESTATION", "RPC", "PROOF_INPUTS", "GRANT", "QUERY_PROOF",
+                     "SERVICE_PROOF_001", "SERVICE_PROOF_064", "SERVICE_PROOF_100", "SUMMARY", "HANDOFF"):
+            marker = prefix + step.encode("ascii") + b"\n"
+            self.check_probe_exits([("preflight", marker, False, 1, b"", False)],
+                                   preflight_refusal="PREFLIGHT_" + step, handoff=step == "HANDOFF")
+        marker = prefix + b"SERVICE_PROOF_021\n"
+        self.check_probe_exits([("preflight", marker, False, 1, b"", False)], exit_at=3.5)
+        self.check_probe_exits([
+            ("preflight", marker, False, 1, b"{}\n", False),
+            ("preflight", marker, False, 0, b"", False),
+            ("preflight", marker, False, 2, b"", False),
+            ("buyer-admission", marker, False, 1, b"", False),
+            *(("preflight", prefix + invalid, False, 1, b"", False) for invalid in (
+                b"HANDOFF\n", b"QUERY_PROOF", b"OBSERVER\nprivate.example\n", b"\xff\n",
+                b"SERVICE_PROOF_000\n", b"SERVICE_PROOF_1\n", b"SERVICE_PROOF_101\n")),
+        ])
+
+    def test_cli_reports_only_known_preflight_stages_for_preflight_failures(self):
+        scope = runpy.run_path(str(HARNESS))
+        cli = scope["cli"]
+        refused = scope["PreflightRefused"](b"API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT_REFUSED\nstage=SERVICE_PROOF_099\n")
+        for stage, error, expected in (("PREFLIGHT", refused, "PREFLIGHT_SERVICE_PROOF_099"),
+                                       ("PREFLIGHT", ValueError("private.example"), "PREFLIGHT"),
+                                       ("PAYER_SETUP", refused, "PAYER_SETUP")):
+            def fail(mark):
+                mark(stage)
+                raise error
+
+            stderr = io.StringIO()
+            with patch.dict(cli.__globals__, main=fail, sys=SimpleNamespace(stderr=stderr)):
+                self.assertEqual(cli(), 1)
+            self.assertEqual(stderr.getvalue(), f"API_CREDIT_LINUX_ACCEPTANCE_UNKNOWN\nstage={expected}\n")
+
+    def check_probe_exits(self, cases, *, preflight_refusal=None, handoff=False, exit_at=2.125):
         scope = runpy.run_path(str(HARNESS))
         stage = scope["bounded_stage"]
         for name, diagnostics, accepted, exit_code, result, window_refused in cases:
             with self.subTest(name=name, exit_code=exit_code, diagnostics=diagnostics, result=result):
                 files, registered = {}, {}
-                reads = {5: iter((result, b"")), 6: iter((diagnostics, b""))}
+                # A diagnostic can arrive in multiple reads, including a separate final LF.
+                chunks = (diagnostics[:-1], diagnostics[-1:], b"") if len(diagnostics) > 1 else (diagnostics, b"")
+                reads = {5: iter((result, b"")), 6: iter(chunks)}
                 pipes = tuple(SimpleNamespace(fileno=lambda fd=fd: fd, close=Mock()) for fd in (4, 5, 6))
 
                 def fd_for(member):
@@ -2215,7 +2252,7 @@ class ExchangeTests(unittest.TestCase):
                     "subprocess": SimpleNamespace(Popen=launch, PIPE=None),
                     "selectors": SimpleNamespace(DefaultSelector=lambda: selector, EVENT_READ=EVENT_READ, EVENT_WRITE=EVENT_WRITE),
                     "os": SimpleNamespace(set_blocking=lambda *_: None, read=lambda fd, _: next(reads[fd]), write=write),
-                    "time": SimpleNamespace(monotonic=lambda: 2.125 if child.wait.called else clock.now,
+                    "time": SimpleNamespace(monotonic=lambda: exit_at if child.wait.called else clock.now,
                                             time_ns=lambda: 1001000 * 1_000_000),
                     "fresh_file": lambda path: capture_file(files, path.name),
                 }), contextlib.nullcontext() if accepted else self.assertRaises(ValueError) as error:
@@ -2225,10 +2262,12 @@ class ExchangeTests(unittest.TestCase):
                         payload = b'{"id":"selected","marker":"\\u0061","value":"\xc3\xa9"}'
                     observer = name == "observer-preparation"
                     stage("node", Path("/repo"), Path("/out"), payload, 4.5 if observer else 3.5, {}, name, peer,
-                          observer_window=FUNDING_WINDOW if observer else None)
+                          observer_window=FUNDING_WINDOW if observer else None, refusal=handoff)
                 report = json.loads(files[name + ".process.private.json"])
                 if not accepted:
                     self.assertEqual(isinstance(error.exception, scope["ProbePurchaseWindowRefused"]), window_refused)
+                    self.assertEqual(isinstance(error.exception, scope["PreflightRefused"]), preflight_refusal is not None)
+                self.assertEqual(report.get("refusalStage"), preflight_refusal)
                 self.assertIs(report.get("purchaseWindowRefused", False), window_refused)
                 if name in scope["PROBE_INPUT_CAPS"]:
                     budget = {"observer-preparation": 448, "service-negatives": 498, "ledger-before": 498}.get(name, 1500)
@@ -2236,7 +2275,7 @@ class ExchangeTests(unittest.TestCase):
                 self.assertEqual(bytes(written), payload)
                 self.assertEqual(report["inputBytesWritten"], len(payload))
                 self.assertEqual(report["status"], "BOUNDED_STAGE_PROCESS_PASS" if accepted else "UNKNOWN")
-                self.assertEqual(report["launchToExitUs"], 125000)
+                self.assertEqual(report["launchToExitUs"], round((exit_at - 2) * 1_000_000))
                 self.assertEqual(report["childExit"], exit_code)
                 self.assertTrue(report["outputEOF"])
                 self.assertEqual(files[name + ".stderr.private.bin"], diagnostics)
@@ -2578,10 +2617,10 @@ class ExchangeTests(unittest.TestCase):
 
     def test_bounded_stage_keeps_diagnostics_after_partial_input_and_early_close(self):
         stage = runpy.run_path(str(HARNESS))["bounded_stage"]
-        for exit_code in (0, 4):
+        for exit_code in (0, 1, 4):
             with self.subTest(exit_code=exit_code):
                 files, registered = {}, {}
-                diagnostic = b"API_CREDIT_LINUX_PREFLIGHT_UNKNOWN\n"
+                diagnostic = b"API_CREDIT_LINUX_ACCEPTANCE_PREFLIGHT_REFUSED\nstage=QUERY_PROOF\n"
                 reads = {5: iter([b""]), 6: iter([diagnostic, b""])}
                 pipes = tuple(SimpleNamespace(fileno=lambda fd=fd: fd, close=Mock()) for fd in (4, 5, 6))
 
@@ -2617,6 +2656,7 @@ class ExchangeTests(unittest.TestCase):
                 self.assertTrue(report["launchReturned"])
                 self.assertFalse(report["childObservedLive"])
                 self.assertTrue(report["inputPipeClosedEarly"])
+                self.assertNotIn("refusalStage", report)
                 self.assertTrue(report["outputEOF"])
                 self.assertEqual(report["inputBytesWritten"], 1)
                 self.assertEqual(report["stderrBytes"], len(diagnostic))

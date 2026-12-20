@@ -12,7 +12,8 @@ import { createZenonUserSendObservationInput } from '../src/zenon/transaction-pl
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { buyerTranscriptSelection } from './api-credit-linux-acceptance.behavior.mjs';
 import { buildApiCreditLinuxBuyerTranscript, projectLinuxBuyerServiceBytes } from './api-credit-linux-acceptance-contract.mjs';
-import { prepareLinuxHandoffRefusal, linuxCleanPurchaseWindowFits, planLinuxCleanGrant, planLinuxCleanRequests,
+import { preflightCapabilityChecks, summarizeLinuxAcceptancePreflight,
+  prepareLinuxHandoffRefusal, linuxCleanPurchaseWindowFits, planLinuxCleanGrant, planLinuxCleanRequests,
   planLinuxCleanChannel, prepareLinuxCleanFixtures, prepareLinuxFundingFrames,
   prepareLinuxCleanBundle, prepareLinuxRpcFixture } from './api-credit-linux-acceptance-preflight.mjs';
 import { checkCleanFundingRpcSelection, createApiCreditLinuxRpcFixture, createApiCreditLinuxRpcSession } from './api-credit-linux-rpc-fixture.mjs';
@@ -43,6 +44,33 @@ async function fixture(){
  return {...saved};
 }
 function edit(input,name,fn){const value=JSON.parse(input[name]);fn(value);input[name]=canonicalJson(value);}
+check('linux-preflight-separates-selection-and-observer-refusals-before-verification', async () => {
+  const input = { ...await fixture(), observerPreparation: 'invalid.example' };
+  for (const handoff of [false, true]) {
+    const steps = [];
+    const inspect = data => summarizeLinuxAcceptancePreflight(data, '/synthetic', 15000, handoff, step => steps.push(step));
+    await assert.rejects(inspect({ ...input, commands: '' }));
+    assert.deepEqual(steps, ['SELECTION']);
+    steps.length = 0;
+    await assert.rejects(inspect(input));
+    assert.deepEqual(steps, handoff ? ['SELECTION', 'HANDOFF', 'OBSERVER'] : ['SELECTION', 'OBSERVER']);
+  }
+});
+check('linux-preflight-numbers-the-query-and-100-service-proof-inputs-in-submission-order', () => {
+  const query = { id: 'private.query' };
+  const rows = Array.from({ length: 100 }, (_, index) => ({ id: 'private.' + (100 - index) }));
+  const checks = [...preflightCapabilityChecks(query, rows)];
+  assert.equal(checks.length, 101);
+  assert.equal(checks[0][0], 'QUERY_PROOF');
+  assert.equal(checks[0][1], query);
+  for (let i = 1; i <= 100; i++) {
+    assert.equal(checks[i][0], 'SERVICE_PROOF_' + String(1000 + i).slice(1));
+    assert.equal(checks[i][1], rows[i - 1]);
+  }
+  for (const invalid of [rows.slice(1), [...rows, rows[0]]]) {
+    assert.throws(() => preflightCapabilityChecks(query, invalid).next(), /SERVICE_COUNT/);
+  }
+});
 check('linux-offer-refusal-retains-the-whole-v6-and-existing-original-transcript',async()=>{
  const input=await fixture(),t=capture(input);assert.equal(t.summary.version,7);assert.equal(negative(t).summary.version,6);assert.equal(t.summary.negativeSelectionDigest,negative(t).summary.selectionDigest);
  const spending=captureOriginalFundingSpendingFileProfile(JSON.parse(input.runProfile).spendingFile);
