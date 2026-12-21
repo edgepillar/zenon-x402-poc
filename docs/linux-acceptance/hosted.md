@@ -7,6 +7,7 @@ Match the selected commit and options to the job log. Admission, runtime imports
 Run examples from the repository root. Native G1 acceptance remains open.
 
 - [Hosted package admission](#hosted-package-admission)
+  - [Installed runtime on 6a150d8f](#installed-runtime-on-6a150d8f)
 - [Runtime options and expected results](#runtime-options-and-expected-results)
   - [Exchange an issued POST across the two package catalogs](#exchange-an-issued-post-across-the-two-package-catalogs)
   - [Check deferred imports through public asset resolution](#check-deferred-imports-through-public-asset-resolution)
@@ -74,7 +75,7 @@ but allowed only 10 ms for drain. Exhausting that budget requires the
 owner to retain custody and reject close. The revised test observes the
 lock on the next event loop turn, releases the transport within a one-second
 test budget and still requires `OUTCOME_UNKNOWN` after reopen with zero
-automatic replay. The installed result of that change is unverified.
+automatic replay.
 
 [PR 907](https://github.com/edgepillar/zenon-x402-poc/pull/907) also changed the
 payer interruption test to read the complete transport marker across pipe
@@ -82,6 +83,28 @@ chunks and wait for confirmed termination before reopening. The intake and
 HTTPS tests now check closure before removing fixtures. The required
 [108-check workflow](../../.github/workflows/test.yml) does not run these
 tests. The earlier failure remains unattributed.
+
+### Installed runtime on 6a150d8f
+
+On 21 December 2026, [attempt 1](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50857429600/attempts/1)
+of the [manual workflow](https://github.com/edgepillar/zenon-x402-poc/blob/6a150d8fdefe13e904a1dcfa2ff96adfb00420ee/.github/workflows/package-smoke.yml)
+passed on [6a150d8f](https://github.com/edgepillar/zenon-x402-poc/commit/6a150d8fdefe13e904a1dcfa2ff96adfb00420ee).
+The [job log](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50857429600/job/156969990617)
+records `scope=runtime` with all eight options enabled on Ubuntu 24.04,
+Node 24.19.0, Zenon SDK 1.0.5 and x402 core 2.23.0.
+
+| Check | Result |
+| --- | --- |
+| Fresh install | 112 packages installed. The 404 selected files included 77 manifests and totaled 2,032,787 bytes. |
+| Application probes | Buyer and provider reported `READY`. Exports, idle RPC, static and deferred imports, issued header exchange and both startup refusal checks passed. |
+| Official x402 mock suites | 17 passed across four suites (4, 3, 6, 4). |
+| [Zenon funding suites](#optional-package-test-suites) | 27 passed across four suites (11, 11, 1, 4), including the revised payer interruption and drain checks. |
+| Final checks | Installed files and the installation snapshot matched again. The checkout check passed. |
+
+The source plan SHA-256 was `bce3d2ff8d68075b4f9b45213e146967694ae4b957d6311bd9283c977348c8b5`.
+The installation snapshot SHA-256 was `94386855dd9aca50940cb5dc6c849bca64ff4ce6679fd8e3cd60537292e272a1`.
+This result covers the selected revision. It does not identify the cause of
+the earlier failure or establish the full [G1 scenario](scenario.md).
 
 ## Runtime options and expected results
 
@@ -489,7 +512,10 @@ passed the package checks. Each input enables only its own selection.
 | `https-funding-to-service-offline.test.js` | 4 | Test certificate generation with OpenSSL, loopback HTTPS and service replay |
 
 Each suite gets a separate Node process and private temporary directory
-on the hosted runner. The suites use synthetic keys and signatures.
+on the hosted runner. The first three suites call the installed SDK's
+`prepareBlock` with synthetic keys, local ledger responses and zero required
+difficulty. The HTTPS suite signs a synthetic block and records publication
+in memory. No live payment is sent.
 The job requires successful process exits and checks all four reporter
 summaries together. Missing files, reordered results, skipped cases or
 incorrect per-file counts fail the step. A later pass cannot replace a
@@ -504,8 +530,8 @@ order and still rejects the group.
 
 Hosted installation, installed code and these optional suites require
 separate execution scope. The local DATA tests exercise the reporter
-with synthetic summaries. The complete funding group and Linux G1 acceptance
-remain open.
+with synthetic summaries. The [installed run](#installed-runtime-on-6a150d8f)
+verified the complete funding group. Linux G1 acceptance remains open.
 
 ---
 
