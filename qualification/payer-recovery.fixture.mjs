@@ -275,6 +275,7 @@ export async function payerRecoveryFixture(selection, {
         ) {
           fundingWrite();
           assert.equal(file.rows.payer_recovery_state.length, 0);
+          if (controls.keepPriorFunding) return { changes: 1 };
           file.rows.payer_recovery_state.push({
             singleton: 1, revision, status, ambiguity_latched, challenge_digest, payment_digest, envelope,
           });
