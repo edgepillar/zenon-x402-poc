@@ -425,7 +425,7 @@ async function recoverAfterLoss({ selection, readFunding, retained, reservation,
   }
 }
 
-export async function runIssuedLedgerSession({ fixture, input, commands, replies, activate, lookup, dispatch, codes, loss, interleaved, providerRead, prefixedBound }) {
+export async function runIssuedLedgerSession({ fixture, input, commands, replies, activate, lookup, dispatch, codes, loss, interleaved, providerRead, invalidBound }) {
   const { run, packet, signerRecord } = fixture;
   const selection = run.configuration.storeOptions;
   const { resourceUrl: fundingResourceUrl, custodyPolicy } = selection;
@@ -509,7 +509,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
     prepareOriginalFunding: F(async original => {
       funding = writer(selection);
       transport = issuedFundingTransport({ store: funding, packet, grantId: commands[3].input.selectedGrantId,
-        activate, loss: serviceLoss ? null : loss, prefixedBound });
+        activate, loss: serviceLoss ? null : loss, invalidBound });
       submission = createSubmission({
         preparerOptions: { preparer, readOptions }, store: funding, fundingResourceUrl, deadlineMs: 2000,
         fetchImpl: transport.fetchImpl, nativeResourceCloseGuard: F(() => true),

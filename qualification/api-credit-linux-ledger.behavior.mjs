@@ -189,7 +189,7 @@ async function checkStoppedLookups(r, provider, execution) {
 
 // Drive the store's actual write path on declared memory ports. Start at
 // the empty row, before the offer or execution generation exists.
-async function freshLedger(loss, { interleaved = false, providerRead = false, prefixedBound = false } = {}) {
+async function freshLedger(loss, { interleaved = false, providerRead = false, invalidBound = null } = {}) {
   const serviceLoss = ['after-service-commit', 'submit-write', 'replay-write', 'repeat-write'].includes(loss);
   const { Store, configuration, useDatabase, storedEnvelope, encodings, hashes } =
     await import('./service-credit-ledger-memory.fixture.mjs');
@@ -302,7 +302,7 @@ async function freshLedger(loss, { interleaved = false, providerRead = false, pr
         if ([1, 10, 25, 50, 75, 100].includes(codes.size)) sample(codes.size);
         return result.cachedResult.resultCode;
       }
-      payer = await runIssuedLedgerSession({ fixture, input, ...bound, activate, lookup, dispatch, codes, loss, interleaved, providerRead, prefixedBound });
+      payer = await runIssuedLedgerSession({ fixture, input, ...bound, activate, lookup, dispatch, codes, loss, interleaved, providerRead, invalidBound });
       if (loss && !serviceLoss) {
         assert.equal(lookups, 1);
         assert.equal(calls, 0);
@@ -772,8 +772,8 @@ for (const loss of ['submit-write', 'replay-write', 'repeat-write']) {
 }
 check('lost funding reply finds the original grant without releasing the budget', async () => {
   await freshLedger('after-grant');
-  // The grant exists in both cases. An inexact response must not enable handoff.
-  await freshLedger('after-grant', { prefixedBound: true });
+  // The fixture already issued its grant. Neither malformed response permits handoff.
+  for (const invalidBound of ['body-prefix', 'framing']) await freshLedger('after-grant', { invalidBound });
 });
 check('lost funding reply with no grant cannot start another payment', () => freshLedger('before-grant'));
 check('lost funding reply matches a recorded provider grant without an HTTP lookup', async () => {

@@ -81,6 +81,112 @@ for (const [status, text] of [[202, 'BOUND'], [400, 'Bad Request'], [409, 'Confl
   });
 }
 
+for (const [status, text] of [[402, 'Payment Required'], [202, 'BOUND'], [400, 'Bad Request'], [409, 'Conflict']]) {
+  test('unreadable or inconsistent response headers cannot establish a ' + status + ' result', async () => {
+    for (const fault of ['throw', 'undefined', 'hidden', 'extra', 'duplicate', 'framing']) {
+      const response = reply(status, text);
+      const { headers } = response;
+      if (fault === 'hidden') headers.set('Payment-Response', 'unexpected');
+      if (fault === 'framing') headers.set('Transfer-Encoding', 'chunked');
+      response.headers = {
+        *entries() {
+          yield* headers;
+          if (fault === 'duplicate') yield ['Content-Length', String(text.length)];
+        },
+        get(name) {
+          if (name === 'payment-response') {
+            if (fault === 'throw') throw new Error('no observation');
+            if (fault === 'undefined') return undefined;
+            if (fault === 'hidden') return null;
+            if (fault === 'extra') return 'unexpected';
+          }
+          return headers.get(name);
+        },
+      };
+      const replies = [response, reply(409, 'Conflict'), reply(202, 'BOUND')];
+      const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () => replies.shift() });
+      if (status === 402) {
+        await assert.rejects(client.requestChallenge(), { code: codes.challengeUnavailable }, fault);
+      } else {
+        await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown }, fault);
+        await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+        assert.equal((await client.submitAuthorizedPayment(input)).status, 'BOUND');
+      }
+    }
+  });
+}
+
+test('unambiguous rejection frames retain their distinct payment outcomes', async () => {
+  for (const [status, text, code] of [[400, 'Bad Request', codes.paymentRejected], [409, 'Conflict', codes.paymentConflict]]) {
+    const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () => reply(status, text) });
+    await assert.rejects(client.submitAuthorizedPayment(input), { code });
+  }
+});
+
+test('payment classification requires the same status and framing through the last body read', async () => {
+  for (const change of ['status', 'framing', 'protocol']) {
+    let reads = 0;
+    const response = streamedReply(async () => {
+      if (++reads === 1) return { done: false, value: Buffer.from('BOUND') };
+      if (change === 'status') response.status = 202;
+      if (change === 'framing') response.headers.set('Content-Length', '6');
+      if (change === 'protocol') response.headers.delete('Payment-Required');
+      return { done: true };
+    }, async () => {});
+    if (change === 'status') response.status = 409;
+    if (change === 'protocol') {
+      response.headers.set('Payment-Required', paymentRequiredHeader);
+      response.body.cancel = async () => {};
+    }
+    const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () => response });
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown }, change);
+  }
+});
+
+test('a challenge cannot change while its body is being read', async () => {
+  const response = reply(402, 'Payment Required');
+  const original = response.body.getReader();
+  response.body = { getReader: () => ({
+    async read() {
+      const part = await original.read();
+      if (part.done) response.headers.set('Payment-Required', paymentRequiredHeader);
+      return part;
+    },
+    releaseLock() { original.releaseLock(); },
+  }) };
+  response.headers.set('Payment-Required', 'different');
+  const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () => response });
+  await assert.rejects(client.requestChallenge(), { code: codes.challengeUnavailable });
+});
+
+test('a rejected frame or unavailable reader keeps the original reserved until body cancellation', async () => {
+  for (const refusal of ['headers', 'reader']) {
+    const gate = Promise.withResolvers();
+    let reads = 0, cancellations = 0, calls = 0;
+    const response = reply(202, 'BOUND');
+    if (refusal === 'headers') response.headers.set('Trailer', 'unexpected');
+    response.body = {
+      getReader() { reads++; throw new Error('reader unavailable'); },
+      cancel() { cancellations++; return gate.promise; },
+    };
+    const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () => {
+      calls++;
+      return response;
+    } });
+    const result = assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(reads, refusal === 'headers' ? 0 : 1);
+      assert.equal(cancellations, 1);
+      await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.operationInFlight });
+      assert.equal(calls, 1);
+    } finally {
+      gate.resolve();
+      await result;
+    }
+  }
+});
+
 function streamedReply(read, cancel) {
   const reader = { read, cancel, releaseLock() {} };
   return { ...reply(202, 'BOUND'), body: { getReader: () => reader } };
