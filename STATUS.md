@@ -31,13 +31,16 @@ Node 24.19.0, SDK 1.0.5 and x402 core 2.23.0. The [retained source profile](qual
 continues to select the [V98 application candidate](qualification/profiles/api-credit-application-source-v98.json)
 and its historical evidence.
 
-**Manual package admission failed at the final checkout check.** On
-[01c64020](https://github.com/edgepillar/zenon-x402-poc/commit/01c6402059b237c0895b08fccae40f5bca2cf97b),
-[attempt 1](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50719193504/attempts/1)
-installed 112 packages, matched 404 files in both catalogs, linked the
-selected sources without evaluation, observed buyer and provider `READY`
-and rechecked the installation. The job did not establish a clean checkout.
-Installed runtime behavior and native G1 remain unverified.
+**Manual package admission passed on [81e64bd5](https://github.com/edgepillar/zenon-x402-poc/commit/81e64bd5dbc7960752f891ef8f394d9281d5376d).**
+The [hosted run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50726099381/attempts/1)
+installed 112 packages and matched 404 files against both catalogs. The buyer
+and provider each reported `READY`. The installation recheck and final Git
+checkout check passed. The job linked installed sources without evaluating
+them. Installed runtime behavior and native G1 remain unverified.
+
+The [earlier run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50719193504/attempts/1)
+on [01c64020](https://github.com/edgepillar/zenon-x402-poc/commit/01c6402059b237c0895b08fccae40f5bca2cf97b)
+passed the package and role checks but failed at the final checkout check.
 
 | Lane | Published scope and acceptance boundary |
 | --- | --- |
