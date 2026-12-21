@@ -642,41 +642,48 @@ export function createServiceCreditZenonFundingPostV1Client(options) {
   let retainedPaymentHeader = null;
   let ambiguityLatched = false;
 
-  function claimOperation() {
+  function assertIdle() {
     if (active !== null) fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.operationInFlight);
   }
 
   function retainUntilDrain(attempt) {
     active = attempt;
-    observe(attempt.drainPromise, () => {
-      if (active === attempt) active = null;
-    }, () => {
-      if (active === attempt) active = null;
-    });
+    // Drain may precede classification, or follow a public timeout. A new
+    // submission must see the previous outcome and an idle transport.
+    let classified = false;
+    function releaseIfComplete() {
+      if (classified && attempt.isDrained() && active === attempt) active = null;
+    }
+    observe(attempt.drainPromise, releaseIfComplete, releaseIfComplete);
     return observe(attempt.publicPromise, value => {
-      if (attempt.isDrained() && active === attempt) active = null;
+      classified = true;
+      releaseIfComplete();
       return value;
     }, error => {
-      if (attempt.isDrained() && active === attempt) active = null;
+      if (error?.code === ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown) {
+        ambiguityLatched = true;
+      }
+      classified = true;
+      releaseIfComplete();
       throw error;
     });
   }
 
   function requestChallenge() {
     if (arguments.length !== 0) fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.invalidInput);
-    claimOperation();
+    assertIdle();
     if (retainedPaymentHeader !== null) {
       fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.paymentConflict);
     }
+    // runAttempt invokes the supplied transport synchronously.
+    active = OBJECT_FREEZE({ phase: 'CHALLENGE' });
     const attempt = runAttempt(configuration, null, response => (
       classifyChallengeResponse(response, configuration.resourceUrl)
     ));
     return retainUntilDrain(attempt);
   }
 
-  async function submitAuthorizedPayment(input) {
-    if (arguments.length !== 1) fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.invalidInput);
-    claimOperation();
+  function captureOriginal(input) {
     const captured = captureSubmission(input, configuration.resourceUrl);
     if (retainedChallengeHeader === null) {
       retainedChallengeHeader = captured.challengeHeader;
@@ -687,9 +694,20 @@ export function createServiceCreditZenonFundingPostV1Client(options) {
     ) {
       fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.paymentConflict);
     }
+    return captured;
+  }
 
+  async function submitAuthorizedPayment(input) {
+    if (arguments.length !== 1) fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.invalidInput);
+    assertIdle();
     const preflightToken = OBJECT_FREEZE({ phase: 'PREFLIGHT' });
     active = preflightToken;
+    let captured;
+    try { captured = captureOriginal(input); }
+    catch (error) {
+      if (active === preflightToken) active = null;
+      throw error;
+    }
     try {
       await preflightZenonPayment(
         captured.payment,
@@ -703,7 +721,7 @@ export function createServiceCreditZenonFundingPostV1Client(options) {
     if (active !== preflightToken) {
       fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.operationInFlight);
     }
-    active = null;
+    // Keep the reservation through the synchronous transport callback.
     const ambiguityBeforeAttempt = ambiguityLatched;
     const attempt = runAttempt(
       configuration,
@@ -714,12 +732,6 @@ export function createServiceCreditZenonFundingPostV1Client(options) {
         ambiguityBeforeAttempt,
       ),
     );
-    active = attempt;
-    observe(attempt.publicPromise, () => undefined, error => {
-      if (error?.code === ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown) {
-        ambiguityLatched = true;
-      }
-    });
     return retainUntilDrain(attempt);
   }
 
