@@ -196,8 +196,9 @@ export async function payerRecoveryFixture(selection, {
     file.tables ??= [];
     let open = true;
     let transaction = false;
-    // The memory port can undo the funding pair or one custody append
+    // The memory port can undo the owner epoch, funding pair or one custody append
     // in a transaction. No file or SQLite connection backs these rows.
+    let priorEpoch = null;
     let priorFunding = null;
     let appended = null;
     function append(table, row) {
@@ -225,6 +226,7 @@ export async function payerRecoveryFixture(selection, {
       get isTransaction() { return transaction; },
       exec(sql) {
         trace.push(sql);
+        controls.beforeExec?.(sql);
         if (readOnly) assert.ok(['BEGIN', 'COMMIT', 'ROLLBACK', 'PRAGMA trusted_schema = OFF'].includes(sql), sql);
         if (controls.failAt.includes(sql)) throw new Error('declared statement failure');
         if (sql === 'BEGIN' || sql === 'BEGIN IMMEDIATE') {
@@ -232,6 +234,8 @@ export async function payerRecoveryFixture(selection, {
           transaction = true;
         } else if (sql === 'COMMIT' || sql === 'ROLLBACK') {
           assert.equal(transaction, true);
+          if (sql === 'ROLLBACK' && priorEpoch !== null) file.meta.owner_epoch = priorEpoch;
+          priorEpoch = null;
           if (sql === 'ROLLBACK' && priorFunding) Object.assign(file.rows, priorFunding);
           if (sql === 'ROLLBACK' && appended) assert.equal(appended.rows.splice(appended.index, 1)[0], appended.row);
           priorFunding = null;
@@ -261,6 +265,8 @@ export async function payerRecoveryFixture(selection, {
           file.policy = { singleton: 1, policy_version: version, max_requests: max, service_resource_url: service };
         } };
         if (sql.startsWith('UPDATE payer_recovery_meta')) return { run: () => {
+          assert.equal(transaction, true);
+          priorEpoch ??= file.meta.owner_epoch;
           file.meta.owner_epoch += 1;
           return { changes: 1 };
         } };

@@ -1525,11 +1525,22 @@ function closeWritablePayerDatabase(database) {
   fail(STORE_CLOSE_FAILED);
 }
 
+function isSqliteBusy(error) {
+  if (!utilTypes.isNativeError(error)) return false;
+  const code = Reflect.getOwnPropertyDescriptor(error, 'code');
+  const result = Reflect.getOwnPropertyDescriptor(error, 'errcode');
+  if (!code || !Object.hasOwn(code, 'value') || code.value !== 'ERR_SQLITE_ERROR'
+      || !result || !Object.hasOwn(result, 'value')) return false;
+  const value = result.value;
+  // The low byte of an extended SQLite result is the primary result code.
+  return Number.isSafeInteger(value) && value >= 0 && value <= 0x7fff_ffff
+    && (value & 0xff) === 5;
+}
+
 function openDatabase(config, identity, creating, storeAdmission = null, allocated = false) {
   if (!creating) assertVersionHeader(config, identity);
   let database;
-  let transaction = false;
-  let lockAttempted = false;
+  let phase = 'OPEN';
   try {
     apiCreditStoreStage(storeAdmission, 'DATABASE_ENTRY', config, database);
     database = new DatabaseSync(config.databasePath, {
@@ -1541,10 +1552,10 @@ function openDatabase(config, identity, creating, storeAdmission = null, allocat
     });
     const current = inspectFile(config, identity, allocated);
     if (allocated && !sameReadIdentity(identity, current)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
-    if (!creating) lockAttempted = true;
+    if (!creating) phase = 'ACQUIRE';
     configureConnection(database, creating);
     database.exec('BEGIN IMMEDIATE');
-    transaction = true;
+    phase = 'WRITE';
     validateConnection(database);
     const v6 = originalPaymentCheckpointEnabled(config);
     let witness = v6 ? v6OwnerWitness(1, null, null) : null;
@@ -1585,8 +1596,9 @@ function openDatabase(config, identity, creating, storeAdmission = null, allocat
       fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_SCHEMA_UNSUPPORTED');
     }
     apiCreditStoreStage(storeAdmission, 'COMMIT_ENTRY', config, database);
+    phase = 'COMMIT';
     database.exec('COMMIT');
-    transaction = false;
+    phase = 'READBACK';
     validateConnection(database);
     // Read the committed owner and custody history in a fresh snapshot.
     const writerHistory = v6 ? newWriterHistory() : null;
@@ -1607,15 +1619,17 @@ function openDatabase(config, identity, creating, storeAdmission = null, allocat
     if (API_CREDIT_HELD_DATABASES.has(config.databasePath)) {
       throw failure('ZENON_FUNDING_PAYER_RECOVERY_STORE_API_CREDIT_OWNER_HELD');
     }
-    if (transaction) {
-      try { database?.exec('ROLLBACK'); } catch {}
+    let rollbackFailed = false;
+    if (phase === 'WRITE' || phase === 'COMMIT') {
+      try {
+        if (database.isTransaction) database.exec('ROLLBACK');
+      } catch { rollbackFailed = true; }
     }
     if (database !== undefined) closeWritablePayerDatabase(database);
-    if (
-      !creating
-      && lockAttempted
-      && knownCode(error) === null
-    ) throw failure('ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY');
+    // Cleanup cannot establish whether a throwing COMMIT advanced the epoch.
+    if (phase === 'COMMIT') fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_COMMIT_OUTCOME_UNKNOWN');
+    if (rollbackFailed) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_ROLLBACK_FAILED');
+    if (phase === 'ACQUIRE' && isSqliteBusy(error)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY');
     throw failure(
       knownCode(error) ?? 'ZENON_FUNDING_PAYER_RECOVERY_STORE_OPEN_FAILED',
     );
