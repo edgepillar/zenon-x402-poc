@@ -138,14 +138,27 @@ class PreparationShardTests(unittest.TestCase):
         directory = CHECKS["ROOT"] / "qualification"
         cls.preparation = runpy.run_path(str(directory / "api-credit-linux-clean-preparation.behavior.py"))
         cls.suite = unittest.defaultTestLoader.loadTestsFromModule(SimpleNamespace(**cls.preparation))
-        cls.proposal = (directory / "offline-integration.workflow.diff").read_text()
+        workflow = (CHECKS["ROOT"] / ".github/workflows/integration.yml").read_text()
+        cls.jobs = {}
+        job = None
+        for line in workflow.split("\njobs:\n", 1)[1].splitlines():
+            if line.startswith("  ") and not line.startswith("   ") and line.endswith(":"):
+                job = line.strip()[:-1]
+                if job in cls.jobs:
+                    raise ValueError("Repeated integration job")
+                cls.jobs[job] = []
+            elif job is not None and line.strip():
+                cls.jobs[job].append(line)
 
-    def test_proposed_matrix_runs_every_preparation_case_once(self):
-        prefix = "+        shard: "
-        (matrix,) = [json.loads(row[len(prefix):]) for row in self.proposal.splitlines() if row.startswith(prefix)]
+    def test_workflow_matrix_runs_every_preparation_case_once(self):
+        job = self.jobs["preparation"]
+        self.assertIn("    needs: offline", job)
+        prefix = "        shard: "
+        (matrix,) = [json.loads(row[len(prefix):]) for row in job if row.startswith(prefix)]
         shards = self.preparation["preparation_shards"](self.suite)
         self.assertEqual(matrix, list(range(1, len(shards) + 1)))
-        self.assertIn('--shard "$SHARD"', self.proposal)
+        self.assertIn('          SHARD: ${{ matrix.shard }}', job)
+        self.assertIn('        run: python3 -I -S -B qualification/api-credit-linux-clean-preparation.behavior.py --shard "$SHARD"', job)
         cases = [case.id() for group in self.suite for case in group]
         selected = [case.id() for i in matrix for case in shards[i - 1]]
         self.assertCountEqual(selected, cases)
@@ -155,11 +168,32 @@ class PreparationShardTests(unittest.TestCase):
         self.assertEqual(shards, reordered)
 
     def test_both_extensions_wait_for_all_preparation_jobs_on_the_offline_tree(self):
-        for name in ("durable-integration", "issued-x402-interop"):
-            patch = CHECKS["ROOT"] / "qualification" / (name + ".workflow.diff")
-            additions = [row[1:] for row in patch.read_text().splitlines() if row.startswith("+")]
-            self.assertIn("    needs: [offline, preparation]", additions)
-            self.assertIn("      EXPECTED_TREE: ${{ needs.offline.outputs.tree }}", additions)
+        self.assertEqual(set(self.jobs), {"offline", "preparation", "durable", "issued-interop"})
+        self.assertIn("      tree: ${{ steps.source.outputs.tree }}", self.jobs["offline"])
+        for name in ("durable", "issued-interop"):
+            self.assertIn("    needs: [offline, preparation]", self.jobs[name])
+            self.assertIn("      EXPECTED_TREE: ${{ needs.offline.outputs.tree }}", self.jobs[name])
+
+    def test_issued_job_checks_installation_and_checkout_independently_after_failure(self):
+        issued = "\n".join(self.jobs["issued-interop"])
+        self.assertNotIn("continue-on-error:", issued)
+        steps = issued.split("\n      - name: ")[1:]
+        run, installation, checkout, confirmation = steps[-4:]
+        self.assertIn("        id: source\n", steps[-6])
+        self.assertIn("        id: stage\n", steps[-5])
+        self.assertIn("        id: interop\n", run)
+        self.assertIn('"${project[@]}" --verify "$DIRECTORY"', run)
+        self.assertIn('test -n "$files" || exit 1', run)
+        self.assertIn("        if: ${{ !cancelled() && steps.stage.outcome == 'success' }}", installation)
+        self.assertIn("EXPECTED_SELECTION: ${{ steps.interop.outputs.selection }}", installation)
+        self.assertIn('qualification/issued-x402-project.mjs --verify "$DIRECTORY"', installation)
+        self.assertIn('${selection%% *} == "$EXPECTED_SELECTION" ]] || exit 1', installation)
+        self.assertIn("        if: ${{ !cancelled() && steps.source.outcome == 'success' }}", checkout)
+        self.assertIn("bash scripts/test-offline-integration.sh source-tree", checkout)
+        self.assertIn('$tree == "$EXPECTED_TREE" ]] || exit 1', checkout)
+        self.assertNotIn("issued-interop=pass", "\n".join(steps[:-1]))
+        self.assertNotIn("        if:", confirmation)
+        self.assertIn("issued-interop=pass", confirmation)
 
     def test_missing_and_duplicate_cases_or_invalid_shard_numbers_stop_before_execution(self):
         truncated = unittest.TestSuite([case for group in self.suite for case in group][:359])
