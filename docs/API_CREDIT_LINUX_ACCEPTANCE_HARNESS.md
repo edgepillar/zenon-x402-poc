@@ -692,6 +692,15 @@ Four suites must also report specific passing tests. The reporter checks
 their names, files and nesting, so unrelated passes cannot make up for a
 missing case.
 
+For a failed suite, `DURABLE_SUITE_FAIL case=N` identifies the first
+failed top-level test in the selected file. Child numbers restart for each
+parent. A failure diagnostic requires a matching terminal summary and
+consistent event counts. A separate reader accepts at most 128 bytes and
+checks the exact file and line. Missing or malformed output produces
+`DURABLE_SUITE_UNCONFIRMED`. Neither diagnostic passes the job. The shell
+requires both processes to exit successfully and the exact success line
+before printing a pass. Raw test errors and names stay out of the log.
+
 | Suite | Required results |
 | --- | --- |
 | SQLite store | Process exit before and after commit under the same restart test |

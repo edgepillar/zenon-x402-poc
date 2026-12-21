@@ -199,14 +199,17 @@ jobs:
       - name: Require every SQLite, contention, HTTP and durable demo suite
         run: |
           set -euo pipefail
+          reporter=qualification/durable-integration-reporter.mjs
           for suite in sqlite-store durable-execution-owner durable-http-session \
               durable-http-integration durable-loopback-demo durable-local-load-pilot local-benchmark; do
             path="test/service-credit-$suite.test.js"
             printf 'Checking %s\n' "$path"
             scratch=$(mktemp -d "${RUNNER_TEMP:?}/durable.XXXXXXXX")
             env -i PATH="$PATH" LANG=C TMPDIR="$scratch" node --no-addons \
-              --test-reporter=./qualification/durable-integration-reporter.mjs "$path" \
-              | cmp -s - <(printf 'DURABLE_SUITE_PASS %s\n' "$path")
+              --test-reporter="./$reporter" "$path" 2>/dev/null \
+              | env -i PATH="$PATH" LANG=C node --no-addons --no-experimental-sqlite --permission \
+                  --allow-fs-read="$reporter" "$reporter" "$path" \
+              | cmp -s - <(printf 'DURABLE_SUITE_PASS %s\n' "$path") || exit 1
             printf 'DURABLE_SUITE_PASS %s\n' "$path"
           done
 

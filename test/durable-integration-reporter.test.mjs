@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import test from 'node:test';
-import durableSummary from '../qualification/durable-integration-reporter.mjs';
+import durableSummary, { receiptError } from '../qualification/durable-integration-reporter.mjs';
 
 const owner = 'durable-execution-owner';
 const suites = [
@@ -166,6 +166,92 @@ test('rejection drains the runner through the terminal event', async () => {
   }
   assert.deepEqual(await output(events()), []);
   assert.equal(drained, true);
+});
+
+function failedRun() {
+  const events = stream(owner, 71);
+  // A child and its parent both fail, followed by a second top-level failure.
+  for (const [index, testNumber] of [[4, 2], [5, 1], [7, 2]]) {
+    events[index].type = 'test:fail';
+    Object.assign(events[index].data, { testNumber, details: { error: 'private diagnostic' } });
+  }
+  const summary = events.at(-1).data;
+  summary.success = false;
+  Object.assign(summary.counts, { passed: 68, failed: 3 });
+  return events;
+}
+
+test('report only the first failed top-level ordinal after the entire file completes', async () => {
+  const events = failedRun();
+  let drained = false;
+  async function* input() {
+    yield* events;
+    drained = true;
+  }
+  const report = durableSummary(input());
+  assert.deepEqual(await report.next(), { done: false, value: `DURABLE_SUITE_FAIL ${path(owner)} 1\n` });
+  assert.equal(drained, true);
+  assert.equal((await report.next()).done, true);
+  const later = stream('local-benchmark', 27);
+  later[5].type = 'test:fail';
+  later[5].data.testNumber = 3;
+  later.at(-1).data.success = false;
+  Object.assign(later.at(-1).data.counts, { failed: 1, passed: 26 });
+  assert.deepEqual(await output(later), [`DURABLE_SUITE_FAIL ${path('local-benchmark')} 3\n`]);
+});
+
+test('withhold the failure ordinal on ambiguous, foreign or incomplete evidence', async () => {
+  for (const change of [
+    events => events.pop(),
+    events => events.push(events.at(-1)),
+    events => { events[4].data.file = resolve(path('sqlite-store')); },
+    events => { events[5].data.testNumber = 2; },
+    events => { delete events[5].data.testNumber; },
+    events => { events[5].data.testNumber = '1'; },
+    events => { events[5].data.name = 'another parent'; },
+    events => {
+      // A child failure cannot be silently charged to the next parent.
+      events[5].type = 'test:pass';
+      Object.assign(events.at(-1).data.counts, { failed: 2, passed: 69 });
+    },
+    events => { events.at(-1).data.success = true; },
+    events => { events.at(-1).data.counts.failed = 2; },
+    events => { events.at(-1).data.counts.cancelled = 1; },
+    events => { events.at(-1).data.counts.topLevel++; },
+    events => { for (const { data } of events) data.file = resolve('unknown.js'); },
+  ]) {
+    const events = failedRun();
+    change(events);
+    assert.deepEqual(await output(events), []);
+  }
+});
+
+test('the receipt reader accepts one exact passing line and discloses only a bounded failure number', async () => {
+  for (const [suite] of suites) {
+    const file = path(suite);
+    const pass = `DURABLE_SUITE_PASS ${file}\n`;
+    const fail = `DURABLE_SUITE_FAIL ${file} `;
+    const check = (...chunks) => receiptError(file, chunks.map(chunk => Buffer.from(chunk)));
+    assert.equal(await check(pass.slice(0, 4), pass.slice(4)), null);
+    for (const ordinal of [1, 2, 9999]) {
+      assert.equal(await check(fail, String(ordinal), '\n'), `DURABLE_SUITE_FAIL case=${ordinal}`);
+    }
+    for (const bad of ['', pass.trim(), pass + pass, pass + '\0', 'extra' + pass, fail + '1\n' + pass,
+      fail + '1\r\n', fail + '01\n', fail + '1.0\n', fail + '10000\n', fail + '0\n', fail + '1 private\n']) {
+      assert.equal(await check(bad), 'DURABLE_SUITE_UNCONFIRMED');
+    }
+    assert.equal(await check(pass, Buffer.from([255])), 'DURABLE_SUITE_UNCONFIRMED');
+    const other = path(suite === owner ? 'sqlite-store' : owner);
+    assert.equal(await check(`DURABLE_SUITE_FAIL ${other} 1\n`), 'DURABLE_SUITE_UNCONFIRMED');
+    assert.equal(await check(`DURABLE_SUITE_PASS ${other}\n`), 'DURABLE_SUITE_UNCONFIRMED');
+  }
+  assert.equal(await receiptError('other', [Buffer.from('DURABLE_SUITE_PASS other\n')]), 'DURABLE_SUITE_UNCONFIRMED');
+  async function* oversized() {
+    yield Buffer.alloc(128);
+    yield Buffer.alloc(1);
+    assert.fail('read past the receipt limit');
+  }
+  assert.equal(await receiptError(path(owner), oversized()), 'DURABLE_SUITE_UNCONFIRMED');
 });
 
 test('missing, skipped, failed or inconsistent results withhold the entire receipt', async () => {
