@@ -43,6 +43,7 @@ const BYTE_LENGTH = OBJECT_GET_OWN_PROPERTY_DESCRIPTOR(
   OBJECT_GET_PROTOTYPE_OF(Uint8Array.prototype), 'byteLength',
 ).get;
 const DEFAULT_FETCH = globalThis.fetch;
+const MONOTONIC_NOW = performance.now.bind(performance);
 const NATIVE_SET_TIMEOUT = setTimeout;
 const NATIVE_CLEAR_TIMEOUT = clearTimeout;
 const INTERNAL_FAILURES = new WeakSet();
@@ -452,30 +453,42 @@ async function readResponse(response, resourceUrl, challenge) {
   } catch {}
   if (stream === null) fail(code);
   if (typeof stream !== 'object' || IS_PROXY(stream)) await new NATIVE_PROMISE(() => {});
-  // The native transport returns a body without a Response wrapper. Check
-  // the stream itself before reading so a prior consumer cannot hide bytes.
-  let fresh = false;
   try {
-    const used = response.bodyUsed;
-    fresh = (used === undefined || used === false) && !IS_DISTURBED(stream);
-  } catch {}
-  if (before === null || !fresh) {
-    await cancelAndWait(stream);
-    fail(code);
+    // The native transport returns a body without a Response wrapper. Check
+    // the stream itself before reading so a prior consumer cannot hide bytes.
+    let fresh = false;
+    try {
+      const used = response.bodyUsed;
+      fresh = (used === undefined || used === false) && !IS_DISTURBED(stream);
+    } catch {}
+    if (before === null || !fresh) {
+      await cancelAndWait(stream);
+      fail(code);
+    }
+    const body = await boundedBody(stream, before.expectedLength);
+    // A transport can return mutable Headers. Never combine a status or
+    // challenge from one observation with a body framed by another.
+    const after = responseMetadata(response, resourceUrl, challenge);
+    if (!after || after.status !== before.status || after.expectedLength !== before.expectedLength
+        || after.paymentRequired !== before.paymentRequired) fail(code);
+    return { ...before, body };
+  } finally {
+    // EOF or cancellation applies only to the stream we acquired. If the
+    // adapter changed it, leave drain unconfirmed and the public deadline
+    // in charge. Never read or cancel a replacement stream.
+    let sameStream = false;
+    try { sameStream = response.body === stream; } catch {}
+    if (!sameStream) await new NATIVE_PROMISE(() => {});
   }
-  const body = await boundedBody(stream, before.expectedLength);
-  // A transport can return mutable Headers. Never combine a status or
-  // challenge from one observation with a body framed by another.
-  const after = responseMetadata(response, resourceUrl, challenge);
-  if (!after || after.status !== before.status || after.expectedLength !== before.expectedLength
-      || after.paymentRequired !== before.paymentRequired) fail(code);
-  return { ...before, body };
 }
 
 function nativePromise(value) {
-  return IS_PROMISE(value)
-    && !IS_PROXY(value)
-    && OBJECT_GET_PROTOTYPE_OF(value) === PROMISE_PROTOTYPE;
+  if (!IS_PROMISE(value) || IS_PROXY(value)
+      || OBJECT_GET_PROTOTYPE_OF(value) !== PROMISE_PROTOTYPE) return false;
+  // Await reads constructor before it can observe settlement. A throwing
+  // getter would look like a completed transport rejection.
+  const own = OBJECT_GET_OWN_PROPERTY_DESCRIPTOR(value, 'constructor');
+  return own === undefined || (OBJECT_HAS_OWN(own, 'value') && own.value === NATIVE_PROMISE);
 }
 
 function observe(promise, fulfilled, rejected) {
@@ -501,35 +514,30 @@ function transportOptions(paymentHeader, signal) {
 
 function runAttempt(configuration, paymentHeader, classify) {
   const controller = new NATIVE_ABORT_CONTROLLER();
-  const immediateFailure = code => {
-    const publicPromise = NATIVE_PROMISE.reject(new ZenonFundingPostV1ClientError(code));
-    observe(publicPromise, () => undefined, () => undefined);
-    return OBJECT_FREEZE({
-      publicPromise,
-      drainPromise: NATIVE_PROMISE.resolve(),
-      isDrained: () => true,
-    });
-  };
+  const fallbackCode = paymentHeader === null
+    ? ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable
+    : ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown;
+  const deadline = MONOTONIC_NOW() + configuration.deadlineMs;
   let transport;
   try {
     transport = REFLECT_APPLY(configuration.fetchImpl, undefined, [
       configuration.resourceUrl,
       transportOptions(paymentHeader, controller.signal),
     ]);
-  } catch {
-    return immediateFailure(paymentHeader === null
-      ? ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable
-      : ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown);
-  }
+  } catch {}
   if (!nativePromise(transport)) {
-    return immediateFailure(paymentHeader === null
-      ? ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable
-      : ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown);
+    // A synchronous throw may follow dispatch. Without a completion promise
+    // neither the throw nor an abort request proves the POST has drained.
+    try { controller.abort(); } catch {}
+    const publicPromise = NATIVE_PROMISE.reject(new ZenonFundingPostV1ClientError(fallbackCode));
+    observe(publicPromise, () => undefined, () => undefined);
+    return OBJECT_FREEZE({
+      publicPromise,
+      drainPromise: new NATIVE_PROMISE(() => {}),
+      isDrained: () => false,
+    });
   }
 
-  const fallbackCode = paymentHeader === null
-    ? ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable
-    : ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown;
   let drained = false;
   const operation = (async () => {
     let response;
@@ -555,21 +563,27 @@ function runAttempt(configuration, paymentHeader, classify) {
     drained = true;
   });
   let timer;
-  let timedOut = false;
-  const timeout = new NATIVE_PROMISE((resolve, reject) => {
-    timer = NATIVE_SET_TIMEOUT(() => {
-      timedOut = true;
-      try { controller.abort(); } catch {}
-      reject(new ZenonFundingPostV1ClientError(
-        paymentHeader === null
-          ? ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable
-          : ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown,
-      ));
-    }, configuration.deadlineMs);
+  function deadlineError() {
+    try { controller.abort(); } catch {}
+    return new ZenonFundingPostV1ClientError(fallbackCode);
+  }
+  const timeout = new NATIVE_PROMISE((_, reject) => {
+    function expire() {
+      timer = undefined;
+      reject(deadlineError());
+    }
+    const remaining = deadline - MONOTONIC_NOW();
+    if (remaining > 0) timer = NATIVE_SET_TIMEOUT(expire, Math.ceil(remaining));
+    else expire();
   });
   observe(timeout, () => undefined, () => undefined);
   const publicPromise = NATIVE_PROMISE.race([operation, timeout]).finally(() => {
-    if (!timedOut) NATIVE_CLEAR_TIMEOUT(timer);
+    if (timer === undefined) return;
+    NATIVE_CLEAR_TIMEOUT(timer);
+    // Promise reactions can finish a body before an overdue timer runs.
+    // Apply the same deadline to successful and rejected classifications.
+    // The operation still owns drain independently of the public result.
+    if (MONOTONIC_NOW() >= deadline) throw deadlineError();
   });
   observe(publicPromise, () => undefined, () => undefined);
   return OBJECT_FREEZE({ publicPromise, drainPromise, isDrained: () => drained });

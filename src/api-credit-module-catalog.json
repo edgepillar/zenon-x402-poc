@@ -2751,8 +2751,8 @@
     },
     {
       "path": "src/service-credit-bounded-operation-drain.js",
-      "bytes": 5474,
-      "sha256": "4ea81e010451f91bb8f0ca668dd6bd3966763ea23385bdd0d511c200e4b3eecd",
+      "bytes": 5704,
+      "sha256": "3609f250e501c9047c0ec07cde1a27219be8072b3eb9844fd98c5ecf124dfa83",
       "format": "module"
     },
     {
@@ -2961,8 +2961,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-post-v1-client.js",
-      "bytes": 27228,
-      "sha256": "8bc0b1e8a5c475cf99f14b4896d0116e914050c3719b2080a4729cfd29992ad2",
+      "bytes": 28171,
+      "sha256": "176b72fb409d41af49603d8160213abd3183429444342ecfd90f4fb8aec4e4b5",
       "format": "module"
     },
     {

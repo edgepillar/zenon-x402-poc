@@ -80,18 +80,21 @@ export function observeServiceCreditOperationDrain(probe, budgetMs) {
       let result;
       try { result = APPLY(probe, undefined, []); }
       catch { finish(false); return; }
-      if (!beforeDeadline()) return;
       if (typeof result === 'string') { accept(result); return; }
       // Never assimilate an arbitrary thenable or touch its then getter.
-      if (!IS_PROMISE(result) || IS_PROXY(result) || PROTOTYPE(result) !== PROMISE_PROTOTYPE) {
+      if (!invariant() || !IS_PROMISE(result) || IS_PROXY(result) || PROTOTYPE(result) !== PROMISE_PROTOTYPE) {
         finish(false); return;
       }
       const constructor = DESCRIPTOR(result, 'constructor');
       if (constructor !== undefined && (!HAS(constructor, 'value') || constructor.value !== NativePromise)) {
         finish(false); return;
       }
+      // A slow probe can return a rejected promise after the budget expires.
+      // Observe it before checking the clock so rejection cannot escape.
+      // Refuse an overrun now, even if the promise never settles.
       try { APPLY(THEN, result, [accept, () => finish(false)]); }
-      catch { finish(false); }
+      catch { finish(false); return; }
+      beforeDeadline();
     }
     try {
       started = NOW(); deadline = started + budgetMs;

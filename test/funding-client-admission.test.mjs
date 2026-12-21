@@ -265,6 +265,64 @@ test('response length uses the bytes copied even when a chunk shadows byteLength
   assert.equal(reads, 2);
 });
 
+for (const [status, text] of [[402, 'Payment Required'], [202, 'BOUND'], [400, 'Bad Request'], [409, 'Conflict']]) {
+  test('replacing the response body at EOF cannot settle ' + status + ' or admit a second POST', async () => {
+    const response = reply(status, text);
+    const original = response.body;
+    const replacement = new Response('unrelated').body;
+    const getReader = original.getReader.bind(original);
+    original.getReader = () => {
+      const reader = getReader();
+      return {
+        read: () => reader.read(),
+        releaseLock() {
+          reader.releaseLock();
+          response.body = replacement;
+        },
+      };
+    };
+    let calls = 0, signal;
+    const client = createClient({ resourceUrl, deadlineMs: 30, fetchImpl: async (_, options) => {
+      calls++;
+      signal = options.signal;
+      return response;
+    } });
+    if (status === 402) {
+      await assert.rejects(client.requestChallenge(), { code: codes.challengeUnavailable });
+      assert.throws(() => client.requestChallenge(), { code: codes.operationInFlight });
+    } else {
+      await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+      await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.operationInFlight });
+    }
+    assert.equal(calls, 1);
+    assert.equal(signal.aborted, true);
+    assert.equal(original.locked, false);
+    assert.equal(response.body, replacement);
+    // The replacement does not belong to this reader.
+    assert.equal(await new Response(replacement).text(), 'unrelated');
+  });
+}
+
+test('lost body identity on cancellation cannot prove transport drain', async () => {
+  for (const change of ['missing', 'unreadable']) {
+    const response = reply(202, 'BOUND');
+    response.headers.delete('Content-Length');
+    let cancelled = 0, calls = 0;
+    response.body = { async cancel() {
+      cancelled++;
+      if (change === 'missing') delete response.body;
+      else Object.defineProperty(response, 'body', { get() { throw new Error('body unavailable'); } });
+    } };
+    const client = createClient({ resourceUrl, deadlineMs: 30, fetchImpl: async () => {
+      calls++;
+      return response;
+    } });
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.operationInFlight });
+    assert.deepEqual([cancelled, calls], [1, 1]);
+  }
+});
+
 test('unconfirmed reader release keeps the client busy even after the deadline', async () => {
   for (const fault of ['throw', 'still-locked', 'cancelled', 'async']) {
     let calls = 0, releases = 0, cancellations = 0;
@@ -390,12 +448,56 @@ for (const phase of ['challenge', 'submission']) {
   });
 }
 
-test('a lost response stays unknown through explicit replay until BOUND', async () => {
+for (const phase of ['challenge', 'payment']) {
+  test('an unobservable ' + phase + ' transport cannot release the client for another POST', async () => {
+    for (const fault of ['missing return', 'throw after start', 'thenable', 'subclass', 'constructor']) {
+      const pending = Promise.withResolvers();
+      let signal, calls = 0, accesses = 0, outstanding = 0;
+      const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl(_, options) {
+        calls++;
+        signal = options.signal;
+        if (fault === 'throw after start') {
+          outstanding++;
+          pending.promise.then(() => { outstanding--; });
+          throw new Error('failed after scheduling the POST');
+        }
+        if (fault === 'missing return') return;
+        if (fault === 'thenable') return { get then() { accesses++; throw new Error(); } };
+        if (fault === 'subclass') {
+          class AdapterPromise extends Promise {}
+          return AdapterPromise.resolve(pending.promise);
+        }
+        Object.defineProperty(pending.promise, 'constructor', {
+          get() { accesses++; throw new Error(); },
+        });
+        return pending.promise;
+      } });
+      const challenge = phase === 'challenge';
+      const attempt = challenge ? client.requestChallenge() : client.submitAuthorizedPayment(input);
+      await assert.rejects(attempt, { code: challenge ? codes.challengeUnavailable : codes.outcomeUnknown });
+      const busy = { code: codes.operationInFlight };
+      // The recovery owner uses a null submission to distinguish idle from busy.
+      await assert.rejects(client.submitAuthorizedPayment(null), busy);
+      await assert.rejects(client.submitAuthorizedPayment(input), busy);
+      if (fault === 'throw after start') assert.equal(outstanding, 1);
+      assert.equal(signal.aborted, true);
+      pending.resolve(reply(202, 'BOUND'));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.throws(() => client.requestChallenge(), busy);
+      await assert.rejects(client.submitAuthorizedPayment(input), busy);
+      assert.deepEqual([calls, accesses, outstanding], [1, 0, 0]);
+    }
+  });
+}
+
+test('a settled transport rejection permits exact replay and stays unknown until BOUND', async () => {
   const sent = [];
   const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl(url, options) {
     sent.push(options.headers['PAYMENT-SIGNATURE']);
-    if (sent.length === 1) throw new Error('no response');
-    return Promise.resolve(sent.length === 2 ? reply(409, 'Conflict') : reply(202, 'BOUND'));
+    const result = sent.length === 1 ? Promise.reject(new Error('no response'))
+      : Promise.resolve(sent.length === 2 ? reply(409, 'Conflict') : reply(202, 'BOUND'));
+    // The native HTTPS adapter pins the same constructor on its completion promise.
+    return Object.defineProperty(result, 'constructor', { value: Promise });
   } });
   await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
   assert.equal(sent.length, 1);
@@ -426,6 +528,77 @@ for (const [status, text] of [[400, 'Bad Request'], [409, 'Conflict']]) {
       assert.ok([codes.operationInFlight, codes.outcomeUnknown].includes(outcome), outcome);
     }
     assert.equal(await submit(), codes.outcomeUnknown);
+  });
+}
+
+// Simulate synchronous work in the adapter or reader. Promise reactions
+// will run before the next timer turn, even though the deadline has passed.
+const shortDeadlineMs = 5;
+function crossDeadline() {
+  const end = performance.now() + shortDeadlineMs + 1;
+  while (performance.now() < end) { /* keep this turn busy */ }
+}
+
+test('the challenge deadline includes time spent entering the transport', async () => {
+  let signal;
+  const response = reply(402, 'Payment Required');
+  const client = createClient({ resourceUrl, deadlineMs: shortDeadlineMs, fetchImpl(_, options) {
+    signal = options.signal;
+    crossDeadline();
+    return Promise.resolve(response);
+  } });
+  await assert.rejects(client.requestChallenge(), { code: codes.challengeUnavailable });
+  assert.equal(signal.aborted, true);
+});
+
+test('an overrun at transport entry requests abort immediately but still waits for drain', async () => {
+  const pending = Promise.withResolvers();
+  let signal, calls = 0;
+  const client = createClient({ resourceUrl, deadlineMs: shortDeadlineMs, fetchImpl(_, options) {
+    calls++;
+    signal = options.signal;
+    crossDeadline();
+    return pending.promise;
+  } });
+  const result = assert.rejects(client.requestChallenge(), { code: codes.challengeUnavailable });
+  try {
+    assert.equal(signal.aborted, true);
+    await result;
+    assert.throws(() => client.requestChallenge(), { code: codes.operationInFlight });
+    assert.equal(calls, 1);
+  } finally {
+    pending.resolve(reply(402, 'Payment Required'));
+    await result;
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(client.submitAuthorizedPayment(null), { code: codes.invalidInput });
+});
+
+for (const [status, text] of [[202, 'BOUND'], [400, 'Bad Request'], [409, 'Conflict']]) {
+  test('a late ' + status + ' body cannot beat a delayed deadline timer', async () => {
+    const response = reply(status, text);
+    let reads = 0, releases = 0, signal;
+    response.body = { getReader: () => ({
+      async read() {
+        if (++reads === 1) return { done: false, value: Buffer.from(text) };
+        crossDeadline();
+        return { done: true };
+      },
+      releaseLock() { releases++; },
+    }) };
+    const sent = [];
+    const client = createClient({ resourceUrl, deadlineMs: shortDeadlineMs, fetchImpl: async (_, options) => {
+      sent.push(options.headers['PAYMENT-SIGNATURE']);
+      if (sent.length > 1) return reply(409, 'Conflict');
+      signal = options.signal;
+      return response;
+    } });
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+    assert.equal(signal.aborted, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(releases, 1);
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+    assert.deepEqual(sent, Array(2).fill(input.paymentSignatureHeader));
   });
 }
 

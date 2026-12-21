@@ -121,9 +121,32 @@ record produces no manufactured stored checkpoint.
 The funding client requires a fresh response body. It counts the bytes
 actually copied and expects EOF without a final value. If it cannot confirm
 reader release, the public deadline still applies, but this client stays
-busy. A matching suffix on a partly read stream cannot establish `BOUND`,
+busy. The response must still expose the original body after EOF or
+cancellation. If the body changes or becomes unreadable, the client
+leaves the replacement untouched and refuses another POST.
+A matching suffix on a partly read stream cannot establish `BOUND`,
 rejection or conflict. After an uncertain submission, keep the original
 payment and its reservation for reconciliation.
+
+The POST deadline starts just before the transport call, after any payment
+preflight. The client checks elapsed time again before accepting the result.
+If the event loop delays the timer, a late challenge is unavailable and a
+late payment reply leaves the outcome unknown, including a rejection or
+conflict. A timeout requests cancellation. It cannot prove transport drain.
+
+An injected funding transport must return a native Promise from the same
+realm. A synchronous throw can occur after dispatch. Like a missing return,
+an unsupported thenable or a Promise with an unreadable constructor, it
+leaves completion unknown. The client requests an abort and refuses another
+POST. The payer owner retains custody if its bounded drain check expires.
+Preserve the original for reconciliation. When a supported Promise rejects
+and the operation drains, only an explicit replay of the original bytes can
+resolve the uncertain payment through an exact `BOUND` reply.
+
+The payer's drain check also has a deadline. If a probe takes too long to
+return a supported Promise, the observer handles any rejection and reports
+failure immediately. A late result cannot restart polling, release the
+store or authorize another POST.
 
 The payer store checks the revision, status and ambiguity flag together on
 every read. Revision 1 is always `PREPARED`. Each attempt adds an even
