@@ -501,7 +501,7 @@ function smokeExample({ rpcOnly = false } = {}) {
   const child = 'node_modules/example/child.cjs';
   const sources = new Map();
   const entries = new Map();
-  function install(packages, paths) {
+  function install(packages, paths, onFailure) {
     assert.equal(packages.length, 404);
     if (rpcOnly) assert.deepEqual([...paths], [['ws', 'node_modules/ws/wrapper.mjs']]);
     else assert.equal(paths.size, 8);
@@ -519,7 +519,7 @@ function smokeExample({ rpcOnly = false } = {}) {
       row.sha256 = createHash('sha256').update(bytes).digest('hex');
     }
     sources.set('qualification/full-package-smoke.mjs', readFileSync(new URL(smoke)));
-    return installSmokeGuard(rows, paths, callbacks => { hooks = callbacks; }, path => sources.get(path));
+    return installSmokeGuard(rows, paths, callbacks => { hooks = callbacks; }, path => sources.get(path), onFailure);
   }
   function emit(target, result) {
     assert.equal(hooks.load(target, { format: result.format }, () => result), result);
@@ -534,6 +534,9 @@ function smokeExample({ rpcOnly = false } = {}) {
   }
   return { requests, modules, install, load, emit, child: url(child),
     result: { format: 'commonjs', source: Buffer.from(child) },
+    miss: () => hooks.resolve('optional', { parentURL: targets.get('znn-typescript-sdk') },
+      () => { throw Error('optional lookup'); }),
+    failLoad: () => hooks.load(url(child), { format: 'commonjs' }, () => { throw Error('private details'); }),
     resolveChild: result => hooks.resolve('./child.cjs', { parentURL: targets.get('znn-typescript-sdk') }, () => result) };
 }
 
@@ -900,26 +903,49 @@ test('the smoke guard checks transitive loads and accepts a root already observe
   }, s.install);
 });
 
-test('an unobserved root or caught transitive refusal stops before the second import', async () => {
-  for (const fail of [
-    s => s.resolveChild({ url: s.child + '?other' }),
-    s => s.emit(s.child + '?other', s.result),
-    s => s.emit(s.child, { ...s.result, format: 'module' }),
-    s => s.emit(s.child, { ...s.result, responseURL: s.child + '?other' }),
-    s => s.emit(s.child, { ...s.result, source: Buffer.alloc(s.result.source.length) }),
-    s => s.emit(s.child, { ...s.result, source: null }),
-    null,
+test('the exports probe records the first sticky hook failure without exposing package text', async () => {
+  let calls = 0;
+  const unexpected = () => { calls++; };
+  for (const [error, expected] of [
+    [{ code: 'ERR_MODULE_NOT_FOUND' }, 'load-sdk-ERR_MODULE_NOT_FOUND'],
+    [{ code: 'unselected error' }, 'load-sdk'],
+    [Object.defineProperty({}, 'code', { get: unexpected }), 'load-sdk'],
+    [new Proxy({}, { getOwnPropertyDescriptor: unexpected }), 'load-sdk'],
   ]) {
     const s = smokeExample();
-    let last, loads = 0;
-    await assert.rejects(checkInstalledExports(() => s.requests.shift()[2], name => {
-      loads++;
-      if (!fail) return s.modules[name];
-      const module = s.load(name);
-      assert.throws(() => fail(s), /API_CREDIT_MODULE_SOURCE_REFUSED/);
-      return module;
-    }, s.install, value => { last = value; }));
-    assert.deepEqual([last, loads], ['guard-sdk', 1]);
+    let last;
+    await assert.rejects(checkInstalledExports(() => s.requests.shift()[2], () => {
+      throw error;
+    }, s.install, stage => { last = stage; }), caught => caught === error);
+    assert.equal(last, expected);
+  }
+  assert.equal(calls, 0);
+  for (const [detail, fail] of [
+    ['resolve-REFUSED-row-2', s => s.resolveChild({ url: s.child + '?other' })],
+    ['load-REFUSED-unlisted', s => s.emit(s.child + '?other', s.result)],
+    ['load-REFUSED-row-9', s => s.emit(s.child, { ...s.result, format: 'module' })],
+    ['load-REFUSED-row-9', s => s.emit(s.child, { ...s.result, responseURL: s.child + '?other' })],
+    ['load-REFUSED-row-9', s => s.emit(s.child, { ...s.result, source: Buffer.alloc(s.result.source.length) })],
+    ['load-REFUSED-row-9', s => s.emit(s.child, { ...s.result, source: null })],
+    ['load-UNKNOWN-row-9', s => s.failLoad()],
+    [null, null],
+  ]) {
+    for (const caught of [false, true]) {
+      const s = smokeExample();
+      let last, loads = 0;
+      await assert.rejects(checkInstalledExports(() => s.requests.shift()[2], name => {
+        loads++;
+        assert.throws(s.miss, /optional lookup/);
+        if (!fail) return s.modules[name];
+        const module = s.load(name);
+        if (!caught) return fail(s);
+        assert.throws(() => fail(s), /API_CREDIT_MODULE_SOURCE_REFUSED/);
+        assert.throws(() => s.emit(s.child + '?later', s.result), /API_CREDIT_MODULE_SOURCE_REFUSED/);
+        return module;
+      }, s.install, value => { last = value; }));
+      const stage = caught || !fail ? 'guard-sdk' : 'load-sdk';
+      assert.deepEqual([last, loads], [detail ? stage + '-hook-' + detail : stage, 1]);
+    }
   }
 });
 

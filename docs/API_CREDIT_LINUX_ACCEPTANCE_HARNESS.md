@@ -1423,6 +1423,16 @@ including 77 manifests (2,032,787 bytes in total). The fresh lock comparison
 covered 112 entries and 74 package roots. Both roles reported `READY` and
 the final checkout check passed. All eight runtime options were off.
 
+The [first runtime attempt](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50727604745/attempts/1)
+on [86508443](https://github.com/edgepillar/zenon-x402-poc/commit/865084436bc0d6c99ee79dfeb30b59e1974dc39c)
+enabled all eight options. Both roles reported `READY`. The export probe
+stopped at `FULL_PACKAGE_CHECK_UNKNOWN stage=load-sdk` before any of the
+44 installed test cases ran. The final package and Git checks passed.
+The stage alone cannot identify the failing dependency or prove that a
+hook refused it. The [CommonJS change](API_CREDIT_MODULE_ADMISSION.md#ordinary-resolution-and-actual-loader-source)
+addresses a case reproduced with inert data. Its effect on this import
+remains unverified.
+
 Run `bash qualification/check-fresh-admission.behavior.sh` to exercise
 the shell checks with substitute commands. This uses no installation
 or Node process.
@@ -1592,6 +1602,15 @@ readiness or the target was unobserved. An `exports-` stage identifies an
 incomplete interface. `guard-final` checks readiness again after inspecting
 exports. The offline project tests use captured callbacks, a repository
 fixture and synthetic package bytes. They install no hook or package.
+
+For the exports probe, a suffix such as `hook-load-REFUSED-row-95`
+identifies the first hook failure that changed the guard state. A load
+names the target row and a resolve names the parent row. Rows count from
+one in the 404 package files. Row zero is the probe and `unlisted` means
+no row matched. Missing optional lookups that leave the guard ready do
+not count. Without a recorded hook failure, a failed import may include
+a recognized error code. Treat it as a diagnostic hint. The probe omits
+arbitrary error messages, paths, URLs and stack traces.
 
 The optional `rpc_server` input defaults to false. It starts a fresh
 process with the same resolution checks and a single permitted package
