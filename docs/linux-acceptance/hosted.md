@@ -6,6 +6,7 @@ Match the selected commit and options to the job log. Admission, runtime imports
 
 Run examples from the repository root. Native G1 acceptance remains open.
 
+- [Service credit integration on PR 917](#service-credit-integration-on-pr-917)
 - [Hosted package admission](#hosted-package-admission)
   - [Installed runtime on 6a150d8f](#installed-runtime-on-6a150d8f)
 - [Runtime options and expected results](#runtime-options-and-expected-results)
@@ -14,6 +15,42 @@ Run examples from the repository root. Native G1 acceptance remains open.
 - [Check the installed buyer CLI before supplying a key](#check-the-installed-buyer-cli-before-supplying-a-key)
 - [Check the installed provider CLI before supplying TLS material](#check-the-installed-provider-cli-before-supplying-tls-material)
 - [Optional package test suites](#optional-package-test-suites)
+
+## Service credit integration on PR 917
+
+All seven jobs passed in the [first integration run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50884396877/attempts/1)
+on 21 December 2026. GitHub tested the merge of head `f5ff3797` into base
+`b89285ab` for [PR 917](https://github.com/edgepillar/zenon-x402-poc/pull/917).
+The test revision was `d9699830585071c6ed65e38ddd0fc0b79e79abf2`,
+tree `94967645481217541f68355b22e5c4c9134f3a24`. The jobs ran on
+Ubuntu 24.04 with Node 24.19.0.
+
+- The [offline job](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50884396877/job/157064076906)
+  matched 254 source inputs and passed 990 recovery checks, 261 simulated
+  cases, 1,031 Linux DATA checks and 37 receipt tests. It took 5 min 17 s
+  of its 15-minute budget. Four parallel preparation jobs then passed
+  91 tests each.
+- The [durable job](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50884396877/job/157073023731)
+  confirmed SQLite reopen and spending reservation recovery. All seven
+  suites passed, including competing writers, process interruption and
+  loopback HTTP replay.
+- The [issued POST job](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50884396877/job/157073023839)
+  installed x402 core 2.23.0 and Zod 3.25.76. With a synthetic facilitator,
+  the single follow-up observation either succeeded or left the payment
+  pending. Neither case repeated settlement. The server also rejected a
+  changed context. The staged inputs and checkout passed their final checks.
+
+The [merge commit on main](https://github.com/edgepillar/zenon-x402-poc/commit/4e12e456ecea70012d909e204006dc728882227a)
+has the same tree. Its push triggered a [separate integration run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50892288978/attempts/1).
+The required V3 check passed all 108 tests on both
+[the PR](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50884396829/job/157064077428)
+and [main](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50892288911/job/157091378460).
+
+The [44 installed runtime tests](#installed-runtime-on-6a150d8f) ran on
+an earlier revision. PR 917 modeled 100 original requests and one exact
+replay in memory. G1 still requires one application run that funds one
+grant, meters 100 distinct requests, replays the original without another
+debit or execution and recovers the results in a fresh process.
 
 ## Hosted package admission
 
