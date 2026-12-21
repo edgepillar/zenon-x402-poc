@@ -1,0 +1,131 @@
+name: Installed package admission
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_REVISION: ${{ github.sha }}
+      VERIFY_PR_PARENTS: 'false'
+      # The initial dispatch has no user-selectable runtime or test options.
+      X402_PACKAGE_INPUTS: >-
+        {"scope":"admission","rpc_server":false,"application_imports":false,
+        "asset_resolution":false,"issued_exchange":false,"buyer_startup":false,
+        "provider_startup":false,"official_interop":false,"zenon_funding":false}
+    steps:
+      - name: Check out the selected main revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up the selected Node runtime
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24.19.0'
+          check-latest: false
+          package-manager-cache: false
+
+      - name: Verify scope and both source catalogs before a fresh install
+        id: plan
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:?}" = github-hosted
+          bash scripts/test-offline-integration.sh node-version
+          bash scripts/test-offline-integration.sh source-tree
+          bash qualification/check-fresh-admission.behavior.sh
+          python3 -I -S -B qualification/compare-package-tree.behavior.py
+          binary=$(realpath -e -- "$(command -v node)")
+          digest=$(sha256sum < "$binary")
+          printf 'binary=%s\nnode_digest=%s\n' "$binary" "${digest%% *}" >> "$GITHUB_OUTPUT"
+          node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs --plan --dispatch
+          node --no-addons --no-experimental-sqlite --experimental-vm-modules --permission \
+            --allow-fs-read=src --allow-fs-read=qualification \
+            --allow-fs-read=scripts/x402-runtime-dependency-contract.mjs \
+            --allow-fs-read=package.json --allow-fs-read=package-lock.json \
+            --allow-fs-read=test/official-x402-{client,client-resource-server,http,resource-server}-interop.test.js \
+            --allow-fs-read=test/service-credit-zenon-{funding-intake-http-post-v1,funding-post-v1-payer-recovery,intake-to-credit-offline,https-funding-to-service-offline}.test.js \
+            qualification/full-package-smoke.mjs --link-sources --suites
+          pins=$(python3 -I -S -B qualification/api-credit-linux-acceptance.py --source-pin-plan |
+            python3 -I -S -B -c 'import json, sys; print(json.load(sys.stdin)["sourcePinsSha256"])')
+          [[ $pins =~ ^[0-9a-f]{64}$ ]]
+          python3 -I -S -B qualification/compare-package-tree.py --source-pins-sha256 "$pins" --source-lock
+          printf 'pins=%s\n' "$pins" >> "$GITHUB_OUTPUT"
+
+      - name: Check the fresh installation against the selected package files
+        id: installation
+        env:
+          PINS: ${{ steps.plan.outputs.pins }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cache=$(mktemp -d "${RUNNER_TEMP:?}/package-cache.XXXXXXXX")
+          npm ci --ignore-scripts --no-audit --no-fund --cache "$cache"
+          test -d node_modules && test ! -L node_modules
+          python3 -I -S -B qualification/api-credit-linux-acceptance.py --check-installed-packages --source-pins-sha256 "$PINS"
+          report=$(python3 -I -S -B qualification/compare-package-tree.py --source-pins-sha256 "$PINS" --fresh-install)
+          test -n "$report"
+          printf '%s\n' "$report"
+          printf 'report=%s\n' "$report" >> "$GITHUB_OUTPUT"
+
+      - name: Link the application catalogs and eight test entries with installed sources without evaluation
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" LANG=C X402_PACKAGE_SMOKE=hosted X402_PACKAGE_INPUTS="$X402_PACKAGE_INPUTS" \
+            node --no-addons --no-experimental-sqlite --experimental-import-meta-resolve \
+            --experimental-vm-modules --permission --allow-fs-read=src --allow-fs-read=qualification \
+            --allow-fs-read=scripts/x402-runtime-dependency-contract.mjs --allow-fs-read=node_modules \
+            --allow-fs-read=package.json --allow-fs-read=package-lock.json \
+            --allow-fs-read=test/official-x402-{client,client-resource-server,http,resource-server}-interop.test.js \
+            --allow-fs-read=test/service-credit-zenon-{funding-intake-http-post-v1,funding-post-v1-payer-recovery,intake-to-credit-offline,https-funding-to-service-offline}.test.js \
+            qualification/full-package-smoke.mjs link-installed --suites
+
+      - name: Require buyer READY on the selected installation
+        env:
+          PINS: ${{ steps.plan.outputs.pins }}
+          ADMISSION_NODE: ${{ steps.plan.outputs.binary }}
+          NODE_DIGEST: ${{ steps.plan.outputs.node_digest }}
+          EXPECTED_REPORT: ${{ steps.installation.outputs.report }}
+        run: bash qualification/check-fresh-admission.sh buyer
+
+      - name: Require provider READY on the selected installation
+        env:
+          PINS: ${{ steps.plan.outputs.pins }}
+          ADMISSION_NODE: ${{ steps.plan.outputs.binary }}
+          NODE_DIGEST: ${{ steps.plan.outputs.node_digest }}
+          EXPECTED_REPORT: ${{ steps.installation.outputs.report }}
+        run: bash qualification/check-fresh-admission.sh provider
+
+      - name: Recheck the same installed files after admission
+        if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
+        env:
+          PINS: ${{ steps.plan.outputs.pins }}
+          EXPECTED_REPORT: ${{ steps.installation.outputs.report }}
+        run: |
+          set -euo pipefail
+          python3 -I -S -B qualification/api-credit-linux-acceptance.py --check-installed-packages --source-pins-sha256 "$PINS"
+          report=$(python3 -I -S -B qualification/compare-package-tree.py --source-pins-sha256 "$PINS" --fresh-install)
+          if [[ -z "$EXPECTED_REPORT" || "$report" != "$EXPECTED_REPORT" ]]; then
+            printf 'Fresh installation report changed or missing\n' >&2
+            exit 1
+          fi
+
+      - name: Verify the revision and checkout outside the fresh install
+        if: always()
+        run: |
+          set -euo pipefail
+          export GIT_NO_REPLACE_OBJECTS=1
+          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
+          git diff --exit-code --quiet HEAD --
+          changes=$(git status --porcelain=v1 --untracked-files=all --ignored=matching -- . ':(exclude)node_modules/')
+          test -z "$changes"
