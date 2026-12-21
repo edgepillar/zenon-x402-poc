@@ -3,7 +3,11 @@ import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { observeServiceCreditOperationDrain as observe } from '../src/service-credit-bounded-operation-drain.js';
 
-await test('synchronous DRAINED completes one observation', async () => {
+await test('synchronous DRAINED completes one observation', async t => {
+  // The recovery reporter owns stdout. Route runtime details through node:test.
+  t.diagnostic('bounded-operation-drain-runtime ' + JSON.stringify({
+    node: process.versions.node, platform: process.platform, arch: process.arch,
+  }));
   let calls = 0;
   assert.equal(await observe(() => { calls++; return 'DRAINED'; }, 1000), true);
   assert.equal(calls, 1);
@@ -121,7 +125,3 @@ await test('an unexpected native promise result fails closed without retry', asy
   assert.equal(await observe(async () => { calls++; return 'UNKNOWN'; }, 1000), false);
   assert.equal(calls, 1);
 });
-
-console.log('# bounded-operation-drain-runtime ' + JSON.stringify({
-  node: process.versions.node, platform: process.platform, arch: process.arch,
-}));
