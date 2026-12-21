@@ -44,7 +44,7 @@ function resultRecord(v) {
   return v;
 }
 // Node 24 supplies class instances to synchronous hooks. Check their own
-// data slots without invoking a constructor or copying the loader's context.
+// data slots without invoking a constructor or reading inherited properties.
 // Catalogs, reader responses and delegated results remain plain records.
 function hookContext(v, key) {
   if (record(v)) return resultRecord(v);
@@ -55,6 +55,21 @@ function hookContext(v, key) {
       || Reflect.ownKeys(v).length !== 3) bad();
   for (const name of [key, 'importAttributes', 'conditions']) ownData(v, name);
   return v;
+}
+// Node 24's synchronous require loader can defer .js format detection until
+// after the hook chain. Supply the catalog hint only for that require shape.
+// Node merges this delta into its own context. The returned format must still
+// match exactly, even if another loader ignores the hint.
+function loadContext(row, context) {
+  if (row?.format !== 'commonjs' || !row.path.startsWith('node_modules/') || !row.path.endsWith('.js')
+      || !OWN(context, 'format') || ownData(context, 'format') !== undefined
+      || ownData(context, 'importAttributes') !== undefined) return context;
+  const conditions = dense(ownData(context, 'conditions'), 4);
+  if (conditions.length < 2 || conditions[0] !== 'require' || conditions[1] !== 'node') return context;
+  let i = 2;
+  if (i < conditions.length && conditions[i] === 'node-addons') i++;
+  if (i < conditions.length && conditions[i] === 'module-sync') i++;
+  return i === conditions.length ? { __proto__: null, format: row.format } : context;
 }
 // Copy only real byte storage. Never call a source object's conversion hooks.
 function bytes(v, maximum) {
@@ -169,7 +184,8 @@ export function createApiCreditModuleSourceGuard(rootUrl, catalog, readSource, i
       return guarded(() => {
         hookContext(context, 'format'); if (++loads > LIMIT.loads) refuse(); const native = builtin(url), row = native ? null : rowFor(url);
         if (row !== null) read(row);
-        let result; try { result = nextLoad(url, context); } catch { refuse(true); }
+        const delegated = loadContext(row, context);
+        let result; try { result = nextLoad(url, delegated); } catch { refuse(true); }
         if (state !== 'READY') refuse(true); resultRecord(result);
         const format = field(result, 'format'), source = field(result, 'source'), response = D(result, 'responseURL');
         if (response && response.value !== undefined && response.value !== url) refuse();

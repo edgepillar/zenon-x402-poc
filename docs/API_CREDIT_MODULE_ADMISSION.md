@@ -40,16 +40,26 @@ These are cooperative observations, not atomic filesystem exclusion.
 [Node 24.19 synchronous hooks](https://nodejs.org/download/release/v24.19.0/docs/api/module.html#customization-hooks)
 can be registered programmatically before subsequent dynamic imports. Static
 imports of the bootstrap have already run. The fixed binding uses
-`registerHooks`, delegates the same arguments/context to `nextResolve` and
-`nextLoad`, and returns the identical admitted result objects. It supplies no
-bare-import overrides, source replacement, format transformation or builtin
-aliases. Synchronous hooks also expose CommonJS source through `nextLoad`.
+`registerHooks`, delegates resolution and loading to Node, and returns the
+identical admitted result objects. It never replaces source, overrides a
+resolved URL or changes a returned format.
 
 [Node 24.19.0](https://github.com/nodejs/node/blob/v24.19.0/lib/internal/modules/customization_hooks.js#L304-L330)
 passes class instances to both hooks. The guard checks their three own data
-properties and passes the original context through. Resolution binds the
+properties. Resolution passes the original context through and binds the
 catalog edge to the original parent URL. The reader and loader results still
 require plain records.
+
+The [CommonJS loader](https://github.com/nodejs/node/blob/v24.19.0/lib/internal/modules/cjs/loader.js#L1132-L1141)
+can defer format detection until after the load hooks return. For a catalog
+CommonJS `.js` file under `node_modules/`, the guard supplies the pinned
+`commonjs` hint to `nextLoad` when the format and import attributes are
+both undefined and the conditions match Node's standard `require` list.
+[Node merges that hint](https://github.com/nodejs/node/blob/v24.19.0/lib/internal/modules/customization_hooks.js#L173-L183)
+into the load context. Other loads retain the original context. An absent
+or different format in the **result** still fails, with no fallback load.
+The regression checks use inert bytes and a stand-in default loader. The
+installed SDK has yet to pass this path in the hosted runtime.
 
 The pure guard rechecks selected source bytes around loading and compares the
 actual returned source bytes, final format and optional response URL with the
