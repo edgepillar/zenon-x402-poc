@@ -21,6 +21,7 @@ import { createBuyerApiCreditFundingCommandSession, matchesBuyerApiCreditInterru
 import { createBuyerApiCreditCommandLineChannel } from '../src/buyer-command-line-channel.js';
 import { createServiceCreditCustodiedRequestOwnerV6 } from '../src/service-credit-custodied-request-owner.js';
 import { originalGrantQueryDataFixture } from './original-grant-query-cli.behavior.mjs';
+import { loadIssuedFundingSubmission, issuedFundingTransport } from './api-credit-issued-funding.fixture.mjs';
 import { files, payerRecoveryFixture } from './payer-recovery.fixture.mjs';
 import { captureNonDpOriginalFundingSignerPreparation } from '../src/original-funding-signer-context-custody.js';
 import { prepareApiCreditBuyerRecoveryInputs } from '../src/api-credit-prepare-buyer-recovery.js';
@@ -424,13 +425,13 @@ async function recoverAfterLoss({ selection, readFunding, retained, reservation,
   }
 }
 
-export async function runIssuedLedgerSession({ fixture, input, commands, replies, activate, lookup, dispatch, codes, loss, interleaved, providerRead }) {
+export async function runIssuedLedgerSession({ fixture, input, commands, replies, activate, lookup, dispatch, codes, loss, interleaved, providerRead, prefixedBound }) {
   const { run, packet, signerRecord } = fixture;
   const selection = run.configuration.storeOptions;
   const { resourceUrl: fundingResourceUrl, custodyPolicy } = selection;
   const writeLoss = ['submit-write', 'replay-write', 'repeat-write'].includes(loss);
   const serviceLoss = loss === 'after-service-commit' || writeLoss;
-  const { create, writer, readFunding, readFundingAndHistory, trace, clients } =
+  const { create, writer, readFunding, readFundingAndHistory, trace, clients, storeUrl } =
     await payerRecoveryFixture(selection, { initialize: false, withClients: serviceLoss });
   const empty = create(selection);
   try { assert.equal(empty.load(), null); } finally { empty.close(); }
@@ -471,41 +472,61 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
     read: F(id => { assert.equal(id, paymentId); return retained; }),
     assertCurrent: F(() => { assert.equal(closed, false); }),
   });
-  const client = F({
+  const createSubmission = await loadIssuedFundingSubmission(storeUrl);
+  const readOptions = F({});
+  let submission, transport, receipt, readCloses = 0;
+  function checkSubmission() {
+    // Check outside the command session. A test failure inside the client
+    // must not look like the expected ambiguous funding result.
+    assert.ok(receipt);
+    transport.check(receipt.outcome, receipt.record);
+    assert.equal(receipt.closed.lifecycle, 'CLOSED');
+    const info = submission.inspectOriginalFunding();
+    assert.equal(info.submissionAttempts, 1);
+    assert.equal(info.automaticReplay, false);
+    assert.equal(info.nativeResourceClose.storeCloseCallReturned, true);
+    assert.equal(readCloses, 1);
+  }
+  const preparer = F({
     prepareOriginalFunding: F(async original => {
       assert.deepEqual(original, commands[0].input);
       assert.equal(JSON.parse(raw).reservations[0].status, 'RESERVED');
-      return F({ phase: 'AWAITING_INDEPENDENT_PINS', packet });
+      return F({ originalFundingPreparationVersion: 2, phase: 'AWAITING_INDEPENDENT_PINS', packet });
     }),
     commitOriginalFunding: F(async ({ expectedPins }) => {
       assert.deepEqual(expectedPins, packet.expectedPins);
-      funding = writer(selection);
       assert.equal(funding.load(), null);
       const prepared = funding.prepareWithOriginalPaymentCheckpoint({
         pair: packet.pair, serializedCheckpoint: packet.serializedCheckpoint, expectedPins,
       });
       assert.equal(prepared.status, 'PREPARED');
-      return F({ phase: 'LOCAL_STORE_READBACK_MATCHED', transactionHash: packet.transactionHash });
+      return F({ originalFundingCommitVersion: 2, preCustodyRevalidation: 'SAME_ORIGINAL_CURRENT_READ_VALIDATED',
+        phase: 'LOCAL_STORE_READBACK_MATCHED', transactionHash: packet.transactionHash });
     }),
-    submitOriginalFunding: F(async ({ expectedPins }) => {
+    inspectOriginalFunding: F(() => F({ declared: true })),
+  });
+  const client = F({
+    prepareOriginalFunding: F(async original => {
+      funding = writer(selection);
+      transport = issuedFundingTransport({ store: funding, packet, grantId: commands[3].input.selectedGrantId,
+        activate, loss: serviceLoss ? null : loss, prefixedBound });
+      submission = createSubmission({
+        preparerOptions: { preparer, readOptions }, store: funding, fundingResourceUrl, deadlineMs: 2000,
+        fetchImpl: transport.fetchImpl, nativeResourceCloseGuard: F(() => true),
+        readSession: { readOptions, close: F(() => { readCloses++; return Promise.resolve(); }), inspect: F(() => F({})) },
+      });
+      return submission.prepareOriginalFunding(original);
+    }),
+    commitOriginalFunding: F(input => submission.commitOriginalFunding(input)),
+    submitOriginalFunding: F(async input => {
       submissions++;
-      assert.deepEqual(expectedPins, packet.expectedPins);
-      assert.equal(funding.fenceAttempt('PREPARED').status, 'ATTEMPT_FENCED');
-      if (loss !== 'before-grant') assert.equal(activate().grantId, commands[3].input.selectedGrantId);
-      if (loss && !serviceLoss) {
-        const unknown = funding.finishAttempt('OUTCOME_UNKNOWN');
-        assert.equal(unknown.ambiguityLatched, true);
-        funding.close();
-        funding = null;
-        return F({ phase: 'SUBMISSION_OUTCOME_UNKNOWN', fundingIntakeStatus: 'OUTCOME_UNKNOWN',
-          transactionHash: packet.transactionHash });
-      }
-      const bound = funding.finishAttempt('BOUND');
-      assert.equal(bound.revision, 3);
-      assert.equal(bound.ambiguityLatched, false);
-      funding.close();
+      assert.deepEqual(input.expectedPins, packet.expectedPins);
+      const outcome = await submission.submitOriginalFunding(input);
+      const record = funding.load();
+      const closed = await submission.close();
+      receipt = { outcome, record, closed };
       funding = null;
-      return F({ phase: 'FUNDING_INTAKE_BOUND', fundingIntakeStatus: 'BOUND', transactionHash: packet.transactionHash });
+      return outcome;
     }),
     handoffToService: F(async ({ selectedGrantId }) => {
       assert.equal(queries, 1);
@@ -535,7 +556,13 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
         native: F({ phase: closed ? 'CLOSED' : 'OPEN', unknown: false, requestStarts: serviceStarts }) }) : null })),
     close: F(async () => {
       if (closed) return;
-      try { await owner?.close(); } finally { store?.close(); funding?.close(); }
+      try { await owner?.close(); } finally {
+        store?.close();
+        if (funding) {
+          if (submission) await submission.close();
+          else funding.close();
+        }
+      }
       closed = true;
     }),
   });
@@ -563,6 +590,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
     const root = bindSdk105ApiCreditProductLifecycle(application, bootstrap.product);
     if (loss && !serviceLoss) {
       await interruptedExchange(root, bootstrap.limits, commands, replies, selectRecovery);
+      checkSubmission();
       assert.equal(closed, true);
       assert.equal(owner, undefined);
       assert.equal(store, undefined);
@@ -592,6 +620,7 @@ export async function runIssuedLedgerSession({ fixture, input, commands, replies
       return frames;
     }
     const exchange = await runExchange(root, bootstrap.limits, input, replies, codes, selectRecovery, loss, interleaved);
+    checkSubmission();
     // Callback loss precedes readback. Output loss follows the readback.
     const expectedReads = loss === 'after-service-commit' ? 199 : loss === 'submit-write' ? 200 : 201;
     assert.deepEqual([submissions, queries, historyReads], [1, 1, expectedReads + (interleaved ? 2 : 0)]);
