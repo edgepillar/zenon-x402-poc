@@ -507,29 +507,24 @@ function runAttempt(configuration, paymentHeader, classify) {
   const fallbackCode = paymentHeader === null
     ? ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable
     : ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown;
-  const immediateFailure = drained => {
-    try { controller.abort(); } catch {}
-    const publicPromise = NATIVE_PROMISE.reject(new ZenonFundingPostV1ClientError(fallbackCode));
-    observe(publicPromise, () => undefined, () => undefined);
-    return OBJECT_FREEZE({
-      publicPromise,
-      drainPromise: drained ? NATIVE_PROMISE.resolve() : new NATIVE_PROMISE(() => {}),
-      isDrained: () => drained,
-    });
-  };
   let transport;
   try {
     transport = REFLECT_APPLY(configuration.fetchImpl, undefined, [
       configuration.resourceUrl,
       transportOptions(paymentHeader, controller.signal),
     ]);
-  } catch {
-    return immediateFailure(true);
-  }
+  } catch {}
   if (!nativePromise(transport)) {
-    // The adapter returned without an observable completion. Abort is
-    // advisory. Keep the reservation even after the public rejection.
-    return immediateFailure(false);
+    // A synchronous throw may follow dispatch. Without a completion promise
+    // neither the throw nor an abort request proves the POST has drained.
+    try { controller.abort(); } catch {}
+    const publicPromise = NATIVE_PROMISE.reject(new ZenonFundingPostV1ClientError(fallbackCode));
+    observe(publicPromise, () => undefined, () => undefined);
+    return OBJECT_FREEZE({
+      publicPromise,
+      drainPromise: new NATIVE_PROMISE(() => {}),
+      isDrained: () => false,
+    });
   }
 
   let drained = false;

@@ -392,12 +392,17 @@ for (const phase of ['challenge', 'submission']) {
 
 for (const phase of ['challenge', 'payment']) {
   test('an unobservable ' + phase + ' transport cannot release the client for another POST', async () => {
-    for (const fault of ['missing return', 'thenable', 'subclass', 'constructor']) {
+    for (const fault of ['missing return', 'throw after start', 'thenable', 'subclass', 'constructor']) {
       const pending = Promise.withResolvers();
-      let signal, calls = 0, accesses = 0;
+      let signal, calls = 0, accesses = 0, outstanding = 0;
       const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl(_, options) {
         calls++;
         signal = options.signal;
+        if (fault === 'throw after start') {
+          outstanding++;
+          pending.promise.then(() => { outstanding--; });
+          throw new Error('failed after scheduling the POST');
+        }
         if (fault === 'missing return') return;
         if (fault === 'thenable') return { get then() { accesses++; throw new Error(); } };
         if (fault === 'subclass') {
@@ -415,22 +420,26 @@ for (const phase of ['challenge', 'payment']) {
       const busy = { code: codes.operationInFlight };
       // The recovery owner uses a null submission to distinguish idle from busy.
       await assert.rejects(client.submitAuthorizedPayment(null), busy);
+      await assert.rejects(client.submitAuthorizedPayment(input), busy);
+      if (fault === 'throw after start') assert.equal(outstanding, 1);
       assert.equal(signal.aborted, true);
       pending.resolve(reply(202, 'BOUND'));
       await new Promise(resolve => setImmediate(resolve));
       assert.throws(() => client.requestChallenge(), busy);
       await assert.rejects(client.submitAuthorizedPayment(input), busy);
-      assert.deepEqual([calls, accesses], [1, 0]);
+      assert.deepEqual([calls, accesses, outstanding], [1, 0, 0]);
     }
   });
 }
 
-test('a lost response stays unknown through explicit replay until BOUND', async () => {
+test('a settled transport rejection permits exact replay and stays unknown until BOUND', async () => {
   const sent = [];
   const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl(url, options) {
     sent.push(options.headers['PAYMENT-SIGNATURE']);
-    if (sent.length === 1) throw new Error('no response');
-    return Promise.resolve(sent.length === 2 ? reply(409, 'Conflict') : reply(202, 'BOUND'));
+    const result = sent.length === 1 ? Promise.reject(new Error('no response'))
+      : Promise.resolve(sent.length === 2 ? reply(409, 'Conflict') : reply(202, 'BOUND'));
+    // The native HTTPS adapter pins the same constructor on its completion promise.
+    return Object.defineProperty(result, 'constructor', { value: Promise });
   } });
   await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
   assert.equal(sent.length, 1);

@@ -126,10 +126,13 @@ rejection or conflict. After an uncertain submission, keep the original
 payment and its reservation for reconciliation.
 
 An injected funding transport must return a native Promise from the same
-realm. A missing return, an unsupported thenable or a Promise with an
-unreadable constructor leaves completion unknown. The client requests
-an abort and refuses another POST. The payer owner retains custody if its
-bounded drain check expires. Preserve the original for reconciliation.
+realm. A synchronous throw can occur after dispatch. Like a missing return,
+an unsupported thenable or a Promise with an unreadable constructor, it
+leaves completion unknown. The client requests an abort and refuses another
+POST. The payer owner retains custody if its bounded drain check expires.
+Preserve the original for reconciliation. When a supported Promise rejects
+and the operation drains, only an explicit replay of the original bytes can
+resolve the uncertain payment through an exact `BOUND` reply.
 
 The payer store checks the revision, status and ambiguity flag together on
 every read. Revision 1 is always `PREPARED`. Each attempt adds an even
