@@ -11,7 +11,7 @@ const MAX_ORDINAL = 9999;
 const UNCONFIRMED = 'DURABLE_SUITE_UNCONFIRMED';
 const MINIMUM = new Map([
   [SQLITE, 150],
-  [OWNER, 71],
+  [OWNER, 74],
   [SESSION, 17],
   [HTTP, 20],
   ['test/service-credit-durable-loopback-demo.test.js', 48],
@@ -28,6 +28,12 @@ const REQUIRED = new Map([
     `process death at ${cutpoint} preserves the original through restart recovery`, { path: OWNER },
   ]),
   ['process death after durable completion reopens the exact original without a second debit', { path: OWNER }],
+  ['a SQLite writer lock refuses first preparation without retiring its contender', { path: OWNER }],
+  ['a SQLite reserved writer leaves the exact committed replay readable after reopen', { path: OWNER }],
+  ['a full SQLite execution history refuses fresh work under a reserved writer without a write attempt',
+    { path: OWNER }],
+  ['a full ledger including a pre-cutover release refuses new work without a writer reservation', { path: OWNER }],
+  ['a SQLite reserved writer preserves V2 in-flight recovery and conflict results', { path: OWNER }],
   ['process death around COMMIT recovers conservatively across restart', { path: SQLITE, children: [
     'death before commit rolls back the authorization', 'death after commit leaves execution non-reauthorizable',
   ] }],

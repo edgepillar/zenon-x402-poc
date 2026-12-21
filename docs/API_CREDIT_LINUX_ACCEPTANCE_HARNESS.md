@@ -190,9 +190,12 @@ before printing a pass. Raw test errors and names stay out of the log.
 | --- | --- |
 | SQLite store | Process exit before and after commit under the same restart test |
 | Execution owner | Contention on the same original and on distinct originals, restart after preparation, fencing and callback entry, and exact replay after durable completion |
+| Execution owner under a competing writer | Refusal before preparation, committed replay after reopen, refusal at both history and ledger capacity, and preservation of in-flight recovery and conflict results |
 | HTTP session | Byte-identical replay without another debit |
 | HTTP integration | Disconnect before and after persistence, six commit boundaries, identical request overlap, contention for the last grant unit, two holders sharing a request ID, and replay with a competing writer |
 
+The [execution owner suite](../test/service-credit-durable-execution-owner.test.js)
+requires at least 74 passes, including the five writer cases above.
 Each required top-level test must pass once. The contention, SQLite commit
 and disconnect tests must report their two children in the expected order.
 The HTTP commit ambiguity test must report both sides of the commit for
