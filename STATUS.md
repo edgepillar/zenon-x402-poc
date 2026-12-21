@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `aace1e4a95c43662b7b877423b4f9088178ec4b3`.
+pins the buyer and provider catalog inputs at `d94104054caebf231319de0129bc838bfe27a41e`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 e0a02f09ca780933a576e26447bb60309a606ab2ec198c5cad42de929c68b0ed
+  --source-only-sha256 c3a7dac82ce190d97108f05b1bf528abfee817718358c8fbab730158b08c0769
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -30,6 +30,14 @@ The source observation carries zero DATA controls. Its runtime selections are
 Node 24.19.0, SDK 1.0.5 and x402 core 2.23.0. The [retained source profile](qualification/acceptance/api-credit-current.source-profile.json)
 continues to select the [V98 application candidate](qualification/profiles/api-credit-application-source-v98.json)
 and its historical evidence.
+
+**The [first hosted runtime attempt](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50727604745/attempts/1)
+failed during SDK import on [86508443](https://github.com/edgepillar/zenon-x402-poc/commit/865084436bc0d6c99ee79dfeb30b59e1974dc39c).**
+Both roles reported `READY`. The export probe stopped at `load-sdk` with
+an unknown cause. All eight options were selected and **0 of 44 installed
+test cases ran**. The package recheck and final checkout check passed.
+The [CommonJS handling change](docs/API_CREDIT_MODULE_ADMISSION.md#ordinary-resolution-and-actual-loader-source)
+has only been checked with inert data. The installed runtime remains unverified.
 
 **Manual package admission passed on [81e64bd5](https://github.com/edgepillar/zenon-x402-poc/commit/81e64bd5dbc7960752f891ef8f394d9281d5376d).**
 The [hosted run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50726099381/attempts/1)
