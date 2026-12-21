@@ -651,12 +651,29 @@ test('abrupt process death leaves a fenced attempt unknown and releases exclusiv
   });
   const admitted = await withinDeadline(Promise.race([
     new Promise(resolve => {
-      child.stdout.once('error', () => { childError = true; resolve(false); });
-      child.stdout.once('data', chunk => resolve(String(chunk) === 'TRANSPORT\n'));
+      // A pipe can split a single write. Check only the fixed marker and
+      // keep watching for extra bytes until stopChild observes close.
+      const marker = Buffer.from('TRANSPORT\n');
+      let offset = 0;
+      function refuse() {
+        childError = true;
+        resolve(false);
+      }
+      child.stdout.once('error', refuse);
+      child.stdout.once('end', () => {
+        if (offset !== marker.length) refuse();
+      });
+      child.stdout.on('data', chunk => {
+        if (childError || !chunk.equals(marker.subarray(offset, offset + chunk.length))) {
+          return refuse();
+        }
+        offset += chunk.length;
+        if (offset === marker.length) resolve(true);
+      });
     }),
     childClosed.then(() => false),
   ]));
-  assert.equal(admitted, true);
+  assert.equal(admitted && !childError, true);
 
   const contenderSource = `
     const storeModule = await import(process.argv[1]);
