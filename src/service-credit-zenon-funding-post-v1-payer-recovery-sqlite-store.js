@@ -1731,8 +1731,9 @@ export class ZenonFundingPayerRecoverySqliteStore {
 
   #read(expectedEnvelope) {
     const row = this.#database.prepare('SELECT * FROM payer_recovery_state').get();
-    if (expectedEnvelope !== undefined && originalPaymentCheckpointEnabled(this.#configuration)
-        && row?.envelope !== expectedEnvelope) {
+    // Every funding write must read back its exact transition before commit.
+    // A valid previous row cannot confirm the new attempt fence.
+    if (expectedEnvelope !== undefined && row?.envelope !== expectedEnvelope) {
       this.#quarantined = true;
       fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_CORRUPT');
     }

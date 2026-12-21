@@ -205,6 +205,49 @@ test('V6 continuity keeps the prior funding state after a write rolls back', asy
   } finally { owner.close(); }
 });
 
+for (const version of [1, 2, 3, 4, 5]) {
+  test(`V${version} rolls back a funding write if the reported change is missing on readback`, async () => {
+    const { store, legacy, controls, trace } = await payerRecoveryFixture(config, { initialize: false });
+    const create = version === 1 ? store.createZenonFundingPayerRecoverySqliteStore : legacy[version - 2];
+    const { pair } = declaredFunding();
+    const steps = [
+      ['PREPARED', owner => owner.prepare(pair)],
+      ['ATTEMPT_FENCED', owner => owner.fenceAttempt('PREPARED')],
+      ['OUTCOME_UNKNOWN', owner => owner.recoverAfterRestart()],
+      ['ATTEMPT_FENCED', owner => owner.fenceAttempt('OUTCOME_UNKNOWN')],
+      ['BOUND', owner => owner.finishAttempt('BOUND')],
+    ];
+    // Lose one change at a time, then run the full sequence without a fault.
+    for (let cut = 0; cut <= steps.length; cut++) {
+      const options = { allowedRoot: root, resourceUrl, databasePath: `${root}/payer-${cut}.sqlite` };
+      if (version > 1) options.custodyPolicy = policy;
+      const owner = create(options);
+      try {
+        for (const [status, write] of steps.slice(0, cut)) assert.equal(write(owner).status, status);
+        if (cut === steps.length) {
+          const result = owner.load();
+          assert.equal(result.status, 'BOUND');
+          assert.equal(result.revision, steps.length);
+          assert.equal(result.paymentHeader, pair.paymentSignatureHeader);
+          continue;
+        }
+        const [expected, attempt] = steps[cut];
+        const rows = files.get(options.databasePath).rows;
+        const before = structuredClone(rows.payer_recovery_state);
+        controls.keepPriorFunding = true;
+        trace.length = 0;
+        assert.throws(() => attempt(owner), corrupt, expected);
+        assert.deepEqual(boundaries(trace), ['BEGIN IMMEDIATE', 'ROLLBACK']);
+        assert.deepEqual(rows.payer_recovery_state, before);
+        assert.throws(() => owner.load(), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_QUARANTINED' });
+      } finally {
+        controls.keepPriorFunding = false;
+        owner.close();
+      }
+    }
+  });
+}
+
 test('V6 continuity refuses a reported update if the funding readback still has the previous state', async () => {
   const { writer, controls, trace } = await fixture();
   const { rows } = populateHistory(config, 0);
