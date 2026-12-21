@@ -390,6 +390,41 @@ for (const phase of ['challenge', 'submission']) {
   });
 }
 
+for (const phase of ['challenge', 'payment']) {
+  test('an unobservable ' + phase + ' transport cannot release the client for another POST', async () => {
+    for (const fault of ['missing return', 'thenable', 'subclass', 'constructor']) {
+      const pending = Promise.withResolvers();
+      let signal, calls = 0, accesses = 0;
+      const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl(_, options) {
+        calls++;
+        signal = options.signal;
+        if (fault === 'missing return') return;
+        if (fault === 'thenable') return { get then() { accesses++; throw new Error(); } };
+        if (fault === 'subclass') {
+          class AdapterPromise extends Promise {}
+          return AdapterPromise.resolve(pending.promise);
+        }
+        Object.defineProperty(pending.promise, 'constructor', {
+          get() { accesses++; throw new Error(); },
+        });
+        return pending.promise;
+      } });
+      const challenge = phase === 'challenge';
+      const attempt = challenge ? client.requestChallenge() : client.submitAuthorizedPayment(input);
+      await assert.rejects(attempt, { code: challenge ? codes.challengeUnavailable : codes.outcomeUnknown });
+      const busy = { code: codes.operationInFlight };
+      // The recovery owner uses a null submission to distinguish idle from busy.
+      await assert.rejects(client.submitAuthorizedPayment(null), busy);
+      assert.equal(signal.aborted, true);
+      pending.resolve(reply(202, 'BOUND'));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.throws(() => client.requestChallenge(), busy);
+      await assert.rejects(client.submitAuthorizedPayment(input), busy);
+      assert.deepEqual([calls, accesses], [1, 0]);
+    }
+  });
+}
+
 test('a lost response stays unknown through explicit replay until BOUND', async () => {
   const sent = [];
   const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl(url, options) {

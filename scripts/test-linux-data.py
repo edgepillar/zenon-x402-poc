@@ -49,7 +49,7 @@ RECOVERY = {
     "test/api-credit-module-hooks.test.mjs": 4,
     "test/service-credit-close-tracing.test.js": 10,
     "test/service-credit-funding-close-tracing.test.js": 4,
-    "test/funding-client-admission.test.mjs": 32,
+    "test/funding-client-admission.test.mjs": 34,
     "test/sqlite-database-open-state.test.mjs": 3,
     "test/payer-recovery-ownership.test.mjs": 47,
     "test/payer-transaction-reads.test.mjs": 32,

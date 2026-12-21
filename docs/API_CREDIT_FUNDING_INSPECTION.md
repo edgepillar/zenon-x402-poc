@@ -125,6 +125,12 @@ busy. A matching suffix on a partly read stream cannot establish `BOUND`,
 rejection or conflict. After an uncertain submission, keep the original
 payment and its reservation for reconciliation.
 
+An injected funding transport must return a native Promise from the same
+realm. A missing return, an unsupported thenable or a Promise with an
+unreadable constructor leaves completion unknown. The client requests
+an abort and refuses another POST. The payer owner retains custody if its
+bounded drain check expires. Preserve the original for reconciliation.
+
 The payer store checks the revision, status and ambiguity flag together on
 every read. Revision 1 is always `PREPARED`. Each attempt adds an even
 `ATTEMPT_FENCED` revision and an odd outcome revision. Only `OUTCOME_UNKNOWN`

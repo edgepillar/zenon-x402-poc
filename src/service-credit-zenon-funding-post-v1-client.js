@@ -473,9 +473,12 @@ async function readResponse(response, resourceUrl, challenge) {
 }
 
 function nativePromise(value) {
-  return IS_PROMISE(value)
-    && !IS_PROXY(value)
-    && OBJECT_GET_PROTOTYPE_OF(value) === PROMISE_PROTOTYPE;
+  if (!IS_PROMISE(value) || IS_PROXY(value)
+      || OBJECT_GET_PROTOTYPE_OF(value) !== PROMISE_PROTOTYPE) return false;
+  // Await reads constructor before it can observe settlement. A throwing
+  // getter would look like a completed transport rejection.
+  const own = OBJECT_GET_OWN_PROPERTY_DESCRIPTOR(value, 'constructor');
+  return own === undefined || (OBJECT_HAS_OWN(own, 'value') && own.value === NATIVE_PROMISE);
 }
 
 function observe(promise, fulfilled, rejected) {
@@ -501,13 +504,17 @@ function transportOptions(paymentHeader, signal) {
 
 function runAttempt(configuration, paymentHeader, classify) {
   const controller = new NATIVE_ABORT_CONTROLLER();
-  const immediateFailure = code => {
-    const publicPromise = NATIVE_PROMISE.reject(new ZenonFundingPostV1ClientError(code));
+  const fallbackCode = paymentHeader === null
+    ? ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable
+    : ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown;
+  const immediateFailure = drained => {
+    try { controller.abort(); } catch {}
+    const publicPromise = NATIVE_PROMISE.reject(new ZenonFundingPostV1ClientError(fallbackCode));
     observe(publicPromise, () => undefined, () => undefined);
     return OBJECT_FREEZE({
       publicPromise,
-      drainPromise: NATIVE_PROMISE.resolve(),
-      isDrained: () => true,
+      drainPromise: drained ? NATIVE_PROMISE.resolve() : new NATIVE_PROMISE(() => {}),
+      isDrained: () => drained,
     });
   };
   let transport;
@@ -517,19 +524,14 @@ function runAttempt(configuration, paymentHeader, classify) {
       transportOptions(paymentHeader, controller.signal),
     ]);
   } catch {
-    return immediateFailure(paymentHeader === null
-      ? ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable
-      : ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown);
+    return immediateFailure(true);
   }
   if (!nativePromise(transport)) {
-    return immediateFailure(paymentHeader === null
-      ? ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable
-      : ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown);
+    // The adapter returned without an observable completion. Abort is
+    // advisory. Keep the reservation even after the public rejection.
+    return immediateFailure(false);
   }
 
-  const fallbackCode = paymentHeader === null
-    ? ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable
-    : ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown;
   let drained = false;
   const operation = (async () => {
     let response;
