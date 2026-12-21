@@ -36,6 +36,70 @@ check('module-source-load-returns-unchanged-source-and-context-after-byte-and-fo
   assert.equal(guard.load(url(target), c, (actual, ctx) => { assert.equal(actual, url(target)); assert.equal(ctx, c); return r; }), r);
   assert.equal(guard.status(), 'READY');
 });
+function commonJs() {
+  return fixture({ catalog: c => { c.rows[1].format = 'commonjs'; } });
+}
+class RequireContext {
+  format = undefined;
+  importAttributes = undefined;
+  conditions = F(['require', 'node', 'module-sync']);
+}
+check('module-source-pins-implicit-require-format-before-the-single-default-load', () => {
+  for (const extra of [[], ['node-addons']]) {
+    const { guard, sources } = commonJs(), c = new RequireContext();
+    c.conditions = F(['require', 'node', ...extra, 'module-sync']);
+    const resolved = { url: url(target), format: undefined };
+    assert.equal(guard.resolve('example', context(), () => resolved), resolved);
+    let delegated, calls = 0;
+    const result = guard.load(resolved.url, c, (actual, ctx) => {
+      calls++; assert.equal(actual, resolved.url);
+      // Model Node's synchronous hook merge and its CJS default loader.
+      const merged = Object.assign({}, c, ctx);
+      assert.equal(merged.conditions, c.conditions);
+      assert.equal(merged.importAttributes, undefined);
+      delegated = { format: merged.format, source: sources.get(target) };
+      return delegated;
+    });
+    assert.equal(calls, 1); assert.equal(result, delegated);
+    assert.equal(result.format, 'commonjs'); assert.equal(guard.status(), 'READY');
+  }
+});
+check('module-source-never-supplies-the-require-hint-to-an-import-or-an-explicit-format', () => {
+  for (const change of [{ format: 'commonjs' }, { conditions: ['node', 'import'] },
+    { conditions: ['require', 'node', 'import'] }, { importAttributes: {} }]) {
+    const { guard, sources } = commonJs(), c = Object.assign(new RequireContext(), change);
+    const result = { format: 'commonjs', source: sources.get(target) };
+    assert.equal(guard.load(url(target), c, (_, ctx) => { assert.equal(ctx, c); return result; }), result);
+  }
+  const { guard, sources } = fixture(), c = new RequireContext();
+  let seen;
+  refused(guard, () => guard.load(url(target), c, (_, ctx) => {
+    seen = ctx; return { format: ctx.format, source: sources.get(target) };
+  }));
+  assert.equal(seen, c);
+});
+check('module-source-require-hint-still-requires-the-returned-format-url-and-exact-source', () => {
+  for (const change of [{ format: undefined }, { format: 'module' }, { responseURL: url(parent) },
+    { source: Buffer.from('changed') }]) {
+    const { guard, sources } = commonJs();
+    refused(guard, () => guard.load(url(target), new RequireContext(), () =>
+      ({ format: 'commonjs', source: sources.get(target), ...change })));
+    let calls = 0;
+    refused(guard, () => guard.load(url(target), new RequireContext(), () => { calls++; }));
+    assert.equal(calls, 0);
+  }
+});
+check('module-source-require-conditions-never-invoke-accessors-or-proxy-traps', () => {
+  let calls = 0;
+  const unexpected = () => { calls++; };
+  for (const conditions of [Object.defineProperty(['require', 'node'], 0, { get: unexpected }),
+    new Proxy(['require', 'node'], { get: unexpected, ownKeys: unexpected })]) {
+    const { guard } = commonJs(), c = new RequireContext();
+    c.conditions = conditions;
+    refused(guard, () => guard.load(url(target), c, unexpected));
+  }
+  assert.equal(calls, 0);
+});
 check('module-source-preflight-is-one-shot-and-required-before-either-loader-port', () => {
   for (const method of ['resolve', 'load']) {
     const { guard } = fixture({ ready: false }); let entered = 0;

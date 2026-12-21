@@ -765,9 +765,16 @@ function readInstalled(path, expected, root = new URL('../', import.meta.url)) {
   }
 }
 
+// A diagnostic must never evaluate package-provided getters or proxy traps.
+function dataSlot(value, name) {
+  if (value === null || typeof value !== 'object' || types.isProxy(value)) return;
+  const slot = Object.getOwnPropertyDescriptor(value, name);
+  if (slot && Object.hasOwn(slot, 'value')) return slot.value;
+}
+
 // Give the probe its own caller row. Keep the selected catalog's application
 // parents intact so a resolution from a different caller cannot count.
-export function installApplicationGuard(selected, register, source = readInstalled) {
+export function installApplicationGuard(selected, register, source = readInstalled, onFailure) {
   const root = new URL('../', import.meta.url);
   assert.equal(new URL(SMOKE_PARENT, root).href, import.meta.url);
   const bytes = read(SMOKE_PARENT);
@@ -780,16 +787,31 @@ export function installApplicationGuard(selected, register, source = readInstall
   const seen = new Set();
   const key = (url, specifier) => url + '\n' + specifier;
   const resolved = new Map(edges.map(edge => [key(new URL(edge.parent, root).href, edge.specifier), false]));
+  // Row zero is this probe. Never include a URL, specifier or package error.
+  const indices = onFailure && new Map(rows.map(({ path }, i) => [new URL(path, root).href, i]));
+  function observe(operation, url) {
+    if (!onFailure) return;
+    let status;
+    try { status = guard.status(); } catch { status = 'UNKNOWN'; }
+    if (status === 'READY') return; // A normal optional lookup may fail.
+    const row = indices.get(url);
+    const location = row === undefined ? 'unlisted' : 'row-' + row;
+    onFailure('hook-' + operation + '-' + status + '-' + location);
+  }
   register({
     resolve(specifier, context, next) {
-      const result = guard.resolve(specifier, context, next);
+      let result;
+      try { result = guard.resolve(specifier, context, next); }
+      catch (error) { observe('resolve', dataSlot(context, 'parentURL')); throw error; }
       // The guard checked the original parent and the catalog target.
       const caller = key(context.parentURL, specifier);
       if (resolved.has(caller)) resolved.set(caller, true);
       return result;
     },
     load(url, context, next) {
-      const result = guard.load(url, context, next);
+      let result;
+      try { result = guard.load(url, context, next); }
+      catch (error) { observe('load', url); throw error; }
       seen.add(url);
       return result;
     },
@@ -810,9 +832,9 @@ export function installApplicationGuard(selected, register, source = readInstall
   };
 }
 
-export function installSmokeGuard(packages, targets, register, source = readInstalled) {
+export function installSmokeGuard(packages, targets, register, source = readInstalled, onFailure) {
   const edges = Array.from(targets, ([specifier, path]) => ({ parent: SMOKE_PARENT, specifier, path }));
-  const check = installApplicationGuard({ rows: packages, edges }, register, source);
+  const check = installApplicationGuard({ rows: packages, edges }, register, source, onFailure);
   return specifier => {
     if (specifier !== undefined) assert.ok(targets.has(specifier));
     check(targets.get(specifier));
@@ -1147,17 +1169,39 @@ export async function managedExportsLine(runtime, { resolve, load, install }, ma
     nodeVersion: runtime.versions.node, status: 'INSTALLED_EXPORTS_MATCHED' }) + '\n';
 }
 
+function installExportGuard(packages, targets, onFailure) {
+  return installSmokeGuard(packages, targets, registerHooks, readInstalled, onFailure);
+}
+
+const importErrors = Object.freeze([
+  'MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED',
+  'ERR_REQUIRE_ESM', 'ERR_REQUIRE_ASYNC_MODULE', 'ERR_UNSUPPORTED_DIR_IMPORT',
+  'ERR_UNKNOWN_FILE_EXTENSION', 'ERR_IMPORT_ATTRIBUTE_MISSING', 'ERR_ACCESS_DENIED',
+]);
+
 export async function checkInstalledExports(resolve, load, install, mark = () => {}) {
   const { buyer, provider } = planInputs(read);
   const targets = resolvePackageTargets({ buyer, provider }, new URL('../', import.meta.url), resolve, mark);
   mark('guard-install');
-  const check = install(buyer.packages, targets);
+  let firstFailure;
+  const check = install(buyer.packages, targets, detail => { firstFailure ??= detail; });
   const modules = {};
   for (const [label, specifier] of Object.entries(smokeImports)) {
-    mark('load-' + label);
-    modules[label] = await load(specifier);
-    mark('guard-' + label);
-    check(specifier);
+    let stage = 'load-' + label;
+    mark(stage);
+    try {
+      modules[label] = await load(specifier);
+      stage = 'guard-' + label;
+      mark(stage);
+      check(specifier);
+    } catch (error) {
+      if (firstFailure) mark(stage + '-' + firstFailure);
+      else if (stage === 'load-' + label) {
+        const code = dataSlot(error, 'code');
+        if (importErrors.includes(code)) mark(stage + '-' + code);
+      }
+      throw error;
+    }
   }
   checkExportSurface(modules, mark);
   mark('guard-final');
@@ -1336,8 +1380,7 @@ async function installed(mode, mark) {
       selected => installApplicationGuard(selected, registerHooks), mark);
   }
   if (mode === 'exports') {
-    return checkInstalledExports(import.meta.resolve, name => import(name),
-      (packages, targets) => installSmokeGuard(packages, targets, registerHooks), mark);
+    return checkInstalledExports(import.meta.resolve, name => import(name), installExportGuard, mark);
   }
   fullPackagePlan();
   await checkPackageAdmission(mode, name => import(name));
@@ -1482,7 +1525,7 @@ if (import.meta.main) {
       stage = 'managed-exports';
       process.stdout.write(await managedExportsLine(process, {
         resolve: import.meta.resolve, load: name => import(name),
-        install: (packages, targets) => installSmokeGuard(packages, targets, registerHooks),
+        install: installExportGuard,
       }, name => { stage = name; }));
     } else {
       assert.equal(process.env.X402_PACKAGE_SMOKE, 'hosted');
@@ -1519,7 +1562,7 @@ if (import.meta.main) {
       }
     }
   } catch (error) {
-    const status = error?.message === 'ADMISSION_REFUSED' ? 'REFUSED' : 'UNKNOWN';
+    const status = dataSlot(error, 'message') === 'ADMISSION_REFUSED' ? 'REFUSED' : 'UNKNOWN';
     process.stderr.write('FULL_PACKAGE_CHECK_' + status + ' stage=' + stage + '\n');
     process.exitCode = 1;
   }
