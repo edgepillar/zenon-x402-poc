@@ -83,7 +83,7 @@ RECOVERY = {
     "test/buyer-command-outcome.test.mjs": 26,
     "test/service-credit-execution-preparation-owner.test.mjs": 18,
     "test/funding-spv-commitment-expectations.test.js": 71,
-    "test/durable-integration-reporter.test.mjs": 8,
+    "test/durable-integration-reporter.test.mjs": 11,
 }
 SUITES = {
     "acceptance": (68, "G1_LINUX_CLI_ACCEPTANCE_PREFLIGHT_DATA"),

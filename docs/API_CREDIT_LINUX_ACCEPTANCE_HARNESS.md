@@ -68,7 +68,7 @@ The tab-separated output lists the file paths and minimum case counts
 used by the driver. The `source-only` entries have a blank minimum. The
 linker reads those eight files without running their tests. The listing
 starts no child processes and reports no results. It covers this driver
-only. The required V3 job and proposed durable job select tests separately.
+only. The required V3 job and the durable job select tests separately.
 
 Run the Linux DATA suites and simulated exchange together.
 
@@ -124,11 +124,11 @@ recovery. The Linux behavior selection covers the JavaScript DATA suites.
 This runs the exchange once across both groups. The direct Python commands
 above keep their original grouping.
 
-The [proposed workflow](../qualification/offline-integration.workflow.diff)
-selects the combined command for both PR merges and main pushes. Its
-15-minute offline job follows a successful combined run with the receipt
-tests, the 100-request preparation example and the complete candidate
-example. It passes the checked Git tree ID to four preparation jobs.
+The [integration workflow](../.github/workflows/integration.yml)
+selects the combined command for pull requests targeting `main` and pushes
+to `main`. After the command passes, the 15-minute offline job runs the
+receipt tests, the 100-request preparation example and the complete
+candidate example. It passes the checked Git tree ID to four preparation jobs.
 Each requires that same revision, tree and selected parents before and
 after its run. Each has a separate 15-minute budget. These checks have
 separate exit results and do not add to the combined command's counts.
@@ -149,30 +149,25 @@ Skips, expected failures, unexpected successes and incomplete runs fail
 the group. A single passing group covers only its own selection. The
 matrix allows the other groups to finish if one fails.
 
-The proposed jobs require a successful Node version probe with the exact
+The jobs require a successful Node version probe with the exact
 selected version line. The checkout helper only prints the tree ID after
-every Git command succeeds. The workflow remains an inactive patch.
-The existing capacity workflow has its own scope.
+every Git command succeeds. The receipt tests read the job dependencies
+and shard selection directly from the workflow. The original patch files
+remain available for historical comparison. The existing capacity workflow
+has its own scope.
 The offline script does not install packages or launch a native suite.
 Neither a local pass nor a clean source tree establishes hosted execution
 or Linux product acceptance.
 
-### Proposed hosted SQLite and durable tests
+<a name="proposed-hosted-sqlite-and-durable-tests"></a>
 
-The [durable extension](../qualification/durable-integration.workflow.diff)
-is a second, inactive patch against the offline proposal above. Check both
-patches together without changing the checkout or running the jobs.
+### Hosted SQLite and durable tests
 
-```sh
-cat qualification/offline-integration.workflow.diff qualification/durable-integration.workflow.diff |
-  git apply --check --whitespace=error -
-```
-
-The additional job requires the offline job and all four preparation
-groups to pass. It checks the same
-revision, ordered PR parents and tree on a fresh hosted Ubuntu runner with
-Node 24.19.0. It uses the four-store reopen adapter, the spending restart
-schedule and seven test files directly, without installing packages.
+The `durable` job requires the offline job and all four preparation
+groups to pass. On a fresh hosted Ubuntu runner with Node 24.19.0, it
+checks the same revision and tree. For a pull request it also checks the
+order of the merge parents. It runs the four-store reopen adapter, the
+spending restart schedule and seven test files without installing packages.
 The job requires the exact marker from each adapter and an independent
 receipt and successful exit for each file.
 
@@ -182,13 +177,25 @@ Four suites must also report specific passing tests. The reporter checks
 their names, files and nesting, so unrelated passes cannot make up for a
 missing case.
 
+For a failed suite, `DURABLE_SUITE_FAIL case=N` identifies the first
+failed top-level test in the selected file. Child numbers restart for each
+parent. A failure diagnostic requires a matching terminal summary and
+consistent event counts. A separate reader accepts at most 128 bytes and
+checks the exact file and line. Missing or malformed output produces
+`DURABLE_SUITE_UNCONFIRMED`. Neither diagnostic passes the job. The shell
+requires both processes to exit successfully and the exact success line
+before printing a pass. Raw test errors and names stay out of the log.
+
 | Suite | Required results |
 | --- | --- |
 | SQLite store | Process exit before and after commit under the same restart test |
 | Execution owner | Contention on the same original and on distinct originals, restart after preparation, fencing and callback entry, and exact replay after durable completion |
+| Execution owner under a competing writer | Refusal before preparation, committed replay after reopen, refusal at both history and ledger capacity, and preservation of in-flight recovery and conflict results |
 | HTTP session | Byte-identical replay without another debit |
 | HTTP integration | Disconnect before and after persistence, six commit boundaries, identical request overlap, contention for the last grant unit, two holders sharing a request ID, and replay with a competing writer |
 
+The [execution owner suite](../test/service-credit-durable-execution-owner.test.js)
+requires at least 74 passes, including the five writer cases above.
 Each required top-level test must pass once. The contention, SQLite commit
 and disconnect tests must report their two children in the expected order.
 The HTTP commit ambiguity test must report both sides of the commit for
@@ -213,7 +220,7 @@ or revision. The [memory-backed writer suite](../test/service-credit-ledger-writ
 also checks that an earlier writer stays quarantined after a peer commit.
 The current writer can replay the earlier result and accept new work.
 
-The proposed HTTP version uses direct handlers, one mock settlement and
+The HTTP version uses direct handlers, one mock settlement and
 the same signed requests on retry. Both the in-flight and out-of-credit
 refusals must return the private 503 response. The pricing counts and
 ledger observations distinguish them. This schedule controls overlap at
@@ -229,20 +236,20 @@ exactly the cost of its own request. Fresh handles then replay both
 results in reverse order.
 
 The memory-backed writer suite runs this schedule with declared grants
-and execution owners. The proposed HTTP integration case adds two mock
+and execution owners. The HTTP integration case adds two mock
 settlements, scoped proof checks, SQLite handles and recorded-only replay.
 It requires a 401 for both a foreign proof and the wrong holder's key,
 including after reopen. It uses direct handlers without a listening socket.
 This is a separate isolation case, outside the single-payment 100-call run.
 
-The proposed job requires separate approval for hosted runner storage,
+The job requires separate approval for hosted runner storage,
 physical SQLite, process and contention tests, synthetic keys and signatures,
 and loopback HTTP. Each suite gets its own runner temporary directory.
 The reopen and spending restart adapters each receive a separate fresh
 directory as `SPV_TASK_SCRATCH`.
 This is a hosted fixture path with no local task-storage lease. Some suites
 create link fixtures. Keep them out of local managed scratch.
-No hosted execution of this proposal or Linux G1 result is established.
+Hosted execution and Linux G1 acceptance each require separate evidence.
 
 ### Check the full package selection before G1
 
@@ -266,30 +273,25 @@ The split case loads the two local application adapters with a
 in for the two x402 core imports. It checks the header in memory with
 independent buyer and provider histories. Separate project tests simulate
 the two guards and check missing loads and late refusals. These local
-checks do not run the proposed process pipeline or load the installed SDK.
+checks do not run the hosted process pipeline or load the installed SDK.
 
-The [third workflow patch](../qualification/issued-x402-interop.workflow.diff)
-adds a separate job after the offline checks and all four preparation
-groups pass. All three patches are inactive.
-Check the combined proposal without installing dependencies or running jobs.
-
-```sh
-cat qualification/offline-integration.workflow.diff \
-    qualification/durable-integration.workflow.diff \
-    qualification/issued-x402-interop.workflow.diff |
-  git apply --check --whitespace=error -
-```
-
-The proposed job needs separate authorization for hosted staging, registry
-access and installed-package execution. The [project builder](../qualification/issued-x402-project.mjs)
+The [issued-interop job](../.github/workflows/integration.yml) follows the
+offline checks and all four preparation groups. It needs separate authorization
+for hosted staging, registry access and installed-package execution.
+The [project builder](../qualification/issued-x402-project.mjs)
 selects the application imports from the same checked tree and derives an
 isolated npm project from the locked core 2.23.0 and Zod 3.25.76 rows.
-Installation would run outside the checkout with lifecycle scripts disabled.
-The verifier checks the staged sources and 22 cataloged package files before
-and after the run. The Node read list is limited to these selected inputs.
+Installation runs outside the checkout with lifecycle scripts disabled.
+The verifier checks the staged sources and 22 cataloged package files.
+The Node read list is limited to these selected inputs. After successful
+staging, an independent step repeats the byte checks and compares the digest
+of the ordered read list, including when the test fails. The checkout check
+also runs after an installation or verification failure if the initial tree
+check passed. Cancellation can interrupt either check. The job prints its
+success marker only after the test and both final checks pass.
 
-The [installed entry](../qualification/issued-x402-installed.mjs) would
-process a synthetic issued challenge with the official client and server.
+The [installed entry](../qualification/issued-x402-installed.mjs)
+processes a synthetic issued challenge with the official client and server.
 It supplies the issued frame directly because an extra unpaid request
 would consume the one server context. A changed tag must be refused before
 the original paid request. A pending response permits one observation and

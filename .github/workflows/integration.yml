@@ -1,0 +1,314 @@
+name: Service credit integration
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-integration-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  offline:
+    name: Source, recovery and Linux DATA
+    outputs:
+      tree: ${{ steps.source.outputs.tree }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      GIT_NO_REPLACE_OBJECTS: '1'
+      GIT_OPTIONAL_LOCKS: '0'
+      SOURCE_REVISION: ${{ github.sha }}
+      VERIFY_PR_PARENTS: ${{ github.event_name == 'pull_request' }}
+      PR_BASE_REVISION: ${{ github.event.pull_request.base.sha || '' }}
+      PR_HEAD_REVISION: ${{ github.event.pull_request.head.sha || '' }}
+    steps:
+      - name: Check out the selected revision and its recorded baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24.19.0'
+          check-latest: false
+          package-manager-cache: false
+
+      - name: Verify runtime versions
+        run: |
+          set -euo pipefail
+          bash scripts/test-offline-integration.sh node-version
+          python3 -I -S -B -c 'import sys; sys.exit(sys.version_info < (3, 10))'
+
+      - name: Verify checkout and merge parents
+        id: source
+        run: |
+          set -euo pipefail
+          tree=$(bash scripts/test-offline-integration.sh source-tree)
+          [[ $tree =~ ^[0-9a-f]{40}$ ]] || exit 1
+          printf 'source=%s tree=%s\n' "$SOURCE_REVISION" "$tree"
+          printf 'tree=%s\n' "$tree" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the source observation and run both offline groups
+        run: bash scripts/test-offline-integration.sh all
+
+      - name: Check clean preparation and receipt handling in memory
+        run: |
+          set -euo pipefail
+          python3 -I -S -B test/linux-data-receipts.test.py
+          python3 -I -S -B qualification/check-clean-preparation.py
+          python3 -I -S -B qualification/check-clean-preparation.py --candidate
+
+      - name: Verify the same clean checkout
+        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        env:
+          EXPECTED_TREE: ${{ steps.source.outputs.tree }}
+        run: |
+          set -euo pipefail
+          tree=$(bash scripts/test-offline-integration.sh source-tree)
+          test -n "$EXPECTED_TREE"
+          test "$tree" = "$EXPECTED_TREE"
+
+  preparation:
+    name: G1 preparation / shard ${{ matrix.shard }}
+    needs: offline
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_REVISION: ${{ github.sha }}
+      VERIFY_PR_PARENTS: ${{ github.event_name == 'pull_request' }}
+      PR_BASE_REVISION: ${{ github.event.pull_request.base.sha || '' }}
+      PR_HEAD_REVISION: ${{ github.event.pull_request.head.sha || '' }}
+      EXPECTED_TREE: ${{ needs.offline.outputs.tree }}
+    steps:
+      - name: Check out the same revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24.19.0'
+          check-latest: false
+          package-manager-cache: false
+
+      - name: Verify runtime and the offline job's tree
+        id: source
+        run: |
+          set -euo pipefail
+          bash scripts/test-offline-integration.sh node-version
+          python3 -I -S -B -c 'import sys; sys.exit(sys.version_info < (3, 10))'
+          tree=$(bash scripts/test-offline-integration.sh source-tree)
+          [[ $tree =~ ^[0-9a-f]{40}$ && $tree == "$EXPECTED_TREE" ]] || exit 1
+
+      - name: Run one complete in-memory preparation shard
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: python3 -I -S -B qualification/api-credit-linux-clean-preparation.behavior.py --shard "$SHARD"
+
+      - name: Verify the same clean checkout after preparation
+        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          tree=$(bash scripts/test-offline-integration.sh source-tree)
+          test -n "$EXPECTED_TREE"
+          test "$tree" = "$EXPECTED_TREE"
+
+  durable:
+    name: SQLite reopen and durable service credit
+    needs: [offline, preparation]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_REVISION: ${{ github.sha }}
+      VERIFY_PR_PARENTS: ${{ github.event_name == 'pull_request' }}
+      PR_BASE_REVISION: ${{ github.event.pull_request.base.sha || '' }}
+      PR_HEAD_REVISION: ${{ github.event.pull_request.head.sha || '' }}
+      EXPECTED_TREE: ${{ needs.offline.outputs.tree }}
+    steps:
+      - name: Check out the same revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24.19.0'
+          check-latest: false
+          package-manager-cache: false
+
+      - name: Verify source and hosted runtime
+        id: source
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:?}" = github-hosted
+          bash scripts/test-offline-integration.sh node-version
+          tree=$(bash scripts/test-offline-integration.sh source-tree)
+          [[ $tree =~ ^[0-9a-f]{40}$ && $tree == "$EXPECTED_TREE" ]] || exit 1
+          test ! -e node_modules
+          printf 'source=%s tree=%s\n' "$SOURCE_REVISION" "$tree"
+
+      - name: Reopen the spending, payer, ledger and intake stores
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/reopen.XXXXXXXX")
+          marker=SQLITE_INSTANCE_OPEN_STATE_SMOKE_PASS
+          env -i PATH="$PATH" LANG=C TMPDIR="$scratch" SPV_TASK_SCRATCH="$scratch" \
+            node --no-addons qualification/sqlite-reopen.linux.draft.mjs \
+            | cmp -s - <(printf '%s\n' "$marker")
+          printf '%s\n' "$marker"
+
+      - name: Fence a stale spending writer and reopen unresolved credit
+        run: |
+          set -euo pipefail
+          umask 077
+          scratch=$(mktemp -d "${RUNNER_TEMP:?}/reservation.XXXXXXXX")
+          marker=SPENDING_RESERVATION_RESTART_PASS
+          env -i PATH="$PATH" LANG=C TMPDIR="$scratch" SPV_TASK_SCRATCH="$scratch" \
+            node --no-addons qualification/spending-reservation-race.linux.draft.mjs \
+            | cmp -s - <(printf '%s\n' "$marker")
+          printf '%s\n' "$marker"
+
+      - name: Require every SQLite, contention, HTTP and durable demo suite
+        run: |
+          set -euo pipefail
+          reporter=qualification/durable-integration-reporter.mjs
+          for suite in sqlite-store durable-execution-owner durable-http-session \
+              durable-http-integration durable-loopback-demo durable-local-load-pilot local-benchmark; do
+            path="test/service-credit-$suite.test.js"
+            printf 'Checking %s\n' "$path"
+            scratch=$(mktemp -d "${RUNNER_TEMP:?}/durable.XXXXXXXX")
+            env -i PATH="$PATH" LANG=C TMPDIR="$scratch" node --no-addons \
+              --test-reporter="./$reporter" "$path" 2>/dev/null \
+              | env -i PATH="$PATH" LANG=C node --no-addons --no-experimental-sqlite --permission \
+                  --allow-fs-read="$reporter" "$reporter" "$path" \
+              | cmp -s - <(printf 'DURABLE_SUITE_PASS %s\n' "$path") || exit 1
+            printf 'DURABLE_SUITE_PASS %s\n' "$path"
+          done
+
+      - name: Verify the same clean checkout after native checks
+        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          tree=$(bash scripts/test-offline-integration.sh source-tree)
+          test -n "$EXPECTED_TREE"
+          test "$tree" = "$EXPECTED_TREE"
+
+  issued-interop:
+    name: Issued funding POST with installed x402 core
+    needs: [offline, preparation]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOURCE_REVISION: ${{ github.sha }}
+      VERIFY_PR_PARENTS: ${{ github.event_name == 'pull_request' }}
+      PR_BASE_REVISION: ${{ github.event.pull_request.base.sha || '' }}
+      PR_HEAD_REVISION: ${{ github.event.pull_request.head.sha || '' }}
+      EXPECTED_TREE: ${{ needs.offline.outputs.tree }}
+    steps:
+      - name: Check out the same revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24.19.0'
+          check-latest: false
+          package-manager-cache: false
+
+      - name: Verify the hosted runtime and the offline job's tree
+        id: source
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:?}" = github-hosted
+          bash scripts/test-offline-integration.sh node-version
+          tree=$(bash scripts/test-offline-integration.sh source-tree)
+          [[ $tree =~ ^[0-9a-f]{40}$ && $tree == "$EXPECTED_TREE" ]] || exit 1
+
+      - name: Stage the reviewed application sources and install only core and Zod
+        id: stage
+        run: |
+          set -euo pipefail
+          umask 077
+          directory=issued-$(node -p "require('node:crypto').randomBytes(5).toString('hex')")
+          node --no-addons --no-experimental-sqlite --experimental-vm-modules \
+            qualification/issued-x402-project.mjs --stage "$directory"
+          (cd "$RUNNER_TEMP/$directory" && npm ci --ignore-scripts --no-audit --no-fund --cache "$RUNNER_TEMP/$directory/cache")
+          printf 'directory=%s\n' "$directory" >> "$GITHUB_OUTPUT"
+
+      - name: Check the original issued context and single settlement attempt
+        id: interop
+        env:
+          DIRECTORY: ${{ steps.stage.outputs.directory }}
+        run: |
+          set -euo pipefail
+          project=(node --no-addons --no-experimental-sqlite --experimental-vm-modules qualification/issued-x402-project.mjs)
+          files=$("${project[@]}" --verify "$DIRECTORY")
+          test -n "$files" || exit 1
+          selection=$(printf '%s\n' "$files" | sha256sum)
+          [[ ${selection%% *} =~ ^[0-9a-f]{64}$ ]] || exit 1
+          printf 'selection=%s\n' "${selection%% *}" >> "$GITHUB_OUTPUT"
+          (
+            cd "$RUNNER_TEMP/$DIRECTORY"
+            reads=()
+            while IFS= read -r path; do reads+=("--allow-fs-read=$path"); done <<< "$files"
+            env -i PATH="$PATH" LANG=C X402_INTEROP=issued-post-synthetic \
+              node --no-addons --no-experimental-sqlite --permission "${reads[@]}" \
+              qualification/issued-x402-installed.mjs |
+              cmp -s - <(printf '%s\n' 'ISSUED_X402_INTEROP_PASS pending-success pending-exhausted changed-context')
+          )
+
+      - name: Recheck staged sources and installed bytes even after an interop failure
+        if: ${{ !cancelled() && steps.stage.outcome == 'success' }}
+        env:
+          DIRECTORY: ${{ steps.stage.outputs.directory }}
+          EXPECTED_SELECTION: ${{ steps.interop.outputs.selection }}
+        run: |
+          set -euo pipefail
+          files=$(node --no-addons --no-experimental-sqlite --experimental-vm-modules \
+            qualification/issued-x402-project.mjs --verify "$DIRECTORY")
+          selection=$(printf '%s\n' "$files" | sha256sum)
+          [[ -n $files && $EXPECTED_SELECTION =~ ^[0-9a-f]{64}$ && ${selection%% *} == "$EXPECTED_SELECTION" ]] || exit 1
+
+      - name: Verify the same clean checkout after the issued job
+        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          tree=$(bash scripts/test-offline-integration.sh source-tree)
+          [[ $tree =~ ^[0-9a-f]{40}$ && $tree == "$EXPECTED_TREE" ]] || exit 1
+
+      - name: Confirm the issued result after both integrity checks
+        run: printf 'source=%s tree=%s issued-interop=pass\n' "$SOURCE_REVISION" "$EXPECTED_TREE"
