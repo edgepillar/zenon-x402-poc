@@ -1018,6 +1018,38 @@ test('no SDK suite can compensate for missing, skipped or failed funding checks'
     return text(row);
   });
   assert.throws(() => checkFundingReceipts(changed.join('')));
+
+  // A failing process ends the stream early. Keep only the first top-level
+  // case number, and never promote the partial stream to a pass.
+  const payer = JSON.parse(lines[1]);
+  const file = process.cwd() + '/' + payer.file;
+  const counts = { ...payer.counts, failed: 2, passed: 9 };
+  const summary = { type: 'test:summary', data: { file, success: false, counts } };
+  const failure = (testNumber, nesting = 0, source = file) => ({ type: 'test:fail',
+    data: { testNumber, nesting, file: source, name: 'PRIVATE_NAME', details: { error: 'PRIVATE_ERROR' } } });
+  const report = async (...events) => (await Array.fromAsync(recoverySummary([...events, summary]))).join('');
+  const failed = await report(failure(1, 1), failure(7), failure(9));
+  const rejectedStage = input => {
+    let last;
+    assert.throws(() => checkFundingReceipts(input, stage => { last = stage; }));
+    return last;
+  };
+  const row = { file: payer.file, success: false, counts };
+  assert.equal(failed, text({ ...row, firstFailedTest: 7 }));
+  assert.equal(rejectedStage(lines[0] + failed), 'funding-suite-2-case-7');
+  assert.equal(rejectedStage(lines[0] + failed + lines.slice(2).join('')), 'funding-suite-2-case-7');
+  assert.equal(rejectedStage(lines[0]), 'funding-suite-2');
+  assert.equal(rejectedStage(failed), 'funding-suite-1');
+  assert.equal(rejectedStage(lines[0] + text({ ...payer, firstFailedTest: 7 })), 'funding-suite-2');
+  for (const change of [{ failed: 0 }, { failed: '1' }, { failed: 12 }, { topLevel: 10 }]) {
+    const invalid = { ...row, counts: { ...counts, ...change }, firstFailedTest: 7 };
+    assert.equal(rejectedStage(lines[0] + text(invalid)), 'funding-suite-2');
+  }
+  assert.equal(await report(failure(7, 0, 'other')), text(row));
+  for (const value of [0, 12, 1.5, 'PRIVATE_NAME']) {
+    assert.equal(await report(failure(value)), text(row));
+    assert.equal(rejectedStage(lines[0] + text({ ...row, firstFailedTest: value })), 'funding-suite-2');
+  }
 });
 
 test('installed POST selects only locked core and Zod without project scripts or SDK', () => {

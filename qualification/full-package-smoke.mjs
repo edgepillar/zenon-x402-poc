@@ -1463,12 +1463,19 @@ export async function linkSuiteSources(selected, source, mark, packages) {
   return result;
 }
 
-function checkSuite(file, total, line) {
+function checkSuite(file, total, line, markFailure) {
   assert.ok(total);
   const expected = { file, success: true, counts: { tests: total, failed: 0, passed: total,
     cancelled: 0, skipped: 0, todo: 0, topLevel: total, suites: 0 } };
   const receipt = JSON.parse(line);
   assert.equal(line, JSON.stringify(receipt) + '\n');
+  if (receipt?.file === file && receipt.success === false
+      && Number.isSafeInteger(receipt.counts?.failed) && receipt.counts.failed > 0
+      && receipt.counts.failed <= total && receipt.counts.topLevel === total
+      && Number.isSafeInteger(receipt.firstFailedTest)
+      && receipt.firstFailedTest >= 1 && receipt.firstFailedTest <= total) {
+    markFailure?.(receipt.firstFailedTest);
+  }
   assert.deepEqual(receipt, expected);
 }
 
@@ -1478,13 +1485,19 @@ export function checkInteropReceipt(file, line) {
 
 // Four independent processes write one summary each. Require every result
 // in the declared order, even when two suites have identical case counts.
-export function checkFundingReceipts(text) {
+export function checkFundingReceipts(text, mark = () => {}) {
   const lines = text.split('\n');
   assert.equal(lines.pop(), '');
-  assert.equal(lines.length, fundingSuites.length);
+  // A failed process can stop the producer before the remaining suites run.
+  // Check the available prefix before rejecting an incomplete group.
   for (const [index, [file, total]] of fundingSuites.entries()) {
-    checkSuite(file, total, lines[index] + '\n');
+    const stage = 'funding-suite-' + (index + 1);
+    mark(stage);
+    assert.ok(index < lines.length);
+    checkSuite(file, total, lines[index] + '\n', number => mark(stage + '-case-' + number));
   }
+  mark('funding-receipts');
+  assert.equal(lines.length, fundingSuites.length);
 }
 
 async function readReceipts(stream, limit) {
@@ -1554,7 +1567,8 @@ if (import.meta.main) {
         if (mode === 'receipt') {
           checkInteropReceipt(file, await readReceipts(process.stdin, 1024));
         } else if (mode === 'funding-receipts') {
-          checkFundingReceipts(await readReceipts(process.stdin, 1024 * fundingSuites.length));
+          checkFundingReceipts(await readReceipts(process.stdin, 1024 * fundingSuites.length),
+            name => { stage = name; });
         } else {
           await installed(mode, name => { stage = name; });
         }

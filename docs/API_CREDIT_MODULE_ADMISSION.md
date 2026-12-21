@@ -58,8 +58,10 @@ both undefined and the conditions match Node's standard `require` list.
 [Node merges that hint](https://github.com/nodejs/node/blob/v24.19.0/lib/internal/modules/customization_hooks.js#L173-L183)
 into the load context. Other loads retain the original context. An absent
 or different format in the **result** still fails, with no fallback load.
-The regression checks use inert bytes and a stand-in default loader. The
-installed SDK has yet to pass this path in the hosted runtime.
+The regression checks use inert bytes and a stand-in default loader.
+The [hosted runtime on 8f4d6f31](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50749382311/job/156602566996)
+passed the installed SDK export probe with this guard. The log does not
+isolate which load required the hint. The later funding step failed.
 
 The pure guard rechecks selected source bytes around loading and compares the
 actual returned source bytes, final format and optional response URL with the
