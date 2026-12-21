@@ -1389,12 +1389,11 @@ execution, operational profiles, installed interop and G1 remain unverified.
 
 #### Proposed hosted package check
 
-The [separate manual proposal](../qualification/full-package-smoke.workflow.diff)
-is inactive. It does not change the three integration patches. It would
-check both applications, the RPC server, G1 helpers and the static imports
-of the eight [optional test files](#optional-package-test-suites). It would
-also [check runtime dependencies](#check-runtime-dependencies-before-installing-packages)
-against the source plan before a full `npm ci --ignore-scripts`.
+The [manual main workflow](../.github/workflows/package-smoke.yml) runs
+admission only. It checks both applications, the RPC server, G1 helpers
+and the static imports of the eight [optional test files](#optional-package-test-suites)
+without executing those tests. It [checks runtime dependencies](#check-runtime-dependencies-before-installing-packages)
+against the source plan before `npm ci --ignore-scripts`.
 It carries the pre-install digest across steps and compares the installed
 files and [fresh lock](#check-the-lock-produced-by-a-fresh-npm-installation)
 before linking. After a successful installation check the job repeats both
@@ -1409,13 +1408,18 @@ probe. Each step requires exit zero, one exact success line for its role
 and empty stderr. Only then does the step report `READY`. A buyer failure
 leaves the provider unobserved. A provider failure preserves the buyer
 step's result and prevents runtime imports. Both steps and the final
-recheck must succeed for the complete admission observation.
+recheck must succeed. The final checkout check also requires the selected
+revision and unchanged tracked files. After installation the only permitted
+status entry is `!! node_modules/` for a real directory at the repository root.
+The [first hosted attempt](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50719193504/attempts/1)
+failed at the checkout step. Its log did not record the status entries.
 
 Run `bash qualification/check-fresh-admission.behavior.sh` to exercise
 the shell checks with substitute commands. This uses no installation
-or Node process. The hosted path remains unexecuted.
+or Node process.
 
-Select the scope explicitly when reviewing a future dispatch.
+The [full workflow proposal](../qualification/full-package-smoke.workflow.diff)
+remains inactive. Only that proposal offers the following scope selection.
 
 | Scope | What would run on the fresh installation |
 | --- | --- |
