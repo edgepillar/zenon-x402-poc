@@ -427,7 +427,9 @@ other. Each process can read its test and reporter. The [demo source
 suite](../test/service-credit-demo-source.test.js) and the [issued POST
 project checks](../test/issued-x402-project.test.mjs) also read the import
 helper, dependency contract and manifests. Only the demo suite reads the
-three demo references. Both use VM modules to parse imports without
+three demo references. Only the issued POST project suite reads the
+[manual workflow](../.github/workflows/package-smoke.yml) to check its
+defaults and step conditions. Both use VM modules to parse imports without
 linking the selected application modules. The [catalog link suite](../qualification/full-package-link.behavior.mjs)
 links each role, the RPC server, G1 helpers and the two optional test groups
 separately without evaluating the modules. Only this suite receives read
@@ -1389,8 +1391,8 @@ execution, operational profiles, installed interop and G1 remain unverified.
 
 #### Hosted package admission
 
-The [manual main workflow](../.github/workflows/package-smoke.yml) runs
-admission only. It checks both applications, the RPC server, G1 helpers
+The [manual workflow](../.github/workflows/package-smoke.yml) runs only
+on `main` and defaults to admission. It checks both applications, the RPC server, G1 helpers
 and the static imports of the eight [optional test files](#optional-package-test-suites)
 without executing those tests. It [checks runtime dependencies](#check-runtime-dependencies-before-installing-packages)
 against the source plan before `npm ci --ignore-scripts`.
@@ -1425,10 +1427,10 @@ Run `bash qualification/check-fresh-admission.behavior.sh` to exercise
 the shell checks with substitute commands. This uses no installation
 or Node process.
 
-The [full workflow proposal](../qualification/full-package-smoke.workflow.diff)
-remains inactive. Only that proposal offers the following scope selection.
+Select the scope before dispatch. The [original proposal](../qualification/full-package-smoke.workflow.diff)
+is retained for comparison. The workflow file defines the available inputs.
 
-| Scope | What would run on the fresh installation |
+| Scope | What runs on the fresh installation |
 | --- | --- |
 | `admission` (default) | Check the selected files and package scopes, link without evaluation, require both CLI admission gates to open and stay `READY`, then repeat the file checks. |
 | `runtime` | Also load the eight package entries and check the runtime exports. Each additional probe or test group still requires its own option. |
@@ -1591,7 +1593,7 @@ incomplete interface. `guard-final` checks readiness again after inspecting
 exports. The offline project tests use captured callbacks, a repository
 fixture and synthetic package bytes. They install no hook or package.
 
-The optional `rpc_server` input defaults to false. It would start a fresh
+The optional `rpc_server` input defaults to false. It starts a fresh
 process with the same resolution checks and a single permitted package
 entry, `ws`. After verifying the wrapper load and its exports, the probe
 constructs one idle server with the G1 settings. At `rpc-options` it
@@ -1606,7 +1608,7 @@ upgrade request, TLS material or peer. A pass would cover idle startup
 and close only. The RPC transcript and delivery over a connection still
 require separate G1 execution.
 
-The independent `application_imports` input defaults to false. It proposes
+The independent `application_imports` input defaults to false. It starts
 two fresh processes with separate source guards. The buyer process imports
 `api-credit-native-package-entries.js` and then
 `x402-official-selected-payment-client.js`. The provider process imports
@@ -1626,9 +1628,8 @@ with synthetic package bytes. They do not evaluate the callers.
 
 #### Exchange an issued POST across the two package catalogs
 
-The inactive [full package proposal](../qualification/full-package-smoke.workflow.diff)
-has an independent `issued_exchange` option, off by default. It would
-exercise the application adapters on the same full installation checked
+The independent `issued_exchange` option is off by default. It
+exercises the application adapters on the same full installation checked
 above. Two fresh Node processes each use the corresponding catalog with
 the probe and [synthetic fixture](../qualification/issued-x402-interop.mjs)
 added to its own guard. The production catalogs stay unchanged.
@@ -1656,8 +1657,8 @@ or CLI startup is part of this option. It cannot establish Linux G1.
 
 #### Check deferred imports through public asset resolution
 
-The separate manual proposal has an `asset_resolution` input, disabled by
-default. It would start two fresh processes, each with the corresponding
+The `asset_resolution` input is disabled by default.
+It starts two fresh processes, each with the corresponding
 catalog and the smoke tool's guard. It exercises
 [`resolveZenonAsset`](../src/zenon-payment.js) with four explicit inputs
 in order. The aliases `ZNN` and `QSR` must each return their fixed public
@@ -1688,7 +1689,7 @@ neither installed SDK behavior nor admission by the actual CLIs.
 
 The optional `buyer_startup` input defaults to false. The standalone
 admission checks stop after registering the hooks. The
-[startup probe](../qualification/installed-buyer-startup.py) would run
+[startup probe](../qualification/installed-buyer-startup.py) runs
 one ordinary buyer CLI process with its own hooks, without Node flags.
 It requires a manual hosted main run. The workflow records the selected
 Node executable's digest before installation. The probe checks that
@@ -1734,8 +1735,8 @@ changed-offer fixture or establish G1 acceptance.
 
 The separate `provider_startup` input defaults to false. It selects
 the [same launcher](../qualification/installed-buyer-startup.py) with
-`--provider` in a fresh private directory. The manual hosted proposal
-would check the same executable, source and package pins before and
+`--provider` in a fresh private directory. The workflow
+checks the same executable, source and package pins before and
 after one provider process. The buyer option cannot select this step.
 
 The provider receives only the two public bytes `{}` and EOF. The TLS
@@ -1756,7 +1757,7 @@ the additional diagnostic. No input bytes or error text are printed.
 
 `PROVIDER_PACKAGE_STARTUP_DECODE_FAILURE_MATCHED` identifies only the
 observed failure stage. It cannot demonstrate valid profile startup,
-TLS, physical release or G1 acceptance. The proposal is inactive.
+TLS, physical release or G1 acceptance.
 
 ### Optional package test suites
 
@@ -1783,7 +1784,7 @@ the four test entries and counts shared modules once within that group.
 | `official` | 13 | 25 | 23 | 10 |
 | `funding` | 73 | 198 | 154 | 4 |
 
-The inactive proposal would link both groups before and after installation,
+The workflow links both groups before and after installation,
 regardless of which tests are selected to run. The first pass uses declared
 package exports. The installed pass resolves every package request from its
 test file and requires the same target as the package probe. For example,
@@ -1824,9 +1825,9 @@ incorrect per-file counts fail the step. A later pass cannot replace a
 failed suite. The final package check follows all selected suites.
 
 Hosted installation, installed code and these optional suites require
-separate execution scope. The proposal is inactive. The local DATA tests
-exercise the reporter with synthetic summaries. Actual SDK behavior
-and Linux G1 acceptance remain open.
+separate execution scope. The local DATA tests exercise the reporter
+with synthetic summaries. Actual SDK behavior and Linux G1 acceptance
+remain open.
 
 ### Issued funding POST and installed x402 core
 

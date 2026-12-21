@@ -37,7 +37,8 @@ SUITE_SOURCES = tuple("--allow-fs-read=" + path for path in LINKED_TESTS)
 SOURCE_OPTIONS = LINK_OPTIONS + ("--allow-fs-read=test/helpers/service-credit-source-boundaries.js",)
 DEMO_REFERENCES = ("--allow-fs-read=PROJECT_REFERENCE.md", "--allow-fs-read=SECURITY_REFERENCE.md",
                    "--allow-fs-read=docs/IMPLEMENTATION_PLAN.md")
-READ_OPTIONS = {DEMO_SOURCE: SOURCE_OPTIONS + DEMO_REFERENCES, ISSUED_PROJECT: SOURCE_OPTIONS,
+READ_OPTIONS = {DEMO_SOURCE: SOURCE_OPTIONS + DEMO_REFERENCES,
+                ISSUED_PROJECT: SOURCE_OPTIONS + ("--allow-fs-read=.github/workflows/package-smoke.yml",),
                 PACKAGE_LINK: LINK_OPTIONS + SUITE_SOURCES,
                 PROVIDER_CLI: ("--experimental-vm-modules",), SPENDING_OWNER: ("--experimental-vm-modules",),
                 OBSERVER_OWNER: ("--experimental-vm-modules",), JOURNAL_OWNER: ("--experimental-vm-modules",),
