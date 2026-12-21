@@ -522,7 +522,7 @@ test('close and reentrant replay wait for a stalled admitted transport before lo
   const recovery = owner(store, async () => {
     started();
     return transport;
-  }, 10);
+  }, 1_000);
   await recovery.recover();
   await recovery.prepare(pair);
   const submission = recovery.submitPrepared();
@@ -535,15 +535,22 @@ test('close and reentrant replay wait for a stalled admitted transport before lo
   );
   assert.deepEqual(await submission, { status: STATUS.OUTCOME_UNKNOWN });
   const closePromise = recovery.close();
-  let closeSettled = false;
-  closePromise.finally(() => { closeSettled = true; });
-  await new Promise(resolve => setTimeout(resolve, 20));
-  assert.equal(closeSettled, false);
-  assert.throws(
-    () => openZenonFundingPayerRecoverySqliteStore(storeOptions(directory)),
-    error => errorCode(error) === 'ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY',
-  );
-  release(fakeResponse(202, 'BOUND'));
+  // The public timeout starts a separate, bounded drain window. Observe
+  // custody on the next turn and release the transport within that window.
+  const pending = Symbol('pending');
+  try {
+    assert.equal(await Promise.race([
+      closePromise,
+      new Promise(resolve => setImmediate(resolve, pending)),
+    ]), pending);
+    assert.equal(recovery.close(), closePromise);
+    assert.throws(
+      () => openZenonFundingPayerRecoverySqliteStore(storeOptions(directory)),
+      error => errorCode(error) === 'ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY',
+    );
+  } finally {
+    release(fakeResponse(202, 'BOUND'));
+  }
   assert.deepEqual(await closePromise, { status: 'CLOSED' });
   const reopened = openZenonFundingPayerRecoverySqliteStore(storeOptions(directory));
   let replayCalls = 0;
@@ -624,13 +631,20 @@ test('abrupt process death leaves a fenced attempt unknown and releases exclusiv
     try { rmSync(directory, { recursive: true, force: true }); }
     catch { throw fixedFailure(); }
   });
-  const admitted = await Promise.race([
-    new Promise(resolve => child.stdout.once('data', chunk => {
-      resolve(String(chunk) === 'TRANSPORT\n');
-    })),
-    new Promise(resolve => setTimeout(() => resolve(false), 5_000)),
-  ]);
-  assert.equal(admitted, true);
+  let admissionTimer;
+  try {
+    const admitted = await Promise.race([
+      new Promise(resolve => child.stdout.once('data', chunk => {
+        resolve(String(chunk) === 'TRANSPORT\n');
+      })),
+      new Promise(resolve => {
+        admissionTimer = setTimeout(() => resolve(false), 5_000);
+      }),
+    ]);
+    assert.equal(admitted, true);
+  } finally {
+    clearTimeout(admissionTimer);
+  }
 
   const contenderSource = `
     const storeModule = await import(process.argv[1]);

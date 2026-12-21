@@ -1386,8 +1386,8 @@ installation identities. Changes between observations may go undetected.
 
 Require `PACKAGE_READINESS_CHECKS_MATCHED`, `packageFileIdentitiesMatched`
 set to true, all 22 retained files, the owner's matching record and
-successful task closure. A simulation exercised this path. Native Linux
-execution, operational profiles, installed interop and G1 remain unverified.
+successful task closure. A simulation exercised this path. The managed
+Linux sequence, operational profiles and G1 remain unverified.
 
 #### Hosted package admission
 
@@ -1430,8 +1430,26 @@ stopped at `FULL_PACKAGE_CHECK_UNKNOWN stage=load-sdk` before any of the
 44 installed test cases ran. The final package and Git checks passed.
 The stage alone cannot identify the failing dependency or prove that a
 hook refused it. The [CommonJS change](API_CREDIT_MODULE_ADMISSION.md#ordinary-resolution-and-actual-loader-source)
-addresses a case reproduced with inert data. Its effect on this import
-remains unverified.
+addresses a case reproduced with inert data.
+
+The [second runtime attempt](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50749382311/attempts/1)
+on [8f4d6f31](https://github.com/edgepillar/zenon-x402-poc/commit/8f4d6f314da30a0ed9f3e79aa64333b513b545b6)
+selected the same eight options. Both roles reported `READY` and the
+installed export checks passed. The idle RPC, static imports, deferred
+asset resolution, issued header exchange and both startup refusal probes
+passed. The four official mock interop suites verified 4, 3, 6 and 4 cases.
+The first funding command exited zero. The last marker identified the
+payer recovery suite, then the group reported `UNKNOWN` at `funding-receipts`.
+The last two suites never started. The job failed despite passing the
+installation recheck and final checkout check.
+
+The log did not identify a failing case. Source review found that the
+seventh payer test held the transport for 20 ms after the public timeout
+but allowed only 10 ms for drain. Exhausting that budget requires the
+owner to retain custody and reject close. The revised test observes the
+lock on the next event loop turn, releases the transport within a one-second
+test budget and still requires `OUTCOME_UNKNOWN` after reopen with zero
+automatic replay. The installed result of that change is unverified.
 
 Run `bash qualification/check-fresh-admission.behavior.sh` to exercise
 the shell checks with substitute commands. This uses no installation
@@ -1843,9 +1861,16 @@ summaries together. Missing files, reordered results, skipped cases or
 incorrect per-file counts fail the step. A later pass cannot replace a
 failed suite. The final package check follows all selected suites.
 
+For a failed or missing summary, `funding-suite-N` identifies the first
+unverified position in the table. A matching failed summary can also
+report `funding-suite-N-case-M` for the first failed top-level test, using
+one-based positions. The diagnostic excludes test names and error text.
+If the stream ends early, the checker inspects complete summaries in
+order and still rejects the group.
+
 Hosted installation, installed code and these optional suites require
 separate execution scope. The local DATA tests exercise the reporter
-with synthetic summaries. Actual SDK behavior and Linux G1 acceptance
+with synthetic summaries. The complete funding group and Linux G1 acceptance
 remain open.
 
 ### Issued funding POST and installed x402 core

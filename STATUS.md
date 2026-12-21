@@ -31,20 +31,27 @@ Node 24.19.0, SDK 1.0.5 and x402 core 2.23.0. The [retained source profile](qual
 continues to select the [V98 application candidate](qualification/profiles/api-credit-application-source-v98.json)
 and its historical evidence.
 
+**The [second hosted runtime attempt](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50749382311/attempts/1)
+failed in the Zenon funding step on [8f4d6f31](https://github.com/edgepillar/zenon-x402-poc/commit/8f4d6f314da30a0ed9f3e79aa64333b513b545b6).**
+With all eight options enabled, both roles reported `READY`. The installed
+SDK and other export checks, application probes, startup refusal checks
+and all **17 official x402 mock interop cases** passed. The last suite
+started was payer recovery. The job never verified the 27 funding cases
+as a group. Both final integrity checks passed. The [test correction](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#hosted-package-admission)
+still needs an installed run. G1 remains open.
+
 **The [first hosted runtime attempt](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50727604745/attempts/1)
 failed during SDK import on [86508443](https://github.com/edgepillar/zenon-x402-poc/commit/865084436bc0d6c99ee79dfeb30b59e1974dc39c).**
 Both roles reported `READY`. The export probe stopped at `load-sdk` with
 an unknown cause. All eight options were selected and **0 of 44 installed
 test cases ran**. The package recheck and final checkout check passed.
-The [CommonJS handling change](docs/API_CREDIT_MODULE_ADMISSION.md#ordinary-resolution-and-actual-loader-source)
-has only been checked with inert data. The installed runtime remains unverified.
 
 **Manual package admission passed on [81e64bd5](https://github.com/edgepillar/zenon-x402-poc/commit/81e64bd5dbc7960752f891ef8f394d9281d5376d).**
 The [hosted run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50726099381/attempts/1)
 installed 112 packages and matched 404 files against both catalogs. The buyer
 and provider each reported `READY`. The installation recheck and final Git
 checkout check passed. The job linked installed sources without evaluating
-them. Installed runtime behavior and native G1 remain unverified.
+them. This run selected admission only.
 
 The [earlier run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50719193504/attempts/1)
 on [01c64020](https://github.com/edgepillar/zenon-x402-poc/commit/01c6402059b237c0895b08fccae40f5bca2cf97b)
