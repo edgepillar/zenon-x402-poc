@@ -122,10 +122,31 @@ jobs:
 
       - name: Verify the revision and checkout outside the fresh install
         if: always()
+        env:
+          INSTALLATION_OUTCOME: ${{ steps.installation.outcome }}
         run: |
           set -euo pipefail
           export GIT_NO_REPLACE_OBJECTS=1
-          test "$(git rev-parse HEAD)" = "$SOURCE_REVISION"
-          git diff --exit-code --quiet HEAD --
-          changes=$(git status --porcelain=v1 --untracked-files=all --ignored=matching -- . ':(exclude)node_modules/')
-          test -z "$changes"
+          revision=$(git rev-parse HEAD)
+          if [[ "$revision" != "$SOURCE_REVISION" ]]; then
+            echo 'Unexpected checkout revision' >&2
+            exit 1
+          fi
+          if ! git diff --exit-code --quiet HEAD --; then
+            echo 'Could not verify tracked files against HEAD' >&2
+            exit 1
+          fi
+          # Git can still list an ignored directory when a pathspec excludes its contents.
+          expected=''
+          if [[ "$INSTALLATION_OUTCOME" == success || -e node_modules || -L node_modules ]]; then
+            if [[ ! -d node_modules || -L node_modules ]]; then
+              echo 'Missing or invalid installation directory' >&2
+              exit 1
+            fi
+            expected='!! node_modules/'
+          fi
+          changes=$(git status --porcelain=v1 --untracked-files=all --ignored=matching)
+          if [[ "$changes" != "$expected" ]]; then
+            echo 'Unexpected checkout status outside the permitted installation' >&2
+            exit 1
+          fi
