@@ -265,6 +265,64 @@ test('response length uses the bytes copied even when a chunk shadows byteLength
   assert.equal(reads, 2);
 });
 
+for (const [status, text] of [[402, 'Payment Required'], [202, 'BOUND'], [400, 'Bad Request'], [409, 'Conflict']]) {
+  test('replacing the response body at EOF cannot settle ' + status + ' or admit a second POST', async () => {
+    const response = reply(status, text);
+    const original = response.body;
+    const replacement = new Response('unrelated').body;
+    const getReader = original.getReader.bind(original);
+    original.getReader = () => {
+      const reader = getReader();
+      return {
+        read: () => reader.read(),
+        releaseLock() {
+          reader.releaseLock();
+          response.body = replacement;
+        },
+      };
+    };
+    let calls = 0, signal;
+    const client = createClient({ resourceUrl, deadlineMs: 30, fetchImpl: async (_, options) => {
+      calls++;
+      signal = options.signal;
+      return response;
+    } });
+    if (status === 402) {
+      await assert.rejects(client.requestChallenge(), { code: codes.challengeUnavailable });
+      assert.throws(() => client.requestChallenge(), { code: codes.operationInFlight });
+    } else {
+      await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+      await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.operationInFlight });
+    }
+    assert.equal(calls, 1);
+    assert.equal(signal.aborted, true);
+    assert.equal(original.locked, false);
+    assert.equal(response.body, replacement);
+    // The replacement does not belong to this reader.
+    assert.equal(await new Response(replacement).text(), 'unrelated');
+  });
+}
+
+test('lost body identity on cancellation cannot prove transport drain', async () => {
+  for (const change of ['missing', 'unreadable']) {
+    const response = reply(202, 'BOUND');
+    response.headers.delete('Content-Length');
+    let cancelled = 0, calls = 0;
+    response.body = { async cancel() {
+      cancelled++;
+      if (change === 'missing') delete response.body;
+      else Object.defineProperty(response, 'body', { get() { throw new Error('body unavailable'); } });
+    } };
+    const client = createClient({ resourceUrl, deadlineMs: 30, fetchImpl: async () => {
+      calls++;
+      return response;
+    } });
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.operationInFlight });
+    assert.deepEqual([cancelled, calls], [1, 1]);
+  }
+});
+
 test('unconfirmed reader release keeps the client busy even after the deadline', async () => {
   for (const fault of ['throw', 'still-locked', 'cancelled', 'async']) {
     let calls = 0, releases = 0, cancellations = 0;

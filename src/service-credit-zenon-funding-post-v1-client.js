@@ -453,24 +453,33 @@ async function readResponse(response, resourceUrl, challenge) {
   } catch {}
   if (stream === null) fail(code);
   if (typeof stream !== 'object' || IS_PROXY(stream)) await new NATIVE_PROMISE(() => {});
-  // The native transport returns a body without a Response wrapper. Check
-  // the stream itself before reading so a prior consumer cannot hide bytes.
-  let fresh = false;
   try {
-    const used = response.bodyUsed;
-    fresh = (used === undefined || used === false) && !IS_DISTURBED(stream);
-  } catch {}
-  if (before === null || !fresh) {
-    await cancelAndWait(stream);
-    fail(code);
+    // The native transport returns a body without a Response wrapper. Check
+    // the stream itself before reading so a prior consumer cannot hide bytes.
+    let fresh = false;
+    try {
+      const used = response.bodyUsed;
+      fresh = (used === undefined || used === false) && !IS_DISTURBED(stream);
+    } catch {}
+    if (before === null || !fresh) {
+      await cancelAndWait(stream);
+      fail(code);
+    }
+    const body = await boundedBody(stream, before.expectedLength);
+    // A transport can return mutable Headers. Never combine a status or
+    // challenge from one observation with a body framed by another.
+    const after = responseMetadata(response, resourceUrl, challenge);
+    if (!after || after.status !== before.status || after.expectedLength !== before.expectedLength
+        || after.paymentRequired !== before.paymentRequired) fail(code);
+    return { ...before, body };
+  } finally {
+    // EOF or cancellation applies only to the stream we acquired. If the
+    // adapter changed it, leave drain unconfirmed and the public deadline
+    // in charge. Never read or cancel a replacement stream.
+    let sameStream = false;
+    try { sameStream = response.body === stream; } catch {}
+    if (!sameStream) await new NATIVE_PROMISE(() => {});
   }
-  const body = await boundedBody(stream, before.expectedLength);
-  // A transport can return mutable Headers. Never combine a status or
-  // challenge from one observation with a body framed by another.
-  const after = responseMetadata(response, resourceUrl, challenge);
-  if (!after || after.status !== before.status || after.expectedLength !== before.expectedLength
-      || after.paymentRequired !== before.paymentRequired) fail(code);
-  return { ...before, body };
 }
 
 function nativePromise(value) {

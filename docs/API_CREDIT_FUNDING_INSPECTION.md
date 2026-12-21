@@ -121,7 +121,10 @@ record produces no manufactured stored checkpoint.
 The funding client requires a fresh response body. It counts the bytes
 actually copied and expects EOF without a final value. If it cannot confirm
 reader release, the public deadline still applies, but this client stays
-busy. A matching suffix on a partly read stream cannot establish `BOUND`,
+busy. The response must still expose the original body after EOF or
+cancellation. If the body changes or becomes unreadable, the client
+leaves the replacement untouched and refuses another POST.
+A matching suffix on a partly read stream cannot establish `BOUND`,
 rejection or conflict. After an uncertain submission, keep the original
 payment and its reservation for reconciliation.
 
