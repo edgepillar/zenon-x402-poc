@@ -132,7 +132,7 @@ test('V6 binds the admission decision to both funding reads before retaining a n
     const { owner, trace, controls, calls, submit, close } = await submissionFixture();
     let commits = 0;
     controls.afterCommit = () => {
-      if (++commits === changeAfter) populateHistory(config, 0, 1, null, { revision: 4 });
+      if (++commits === changeAfter) populateHistory(config, 0, 1, null, { revision: 5, ambiguityLatched: true });
     };
     try {
       await assert.rejects(submit(), custodyUnknown);
@@ -602,7 +602,7 @@ test('V6 verifies the fenced original and absence of a response together just be
       if (change === 'lost intent') rows.original_dispatch_intents.pop();
       if (change === 'observed response') rows.original_response_observations.push(response);
       if (change === 'new revision') {
-        populateHistory(config, 1, 1, null, { revision: 4 }).rows.original_response_observations.pop();
+        populateHistory(config, 1, 1, null, { revision: 5, ambiguityLatched: true }).rows.original_response_observations.pop();
       }
     };
     try {

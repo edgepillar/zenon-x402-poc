@@ -20,6 +20,7 @@ const policy = {
 const config = { databasePath: `${root}/payer.sqlite`, allowedRoot: root, resourceUrl, custodyPolicy: policy };
 const relocated = { ...config, databasePath: `${root}/relocated.sqlite` };
 const closeFailed = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CLOSE_FAILED' };
+const openFailed = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_OPEN_FAILED' };
 const ownerBusy = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY' };
 const held = { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_API_CREDIT_OWNER_HELD' };
 const fixture = (selection = config) => payerRecoveryFixture(selection);
@@ -436,12 +437,86 @@ test('a writable V6 retains an uncertain close without calling SQLite again', as
   assert.equal(thenReads, 0);
 });
 
+test('only SQLite busy during writable lock acquisition reports an owner conflict', async () => {
+  for (const [sql, errcode, expected] of [
+    ['PRAGMA synchronous = FULL', 5, ownerBusy],
+    ['BEGIN IMMEDIATE', 5, ownerBusy],
+    ['BEGIN IMMEDIATE', 261, ownerBusy],
+    ['BEGIN IMMEDIATE', 10, openFailed],
+    ['BEGIN IMMEDIATE', '5', openFailed],
+    ['BEGIN IMMEDIATE', undefined, openFailed],
+  ]) {
+    const { writer, controls, trace } = await fixture();
+    const epoch = files.get(config.databasePath).meta.owner_epoch;
+    controls.beforeExec = statement => {
+      if (statement === sql) throw Object.assign(new Error(), { code: 'ERR_SQLITE_ERROR', errcode });
+    };
+    assert.throws(() => writer(config), expected);
+    assert.equal(files.get(config.databasePath).meta.owner_epoch, epoch);
+    assert.deepEqual(trace.slice(-2), [sql, 'close']);
+    controls.beforeExec = null;
+    writer(config).close();
+  }
+});
+
+test('the funding client V1 store distinguishes a busy reopen from an unacknowledged epoch', async () => {
+  const options = { databasePath: config.databasePath, allowedRoot: root, resourceUrl };
+  const { store, controls, trace } = await payerRecoveryFixture(options, { initialize: false });
+  store.createZenonFundingPayerRecoverySqliteStore(options).close();
+  trace.length = 0;
+  const reopen = () => store.openZenonFundingPayerRecoverySqliteStore(options);
+  const epoch = () => files.get(options.databasePath).meta.owner_epoch;
+  controls.beforeExec = sql => {
+    if (sql === 'BEGIN IMMEDIATE') throw Object.assign(new Error(), { code: 'ERR_SQLITE_ERROR', errcode: 5 });
+  };
+  assert.throws(reopen, ownerBusy);
+  assert.equal(epoch(), 1);
+  controls.beforeExec = null;
+  controls.afterCommit = () => { throw new Error('lost acknowledgement'); };
+  assert.throws(reopen, { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_COMMIT_OUTCOME_UNKNOWN' });
+  assert.equal(epoch(), 2);
+  assert.equal(trace.filter(sql => sql === 'COMMIT').length, 1);
+  assert.equal(trace.filter(sql => sql === 'close').length, 2);
+});
+
+test('owner epoch commit failure stays uncertain on either side of the write', async () => {
+  for (const committed of [false, true]) {
+    const { writer, controls, trace } = await fixture();
+    const epoch = files.get(config.databasePath).meta.owner_epoch;
+    if (committed) controls.afterCommit = () => { throw new Error('lost acknowledgement'); };
+    else controls.failAt = ['COMMIT'];
+    assert.throws(() => writer(config), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_COMMIT_OUTCOME_UNKNOWN' });
+    assert.equal(files.get(config.databasePath).meta.owner_epoch, epoch + Number(committed));
+    assert.equal(trace.filter(sql => sql === 'COMMIT').length, 1);
+    assert.deepEqual(trace.slice(committed ? -2 : -3), committed
+      ? ['COMMIT', 'close'] : ['COMMIT', 'ROLLBACK', 'close']);
+  }
+});
+
+test('owner epoch readback cannot report a competing writer after a confirmed commit', async () => {
+  const { writer, controls, trace } = await fixture();
+  const epoch = files.get(config.databasePath).meta.owner_epoch;
+  controls.beforeExec = sql => {
+    if (sql === 'BEGIN') throw Object.assign(new Error(), { code: 'ERR_SQLITE_ERROR', errcode: 5 });
+  };
+  assert.throws(() => writer(config), openFailed);
+  assert.equal(files.get(config.databasePath).meta.owner_epoch, epoch + 1);
+  assert.deepEqual(trace.slice(-3), ['COMMIT', 'BEGIN', 'close']);
+});
+
+test('rollback failure before the owner epoch update takes precedence over the read error', async () => {
+  const { writer, controls, trace } = await fixture();
+  controls.failAt = ['PRAGMA integrity_check', 'ROLLBACK'];
+  assert.throws(() => writer(config), { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_ROLLBACK_FAILED' });
+  assert.deepEqual(trace.slice(-2), ['ROLLBACK', 'close']);
+});
+
 test('a failed writable V6 open releases its path only after verified cleanup', async () => {
   for (const closed of [true, false]) {
     const { writer, controls, trace } = await fixture();
     controls.failAt = ['PRAGMA integrity_check'];
     if (!closed) controls.close = () => {};
-    assert.throws(() => writer(config), closed ? ownerBusy : closeFailed);
+    assert.throws(() => writer(config), closed ? openFailed : closeFailed);
     assert.equal(trace.filter(value => value === 'ROLLBACK').length, 1);
     assert.equal(trace.filter(value => value === 'close').length, 1);
     controls.failAt = [];
@@ -449,6 +524,134 @@ test('a failed writable V6 open releases its path only after verified cleanup', 
     if (closed) writer(config).close();
     else assert.throws(() => writer(config), ownerBusy);
     assert.equal(trace.filter(Array.isArray).length, closed ? 2 : 1);
+  }
+});
+
+test('fresh payer creation closes each descriptor once and keeps uncertain files reserved', async () => {
+  for (const managed of [false, true]) {
+    for (const target of [config.databasePath, root]) {
+      for (const outcome of ['throw', 'unexpected return', 'sync and close fail']) {
+        const { store, controls, create, writer, trace } = await payerRecoveryFixture(config, { initialize: false });
+        const closes = [];
+        controls.closeFile = path => {
+          closes.push(path);
+          if (path !== target) return;
+          if (outcome === 'unexpected return') return false;
+          throw new Error('declared descriptor close failure');
+        };
+        databasePort.fsync = path => {
+          if (path === target && outcome === 'sync and close fail') throw new Error('declared sync failure');
+        };
+        function allocate(path) {
+          files.set(path, { inode: 2n, size: 0n, rows: {} });
+          return '1:2:1';
+        }
+        const open = managed
+          ? () => store.createZenonFundingPayerRecoveryOriginalPaymentSqliteStoreV6WithAllocator(config, allocate)
+          : () => create(config);
+        let failure;
+        try { open(); }
+        catch (error) { failure = error; }
+        finally { delete databasePort.fsync; }
+        assert.deepEqual(closes, target === root ? [config.databasePath, root] : [config.databasePath]);
+        assert.equal(failure?.code, closeFailed.code);
+        assert.equal(trace.filter(entry => entry === 'close').length, Number(target === root));
+        assert.throws(() => writer(config), ownerBusy);
+        relocateFile();
+        assert.throws(() => writer(relocated), ownerBusy);
+        assert.equal(trace.filter(Array.isArray).length, Number(target === root));
+      }
+    }
+  }
+});
+
+test('V1 distinguishes file sync failure from uncertain close and never reuses the incomplete file', async () => {
+  const options = { databasePath: config.databasePath, allowedRoot: root, resourceUrl };
+  for (const confirmed of [true, false]) {
+    const { store, controls, trace } = await payerRecoveryFixture(options, { initialize: false });
+    const opens = () => store.openZenonFundingPayerRecoverySqliteStore(options);
+    const closes = [];
+    controls.closeFile = path => {
+      closes.push(path);
+      if (!confirmed) throw new Error('declared close failure');
+    };
+    databasePort.fsync = () => { throw new Error('declared sync failure'); };
+    try {
+      assert.throws(() => store.createZenonFundingPayerRecoverySqliteStore(options),
+        confirmed ? { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CREATE_FAILED' } : closeFailed);
+    } finally { delete databasePort.fsync; }
+    assert.deepEqual(closes, [options.databasePath]);
+    const file = files.get(options.databasePath);
+    assert.throws(opens, confirmed ? { code: 'ZENON_FUNDING_PAYER_RECOVERY_STORE_SCHEMA_UNSUPPORTED' } : ownerBusy);
+    assert.equal(files.get(options.databasePath), file);
+    assert.equal(file.meta, undefined);
+    assert.deepEqual(trace.filter(Array.isArray), []);
+  }
+});
+
+test('a failed header or journal close keeps both path and file reserved before SQLite entry', async () => {
+  const journal = config.databasePath + '-journal';
+  for (const path of [config.databasePath, journal]) {
+    for (const outcome of ['throw', 'unexpected return']) {
+      const { readOnly, controls, writer, trace } = await fixture();
+      if (path === journal) files.set(journal, { inode: 3n, size: 0n });
+      let closes = 0;
+      controls.closeFile = name => {
+        if (name !== path) return;
+        closes++;
+        if (outcome === 'throw') throw new Error('declared descriptor close failure');
+        return false;
+      };
+      assert.throws(() => readOnly(config), closeFailed);
+      assert.throws(() => writer(config), ownerBusy);
+      relocateFile();
+      assert.throws(() => writer(relocated), ownerBusy);
+      assert.equal(closes, 1);
+      assert.deepEqual(trace.filter(Array.isArray), []);
+    }
+  }
+});
+
+test('funding snapshots require every journal close, including the scan after database close', async () => {
+  const journal = config.databasePath + '-journal';
+  for (const failAt of [2, 3, 4, null]) {
+    const { readFunding, controls, writer, trace } = await fixture();
+    populateHistory(config, 0);
+    files.set(journal, { inode: 3n, size: 0n });
+    let closes = 0;
+    controls.closeFile = path => {
+      if (path === journal && ++closes === failAt) throw new Error('declared journal close failure');
+    };
+    if (failAt === null) assert.equal(readFunding(config).status, 'BOUND');
+    else assert.throws(() => readFunding(config), closeFailed);
+    assert.equal(trace.filter(entry => entry === 'close').length, 1);
+    assert.equal(closes, failAt ?? 4);
+    if (failAt === null) writer(config).close();
+    else assert.throws(() => writer(config), ownerBusy);
+  }
+});
+
+test('closing the reader cannot resolve an uncertain journal descriptor close', async () => {
+  const journal = config.databasePath + '-journal';
+  for (const failAt of [1, 2]) {
+    const { readOnly, controls, writer, trace } = await fixture();
+    files.set(journal, { inode: 3n, size: 0n });
+    const reader = readOnly(config);
+    trace.length = 0;
+    let closes = 0;
+    controls.closeFile = path => {
+      if (path === journal && ++closes === failAt) throw new Error('declared journal close failure');
+    };
+    assert.throws(() => reader.load(), closeFailed);
+    assert.deepEqual(boundaries(trace), failAt === 1 ? [] : ['BEGIN', 'COMMIT']);
+    assert.equal(reader.inspectFundingOriginalLifecycle().quarantined, true);
+    assert.throws(() => reader.close(), closeFailed);
+    assert.throws(() => reader.close(), closeFailed);
+    assert.equal(trace.filter(entry => entry === 'close').length, 1);
+    assert.equal(closes, failAt);
+    assert.throws(() => writer(config), ownerBusy);
+    relocateFile();
+    assert.throws(() => writer(relocated), ownerBusy);
   }
 });
 

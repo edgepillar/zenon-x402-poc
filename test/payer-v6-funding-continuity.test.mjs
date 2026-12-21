@@ -137,6 +137,76 @@ test('stored and caller-supplied challenges retain separate validation boundarie
   }
 });
 
+test('V1 keeps the original pair and latched uncertainty through repeated attempts and restart', async () => {
+  const options = { databasePath: config.databasePath, allowedRoot: root, resourceUrl };
+  const { store } = await payerRecoveryFixture(options, { initialize: false });
+  const { pair } = declaredFunding();
+  let owner = store.createZenonFundingPayerRecoverySqliteStore(options);
+  try {
+    const first = owner.prepare(pair);
+    owner.fenceAttempt('PREPARED');
+    assert.equal(owner.finishAttempt('OUTCOME_UNKNOWN').revision, 3);
+    assert.equal(owner.fenceAttempt('OUTCOME_UNKNOWN').revision, 4);
+    owner.close();
+    owner = store.openZenonFundingPayerRecoverySqliteStore(options);
+    assert.equal(owner.recoverAfterRestart().revision, 5);
+    assert.equal(owner.fenceAttempt('OUTCOME_UNKNOWN').revision, 6);
+    assert.deepEqual(owner.finishAttempt('BOUND'), { ...first, revision: 7, status: 'BOUND', ambiguityLatched: true });
+    owner.close();
+    owner = store.openZenonFundingPayerRecoverySqliteStore(options);
+    assert.deepEqual(owner.load(), { ...first, revision: 7, status: 'BOUND', ambiguityLatched: true });
+  } finally { owner.close(); }
+});
+
+test('V6 reopen admits only reachable revisions, outcomes and ambiguity flags', async () => {
+  const { readOnly, writer, trace } = await fixture();
+  const file = files.get(config.databasePath);
+  const { expectedPins } = declaredFunding();
+  const states = ['PREPARED', 'ATTEMPT_FENCED', 'OUTCOME_UNKNOWN', 'BOUND', 'PAYMENT_REJECTED', 'PAYMENT_CONFLICT'];
+  // List complete first-attempt and retry outcomes independently of the parser.
+  const reachable = [
+    [1, false, ['PREPARED']],
+    [2, false, ['ATTEMPT_FENCED']],
+    [3, false, ['BOUND', 'PAYMENT_REJECTED', 'PAYMENT_CONFLICT']],
+    [3, true, ['OUTCOME_UNKNOWN']],
+    [4, true, ['ATTEMPT_FENCED']],
+    [5, true, ['OUTCOME_UNKNOWN', 'BOUND']],
+    [6, true, ['ATTEMPT_FENCED']],
+    [7, true, ['OUTCOME_UNKNOWN', 'BOUND']],
+  ];
+  for (const revision of [1, 2, 3, 4, 5, 6, 7]) {
+    for (const ambiguityLatched of [false, true]) {
+      for (const status of states) {
+        const valid = reachable.some(([rev, flag, outcomes]) =>
+          rev === revision && flag === ambiguityLatched && outcomes.includes(status));
+        const state = { revision, status, ambiguityLatched };
+        const { rows } = populateHistory(config, 0, 1, null, state);
+        const before = structuredClone(rows);
+        for (const open of [readOnly, writer]) {
+          const epoch = file.meta.owner_epoch;
+          trace.length = 0;
+          if (valid) {
+            const owner = open(config);
+            try {
+              const record = owner.load();
+              assert.equal(record.revision, revision);
+              assert.equal(record.status, status);
+              assert.equal(record.ambiguityLatched, ambiguityLatched);
+              assert.deepEqual(owner.getOriginalPaymentCheckpoint(expectedPins).digests, expectedPins.digests);
+            } finally { owner.close(); }
+          } else {
+            assert.throws(() => open(config), corrupt, JSON.stringify(state));
+            assert.equal(file.meta.owner_epoch, epoch);
+            assert.deepEqual(boundaries(trace), [open === writer ? 'BEGIN IMMEDIATE' : 'BEGIN', 'ROLLBACK']);
+          }
+          assert.equal(trace.filter(entry => entry === 'close').length, 1);
+          assert.deepEqual(file.rows, before);
+        }
+      }
+    }
+  }
+});
+
 test('V6 continuity follows only committed funding changes and keeps the same checkpoint on reopen', async () => {
   for (const ending of ['BOUND', 'PAYMENT_REJECTED', 'PAYMENT_CONFLICT', 'interrupted']) {
     const { writer, readOnly } = await fixture();
@@ -342,14 +412,15 @@ test('V6 continuity checks the checkpoint even if the caller supplies matching r
 
 test('V6 continuity rejects coherent funding changes between complete reads of different keys', async () => {
   for (const mode of ['writer', 'readOnly']) {
-    for (const change of ['revision', 'ambiguity', 'absent']) {
+    const retry = { revision: 5, ambiguityLatched: true };
+    for (const change of ['later retry', 'first to retry', 'absent']) {
       const ports = await fixture();
-      populateHistory(config, 2);
+      populateHistory(config, 2, 1, null, change === 'later retry' ? retry : undefined);
       const owner = ports[mode](config);
       try {
         assert.equal(owner.getOriginalRecoverySnapshotV6(serviceKey).responseObservation.resultCode, 'result.0');
         if (change === 'absent') files.get(config.databasePath).rows = {};
-        else populateHistory(config, 2, 1, null, change === 'revision' ? { revision: 5 } : { ambiguityLatched: true });
+        else populateHistory(config, 2, 1, null, change === 'later retry' ? { ...retry, revision: 7 } : retry);
         ports.trace.length = 0;
         assert.throws(() => owner.getOriginalRecoverySnapshotV6({ ...serviceKey, requestId: 'item.001' }), corrupt);
         assert.deepEqual(boundaries(ports.trace), ['BEGIN', 'ROLLBACK']);

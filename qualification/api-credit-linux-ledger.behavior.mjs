@@ -189,7 +189,7 @@ async function checkStoppedLookups(r, provider, execution) {
 
 // Drive the store's actual write path on declared memory ports. Start at
 // the empty row, before the offer or execution generation exists.
-async function freshLedger(loss, { interleaved = false, providerRead = false, prefixedBound = false } = {}) {
+async function freshLedger(loss, { interleaved = false, providerRead = false, invalidBound = null } = {}) {
   const serviceLoss = ['after-service-commit', 'submit-write', 'replay-write', 'repeat-write'].includes(loss);
   const { Store, configuration, useDatabase, storedEnvelope, encodings, hashes } =
     await import('./service-credit-ledger-memory.fixture.mjs');
@@ -302,7 +302,7 @@ async function freshLedger(loss, { interleaved = false, providerRead = false, pr
         if ([1, 10, 25, 50, 75, 100].includes(codes.size)) sample(codes.size);
         return result.cachedResult.resultCode;
       }
-      payer = await runIssuedLedgerSession({ fixture, input, ...bound, activate, lookup, dispatch, codes, loss, interleaved, providerRead, prefixedBound });
+      payer = await runIssuedLedgerSession({ fixture, input, ...bound, activate, lookup, dispatch, codes, loss, interleaved, providerRead, invalidBound });
       if (loss && !serviceLoss) {
         assert.equal(lookups, 1);
         assert.equal(calls, 0);
@@ -772,8 +772,10 @@ for (const loss of ['submit-write', 'replay-write', 'repeat-write']) {
 }
 check('lost funding reply finds the original grant without releasing the budget', async () => {
   await freshLedger('after-grant');
-  // The grant exists in both cases. An inexact response must not enable handoff.
-  await freshLedger('after-grant', { prefixedBound: true });
+  // The fixture already issued its grant. A malformed response cannot permit handoff.
+  for (const invalidBound of ['body-prefix', 'framing', 'partly-read']) {
+    await freshLedger('after-grant', { invalidBound });
+  }
 });
 check('lost funding reply with no grant cannot start another payment', () => freshLedger('before-grant'));
 check('lost funding reply matches a recorded provider grant without an HTTP lookup', async () => {
@@ -851,11 +853,10 @@ check('payer-history-compares-real-v6-rows-with-the-provider-result-for-every-re
   }
   // Rebuild every intent, response and checksum for the alternative funding
   // history. The same originals, receipts and owner epoch still match.
-  for (const funding of [{ revision: 5, ambiguityLatched: true },
-    { revision: 5, ambiguityLatched: false }, { revision: 3, ambiguityLatched: true }]) {
+  for (const revision of [5, 7]) {
     const r = await fixture();
     read(r.token, ports(r).value);
-    await comparePayerRows(r, payerHistory(r).requests, true, funding);
+    await comparePayerRows(r, payerHistory(r).requests, true, { revision, ambiguityLatched: true });
   }
 });
 check('payer-history-refuses-missing-foreign-and-changed-custody', async () => {
@@ -867,6 +868,10 @@ check('payer-history-refuses-missing-foreign-and-changed-custody', async () => {
     history => { history.requests[0].resultCode = 'changed'; },
     history => { history.fundingCheckpointSha256 = '0'.repeat(64); },
     history => { history.historyDigest = history.historyDigest.slice('sha256:'.length); },
+    // Check each field independently at the reader port. These combinations
+    // would already be refused by the persisted funding envelope parser.
+    history => { history.fundingRevision = 5; },
+    history => { history.ambiguityLatched = true; },
     history => { history.fundingRevision = '3'; },
     history => { history.ambiguityLatched = 0; },
     ...[0, 1, 2, 4, '3'].map(epoch => history => { history.ownerEpoch = epoch; }),

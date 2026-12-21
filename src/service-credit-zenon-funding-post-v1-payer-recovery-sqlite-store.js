@@ -71,7 +71,6 @@ const REQUEST_TARGET = /^\/[A-Za-z0-9\-._~!$&'()*+,;=:@]+(?:\/[A-Za-z0-9\-._~!$&
 const DOT_SEGMENT = /(?:^|\/)\.{1,2}(?:\/|$)/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
-const STATUSES = Object.freeze(Object.values(ZENON_FUNDING_PAYER_RECOVERY_STATUS));
 const TERMINAL_STATUSES = Object.freeze([
   ZENON_FUNDING_PAYER_RECOVERY_STATUS.BOUND,
   ZENON_FUNDING_PAYER_RECOVERY_STATUS.PAYMENT_REJECTED,
@@ -209,11 +208,19 @@ function v6OwnerWitness(ownerEpoch, current, serializedCheckpoint) {
     `${ownerEpoch}\0${revision}\0${status}\0${Number(ambiguityLatched)}\0${serializedCheckpoint}`);
 }
 
+// A failed close leaves descriptor ownership uncertain. The numeric handle
+// may already have been reused, so never attempt to close it a second time.
+function closePayerDescriptor(descriptor) {
+  try {
+    if (closeSync(descriptor) === undefined) return;
+  } catch {}
+  fail(STORE_CLOSE_FAILED);
+}
+
 // Read the fixed SQLite header without opening a writable SQLite connection.
 // This does not migrate, recover or rewrite a wrong-version existing file.
 function assertVersionHeader(config, identity) {
   let descriptor;
-  let problem;
   try {
     const noFollow = fsConstants.O_NOFOLLOW ?? 0;
     if (noFollow === 0) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
@@ -234,16 +241,12 @@ function assertVersionHeader(config, identity) {
     }
     inspectFile(config, identity);
   } catch (error) {
-    problem = failure(
+    throw failure(
       knownCode(error) ?? 'ZENON_FUNDING_PAYER_RECOVERY_STORE_SCHEMA_UNSUPPORTED',
     );
   } finally {
-    if (descriptor !== undefined) {
-      try { closeSync(descriptor); }
-      catch { problem = failure(STORE_CLOSE_FAILED); }
-    }
+    if (descriptor !== undefined) closePayerDescriptor(descriptor);
   }
-  if (problem) throw problem;
 }
 
 function custodyBinding(current) {
@@ -1023,15 +1026,25 @@ function pairFromChallenge(fixedResource, challengeHeader, paymentRequired, paym
   });
 }
 
-function stateInvariant(status, ambiguityLatched) {
-  if (!STATUSES.includes(status) || typeof ambiguityLatched !== 'boolean') return false;
-  if (status === ZENON_FUNDING_PAYER_RECOVERY_STATUS.PREPARED) return !ambiguityLatched;
-  if (status === ZENON_FUNDING_PAYER_RECOVERY_STATUS.OUTCOME_UNKNOWN) return ambiguityLatched;
-  if (
-    status === ZENON_FUNDING_PAYER_RECOVERY_STATUS.PAYMENT_REJECTED
-    || status === ZENON_FUNDING_PAYER_RECOVERY_STATUS.PAYMENT_CONFLICT
-  ) return !ambiguityLatched;
-  return true;
+// Revision 1 prepares the original pair. Each attempt adds one fence and
+// one outcome. Only an unknown outcome allows a retry, and the latch sticks.
+function stateInvariant({ revision, status, ambiguityLatched }) {
+  if (!Number.isSafeInteger(revision) || revision < 1 || typeof ambiguityLatched !== 'boolean') return false;
+  switch (status) {
+    case ZENON_FUNDING_PAYER_RECOVERY_STATUS.PREPARED:
+      return revision === 1 && !ambiguityLatched;
+    case ZENON_FUNDING_PAYER_RECOVERY_STATUS.ATTEMPT_FENCED:
+      return revision % 2 === 0 && ambiguityLatched === (revision > 2);
+    case ZENON_FUNDING_PAYER_RECOVERY_STATUS.OUTCOME_UNKNOWN:
+      return revision >= 3 && revision % 2 === 1 && ambiguityLatched;
+    case ZENON_FUNDING_PAYER_RECOVERY_STATUS.BOUND:
+      return revision >= 3 && revision % 2 === 1 && ambiguityLatched === (revision > 3);
+    case ZENON_FUNDING_PAYER_RECOVERY_STATUS.PAYMENT_REJECTED:
+    case ZENON_FUNDING_PAYER_RECOVERY_STATUS.PAYMENT_CONFLICT:
+      return revision === 3 && !ambiguityLatched;
+    default:
+      return false;
+  }
 }
 
 function envelope(pair, revision, status, ambiguityLatched) {
@@ -1080,10 +1093,8 @@ function parseRow(row, resourceUrl) {
     ], code);
     if (
       parsed.schemaVersion !== ENVELOPE_SCHEMA_VERSION
-      || !Number.isSafeInteger(parsed.revision)
-      || parsed.revision < 1
       || parsed.resourceUrl !== resourceUrl
-      || !stateInvariant(parsed.status, parsed.ambiguityLatched)
+      || !stateInvariant(parsed)
       || !DIGEST.test(parsed.checksum)
       || canonicalJson(parsed) !== row.envelope
     ) fail(code);
@@ -1220,7 +1231,7 @@ function inspectInactiveRollbackJournal(config) {
         || !sameReadIdentity(before, lstatSync(path, { bigint: true }))) fail(code);
     return before;
   } finally {
-    closeSync(fd);
+    closePayerDescriptor(fd);
   }
 }
 
@@ -1253,8 +1264,8 @@ function allocateFreshFile(configuration, allocate) {
   return file;
 }
 
-function createFile(configuration, allocate = null) {
-  let descriptor;
+function createFile(configuration, allocate, claimFile) {
+  let descriptor, allocated, opened;
   try {
     const {
       O_CLOEXEC = 0,
@@ -1264,7 +1275,7 @@ function createFile(configuration, allocate = null) {
       O_RDWR,
     } = fsConstants;
     if (O_NOFOLLOW === 0) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
-    const allocated = allocate === null ? null : allocateFreshFile(configuration, allocate);
+    allocated = allocate === null ? null : allocateFreshFile(configuration, allocate);
     if (allocated === null) {
       descriptor = openSync(
         configuration.databasePath,
@@ -1276,24 +1287,21 @@ function createFile(configuration, allocate = null) {
       if (!fsConstants.O_NONBLOCK) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
       descriptor = openSync(configuration.databasePath, O_RDWR | O_NOFOLLOW | O_CLOEXEC | fsConstants.O_NONBLOCK);
     }
-    const opened = fstatSync(descriptor, { bigint: true });
+    opened = fstatSync(descriptor, { bigint: true });
+    claimFile(opened);
     if (!safeFile(opened) || (allocated && !sameReadIdentity(allocated, opened))) {
       fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
     }
     fsyncSync(descriptor);
-    closeSync(descriptor);
-    descriptor = undefined;
-    const file = inspectFile(configuration, opened, true);
-    if (allocated && !sameReadIdentity(allocated, file)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
-    return file;
   } catch (error) {
-    if (descriptor !== undefined) {
-      try { closeSync(descriptor); } catch {}
-    }
     throw failure(
       knownCode(error) ?? 'ZENON_FUNDING_PAYER_RECOVERY_STORE_CREATE_FAILED',
     );
+  } finally {
+    if (descriptor !== undefined) closePayerDescriptor(descriptor);
   }
+  const file = inspectFile(configuration, opened, true);
+  if (allocated && !sameReadIdentity(allocated, file)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
 }
 
 function syncParentDirectory(parent) {
@@ -1310,14 +1318,12 @@ function syncParentDirectory(parent) {
     }
     descriptor = openSync(parent, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     fsyncSync(descriptor);
-    closeSync(descriptor);
   } catch (error) {
-    if (descriptor !== undefined) {
-      try { closeSync(descriptor); } catch {}
-    }
     throw failure(
       knownCode(error) ?? 'ZENON_FUNDING_PAYER_RECOVERY_STORE_DIRECTORY_SYNC_FAILED',
     );
+  } finally {
+    if (descriptor !== undefined) closePayerDescriptor(descriptor);
   }
 }
 
@@ -1525,11 +1531,22 @@ function closeWritablePayerDatabase(database) {
   fail(STORE_CLOSE_FAILED);
 }
 
+function isSqliteBusy(error) {
+  if (!utilTypes.isNativeError(error)) return false;
+  const code = Reflect.getOwnPropertyDescriptor(error, 'code');
+  const result = Reflect.getOwnPropertyDescriptor(error, 'errcode');
+  if (!code || !Object.hasOwn(code, 'value') || code.value !== 'ERR_SQLITE_ERROR'
+      || !result || !Object.hasOwn(result, 'value')) return false;
+  const value = result.value;
+  // The low byte of an extended SQLite result is the primary result code.
+  return Number.isSafeInteger(value) && value >= 0 && value <= 0x7fff_ffff
+    && (value & 0xff) === 5;
+}
+
 function openDatabase(config, identity, creating, storeAdmission = null, allocated = false) {
   if (!creating) assertVersionHeader(config, identity);
   let database;
-  let transaction = false;
-  let lockAttempted = false;
+  let phase = 'OPEN';
   try {
     apiCreditStoreStage(storeAdmission, 'DATABASE_ENTRY', config, database);
     database = new DatabaseSync(config.databasePath, {
@@ -1541,10 +1558,10 @@ function openDatabase(config, identity, creating, storeAdmission = null, allocat
     });
     const current = inspectFile(config, identity, allocated);
     if (allocated && !sameReadIdentity(identity, current)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE');
-    if (!creating) lockAttempted = true;
+    if (!creating) phase = 'ACQUIRE';
     configureConnection(database, creating);
     database.exec('BEGIN IMMEDIATE');
-    transaction = true;
+    phase = 'WRITE';
     validateConnection(database);
     const v6 = originalPaymentCheckpointEnabled(config);
     let witness = v6 ? v6OwnerWitness(1, null, null) : null;
@@ -1585,8 +1602,9 @@ function openDatabase(config, identity, creating, storeAdmission = null, allocat
       fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_SCHEMA_UNSUPPORTED');
     }
     apiCreditStoreStage(storeAdmission, 'COMMIT_ENTRY', config, database);
+    phase = 'COMMIT';
     database.exec('COMMIT');
-    transaction = false;
+    phase = 'READBACK';
     validateConnection(database);
     // Read the committed owner and custody history in a fresh snapshot.
     const writerHistory = v6 ? newWriterHistory() : null;
@@ -1607,15 +1625,17 @@ function openDatabase(config, identity, creating, storeAdmission = null, allocat
     if (API_CREDIT_HELD_DATABASES.has(config.databasePath)) {
       throw failure('ZENON_FUNDING_PAYER_RECOVERY_STORE_API_CREDIT_OWNER_HELD');
     }
-    if (transaction) {
-      try { database?.exec('ROLLBACK'); } catch {}
+    let rollbackFailed = false;
+    if (phase === 'WRITE' || phase === 'COMMIT') {
+      try {
+        if (database.isTransaction) database.exec('ROLLBACK');
+      } catch { rollbackFailed = true; }
     }
     if (database !== undefined) closeWritablePayerDatabase(database);
-    if (
-      !creating
-      && lockAttempted
-      && knownCode(error) === null
-    ) throw failure('ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY');
+    // Cleanup cannot establish whether a throwing COMMIT advanced the epoch.
+    if (phase === 'COMMIT') fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_COMMIT_OUTCOME_UNKNOWN');
+    if (rollbackFailed) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_ROLLBACK_FAILED');
+    if (phase === 'ACQUIRE' && isSqliteBusy(error)) fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY');
     throw failure(
       knownCode(error) ?? 'ZENON_FUNDING_PAYER_RECOVERY_STORE_OPEN_FAILED',
     );
@@ -1651,6 +1671,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
   #pendingHistory = null;
   #closed = false;
   #closeConfirmed = false;
+  #journalCloseFailed = false;
   #quarantined = false;
   #active = false;
 
@@ -1721,6 +1742,7 @@ export class ZenonFundingPayerRecoverySqliteStore {
         return result;
       } catch (error) {
         this.#quarantined = true;
+        if (knownCode(error) === STORE_CLOSE_FAILED) this.#journalCloseFailed = true;
         throw error;
       }
     } finally {
@@ -2622,6 +2644,8 @@ export class ZenonFundingPayerRecoverySqliteStore {
     try {
       if (this.#inspection !== null) {
         closeReadOnlyV6Database(this.#configuration, this.#database);
+        // Closing SQLite cannot confirm a separate journal descriptor.
+        if (this.#journalCloseFailed) fail(STORE_CLOSE_FAILED);
       } else {
         closeWritablePayerDatabase(this.#database);
       }
@@ -2689,8 +2713,9 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
   OPEN_DATABASE_FILES.set(config.databasePath, null);
   let database = null;
   let identity = null;
-  try {
-    const file = creating ? createFile(config, allocate) : inspectFile(config);
+  // Retain the observed identity even if closing the fresh file fails.
+  // A later rename must not make the same file available to another owner.
+  function claimFile(file) {
     for (const owned of OPEN_DATABASE_FILES.values()) {
       if (owned !== null && sameFile(owned, file)) {
         fail('ZENON_FUNDING_PAYER_RECOVERY_STORE_OWNER_BUSY');
@@ -2698,6 +2723,10 @@ function openStore(options, creating, custody = false, dispatchIntent = false, c
     }
     identity = file;
     OPEN_DATABASE_FILES.set(config.databasePath, identity);
+  }
+  try {
+    if (creating) createFile(config, allocate, claimFile);
+    else claimFile(inspectFile(config));
     if (inspectionOnly) {
       const journal = inspectInactiveRollbackJournal(config);
       assertVersionHeader(config, identity);

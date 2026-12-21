@@ -36,6 +36,7 @@ const fixturePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   }
   export const fstatSync = lstatSync;
   export function readSync(path, buffer) {
+    if (path.endsWith('-journal') && files.get(path)?.size === 0n) return 0;
     buffer.write('SQLite format 3\0', 'ascii');
     buffer.writeUInt32BE(files.get(path).version, 60);
     buffer.writeUInt32BE(files.get(path).application, 68);
@@ -43,7 +44,7 @@ const fixturePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   }
   export function fchmodSync() {}
   export function fsyncSync(path) { databasePort.fsync?.(path); }
-  export function closeSync() {}
+  export function closeSync(path) { return databasePort.closeFile(path); }
   export class DatabaseSync {
     constructor(path, options) {
       const database = databasePort.open(path, options);
@@ -178,6 +179,7 @@ export async function payerRecoveryFixture(selection, {
   }
   const trace = [];
   const controls = { failAt: [], close: null };
+  databasePort.closeFile = path => controls.closeFile?.(path);
   const settings = {
     'PRAGMA journal_mode': { journal_mode: 'delete' },
     'PRAGMA journal_mode = DELETE': { journal_mode: 'delete' },
@@ -196,8 +198,9 @@ export async function payerRecoveryFixture(selection, {
     file.tables ??= [];
     let open = true;
     let transaction = false;
-    // The memory port can undo the funding pair or one custody append
+    // The memory port can undo the owner epoch, funding pair or one custody append
     // in a transaction. No file or SQLite connection backs these rows.
+    let priorEpoch = null;
     let priorFunding = null;
     let appended = null;
     function append(table, row) {
@@ -225,6 +228,7 @@ export async function payerRecoveryFixture(selection, {
       get isTransaction() { return transaction; },
       exec(sql) {
         trace.push(sql);
+        controls.beforeExec?.(sql);
         if (readOnly) assert.ok(['BEGIN', 'COMMIT', 'ROLLBACK', 'PRAGMA trusted_schema = OFF'].includes(sql), sql);
         if (controls.failAt.includes(sql)) throw new Error('declared statement failure');
         if (sql === 'BEGIN' || sql === 'BEGIN IMMEDIATE') {
@@ -232,6 +236,8 @@ export async function payerRecoveryFixture(selection, {
           transaction = true;
         } else if (sql === 'COMMIT' || sql === 'ROLLBACK') {
           assert.equal(transaction, true);
+          if (sql === 'ROLLBACK' && priorEpoch !== null) file.meta.owner_epoch = priorEpoch;
+          priorEpoch = null;
           if (sql === 'ROLLBACK' && priorFunding) Object.assign(file.rows, priorFunding);
           if (sql === 'ROLLBACK' && appended) assert.equal(appended.rows.splice(appended.index, 1)[0], appended.row);
           priorFunding = null;
@@ -261,6 +267,8 @@ export async function payerRecoveryFixture(selection, {
           file.policy = { singleton: 1, policy_version: version, max_requests: max, service_resource_url: service };
         } };
         if (sql.startsWith('UPDATE payer_recovery_meta')) return { run: () => {
+          assert.equal(transaction, true);
+          priorEpoch ??= file.meta.owner_epoch;
           file.meta.owner_epoch += 1;
           return { changes: 1 };
         } };
@@ -396,14 +404,14 @@ const sha = value => createHash('sha256').update(value).digest('hex');
 const digest = (domain, value) => 'sha256:' + sha('zenon-x402:' + domain + '-v1\0'
   + (typeof value === 'string' ? value : canonicalJson(value)));
 export function populateHistory(selection, count, grants = 1, transcript = null,
-  { revision = 3, ambiguityLatched = false } = {}) {
+  { revision = 3, status = 'BOUND', ambiguityLatched = false } = {}) {
   const { resourceUrl } = selection;
   const custodyPolicy = selection.custodyPolicy;
   const { serviceResourceUrl } = custodyPolicy;
   const { serializedCheckpoint } = transcript ?? fundingPostPreparationInputFixture({ resourceUrl }).checkpoint();
   const { binding, originalBytes } = JSON.parse(serializedCheckpoint);
   const { paymentPayload: paymentHeader, paymentRequirements: challengeHeader } = originalBytes;
-  const state = { schemaVersion: 1, revision, status: 'BOUND', ambiguityLatched,
+  const state = { schemaVersion: 1, revision, status, ambiguityLatched,
     resourceUrl, challengeHeader, paymentHeader };
   const envelope = canonicalJson({ ...state, checksum: digest('payer-recovery-envelope', state) });
   const challengeDigest = digest('payer-recovery-challenge', challengeHeader);
@@ -411,7 +419,7 @@ export function populateHistory(selection, count, grants = 1, transcript = null,
   const funding = { fundingResourceUrl: resourceUrl, paymentHash: binding.paymentHash, network: 'zenon:testnet' };
   const intentBinding = { fundingRevision: revision, challengeDigest, paymentDigest, custodyPolicy };
   const rows = {
-    payer_recovery_state: [{ singleton: 1, revision, status: 'BOUND', ambiguity_latched: Number(ambiguityLatched),
+    payer_recovery_state: [{ singleton: 1, revision, status, ambiguity_latched: Number(ambiguityLatched),
       challenge_digest: challengeDigest, payment_digest: paymentDigest, envelope }],
     original_payment_checkpoint: [{ singleton: 1, envelope: serializedCheckpoint }],
     original_service_requests: [], original_dispatch_intents: [], original_response_observations: [],
