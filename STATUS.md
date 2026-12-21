@@ -31,14 +31,22 @@ Node 24.19.0, SDK 1.0.5 and x402 core 2.23.0. The [retained source profile](qual
 continues to select the [V98 application candidate](qualification/profiles/api-credit-application-source-v98.json)
 and its historical evidence.
 
+**All 44 installed runtime tests passed on [6a150d8f](https://github.com/edgepillar/zenon-x402-poc/commit/6a150d8fdefe13e904a1dcfa2ff96adfb00420ee).**
+The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50857429600/job/156969990617)
+enabled all eight options. Both roles reported `READY`. All 404 selected
+package files matched before and after the 17 official x402 mock cases
+and 27 synthetic Zenon funding cases. These included payer recovery,
+SQLite reopen and loopback HTTPS replay. See the [run evidence](docs/linux-acceptance/hosted.md#installed-runtime-on-6a150d8f).
+G1 still requires one grant, 100 distinct requests, exact replay and
+recovery of the same results in a fresh process.
+
 **The [second hosted runtime attempt](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50749382311/attempts/1)
 failed in the Zenon funding step on [8f4d6f31](https://github.com/edgepillar/zenon-x402-poc/commit/8f4d6f314da30a0ed9f3e79aa64333b513b545b6).**
 With all eight options enabled, both roles reported `READY`. The installed
 SDK and other export checks, application probes, startup refusal checks
 and all **17 official x402 mock interop cases** passed. The last suite
 started was payer recovery. The job never verified the 27 funding cases
-as a group. Both final integrity checks passed. The [test correction](docs/linux-acceptance/hosted.md#hosted-package-admission)
-still needs an installed run. G1 remains open.
+as a group. Both final integrity checks passed. The original cause remains unknown.
 
 **The [first hosted runtime attempt](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50727604745/attempts/1)
 failed during SDK import on [86508443](https://github.com/edgepillar/zenon-x402-poc/commit/865084436bc0d6c99ee79dfeb30b59e1974dc39c).**
