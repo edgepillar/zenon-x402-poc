@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
 import test from 'node:test';
 import { observeServiceCreditOperationDrain as observe } from '../src/service-credit-bounded-operation-drain.js';
 
@@ -58,6 +59,31 @@ await test('synchronous probe failure fails closed', async () => {
 await test('native probe rejection is observed and fails closed', async () => {
   assert.equal(await observe(async () => { throw new Error('synthetic'); }, 1000), false);
 });
+for (const outcome of ['already rejected', 'rejected after timeout', 'DRAINED', 'BUSY']) {
+  await test('a probe returning over budget stays observed and terminal: ' + outcome, async () => {
+    const pending = Promise.withResolvers();
+    let calls = 0, reads = 0;
+    Object.defineProperty(pending.promise, 'then', { get() { reads++; throw new Error('not called'); } });
+    const budget = 20;
+    const result = observe(() => {
+      calls++;
+      // Keep the probe on the stack until the watchdog is overdue.
+      const end = performance.now() + budget + 1;
+      while (performance.now() < end) { /* synchronous work */ }
+      if (outcome === 'already rejected') pending.reject(new Error('synthetic'));
+      return pending.promise;
+    }, budget);
+    // Even an unsettled probe must not defer the refusal to another turn.
+    assert.equal(await Promise.race([result, Promise.resolve('still pending')]), false);
+    if (outcome === 'rejected after timeout') pending.reject(new Error('synthetic'));
+    if (outcome === 'DRAINED' || outcome === 'BUSY') pending.resolve(outcome);
+    // Let node:test detect any rejection that escaped the observer.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await result, false);
+    assert.equal(calls, 1);
+    assert.equal(reads, 0);
+  });
+}
 await test('invalid result data does not become DRAINED', async () => {
   for (const result of [true, false, null, undefined, 1, {}, 'BOUND', '']) {
     assert.equal(await observe(() => result, 1000), false);

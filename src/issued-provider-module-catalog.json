@@ -2727,8 +2727,8 @@
     },
     {
       "path": "src/service-credit-bounded-operation-drain.js",
-      "bytes": 5474,
-      "sha256": "4ea81e010451f91bb8f0ca668dd6bd3966763ea23385bdd0d511c200e4b3eecd",
+      "bytes": 5704,
+      "sha256": "3609f250e501c9047c0ec07cde1a27219be8072b3eb9844fd98c5ecf124dfa83",
       "format": "module"
     },
     {

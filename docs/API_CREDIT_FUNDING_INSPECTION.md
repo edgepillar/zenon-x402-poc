@@ -143,6 +143,11 @@ Preserve the original for reconciliation. When a supported Promise rejects
 and the operation drains, only an explicit replay of the original bytes can
 resolve the uncertain payment through an exact `BOUND` reply.
 
+The payer's drain check also has a deadline. If a probe takes too long to
+return a supported Promise, the observer handles any rejection and reports
+failure immediately. A late result cannot restart polling, release the
+store or authorize another POST.
+
 The payer store checks the revision, status and ambiguity flag together on
 every read. Revision 1 is always `PREPARED`. Each attempt adds an even
 `ATTEMPT_FENCED` revision and an odd outcome revision. Only `OUTCOME_UNKNOWN`
