@@ -918,7 +918,7 @@ test('fixed-POST Zenon funding HTTPS intake remains unmounted and BOUND-only', (
   ]) assert.equal(ownerSource.includes(forbidden), false);
   assert.deepEqual(
     [...clientSource.matchAll(/from '([^']+)';/g)].map(match => match[1]),
-    ['node:util', './zenon-payment.js', './x402-wire.js'],
+    ['node:stream', 'node:util', './zenon-payment.js', './x402-wire.js'],
   );
   assert.doesNotMatch(clientSource, /node:(?:fs|https|http|net|tls)|\.listen\s*\(|createServer/);
   assert.match(clientSource, /redirect: 'manual'/);

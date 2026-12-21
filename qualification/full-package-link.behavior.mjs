@@ -304,7 +304,7 @@ test('link both full role catalogs once from the selected bytes without installe
   });
   assert.deepEqual(result, {
     status: 'APPLICATION_SOURCES_LINKED',
-    buyer: { modules: 182, relativeImports: 487, builtinImports: 341, packageImports: 5,
+    buyer: { modules: 182, relativeImports: 487, builtinImports: 342, packageImports: 5,
       deferredPackageImports: 4, deferredLocalImports: 25 },
     provider: { modules: 108, relativeImports: 325, builtinImports: 220, packageImports: 1,
       deferredPackageImports: 3, deferredLocalImports: 3 },
@@ -626,7 +626,7 @@ function packageGraph(changes = {}, extra = []) {
 
 const suiteCounts = {
   official: { modules: 13, relativeImports: 25, builtinImports: 23, packageImports: 10 },
-  funding: { modules: 73, relativeImports: 198, builtinImports: 154, packageImports: 4 },
+  funding: { modules: 73, relativeImports: 198, builtinImports: 155, packageImports: 4 },
 };
 
 test('the optional source pass links eight real test entries without evaluating them', async () => {

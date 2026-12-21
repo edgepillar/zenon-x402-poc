@@ -53,8 +53,11 @@ export async function loadIssuedFundingSubmission(storeUrl) {
   } finally { hooks.deregister(); }
 }
 
-export function issuedFundingTransport({ store, packet, grantId, activate, loss, prefixedBound }) {
-  if (prefixedBound) assert.equal(loss, 'after-grant');
+export function issuedFundingTransport({ store, packet, grantId, activate, loss, invalidBound }) {
+  if (invalidBound) {
+    assert.equal(loss, 'after-grant');
+    assert.ok(['body-prefix', 'framing', 'partly-read'].includes(invalidBound));
+  }
   let posts = 0, completed = 0;
   async function fetchImpl(url, options) {
     posts++;
@@ -67,16 +70,27 @@ export function issuedFundingTransport({ store, packet, grantId, activate, loss,
     assert.equal(fence.revision, 2);
     assert.equal(fence.paymentHeader, packet.pair.paymentSignatureHeader);
     if (loss !== 'before-grant') assert.equal(activate().grantId, grantId);
-    if (loss && !prefixedBound) {
+    if (loss && !invalidBound) {
       completed++;
       throw new Error('declared funding response loss');
     }
-    const bytes = Buffer.from(prefixedBound ? '\uFEFFBOUND' : 'BOUND');
+    const bytes = Buffer.from(invalidBound === 'body-prefix' ? '\uFEFFBOUND' : 'BOUND');
     const response = { status: 202, url, redirected: false, body: new Response(bytes).body,
       headers: new Headers({
         'Cache-Control': 'private, no-store, max-age=0', 'Content-Type': 'text/plain; charset=utf-8',
         Vary: 'PAYMENT-SIGNATURE', 'X-Content-Type-Options': 'nosniff', 'Content-Length': String(bytes.length),
       }) };
+    if (invalidBound === 'partly-read') {
+      response.body = new ReadableStream({ start(controller) {
+        controller.enqueue(Buffer.from('!'));
+        controller.enqueue(bytes);
+        controller.close();
+      } });
+      const reader = response.body.getReader();
+      assert.equal((await reader.read()).value.toString(), '!');
+      reader.releaseLock();
+    }
+    if (invalidBound === 'framing') response.headers.set('Transfer-Encoding', 'chunked');
     completed++;
     return response;
   }

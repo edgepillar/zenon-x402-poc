@@ -496,7 +496,7 @@ test('construction is inert, exact, default-off, and owns no signer or persisten
   assert.doesNotMatch(SOURCE, /privateKey|mnemonic|keyfile|create.*Signer|process\.env|console\./i);
   assert.deepEqual(
     [...SOURCE.matchAll(/from '([^']+)';/g)].map(match => match[1]),
-    ['node:util', './zenon-payment.js', './x402-wire.js'],
+    ['node:stream', 'node:util', './zenon-payment.js', './x402-wire.js'],
   );
 });
 

@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import { types as utilTypes } from 'node:util';
 
 import { preflightZenonPayment } from './zenon-payment.js';
@@ -37,6 +38,10 @@ const REFLECT_OWN_KEYS = NATIVE_REFLECT.ownKeys;
 const NATIVE_URL = URL;
 const IS_PROMISE = utilTypes.isPromise;
 const IS_PROXY = utilTypes.isProxy;
+const IS_DISTURBED = Readable.isDisturbed;
+const BYTE_LENGTH = OBJECT_GET_OWN_PROPERTY_DESCRIPTOR(
+  OBJECT_GET_PROTOTYPE_OF(Uint8Array.prototype), 'byteLength',
+).get;
 const DEFAULT_FETCH = globalThis.fetch;
 const NATIVE_SET_TIMEOUT = setTimeout;
 const NATIVE_CLEAR_TIMEOUT = clearTimeout;
@@ -322,88 +327,95 @@ function captureSubmission(input, resourceUrl) {
   });
 }
 
-function readHeader(headers, name) {
-  if (headers === null || typeof headers !== 'object' || IS_PROXY(headers)) return null;
-  const get = headers.get;
-  if (typeof get !== 'function') return null;
-  try {
-    const value = REFLECT_APPLY(get, headers, [name]);
-    return value === null || typeof value === 'string' ? value : null;
-  } catch {
-    return null;
-  }
-}
+const RESPONSE_HEADER_NAMES = OBJECT_FREEZE([
+  'cache-control', 'content-type', 'vary', 'x-content-type-options', 'content-length',
+  'content-encoding', 'transfer-encoding', 'trailer',
+  'payment-signature', 'payment-response', 'payment-required',
+]);
 
-function headersAreBounded(headers) {
-  if (headers === null || typeof headers !== 'object' || IS_PROXY(headers)) return false;
-  const entries = headers.entries;
-  if (typeof entries !== 'function') return false;
-  let iterator;
-  try { iterator = REFLECT_APPLY(entries, headers, []); } catch { return false; }
-  if (iterator === null || typeof iterator !== 'object') return false;
+// A missing header must be absent from both views. An unreadable header
+// cannot authorize a challenge, a binding or a terminal rejection.
+function responseHeaders(headers) {
+  if (headers === null || typeof headers !== 'object' || IS_PROXY(headers)) return null;
+  const fields = OBJECT_CREATE(null);
   let count = 0;
   let bytes = 0;
-  try {
-    for (const entry of iterator) {
-      if (!ARRAY_IS_ARRAY(entry) || entry.length !== 2) return false;
-      const [name, value] = entry;
-      if (typeof name !== 'string' || typeof value !== 'string') return false;
-      count += 1;
-      bytes += byteLength(name) + byteLength(value) + 4;
-      if (count > MAX_RESPONSE_HEADER_PAIRS || bytes > MAX_RESPONSE_HEADER_BYTES) return false;
-    }
-  } catch {
-    return false;
+  for (const entry of headers.entries()) {
+    if (++count > MAX_RESPONSE_HEADER_PAIRS || !ARRAY_IS_ARRAY(entry) || entry.length !== 2) return null;
+    const [name, value] = entry;
+    if (typeof name !== 'string' || typeof value !== 'string'
+        || !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name)) return null;
+    bytes += byteLength(name) + byteLength(value) + 4;
+    if (bytes > MAX_RESPONSE_HEADER_BYTES) return null;
+    const key = name.toLowerCase();
+    if (OBJECT_HAS_OWN(fields, key)) return null;
+    fields[key] = value;
   }
-  return true;
+  const get = headers.get;
+  for (const name of RESPONSE_HEADER_NAMES) {
+    if (REFLECT_APPLY(get, headers, [name]) !== (fields[name] ?? null)) return null;
+  }
+  return fields;
 }
 
-async function boundedBody(response) {
-  const body = response.body;
-  const cancelBody = async () => {
-    if (body === null || body === undefined) return;
-    if (typeof body !== 'object' || IS_PROXY(body)) await new NATIVE_PROMISE(() => {});
-    const cancel = body.cancel;
-    if (typeof cancel !== 'function') await new NATIVE_PROMISE(() => {});
-    let cancelled;
-    try { cancelled = REFLECT_APPLY(cancel, body, []); }
-    catch { await new NATIVE_PROMISE(() => {}); }
-    if (!nativePromise(cancelled)) await new NATIVE_PROMISE(() => {});
-    try { await cancelled; }
-    catch { await new NATIVE_PROMISE(() => {}); }
-  };
-  const lengthText = readHeader(response.headers, 'content-length');
-  if (!/^(?:0|[1-9]\d*)$/.test(lengthText ?? '')) {
-    await cancelBody();
-    fail('BODY_INVALID');
-  }
-  const expectedLength = Number(lengthText);
-  if (!Number.isSafeInteger(expectedLength) || expectedLength > MAX_RESPONSE_BODY_BYTES) {
-    await cancelBody();
-    fail('BODY_INVALID');
-  }
-  if (body === null) fail('BODY_INVALID');
-  if (typeof body !== 'object' || IS_PROXY(body)) await new NATIVE_PROMISE(() => {});
-  const getReader = body.getReader;
-  if (typeof getReader !== 'function') fail('BODY_INVALID');
+function responseMetadata(response, resourceUrl, challenge) {
+  try {
+    if (response === null || typeof response !== 'object' || IS_PROXY(response)
+        || response.url !== resourceUrl || response.redirected !== false) return null;
+    const status = response.status;
+    if (challenge ? status !== 402 : ![202, 400, 409].includes(status)) return null;
+    const fields = responseHeaders(response.headers);
+    if (!fields || fields['cache-control'] !== 'private, no-store, max-age=0'
+        || fields['content-type'] !== TEXT_CONTENT_TYPE || fields.vary !== 'PAYMENT-SIGNATURE'
+        || fields['x-content-type-options'] !== 'nosniff'
+        || fields['content-encoding'] !== undefined || fields['transfer-encoding'] !== undefined
+        || fields.trailer !== undefined || fields['payment-signature'] !== undefined
+        || fields['payment-response'] !== undefined
+        || !/^(?:0|[1-9]\d*)$/.test(fields['content-length'] ?? '')) return null;
+    const expectedLength = Number(fields['content-length']);
+    if (!Number.isSafeInteger(expectedLength) || expectedLength > MAX_RESPONSE_BODY_BYTES) return null;
+    const paymentRequired = fields['payment-required'];
+    if (challenge ? !paymentRequired : paymentRequired !== undefined) return null;
+    return { status, expectedLength, paymentRequired };
+  } catch { return null; }
+}
+
+// Only a completed cancellation lets a rejected stream release the client.
+// Otherwise the public deadline still applies and the owner cannot infer drain.
+async function cancelAndWait(target) {
+  try {
+    const cancelled = REFLECT_APPLY(target.cancel, target, []);
+    if (nativePromise(cancelled)) {
+      await cancelled;
+      return;
+    }
+  } catch {}
+  await new NATIVE_PROMISE(() => {});
+}
+
+async function boundedBody(body, expectedLength) {
   let reader;
-  try { reader = REFLECT_APPLY(getReader, body, []); } catch { fail('BODY_INVALID'); }
-  if (reader === null || typeof reader !== 'object' || IS_PROXY(reader)) fail('BODY_INVALID');
+  try { reader = REFLECT_APPLY(body.getReader, body, []); } catch {}
+  if (reader === null || typeof reader !== 'object' || IS_PROXY(reader)) {
+    await cancelAndWait(body);
+    fail('BODY_INVALID');
+  }
   const bytes = NATIVE_BUFFER.alloc(expectedLength);
   let length = 0;
   let emptyReads = 0;
   try {
     while (true) {
       const result = await reader.read();
-      if (
-        result === null
-        || typeof result !== 'object'
-        || typeof result.done !== 'boolean'
-      ) fail('BODY_INVALID');
-      if (result.done) break;
-      const chunk = result.value;
-      if (!utilTypes.isUint8Array(chunk)) fail('BODY_INVALID');
-      const size = chunk.byteLength;
+      if (result === null || typeof result !== 'object' || IS_PROXY(result)) fail('BODY_INVALID');
+      const { done, value: chunk } = result;
+      if (done === true) {
+        if (chunk !== undefined) fail('BODY_INVALID');
+        break;
+      }
+      if (done !== false || !utilTypes.isUint8Array(chunk)) fail('BODY_INVALID');
+      // TypedArray.set copies the internal byte count, even if the chunk
+      // exposes a different byteLength property.
+      const size = REFLECT_APPLY(BYTE_LENGTH, chunk, []);
       if (size > expectedLength - length) fail('BODY_INVALID');
       // Bound no-progress reads too, even if the reader resolves synchronously.
       if (size === 0 && ++emptyReads > MAX_EMPTY_BODY_READS) fail('BODY_INVALID');
@@ -412,58 +424,52 @@ async function boundedBody(response) {
       length += size;
     }
   } catch (error) {
-    let cancelled;
-    try { cancelled = REFLECT_APPLY(reader.cancel, reader, []); }
-    catch { await new NATIVE_PROMISE(() => {}); }
-    if (!nativePromise(cancelled)) await new NATIVE_PROMISE(() => {});
-    try { await cancelled; }
-    catch { await new NATIVE_PROMISE(() => {}); }
+    await cancelAndWait(reader);
     throw error;
   } finally {
-    try { reader.releaseLock(); } catch {}
+    // EOF or cancellation alone cannot establish that the reader detached.
+    // If release is uncertain, only the public deadline may settle.
+    let released = false;
+    try {
+      const result = reader.releaseLock();
+      if (nativePromise(result)) observe(result, () => undefined, () => undefined);
+      const locked = body.locked;
+      released = result === undefined && (locked === undefined || locked === false);
+    } catch {}
+    if (!released) await new NATIVE_PROMISE(() => {});
   }
   if (length !== expectedLength) fail('BODY_INVALID');
   return bytes;
 }
 
-async function disposeRejectedResponse(response) {
-  if (response === null || typeof response !== 'object' || IS_PROXY(response)) {
-    await new NATIVE_PROMISE(() => {});
+async function readResponse(response, resourceUrl, challenge) {
+  const code = challenge ? ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable
+    : ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown;
+  const before = responseMetadata(response, resourceUrl, challenge);
+  let stream;
+  try {
+    if (response !== null && typeof response === 'object' && !IS_PROXY(response)) stream = response.body;
+  } catch {}
+  if (stream === null) fail(code);
+  if (typeof stream !== 'object' || IS_PROXY(stream)) await new NATIVE_PROMISE(() => {});
+  // The native transport returns a body without a Response wrapper. Check
+  // the stream itself before reading so a prior consumer cannot hide bytes.
+  let fresh = false;
+  try {
+    const used = response.bodyUsed;
+    fresh = (used === undefined || used === false) && !IS_DISTURBED(stream);
+  } catch {}
+  if (before === null || !fresh) {
+    await cancelAndWait(stream);
+    fail(code);
   }
-  const body = response.body;
-  if (body === null) return;
-  if (typeof body !== 'object' || IS_PROXY(body)) await new NATIVE_PROMISE(() => {});
-  const cancel = body.cancel;
-  if (typeof cancel !== 'function') await new NATIVE_PROMISE(() => {});
-  let cancelled;
-  try { cancelled = REFLECT_APPLY(cancel, body, []); }
-  catch { await new NATIVE_PROMISE(() => {}); }
-  if (!nativePromise(cancelled)) await new NATIVE_PROMISE(() => {});
-  try { await cancelled; }
-  catch { await new NATIVE_PROMISE(() => {}); }
-}
-
-async function rejectResponse(response, code) {
-  await disposeRejectedResponse(response);
-  fail(code);
-}
-
-function responseMetadataIsExact(response, resourceUrl) {
-  if (
-    response === null
-    || typeof response !== 'object'
-    || IS_PROXY(response)
-    || response.url !== resourceUrl
-    || response.redirected !== false
-    || !Number.isSafeInteger(response.status)
-    || !headersAreBounded(response.headers)
-  ) return false;
-  return readHeader(response.headers, 'cache-control') === 'private, no-store, max-age=0'
-    && readHeader(response.headers, 'content-type') === TEXT_CONTENT_TYPE
-    && readHeader(response.headers, 'vary') === 'PAYMENT-SIGNATURE'
-    && readHeader(response.headers, 'x-content-type-options') === 'nosniff'
-    && readHeader(response.headers, 'content-encoding') === null
-    && readHeader(response.headers, 'trailer') === null;
+  const body = await boundedBody(stream, before.expectedLength);
+  // A transport can return mutable Headers. Never combine a status or
+  // challenge from one observation with a body framed by another.
+  const after = responseMetadata(response, resourceUrl, challenge);
+  if (!after || after.status !== before.status || after.expectedLength !== before.expectedLength
+      || after.paymentRequired !== before.paymentRequired) fail(code);
+  return { ...before, body };
 }
 
 function nativePromise(value) {
@@ -570,18 +576,8 @@ function runAttempt(configuration, paymentHeader, classify) {
 }
 
 async function classifyChallengeResponse(response, resourceUrl) {
-  if (!responseMetadataIsExact(response, resourceUrl) || response.status !== 402) {
-    await rejectResponse(response, ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable);
-  }
-  const body = await boundedBody(response);
-  if (!body.equals(CHALLENGE_BODY)) {
-    fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable);
-  }
-  if (
-    readHeader(response.headers, 'payment-signature') !== null
-    || readHeader(response.headers, 'payment-response') !== null
-  ) fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable);
-  const header = readHeader(response.headers, 'payment-required');
+  const { body, paymentRequired: header } = await readResponse(response, resourceUrl, true);
+  if (!body.equals(CHALLENGE_BODY)) fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable);
   const paymentRequired = parseCanonicalHeader(
     header,
     validatePaymentRequired,
@@ -609,31 +605,14 @@ async function classifyChallengeResponse(response, resourceUrl) {
 }
 
 async function classifyPaymentResponse(response, resourceUrl, ambiguityWasLatched) {
-  if (!responseMetadataIsExact(response, resourceUrl)) {
-    await rejectResponse(response, ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown);
-  }
-  const body = await boundedBody(response);
-  const protocolHeadersAbsent = readHeader(response.headers, 'payment-required') === null
-    && readHeader(response.headers, 'payment-response') === null
-    && readHeader(response.headers, 'payment-signature') === null;
-  if (response.status === 202 && body.equals(BOUND_BODY)) {
-    if (!protocolHeadersAbsent) fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown);
+  const { status, body } = await readResponse(response, resourceUrl, false);
+  if (status === 202 && body.equals(BOUND_BODY)) {
     return exactRecord([['status', 'BOUND']]);
   }
-  if (
-    !ambiguityWasLatched
-    && protocolHeadersAbsent
-    && response.status === 400
-    && body.equals(REJECTED_BODY)
-  ) {
+  if (!ambiguityWasLatched && status === 400 && body.equals(REJECTED_BODY)) {
     fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.paymentRejected);
   }
-  if (
-    !ambiguityWasLatched
-    && protocolHeadersAbsent
-    && response.status === 409
-    && body.equals(CONFLICT_BODY)
-  ) {
+  if (!ambiguityWasLatched && status === 409 && body.equals(CONFLICT_BODY)) {
     fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.paymentConflict);
   }
   fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown);

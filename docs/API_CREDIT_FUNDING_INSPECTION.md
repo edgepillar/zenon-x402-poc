@@ -104,12 +104,35 @@ on repeated calls without invoking SQLite again. The outer coordinator's
 observation budget includes input EOF, inspection and result write. Its
 guards enclose the synchronous snapshot and cannot cancel a native call.
 
+The payer also closes each file descriptor once during store creation,
+parent directory sync, header reads and inactive journal checks. If a
+close throws or returns an unexpected value, the operation withholds
+its result. The process keeps the path and any observed database identity
+reserved. Closing the SQLite connection cannot resolve a failed journal
+descriptor close. Preserve the files for review.
+
 ## Historical facts grant no new authority
 
 The V1 result reports `ABSENT` or the recorded local `PREPARED`, `ATTEMPT_FENCED`,
 `OUTCOME_UNKNOWN`, `BOUND`, `PAYMENT_REJECTED` or `PAYMENT_CONFLICT` status.
 `ATTEMPT_FENCED` is not normalized into another persisted record. An absent
 record produces no manufactured stored checkpoint.
+
+The funding client requires a fresh response body. It counts the bytes
+actually copied and expects EOF without a final value. If it cannot confirm
+reader release, the public deadline still applies, but this client stays
+busy. A matching suffix on a partly read stream cannot establish `BOUND`,
+rejection or conflict. After an uncertain submission, keep the original
+payment and its reservation for reconciliation.
+
+The payer store checks the revision, status and ambiguity flag together on
+every read. Revision 1 is always `PREPARED`. Each attempt adds an even
+`ATTEMPT_FENCED` revision and an odd outcome revision. Only `OUTCOME_UNKNOWN`
+permits another attempt, and it sets the ambiguity flag permanently. A first
+`BOUND` at revision 3 has no ambiguity. A later `BOUND` retains the flag.
+Rejection and conflict are possible only at revision 3 without ambiguity.
+An inconsistent row stops the read without repair. These checks cannot
+detect substitution of an entire, internally consistent history.
 
 Every result keeps reconciliation required, the spending reservation unchanged,
 and payment/signing/funding-submit/service-dispatch/grant activation disabled.
