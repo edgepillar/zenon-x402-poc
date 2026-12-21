@@ -56,21 +56,21 @@ describes revision and PR parent selection.
 
 Run `python3 -I -S -B qualification/check-clean-preparation.py --candidate`
 to assemble the 17 synthetic inputs and v11 manifest without installing
-packages or writing files. The [workload example](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#try-a-custom-g1-workload-in-memory)
+packages or writing files. The [workload example](docs/linux-acceptance/purchase.md#try-a-custom-g1-workload-in-memory)
 shows how to supply your own 100 request IDs and cost limits, inspect
 the resulting bytes and check replay and recovery. Use
-[`--handoff-refusal`](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#rehearse-the-handoff-refusal-in-memory)
+[`--handoff-refusal`](docs/linux-acceptance/requests.md#rehearse-the-handoff-refusal-in-memory)
 to compare that reference with the expected v12 response to a changed
 payment hash. Both examples use invalid credentials and proofs.
 Linux acceptance remains open.
 
-For a new synthetic purchase, [prepare and rehearse a selected workload](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#try-the-version-3-rehearsal-in-memory)
+For a new synthetic purchase, [prepare and rehearse a selected workload](docs/linux-acceptance/fresh.md#try-the-version-3-rehearsal-in-memory)
 in one command. Version 3 of the public input binds the 100 requests and
 batch size to the same reviewed document as the public identities, ports
-and funding window. The [version 4 example](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#choose-disk-limits-and-confirmation-timing-in-version-4)
+and funding window. The [version 4 example](docs/linux-acceptance/fresh.md#choose-disk-limits-and-confirmation-timing-in-version-4)
 also sets disk and timing limits and rehearses two waits before confirmation.
 Keep the two output lines private.
-Use the [fresh refusal rehearsal](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#rehearse-a-fresh-payment-mismatch)
+Use the [fresh refusal rehearsal](docs/linux-acceptance/fresh.md#rehearse-a-fresh-payment-mismatch)
 to check the expected response to a changed payment hash before opening a task.
 
 ### Capacity checks and runtime dependencies

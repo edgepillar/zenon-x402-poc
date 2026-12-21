@@ -37,7 +37,7 @@ With all eight options enabled, both roles reported `READY`. The installed
 SDK and other export checks, application probes, startup refusal checks
 and all **17 official x402 mock interop cases** passed. The last suite
 started was payer recovery. The job never verified the 27 funding cases
-as a group. Both final integrity checks passed. The [test correction](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#hosted-package-admission)
+as a group. Both final integrity checks passed. The [test correction](docs/linux-acceptance/hosted.md#hosted-package-admission)
 still needs an installed run. G1 remains open.
 
 **The [first hosted runtime attempt](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50727604745/attempts/1)
