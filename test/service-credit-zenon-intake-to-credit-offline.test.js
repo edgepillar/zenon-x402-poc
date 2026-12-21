@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { chmodSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import {
+  chmodSync, lstatSync, mkdtempSync, readdirSync, realpathSync, rmdirSync, unlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import nodeTest from 'node:test';
@@ -431,6 +433,9 @@ nodeTest(
     let serviceStore = null;
     let session = null;
     let closeUnconfirmed = false;
+    let completed = false;
+    let root;
+    const originals = new Map();
 
     async function closeResources({ keepServiceStore = false } = {}) {
       // A failed close may already have changed ownership. Never try it
@@ -455,7 +460,20 @@ nodeTest(
     t.after(async () => {
       try {
         await closeResources();
-        if (directory !== null) rmSync(directory, { recursive: true, force: true });
+        if (!completed) return;
+        const current = lstatSync(directory, { bigint: true });
+        assert.ok(current.isDirectory() && current.dev === root.dev && current.ino === root.ino
+          && current.uid === root.uid && current.mode === root.mode);
+        assert.equal(originals.size, 3);
+        assert.deepEqual(readdirSync(directory).sort(), [...originals.keys()].sort());
+        for (const [name, original] of originals) {
+          const file = lstatSync(join(directory, name), { bigint: true });
+          assert.ok(file.isFile() && file.dev === original.dev && file.ino === original.ino
+            && file.uid === original.uid && file.uid === root.uid && file.nlink === 1n
+            && file.mode === original.mode && (file.mode & 0o7777n) === 0o600n);
+        }
+        for (const name of originals.keys()) unlinkSync(join(directory, name));
+        rmdirSync(directory);
       } catch {
         throw testFailure('CLEANUP');
       }
@@ -464,6 +482,7 @@ nodeTest(
     try {
       directory = realpathSync(mkdtempSync(join(tmpdir(), 'zenon-intake-to-credit-')));
       chmodSync(directory, 0o700);
+      root = lstatSync(directory, { bigint: true });
       const serviceConfiguration = {
         databasePath: join(directory, 'service-credit.sqlite'),
         allowedRoot: directory,
@@ -487,6 +506,9 @@ nodeTest(
       serviceStore = ServiceCreditSqliteStore.create(serviceConfiguration);
       serviceStore.registerOffer(offer());
       intakeStore = createZenonFundingIntakeSqliteStore(intakeConfiguration);
+      for (const name of ['service-credit.sqlite', 'funding-intake.sqlite']) {
+        originals.set(name, lstatSync(join(directory, name), { bigint: true }));
+      }
 
       const makeAdapter = () => createZenonFundingIntakeHttpAdapter({
         store: intakeStore,
@@ -559,6 +581,9 @@ nodeTest(
       assert.equal(Object.hasOwn(boundResponse.headers, 'payment-response'), false);
       const boundRow = structuredClone(selectionRow());
       assert.equal(boundRow.status, 'BOUND');
+      const { observerFileName } = boundRow.binding;
+      assert.match(observerFileName, /^funding-observer-[0-9a-f]{64}\.sqlite$/);
+      originals.set(observerFileName, lstatSync(join(directory, observerFileName), { bigint: true }));
       assert.equal(boundRow.binding.transactionHash, payment.payload.transaction.hash);
       assert.equal(
         boundRow.binding.observerTarget.transactionId,
@@ -752,6 +777,7 @@ nodeTest(
       assert.deepEqual(serviceStore.load(), reopenedBeforeReplay);
       assert.equal(executionCalls, 1);
       assert.equal(serviceStore.load().state.grants.length, 1);
+      completed = true;
     } catch {
       throw testFailure(stage);
     }
