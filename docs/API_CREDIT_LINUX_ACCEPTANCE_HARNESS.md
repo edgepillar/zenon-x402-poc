@@ -1018,6 +1018,33 @@ official x402 imports and four SDK imports from the eight suite entries.
 See the [suite table](#optional-package-test-suites) for the individual
 cases that still require execution.
 
+The installed source linker also passes both original catalogs through
+the [application source guard](../src/api-credit-module-source-guard.js).
+Each guard checks the same bytes used for VM linking and checks Node's
+resolution for every declared caller. No probe row is added. The hosted
+proposal and the managed linker use the same checks. The managed link
+receipt keeps its existing format.
+
+| Entry in `sourceGuards` | Catalog rows | Absent scopes per pass | Resolved caller edges |
+| --- | ---: | ---: | ---: |
+| `buyer` | 587 | 69 | 9 |
+| `provider` | 513 | 69 | 4 |
+
+Before each role's preflight and again after linking, the checker inspects
+66 undeclared manifest locations under the selected `node_modules` and
+three under the reviewed `src`. Any entry at those locations or an
+unreadable location stops the check. For `buyer-guard-before-scope-N`
+or `provider-guard-after-scope-N`, count from one in the sorted list of
+ancestor `package.json` paths absent from that role's catalog. For
+`buyer-guard-row-N` or `provider-guard-row-N`, count from one in that
+catalog's full row order, including local sources.
+
+The guard uses a read-only byte cache and explicit caller URLs. It does
+not register loader hooks, observe a live module load or exercise the
+CLI's file descriptor checks. Changed files between observations can
+escape detection. Use both real admission checks on a fresh installation
+before drawing conclusions about CLI readiness.
+
 `EXISTING_PACKAGE_SOURCES_LINKED` records the local Node version and
 source counts. It leaves fresh installation and module admission at
 `NOT_ESTABLISHED`. The VM does not evaluate the packages, applications

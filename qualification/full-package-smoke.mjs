@@ -52,7 +52,8 @@ function catalog(role, source, retainModules) {
   const sha256 = hash(raw);
   assert.ok(admission.includes('const CATALOG_BYTES = ' + raw.length + ';'));
   assert.ok(admission.includes("const CATALOG_SHA256 = '" + sha256 + "';"));
-  const { version, rows, edges } = JSON.parse(raw);
+  const manifest = JSON.parse(raw);
+  const { version, rows, edges } = manifest;
   assert.equal(version, 1);
   const paths = new Set(rows.map(row => row.path));
   assert.equal(paths.size, rows.length);
@@ -80,7 +81,7 @@ function catalog(role, source, retainModules) {
     assert.ok(path.startsWith('node_modules/') && paths.has(path));
   }
   const bootstrap = { cli: 'src/' + role + '-cli.js', entry, admission };
-  return { sha256, sources: rows.length - packages.length, rows, packages, edges, modules, bootstrap };
+  return { sha256, sources: rows.length - packages.length, manifest, rows, packages, edges, modules, bootstrap };
 }
 
 function planInputs(source, retainModules = false) {
@@ -914,7 +915,7 @@ export async function checkAssetResolution(role, load, install, mark = () => {})
 
 // The smoke module and the application callers can have different resolution roots.
 // Check every catalog edge, including repeated specifiers from different parents.
-function resolvePackageTargets({ buyer, provider }, root, resolve, mark) {
+function resolvePackageTargets({ buyer, provider }, root, resolve, mark, callers) {
   const url = path => new URL(path, root).href;
   mark('parent-url');
   // Probe parent support against this checkout even when only the package
@@ -923,9 +924,10 @@ function resolvePackageTargets({ buyer, provider }, root, resolve, mark) {
   assert.equal(resolve('./zenon-payment.js', probe), probe);
   const targets = new Map();
   for (const [role, edges] of [['buyer', buyer.edges], ['provider', provider.edges]]) {
+    const lookup = callers ? callers[role].lookup : resolve;
     for (const [index, { parent, specifier, path }] of edges.entries()) {
       mark(role + '-import-' + (index + 1));
-      assert.equal(resolve(specifier, url(parent)), url(path));
+      assert.equal(lookup(specifier, url(parent)), url(path));
       if (targets.has(specifier)) assert.equal(targets.get(specifier), path);
       targets.set(specifier, path);
     }
@@ -952,11 +954,75 @@ function resolvePackageTargets({ buyer, provider }, root, resolve, mark) {
   return targets;
 }
 
+// Exercise the application's pure source guard on the unmodified catalog.
+// No loader hooks are registered. The other checkout supplies only dependencies.
+export function preflightLinkedCatalog(role, manifest, { root, source, resolve, metadata = lstatSync }, mark) {
+  mark(role + '-guard');
+  let checked = 0, preflight = true;
+  const guard = createApiCreditModuleSourceGuard(root.href, manifest, Object.freeze((path, size) => {
+    if (preflight) mark(role + '-guard-row-' + (++checked));
+    return { mode: 'SOURCE', source: source(path, size) };
+  }), Object.freeze(name => isBuiltin(name)));
+  const paths = new Set(manifest.rows.map(row => row.path));
+  const absent = new Set();
+  for (const path of paths) {
+    for (let dir = posix.dirname(path); dir !== '.'; dir = posix.dirname(dir)) {
+      const scope = dir + '/package.json';
+      if (!paths.has(scope)) absent.add(scope);
+    }
+  }
+  const scopes = [...absent].sort();
+  function checkScopes(phase) {
+    for (const [index, name] of scopes.entries()) {
+      mark(role + '-guard-' + phase + '-scope-' + (index + 1));
+      const base = name.startsWith('node_modules/') ? root : new URL('../', import.meta.url);
+      // A named entry of any type, including a dangling symlink, is a conflict.
+      assert.equal(metadata(new URL(name, base), { throwIfNoEntry: false }), undefined);
+    }
+  }
+  checkScopes('before');
+  mark(role + '-guard-preflight');
+  assert.equal(guard.preflight(), 'READY');
+  assert.equal(checked, paths.size);
+  preflight = false;
+  const pending = new Set(manifest.edges.map(edge => new URL(edge.parent, root).href + '\n' + edge.specifier));
+  return {
+    lookup(specifier, parentURL) {
+      const key = parentURL + '\n' + specifier;
+      assert.ok(pending.has(key));
+      const result = guard.resolve(specifier, { parentURL }, (name, context) => ({
+        url: resolve(name, context.parentURL),
+      }));
+      pending.delete(key);
+      return result.url;
+    },
+    finish() {
+      checkScopes('after');
+      mark(role + '-guard-final');
+      assert.equal(pending.size, 0);
+      assert.equal(guard.status(), 'READY');
+      return { rows: paths.size, absentScopes: scopes.length, resolvedEdges: manifest.edges.length };
+    },
+  };
+}
+
 export async function linkSelectedSources(ports, mark = () => {}, withSuites = false) {
   mark('source-inputs');
-  const selected = planInputs(read, true);
-  const targets = resolvePackageTargets(selected, ports.root, ports.resolve, mark);
-  const packages = await linkPackageModules(selected.buyer.packages, { ...ports, targets }, mark);
+  // Pass the very same bytes to both role guards and the VM linker.
+  const bytes = new Map();
+  function source(path, size) {
+    if (!bytes.has(path)) {
+      bytes.set(path, path.startsWith('node_modules/') ? ports.readPackage(path, size) : read(path));
+    }
+    return bytes.get(path);
+  }
+  const selected = planInputs(source, true);
+  const callers = {};
+  for (const role of ['buyer', 'provider']) {
+    callers[role] = preflightLinkedCatalog(role, selected[role].manifest, { ...ports, source }, mark);
+  }
+  const targets = resolvePackageTargets(selected, ports.root, ports.resolve, mark, callers);
+  const packages = await linkPackageModules(selected.buyer.packages, { ...ports, readPackage: source, targets }, mark);
   mark('package-require-map');
   assert.equal(packages.requires.sha256, REQUIRE_SITES);
   // Inspect namespace keys only. Binding values are uninitialized until evaluation.
@@ -966,12 +1032,16 @@ export async function linkSelectedSources(ports, mark = () => {}, withSuites = f
     const provided = Object.getOwnPropertyNames(mod.namespace);
     for (const name of entryNames.get(specifier)) assert.ok(provided.includes(name));
   }
-  return {
+  const result = {
     status: 'SELECTED_PACKAGE_SOURCES_LINKED', packageRowsSha256: PACKAGES, packages: packages.counts,
     requires: packages.requires,
-    ...await linkGraphs(selected, read, mark, { ...packages, targets, root: ports.root, resolve: ports.resolve }, withSuites),
+    ...await linkGraphs(selected, source, mark, { ...packages, targets, root: ports.root, resolve: ports.resolve }, withSuites),
+    sourceGuards: { buyer: callers.buyer.finish(), provider: callers.provider.finish() },
     applicationsExecuted: 0, packagesEvaluated: 0, moduleAdmission: 'NOT_ESTABLISHED',
   };
+  mark('package-link-result');
+  requireLinkedCatalogs(result, withSuites);
+  return result;
 }
 
 function linkInstalled(mark, withSuites = false, root = new URL('../', import.meta.url)) {
@@ -1007,9 +1077,7 @@ export async function compareExistingLinks(tree, mark, { runtime = process, phys
   const result = await link(mark, true, pathToFileURL(tree + '/'));
   mark('existing-recheck');
   assert.deepEqual(directory(), before);
-  requireLinkedCatalogs(result);
-  assert.equal(result.suites.official.packageImports, 10);
-  assert.equal(result.suites.funding.packageImports, 4);
+  requireLinkedCatalogs(result, true);
   return { ...result, status: 'EXISTING_PACKAGE_SOURCES_LINKED', nodeVersion: runtime.versions.node,
     testsExecuted: 0, freshInstall: 'NOT_ESTABLISHED' };
 }
@@ -1035,8 +1103,18 @@ async function managedRequest(runtime, request) {
   assert.equal(await readReceipts(runtime.stdin, request.length + 1), request + '\n');
 }
 
-function requireLinkedCatalogs(result) {
+function requireLinkedCatalogs(result, withSuites = false) {
   assert.equal(result.status, 'SELECTED_PACKAGE_SOURCES_LINKED');
+  assert.deepEqual(result.sourceGuards, {
+    buyer: { rows: 587, absentScopes: 69, resolvedEdges: 9 },
+    provider: { rows: 513, absentScopes: 69, resolvedEdges: 4 },
+  });
+  if (withSuites) {
+    assert.equal(result.suites.official.packageImports, 10);
+    assert.equal(result.suites.funding.packageImports, 4);
+  } else {
+    assert.ok(!Object.hasOwn(result, 'suites'));
+  }
   assert.equal(result.packageRowsSha256, PACKAGES);
   assert.equal(result.requires.sha256, REQUIRE_SITES);
   assert.equal(result.applicationsExecuted, 0);
@@ -1055,7 +1133,6 @@ export async function managedLinkLine(runtime, link) {
   await managedRequest(runtime, 'link');
   const result = await link();
   const packageFiles = requireLinkedCatalogs(result);
-  assert.ok(!Object.hasOwn(result, 'suites'));
   return JSON.stringify({ applicationsExecuted: 0, moduleAdmission: result.moduleAdmission,
     nodeVersion: runtime.versions.node, packageFiles, packagesEvaluated: 0,
     status: result.status }) + '\n';
