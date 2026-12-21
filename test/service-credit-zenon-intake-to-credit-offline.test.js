@@ -430,14 +430,31 @@ nodeTest(
     let observerStore = null;
     let serviceStore = null;
     let session = null;
+    let closeUnconfirmed = false;
+
+    async function closeResources({ keepServiceStore = false } = {}) {
+      // A failed close may already have changed ownership. Never try it
+      // again from the after hook or remove a directory still in use.
+      if (closeUnconfirmed) throw testFailure('CLEANUP');
+      closeUnconfirmed = true;
+      assert.equal(await session?.close(), undefined);
+      session = null;
+      assert.equal(await adapter?.close(), undefined);
+      adapter = null;
+      assert.equal(observerStore?.close(), undefined);
+      observerStore = null;
+      assert.equal(intakeStore?.close(), undefined);
+      intakeStore = null;
+      if (!keepServiceStore) {
+        assert.equal(serviceStore?.close(), undefined);
+        serviceStore = null;
+      }
+      closeUnconfirmed = false;
+    }
 
     t.after(async () => {
       try {
-        try { await session?.close(); } catch {}
-        try { await adapter?.close(); } catch {}
-        try { observerStore?.close(); } catch {}
-        try { intakeStore?.close(); } catch {}
-        try { serviceStore?.close(); } catch {}
+        await closeResources();
         if (directory !== null) rmSync(directory, { recursive: true, force: true });
       } catch {
         throw testFailure('CLEANUP');
@@ -556,12 +573,7 @@ nodeTest(
       assert.equal(serviceStore.load().state.grants.length, 0);
 
       stage = 'INTAKE_RESTART';
-      await adapter.close();
-      adapter = null;
-      intakeStore.close();
-      intakeStore = null;
-      serviceStore.close();
-      serviceStore = null;
+      await closeResources();
       stage = 'INTAKE_RESTART_REOPEN_STORES';
       serviceStore = ServiceCreditSqliteStore.openExisting(serviceConfiguration);
       intakeStore = openZenonFundingIntakeSqliteStore(intakeConfiguration);
@@ -596,10 +608,7 @@ nodeTest(
       assert.equal(policyCalls, 1);
       assert.equal(serviceStore.load().state.grants.length, 0);
       for (const response of intakeResponses) assert.notEqual(response.statusCode, 200);
-      await adapter.close();
-      adapter = null;
-      intakeStore.close();
-      intakeStore = null;
+      await closeResources({ keepServiceStore: true });
 
       stage = 'OBSERVER_READY';
       observerStore = openZenonFundingObserverSqliteStore({
@@ -711,12 +720,7 @@ nodeTest(
       assert.equal(executionCalls, 1);
 
       stage = 'DURABLE_RESTART';
-      await session.close();
-      session = null;
-      observerStore.close();
-      observerStore = null;
-      serviceStore.close();
-      serviceStore = null;
+      await closeResources();
       serviceStore = ServiceCreditSqliteStore.openExisting(serviceConfiguration);
       observerStore = openZenonFundingObserverSqliteStore({
         databasePath: join(directory, retainedRow.binding.observerFileName),

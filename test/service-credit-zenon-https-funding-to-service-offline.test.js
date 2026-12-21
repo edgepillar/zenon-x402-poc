@@ -172,26 +172,27 @@ function createTestCleanup(t) {
   }
 
   function retainStore(store) {
-    stores.set(store, { closed: false });
+    if (!stores.has(store)) stores.set(store, { state: 'OPEN' });
     return store;
   }
 
   function markStoreClosed(store) {
     const record = stores.get(store);
-    if (record === undefined || record.closed) return;
-    record.closed = true;
+    if (record === undefined || record.state !== 'OPEN') return;
+    record.state = 'CLOSED';
     events.push('STORE_CLOSED_BY_OWNER');
   }
 
   function closeStore(store) {
     const record = stores.get(store);
-    if (record === undefined || record.closed) return;
-    try {
-      store.close();
-    } finally {
-      record.closed = true;
-      events.push('STORE_CLOSE');
-    }
+    if (record === undefined || record.state === 'CLOSED') return;
+    // A throw may follow a partial close. Keep that uncertainty across
+    // cleanup calls instead of closing twice or removing the fixture.
+    if (record.state !== 'OPEN') throw fixedFailure('CLEANUP_STORE');
+    record.state = 'UNCONFIRMED';
+    if (store.close() !== undefined) throw fixedFailure('CLEANUP_STORE');
+    record.state = 'CLOSED';
+    events.push('STORE_CLOSE');
   }
 
   function closeOwner(owner) {
@@ -348,7 +349,7 @@ function createTestCleanup(t) {
         ).length,
         nativeHandles: [...nativeHandles.values()].filter(record => !record.closed).length,
         timers: timers.size,
-        openStores: [...stores.values()].filter(record => !record.closed).length,
+        openStores: [...stores.values()].filter(record => record.state !== 'CLOSED').length,
         directories: directories.size,
         ownerOutcomes: Object.freeze(owners.map(record => record.closeOutcome)),
         events: Object.freeze([...events]),
@@ -387,7 +388,7 @@ function createTestCleanup(t) {
 
         if (!unsafe) {
           for (const store of stores.keys()) {
-            try { closeStore(store); } catch { failed = true; }
+            try { closeStore(store); } catch { unsafe = true; }
           }
         }
         for (const group of deadlineGroups) {
