@@ -179,7 +179,7 @@ at the commitment height.
 
 ### Linux acceptance
 
-The [retained funding variant](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#clean-acceptance-with-retained-funding-spv)
+The [retained funding variant](linux-acceptance/staging.md#clean-acceptance-with-retained-funding-spv)
 requires a version 11 manifest with a pinned `fundingSpv` selection. Before
 starting the observer, the runner compares the original transaction hash
 and the commitment Momentum height and hash with the provider attestation.

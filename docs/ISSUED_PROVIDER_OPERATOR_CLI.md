@@ -45,7 +45,7 @@ For a nonempty UTF-8 public profile that fails decoding, RUN can emit
 `ISSUED_PROVIDER_HELD`. The exit code remains 4. A stop, a failed
 cleanup or lost package readiness suppresses the extra line. Treat both
 forms as held. The stage grants no retry or release authority. See the
-[optional startup check](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#check-the-installed-provider-cli-before-supplying-tls-material).
+[optional startup check](linux-acceptance/hosted.md#check-the-installed-provider-cli-before-supplying-tls-material).
 
 ## Input ownership
 
@@ -249,7 +249,7 @@ All top-level fields are required:
   for expiry or revocation after the last debit, and full-width execution clocks
   and revision. This check sizes a single grant without issuing one.
   It assumes the shortest distinct request IDs and one-unit ceilings. Use the
-  [request planner](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#plan-the-100-original-service-requests)
+  [request planner](linux-acceptance/requests.md#plan-the-100-original-service-requests)
   to size the actual IDs and cost ceilings. Restored modes still validate the
   original terms without a fresh issuance clock or the new receipt reserve.
 - For the fixed receipt policy, each proposed write with a pending execution
@@ -302,7 +302,7 @@ All top-level fields are required:
   of the request target, names and values with one byte to spare. This
   requires 20 bytes above the raw lookup count. Larger numeric values
   or a longer ID can require more room.
-  The [Linux planner](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#plan-the-clean-grant-before-preparing-service-requests)
+  The [Linux planner](linux-acceptance/requests.md#plan-the-clean-grant-before-preparing-service-requests)
   also checks the supplied original and the full request headers when
   available. Existing recovery modes keep their original admission rules.
 - `journal` explicitly names directory, allowedRoot, maxRecords and maxFileBytes.
