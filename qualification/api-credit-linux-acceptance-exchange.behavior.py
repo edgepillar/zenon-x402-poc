@@ -203,8 +203,10 @@ def capture_file(files, name, *, incomplete=None):
 
 def live_file_sample(count=0):
     return dict(payer=(7, 42, 12, 0o600, 4096 + count, 100, 200),
+                spending=(7, 43, 12, 0o600, 8192, 100, 200),
                 service=(7, 44, 12, 0o600, 8192 + count, 100, 200),
-                intake=(7, 45, 12, 0o600, 8192 + count, 100, 200))
+                intake=(7, 45, 12, 0o600, 8192, 100, 200),
+                observer=(7, 46, 12, 0o600, 8192, 100, 200))
 
 
 class Transcript:
@@ -3071,10 +3073,15 @@ class ExchangeTests(unittest.TestCase):
 
     def test_service_files_must_match_at_each_batch_and_after_provider_close(self):
         self.exercise_candidate([(1010000, 0, "BUYER_EXCHANGE", "live-payer"),
+                                 (1010000, 0, "BUYER_EXCHANGE", "live-spending"),
+                                 (1010000, 0, "BUYER_EXCHANGE", "live-observer"),
+                                 (1010000, 0, "BUYER_EXCHANGE", "aliased-observer"),
                                  (1010000, 0, "BUYER_EXCHANGE", "live-service"),
                                  (1010000, 0, "BUYER_EXCHANGE", "aliased-service"),
                                  (1010000, 0, "BUYER_EXCHANGE", "live-intake"),
                                  (1010000, 0, "LEDGER_BEFORE", "changed-service-after-close"),
+                                 (1010000, 0, "LEDGER_BEFORE", "changed-spending-after-close"),
+                                 (1010000, 0, "LEDGER_BEFORE", "changed-observer-after-close"),
                                  (1010000, 0, "LEDGER_BEFORE", "changed-intake-after-close")])
 
     def test_run_budget_includes_recovery_and_refuses_the_exact_deadline(self):
@@ -4348,10 +4355,11 @@ class ExchangeTests(unittest.TestCase):
                     slots[observer_reply] = b"observer 7:47:201\n"
                 if fault == "stores-spending-reply":
                     slots[spending_reply] = b"spending 7:43:202\n"
-            result = exchange(*args, **kwargs)
-            record(args[2], args[3])
+            # The runner prepares the observer before handoff and its first file sample.
             if args[3] == "run":
                 kwargs["prepare_observer"]()
+            result = exchange(*args, **kwargs)
+            record(args[2], args[3])
             return result
 
         def stopped(*args):
@@ -4952,6 +4960,8 @@ class ExchangeTests(unittest.TestCase):
         scratch = Path("/owned")
         argv = ["runner", "--execute-candidate", str(scratch / "manifest.private.json"),
                 "--manifest-sha256", digest]
+        live_faults = {"live-" + role for role in scope["DATABASE_ROLES"]} | {"aliased-service", "aliased-observer"}
+        closed_faults = {"changed-" + role + "-after-close" for role in scope["DATABASE_ROLES"]}
         for expires_at, pin_seconds, expected_stage, drift in cases:
             with self.subTest(expires_at=expires_at, pin_seconds=pin_seconds, drift=drift, stage=expected_stage):
                 clock.now = 10
@@ -4959,13 +4969,13 @@ class ExchangeTests(unittest.TestCase):
                 refused_before_probe = drift in ("expired-at-probe", "reversed-after-replay")
                 retained = drift in ("retained", "bad-receipt", "observer-delay", "retained-complete",
                                      "retained-reader-mismatch")
-                complete = drift in ("complete", "retained-complete", "late-ledger", "changed-payer-after-close",
-                                     "usage-unavailable", "usage-no-baseline", "usage-regressed",
-                                     "journal-size-change", "changed-service-after-close",
-                                     "changed-intake-after-close", "wrong-authorization",
-                                     "late-probe", "late-probe-close-failed", "expired-at-probe", "reversed-after-replay",
-                                     "expired-during-probe", "reversed-probe-clock", "unavailable-probe-clock",
-                                     "probe-window-refused", "last-live-ms")
+                complete = drift in closed_faults or drift in (
+                    "complete", "retained-complete", "late-ledger",
+                    "usage-unavailable", "usage-no-baseline", "usage-regressed",
+                    "journal-size-change", "wrong-authorization",
+                    "late-probe", "late-probe-close-failed", "expired-at-probe", "reversed-after-replay",
+                    "expired-during-probe", "reversed-probe-clock", "unavailable-probe-clock",
+                    "probe-window-refused", "last-live-ms")
                 argv[1] = scope["SPV_MODE"] if retained else "--execute-candidate"
                 if retained:
                     fixture_window["maximumInitialAgeSeconds"] = 5
@@ -5155,9 +5165,14 @@ class ExchangeTests(unittest.TestCase):
                                     fundingSubmitBytesWritten=len(commands[2]), fundingObservedBeforeRefusal=True)
                     if name == "run":
                         buyer_credentials.append(credential)
-                        if complete or drift in ("live-payer", "live-service", "live-intake", "aliased-service"):
-                            for n in range(3):
-                                self.assertEqual(_kwargs["observe_service_files"](), live_file_sample(n))
+                        if complete or drift in live_faults:
+                            for n in (0, 50, 100, 100):
+                                sample = _kwargs["observe_service_files"]()
+                                expected = live_file_sample(n)
+                                if capture_fault and capture_fault.startswith("stores-"):
+                                    for role in ("spending", "observer"):
+                                        expected[role] = (7, expected[role][1], 12, stat.S_IFREG | 0o600, 8192, 100, 201)
+                                self.assertEqual(sample, expected)
                         if not complete:
                             raise RuntimeError("declared buyer boundary")
                         clock.now += 1.25
@@ -5296,15 +5311,19 @@ class ExchangeTests(unittest.TestCase):
                     inode = 42 + index
                     if index == 2 and drift == "aliased-service" and batch >= 0:
                         inode = 42
+                    if index == 4 and drift == "aliased-observer":
+                        inode = 43
                     if index == 3 and drift == "refusal-aliased-intake":
                         inode = 44
                     if index == 2 and drift == "refusal-before-launch" and "credential" in trace:
                         inode += 10
                     if index == 3 and drift == "refusal-at-funding" and rpc.observe_funding.called:
                         inode += 10
-                    if batch == 1 and drift == {0: "live-payer", 2: "live-service", 3: "live-intake"}[index]:
+                    role = scope["DATABASE_ROLES"][index]
+                    if batch == 1 and drift == "live-" + role:
                         inode += 10
-                    return (7, inode, 12, 0o600, (4096 if index == 0 else 8192) + batch, 100, 200)
+                    row = live_file_sample((0, 50, 100, 100)[max(batch, 0)])[role]
+                    return (7, inode, *row[2:])
 
                 def closed_files(paths):
                     self.assertEqual(paths, databases)
@@ -5313,12 +5332,10 @@ class ExchangeTests(unittest.TestCase):
                         changed = capture_fault == "stores-closed-drift"
                         return tuple(((7, 42 + i, 12, stat.S_IFREG | 0o600, 4096 if i == 0 else 8192, 100,
                                        202 if i == 2 and changed else 201), journal if i == 2 else None) for i in range(5))
-                    inode = 43 if drift == "changed-payer-after-close" else 42
                     size = 1024 if drift == "journal-size-change" and "recovery" in trace else 512
                     journal = (7, 51, 12, 0o600, size, 100, 200)
-                    service_inode = 49 if drift == "changed-service-after-close" else 44
-                    intake_inode = 55 if drift == "changed-intake-after-close" else inode + 3
-                    inodes = (inode, 43, service_inode, intake_inode, 46)
+                    inodes = [i + (10 if drift == f"changed-{role}-after-close" else 0)
+                              for i, role in enumerate(scope["DATABASE_ROLES"], 42)]
                     return tuple(((7, inodes[i], 12, 0o600, 4096 * (i + 1), 100, 200),
                                   journal if i == 2 else None) for i in range(5))
 
@@ -5434,11 +5451,12 @@ class ExchangeTests(unittest.TestCase):
                     measured = complete and expected_stage != "SERVICE_REFUSALS_WINDOW"
                     self.assertEqual(samples, [False, True] if measured and drift not in (
                         "wrong-authorization", "late-probe", "late-probe-close-failed") else [])
-                    self.assertEqual(live_reads.count(databases[0]), 3 if complete else {
-                        "live-payer": 2, "live-service": 2, "live-intake": 2, "aliased-service": 1,
+                    self.assertEqual(live_reads.count(databases[0]), 4 if complete else {
+                        "live-payer": 2, "live-service": 2, "live-intake": 2, "live-spending": 2,
+                        "live-observer": 2, "aliased-service": 1, "aliased-observer": 1,
                     }.get(drift, 0))
                     if complete:
-                        self.assertEqual(live_reads[-9:], [databases[i] for i in (0, 2, 3)] * 3)
+                        self.assertEqual(live_reads[-20:], list(databases) * 4)
                     if alternative:
                         provider.close.assert_not_called()
                         provider.activate.assert_not_called()
@@ -5493,9 +5511,7 @@ class ExchangeTests(unittest.TestCase):
                         self.assertEqual(buyer_credentials, [bytearray(32)])
                         provider.close.assert_not_called()
                         rpc.finish.assert_not_called()
-                    elif drift in ("changed-payer-after-close", "changed-service-after-close",
-                                   "changed-intake-after-close", "live-payer", "live-service",
-                                   "live-intake", "aliased-service"):
+                    elif drift in closed_faults or drift in live_faults:
                         self.assertEqual(trace[-1], "run")
                         self.assertNotIn("recovery", trace)
                     elif complete:
@@ -6509,6 +6525,7 @@ class ExchangeTests(unittest.TestCase):
                 if stop is None:
                     self.assertEqual(run()["status"], "PROCESS_PROTOCOL_PASS")
                     self.assertEqual(len(observed), 4)
+                    self.assertEqual(ports.report["fundingFileMetadataChanges"], {"firstBatch": [], "secondBatch": []})
                     self.assertEqual(ports.report["replayFileMetadataChanges"], [])
                 else:
                     with self.assertRaises(OSError):
@@ -6535,10 +6552,32 @@ class ExchangeTests(unittest.TestCase):
         self.assertEqual(ports.report["commandsWritten"], 104)
         self.assertNotIn("exactReplay", ports.report["commandTimingUs"])
 
+    def test_funding_files_must_stay_unchanged_before_second_batch_and_replay(self):
+        commands, expected, replies, codes, exchange_with = self.receipt_dialogue()
+        for batch, label, count in ((1, "firstBatch", 50), (2, "secondBatch", 100)):
+            for role, field in (("spending", 5), ("intake", 4), ("observer", 6)):
+                with self.subTest(batch=label, role=role):
+                    ports, received = exchange_with(replies)
+                    samples = [live_file_sample(n) for n in (0, 50, 100)]
+                    row = list(samples[batch][role])
+                    row[field] += 1
+                    samples[batch][role] = tuple(row)
+                    with self.assertRaises(ValueError):
+                        ports.exchange(self.harness, commands, expected, activate=True, receipts=received,
+                                       observe_service_files=Mock(side_effect=samples))
+                    self.assertEqual(received, codes[:count])
+                    self.assertEqual(ports.report["status"], "UNKNOWN")
+                    self.assertEqual(ports.report["commandsWritten"], 4 + count)
+                    self.assertEqual(next(data for kind, data in ports.steps if kind == "command"), commands[4 + count])
+                    if batch == 1:
+                        self.assertEqual(ports.steps[0], ("service-pause", 1.05))
+                    self.assertEqual(ports.report["fundingFileMetadataChanges"][label], [role])
+                    self.assertNotIn("replayFileMetadataChanges", ports.report)
+
     def test_exact_replay_requires_unchanged_live_metadata_before_close(self):
         commands, expected, replies, codes, exchange_with = self.receipt_dialogue()
         for roles, field in ((("payer",), 5), (("service",), 6), (("intake",), 5),
-                             (("payer", "service"), 4)):
+                             (("spending",), 6), (("observer",), 5), (("payer", "service"), 4)):
             with self.subTest(roles=roles, field=field):
                 ports, received = exchange_with(replies)
                 after = live_file_sample(100)

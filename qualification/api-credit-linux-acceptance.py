@@ -346,6 +346,7 @@ def recovery_file_identities(paths):
 
 
 DATABASE_ROLES = ("payer", "spending", "service", "intake", "observer")
+FUNDING_ONLY_ROLES = ("spending", "intake", "observer")
 
 
 def recovery_file_bytes(identities):
@@ -2357,6 +2358,24 @@ def summarize_original_timings(samples):
             "allOriginals": distribution(samples, 0)}
 
 
+def record_service_files(report, samples, checkpoint, files):
+    """Service originals can update payer and service history. Replay only reads."""
+    samples[checkpoint] = files
+    report["serviceDatabaseBytes"][checkpoint] = {
+        role: str(files[role][4]) for role in ("payer", "service")}
+    if checkpoint == "handoff":
+        return
+    if checkpoint == "exactReplay":
+        baseline = samples["secondBatch"]
+        changed = [role for role in DATABASE_ROLES if files[role] != baseline[role]]
+        report["replayFileMetadataChanges"] = changed
+    else:
+        baseline = samples["handoff"]
+        changed = [role for role in FUNDING_ONLY_ROLES if files[role] != baseline[role]]
+        report["fundingFileMetadataChanges"][checkpoint] = changed
+    require(not changed)
+
+
 def exchange(node, repo, outdir, name, profile, credential, commands, expected, bootstrap_ms, deadline, environment,
              peer=None, receipts=None, prepare_observer=None, funding_window=None, funding_budget_ms=None,
              *, refusal_pins=None, observe_funding=None, observe_service_files=None, package_files=None):
@@ -2407,7 +2426,8 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
               "launchEntered": False, "launchReturned": False}
     if pause_before is not None:
         report.update(serviceAdmissionPauseEntered=False, serviceAdmissionPauseMatched=False,
-                      serviceTimingUs={}, serviceDatabaseBytes={}, commandTimingUs={"originals": []})
+                      serviceTimingUs={}, serviceDatabaseBytes={}, fundingFileMetadataChanges={},
+                      commandTimingUs={"originals": []})
     if peer is not None:
         report.update(fundingWindowRefused=False, fundingBudgetRefused=False,
                       fundingObservationBudgetMs=funding_budget_ms, fundingSubmitBytesWritten=0)
@@ -2487,7 +2507,7 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
         resume_service_at = None
         service_start = None
         command_start = None
-        before_replay = None
+        service_samples = {}
 
         def finish_interval(label, now):
             # These observations never grant time or advance the command stream.
@@ -2651,23 +2671,12 @@ def exchange(node, repo, outdir, name, profile, credential, commands, expected, 
                                 # Sample only after a complete match, before the next command can write.
                                 if receipts is not None and command_index in SERVICE_FILE_CHECKPOINTS:
                                     checkpoint = SERVICE_FILE_CHECKPOINTS[command_index]
-                                    files = observe_service_files()
-                                    report["serviceDatabaseBytes"][checkpoint] = {
-                                        role: str(files[role][4]) for role in ("payer", "service")}
-                                    if checkpoint == "secondBatch":
-                                        before_replay = files
-                                    elif checkpoint == "exactReplay":
-                                        # The buyer reads local history. Compare before close can
-                                        # change the files and keep raw identities out of evidence.
-                                        require(before_replay is not None)
-                                        changed = [role for role in ("payer", "service", "intake")
-                                                   if before_replay[role] != files[role]]
-                                        report["replayFileMetadataChanges"] = changed
-                                        require(not changed)
+                                    record_service_files(report, service_samples, checkpoint, observe_service_files())
         require(not reply_buffer and report["repliesMatched"] == len(expected))
         if pause_before is not None:
             require(report["serviceAdmissionPauseMatched"]
                     and set(report["serviceDatabaseBytes"]) == set(SERVICE_FILE_CHECKPOINTS.values())
+                    and report["fundingFileMetadataChanges"] == {"firstBatch": [], "secondBatch": []}
                     and report.get("replayFileMetadataChanges") == [])
         require(credential is None or report["commandsWritten"] == len(commands))
         # On this path every earlier buyer poll required a live child. The
@@ -5421,11 +5430,20 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
         require((service[:2], intake[:2]) == provider_ids)
         return service, intake
 
+    # The funding submission creates spending and observer history before
+    # handoff. Bind both names alongside the three startup identities.
+    service_ids = None
+
     def observe_service_files():
-        payer = database_identity(payer_path)
-        service, intake = require_provider_files()
-        require(payer[:2] == prepared_payer[0][:2])
-        return {"payer": payer, "service": service, "intake": intake}
+        nonlocal service_ids
+        rows = tuple(database_identity(path) for path in recovery_files)
+        ids = tuple(row[:2] for row in rows)
+        if service_ids is None:
+            require(len(set(ids)) == len(DATABASE_ROLES) and all(row[4] > 0 for row in rows))
+            require(ids[0] == prepared_payer[0][:2] and ids[2:4] == provider_ids)
+            service_ids = ids
+        require(ids == service_ids)
+        return dict(zip(DATABASE_ROLES, rows, strict=True))
 
     def observe_funding():
         rpc.observe_funding()
@@ -5613,8 +5631,7 @@ def _candidate(args, mark_stage, *, task_scratch=None, staged_files=None, execut
     if execution_mode == STORE_MODE:
         mark_stage("STOPPED_STORES")
     selected_files = stopped_files()
-    require(selected_files[0][0][:2] == prepared_payer[0][:2])
-    require_stopped_provider_files(selected_files[2:4], provider_ids)
+    require(tuple(row[:2] for row, _ in selected_files) == service_ids)
     mark_stage("LEDGER_BEFORE")
     before = ledger_stage(node, repo, outdir, probes["ledger-before"], deadline, environment, "ledger-before",
                           expected_node, manifest["sourcePins"], ledger_expectation)

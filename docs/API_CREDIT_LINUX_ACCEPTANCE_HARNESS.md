@@ -73,7 +73,7 @@ the target flow. The summary reports the actual platform and runtimes.
 | Buyer command channel | 90 |
 | Buyer purchase expiry and request pacing | 44 |
 | Public offer refusal and fixture preparation | 48 |
-| Simulated exchange | 260 |
+| Simulated exchange | 261 |
 
 The original grant checks use an in-memory provider and ledger. They verify
 that a pending or in-flight payment cannot start a grant lookup. For a
@@ -2352,15 +2352,25 @@ These two files and the payer database must be distinct private regular
 files. The parent checks both provider paths again before buyer launch,
 at the funding checkpoint, at all four size samples and before the
 first stopped probe. Each path must still identify the same file.
-The payer must also match its setup identity at each size sample.
-Only the payer and service lengths appear in the size report.
+At handoff, the payer must still match its setup identity. The parent
+also records the device and inode of the spending and observer databases.
+All five files must be distinct and nonempty. Their identities must match
+at each later sample and before the first stopped read. Only payer and
+service lengths appear in the size report.
+
+Once the buyer has the grant, new service requests can update payer and
+service history. At 50 and 100 matched originals, the parent compares
+the spending, intake and observer files with their handoff samples.
+The private `fundingFileMetadataChanges` entries for `firstBatch` and
+`secondBatch` list changed roles. A difference stops the exchange
+before the next batch or replay.
 
 The exact replay should only read local history. Before sending close,
-the parent compares the payer, service and intake file metadata against
-the sample taken just before replay. A change in length, modification time
-or status change time counts even when the buyer returned the first receipt.
-`replayFileMetadataChanges` lists changed roles and must be empty for success.
-An absent field means the comparison did not complete.
+the parent compares all five files with the sample just before replay.
+A change in length, modification time or status change time counts even
+when the buyer returned the first receipt. Both batch lists and
+`replayFileMetadataChanges` must be empty for success. An absent entry
+means that comparison did not complete.
 
 A failed sample or mismatch leaves the exchange unknown and the next command
 unwritten. Earlier samples remain in the private process report. The
