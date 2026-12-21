@@ -22,29 +22,39 @@ const dispatchDefaults = {
 };
 
 test('the default installation reaches both admissions without selecting installed imports', () => {
-  const proposal = readFileSync(new URL('../qualification/full-package-smoke.workflow.diff', import.meta.url), 'utf8');
-  const additions = proposal.split('\n').filter(line => line.startsWith('+') && !line.startsWith('+++ '));
-  assert.ok(proposal.includes('@@ -0,0 +1,' + additions.length + ' @@\n'));
-  const steps = proposal.split('\n+      - name: ');
-  assert.match(steps[0], /\+      scope:\n(?:\+        .+\n)*\+        default: admission\n/);
+  const workflow = readFileSync(new URL('../.github/workflows/package-smoke.yml', import.meta.url), 'utf8');
+  const steps = workflow.split('\n      - name: ');
+  const [header] = steps;
+  const [dispatchHeader] = header.split('\npermissions:');
+  assert.match(dispatchHeader, /\non:\n  workflow_dispatch:\n    inputs:\n(?:      .+\n)+$/);
+  assert.match(header, /^    if: github\.ref == 'refs\/heads\/main'$/m);
+  assert.match(header, /^      X402_PACKAGE_INPUTS: \$\{\{ toJSON\(inputs\) \}\}$/m);
+  const inputs = [...dispatchHeader.matchAll(/^      (\w+):\n((?:        .+\n)+)/gm)];
+  assert.deepEqual(inputs.map(([, name]) => name), Object.keys(dispatchDefaults));
+  assert.match(inputs[0][2], /options:\n          - admission\n          - runtime\n$/);
+  for (const [, name, definition] of inputs) {
+    assert.match(definition, /^        required: true$/m);
+    assert.equal(/^        type: (\w+)$/m.exec(definition)?.[1], name === 'scope' ? 'choice' : 'boolean', name);
+    assert.equal(/^        default: (\w+)$/m.exec(definition)?.[1], String(dispatchDefaults[name]), name);
+  }
   const plan = steps.findIndex(step => step.includes('full-package-smoke.mjs --plan --dispatch'));
   const install = steps.findIndex(step => step.includes('npm ci --ignore-scripts'));
   assert.ok(plan > 0 && install > plan);
   const dispatch = packageDispatch(text(dispatchDefaults));
   assert.deepEqual(dispatch, { scope: 'admission', modes: ['link-installed', 'buyer', 'provider'], options: [] });
-  const checks = steps.slice(install + 1).filter(step => !step.includes('+        if: inputs.'));
+  const checks = steps.slice(install + 1).filter(step => !step.includes('\n        if: inputs.'));
   assert.equal(checks.length, 5);
   const [link, buyer, provider, recheck, checkout] = checks;
   assert.match(link, /full-package-smoke\.mjs link-installed --suites/);
   assert.ok(steps[plan].includes('bash qualification/check-fresh-admission.behavior.sh'));
   assert.ok(steps[plan].includes('python3 -I -S -B qualification/compare-package-tree.behavior.py'));
-  const lockCheck = steps[plan].indexOf('\n+          python3 -I -S -B qualification/compare-package-tree.py --source-pins-sha256 "$pins" --source-lock\n');
+  const lockCheck = steps[plan].indexOf('\n          python3 -I -S -B qualification/compare-package-tree.py --source-pins-sha256 "$pins" --source-lock\n');
   assert.ok(steps[plan].includes('pins=$(python3') && steps[plan].indexOf('pins=$(python3') < lockCheck);
   assert.ok(lockCheck < steps[plan].indexOf("printf 'pins="));
   assert.match(steps[plan], /digest=\$\(sha256sum < "\$binary"\)/);
   assert.doesNotMatch(steps[plan], /if \[\[.*STARTUP/);
   for (const [admission, role] of [[buyer, 'buyer'], [provider, 'provider']]) {
-    assert.ok(admission.includes('+        run: bash qualification/check-fresh-admission.sh ' + role + '\n'));
+    assert.ok(admission.includes('\n        run: bash qualification/check-fresh-admission.sh ' + role + '\n'));
     assert.doesNotMatch(admission, /if:|continue-on-error:/);
     for (const [key, output] of Object.entries({
       PINS: 'plan.outputs.pins', ADMISSION_NODE: 'plan.outputs.binary',
@@ -61,11 +71,15 @@ test('the default installation reaches both admissions without selecting install
   assert.match(recheck, /EXPECTED_REPORT: .*steps\.installation\.outputs\.report/);
   assert.ok(recheck.includes('-z "$EXPECTED_REPORT" || "$report" != "$EXPECTED_REPORT"'));
   assert.match(checkout, /git diff --exit-code/);
-  const runtime = steps.filter(step => step.includes("+        if: inputs.scope == 'runtime'"));
-  assert.ok(steps.indexOf(provider) < steps.indexOf(runtime[0]));
+  assert.match(checkout, /if: always\(\)/);
+  assert.ok(checkout.includes("expected='!! node_modules/'"));
+  assert.ok(checkout.includes('"$changes" != "$expected"'));
+  const runtime = steps.slice(steps.indexOf(provider) + 1, steps.indexOf(recheck));
+  assert.equal(steps.at(-1), checkout);
   assert.match(runtime[0], /full-package-smoke\.mjs exports/);
-  assert.deepEqual(runtime.slice(1).map(step => /&& inputs\.(\w+)/.exec(step)[1]),
-    Object.keys(dispatchDefaults).slice(1));
+  const scope = "inputs.scope == 'runtime'";
+  assert.deepEqual(runtime.map(step => /^        if: (.+)$/m.exec(step)?.[1]),
+    [scope, ...Object.keys(dispatchDefaults).slice(1).map(name => scope + ' && inputs.' + name)]);
 });
 
 test('each installed option requires runtime scope and selects only its own extra probes', () => {

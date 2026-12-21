@@ -1,7 +1,56 @@
-name: Installed package admission
+name: Installed package smoke
 
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: Admission checks both package catalogs. Runtime also imports installed packages.
+        type: choice
+        required: true
+        default: admission
+        options:
+          - admission
+          - runtime
+      rpc_server:
+        description: Construct and close the installed RPC WebSocket server without a listener or peers
+        required: true
+        type: boolean
+        default: false
+      application_imports:
+        description: Import the buyer package entries and both x402 adapters without invoking their factories
+        required: true
+        type: boolean
+        default: false
+      asset_resolution:
+        description: Resolve public ZNN and QSR identifiers with the installed SDK through each application catalog
+        required: true
+        type: boolean
+        default: false
+      issued_exchange:
+        description: Pass one synthetic issued POST between separate buyer and provider processes on the full installation
+        required: true
+        type: boolean
+        default: false
+      buyer_startup:
+        description: Start the buyer CLI with an invalid public profile and empty key and command pipes
+        required: true
+        type: boolean
+        default: false
+      provider_startup:
+        description: Start the provider CLI with an invalid public profile and empty TLS and command pipes
+        required: true
+        type: boolean
+        default: false
+      official_interop:
+        description: Also run four official suites with synthetic signatures and loopback HTTP
+        required: true
+        type: boolean
+        default: false
+      zenon_funding:
+        description: Run four synthetic SDK suites with SQLite, signing, process recovery and loopback TLS
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -17,11 +66,7 @@ jobs:
     env:
       SOURCE_REVISION: ${{ github.sha }}
       VERIFY_PR_PARENTS: 'false'
-      # The initial dispatch has no user-selectable runtime or test options.
-      X402_PACKAGE_INPUTS: >-
-        {"scope":"admission","rpc_server":false,"application_imports":false,
-        "asset_resolution":false,"issued_exchange":false,"buyer_startup":false,
-        "provider_startup":false,"official_interop":false,"zenon_funding":false}
+      X402_PACKAGE_INPUTS: ${{ toJSON(inputs) }}
     steps:
       - name: Check out the selected main revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -62,7 +107,7 @@ jobs:
           python3 -I -S -B qualification/compare-package-tree.py --source-pins-sha256 "$pins" --source-lock
           printf 'pins=%s\n' "$pins" >> "$GITHUB_OUTPUT"
 
-      - name: Check the fresh installation against the selected package files
+      - name: Check all selected package files before importing installed code
         id: installation
         env:
           PINS: ${{ steps.plan.outputs.pins }}
@@ -106,7 +151,143 @@ jobs:
           EXPECTED_REPORT: ${{ steps.installation.outputs.report }}
         run: bash qualification/check-fresh-admission.sh provider
 
-      - name: Recheck the same installed files after admission
+      - name: Load the selected SDK, Noble, core and ws exports
+        if: inputs.scope == 'runtime'
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted X402_PACKAGE_INPUTS="$X402_PACKAGE_INPUTS" \
+            node --no-addons --no-experimental-sqlite --experimental-import-meta-resolve \
+            qualification/full-package-smoke.mjs exports \
+            | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS exports\n')
+          printf 'Verified installed exports\n'
+
+      - name: Check the idle RPC server without opening a listener
+        if: inputs.scope == 'runtime' && inputs.rpc_server
+        env:
+          X402_RPC_SERVER: ${{ inputs.rpc_server }}
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted X402_PACKAGE_INPUTS="$X402_PACKAGE_INPUTS" \
+            X402_RPC_SERVER="$X402_RPC_SERVER" \
+            node --no-addons --no-experimental-sqlite --experimental-import-meta-resolve --permission \
+            --allow-fs-read=src --allow-fs-read=qualification --allow-fs-read=node_modules \
+            --allow-fs-read=scripts/x402-runtime-dependency-contract.mjs \
+            --allow-fs-read=package.json --allow-fs-read=package-lock.json \
+            qualification/full-package-smoke.mjs rpc-server \
+            | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS rpc-server\n')
+          printf 'Verified idle RPC server startup and close\n'
+
+      - name: Check static imports from the selected application callers
+        if: inputs.scope == 'runtime' && inputs.application_imports
+        run: |
+          set -euo pipefail
+          for mode in buyer-callers provider-callers; do
+            env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted X402_PACKAGE_INPUTS="$X402_PACKAGE_INPUTS" \
+              node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs "$mode" \
+              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS %s\n' "$mode")
+            printf 'Verified %s\n' "$mode"
+          done
+
+      - name: Check deferred package imports through public asset resolution
+        if: inputs.scope == 'runtime' && inputs.asset_resolution
+        env:
+          X402_ASSET_RESOLUTION: ${{ inputs.asset_resolution }}
+        run: |
+          set -euo pipefail
+          for mode in buyer-assets provider-assets; do
+            env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted X402_PACKAGE_INPUTS="$X402_PACKAGE_INPUTS" \
+              X402_ASSET_RESOLUTION="$X402_ASSET_RESOLUTION" \
+              node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs "$mode" \
+              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS %s\n' "$mode")
+            printf 'Verified %s\n' "$mode"
+          done
+
+      - name: Exchange an issued funding header between guarded application adapters
+        if: inputs.scope == 'runtime' && inputs.issued_exchange
+        env:
+          X402_ISSUED_EXCHANGE: ${{ inputs.issued_exchange }}
+        run: |
+          set -euo pipefail
+          run_issued_role() {
+            env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted X402_PACKAGE_INPUTS="$X402_PACKAGE_INPUTS" \
+              X402_ISSUED_EXCHANGE="$X402_ISSUED_EXCHANGE" \
+              node --no-addons --no-experimental-sqlite --permission \
+              --allow-fs-read=src --allow-fs-read=qualification --allow-fs-read=node_modules \
+              --allow-fs-read=scripts/x402-runtime-dependency-contract.mjs \
+              --allow-fs-read=package.json --allow-fs-read=package-lock.json \
+              qualification/full-package-smoke.mjs "$1"
+          }
+          run_issued_role buyer-issued | run_issued_role provider-issued \
+            | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS provider-issued\n')
+          printf 'Verified the issued funding exchange on separate application catalogs\n'
+
+      - name: Require the installed buyer to reject a public profile before key input
+        if: inputs.scope == 'runtime' && inputs.buyer_startup
+        env:
+          X402_BUYER_STARTUP: ${{ inputs.buyer_startup }}
+          BUYER_NODE: ${{ steps.plan.outputs.binary }}
+          NODE_DIGEST: ${{ steps.plan.outputs.node_digest }}
+          PINS: ${{ steps.plan.outputs.pins }}
+        run: |
+          set -euo pipefail
+          umask 077
+          BUYER_SCRATCH=$(mktemp -d "${RUNNER_TEMP:?}/buyer-startup.XXXXXXXX")
+          export BUYER_SCRATCH
+          python3 -I -S -B qualification/installed-buyer-startup.py \
+            | cmp -s - <(printf 'BUYER_PACKAGE_STARTUP_PROFILE_REFUSAL_MATCHED\n')
+          printf 'Verified buyer startup through public profile refusal\n'
+
+      - name: Require the installed provider to reach profile decoding before TLS
+        if: inputs.scope == 'runtime' && inputs.provider_startup
+        env:
+          X402_PROVIDER_STARTUP: ${{ inputs.provider_startup }}
+          PROVIDER_NODE: ${{ steps.plan.outputs.binary }}
+          NODE_DIGEST: ${{ steps.plan.outputs.node_digest }}
+          PINS: ${{ steps.plan.outputs.pins }}
+        run: |
+          set -euo pipefail
+          umask 077
+          PROVIDER_SCRATCH=$(mktemp -d "${RUNNER_TEMP:?}/provider-startup.XXXXXXXX")
+          export PROVIDER_SCRATCH
+          python3 -I -S -B qualification/installed-buyer-startup.py --provider \
+            | cmp -s - <(printf 'PROVIDER_PACKAGE_STARTUP_DECODE_FAILURE_MATCHED\n')
+          printf 'Verified provider profile decode failure with HELD status\n'
+
+      - name: Check the four official mock interop suites
+        if: inputs.scope == 'runtime' && inputs.official_interop
+        run: |
+          set -euo pipefail
+          for suite in client client-resource-server http resource-server; do
+            file="test/official-x402-$suite-interop.test.js"
+            env -i PATH="$PATH" LANG=C node --no-addons --no-experimental-sqlite \
+              --test-reporter=./scripts/recovery-data-reporter.mjs "$file" \
+              | env -i PATH="$PATH" LANG=C WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 X402_PACKAGE_SMOKE=hosted X402_PACKAGE_INPUTS="$X402_PACKAGE_INPUTS" \
+                node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs receipt "$file" \
+              | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS receipt\n')
+            printf 'Verified %s\n' "$file"
+          done
+
+      - name: Check the four Zenon funding suites on the selected installation
+        if: inputs.scope == 'runtime' && inputs.zenon_funding
+        run: |
+          set -euo pipefail
+          umask 077
+          test -x /usr/bin/openssl
+          for suite in funding-intake-http-post-v1 funding-post-v1-payer-recovery \
+              intake-to-credit-offline https-funding-to-service-offline; do
+            file="test/service-credit-zenon-$suite.test.js"
+            printf 'Checking %s\n' "$file" >&2
+            scratch=$(mktemp -d "${RUNNER_TEMP:?}/zenon-funding.XXXXXXXX") || exit 1
+            env -i PATH="$PATH" LANG=C TMPDIR="$scratch" WS_NO_BUFFER_UTIL=1 WS_NO_UTF_8_VALIDATE=1 \
+              node --no-addons --test-reporter=./scripts/recovery-data-reporter.mjs "$file" \
+              2>/dev/null || exit 1
+          done \
+            | env -i PATH="$PATH" LANG=C X402_PACKAGE_SMOKE=hosted X402_PACKAGE_INPUTS="$X402_PACKAGE_INPUTS" \
+                node --no-addons --no-experimental-sqlite qualification/full-package-smoke.mjs funding-receipts \
+            | cmp -s - <(printf 'FULL_PACKAGE_CHECK_PASS funding-receipts\n')
+          printf 'Verified all four Zenon funding suites\n'
+
+      - name: Recheck the same installed files after the selected tests
         if: ${{ !cancelled() && steps.installation.outcome == 'success' }}
         env:
           PINS: ${{ steps.plan.outputs.pins }}

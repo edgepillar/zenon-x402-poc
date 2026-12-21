@@ -442,6 +442,9 @@ class ReceiptTests(unittest.TestCase):
                     self.assertIn("--experimental-vm-modules", cmd)
                     self.assertNotIn("--allow-fs-read=test/helpers/service-credit-source-boundaries.js", cmd)
                 self.assertNotIn("--allow-fs-read=test", cmd)
+                self.assertEqual([flag for flag in cmd if flag.startswith("--allow-fs-read=.github")],
+                                 ["--allow-fs-read=.github/workflows/package-smoke.yml"]
+                                 if cmd[-1] == CHECKS["ISSUED_PROJECT"] else [])
                 self.assertEqual(len(set(CHECKS["SUITE_SOURCES"])), 8)
                 for flag in CHECKS["SUITE_SOURCES"]:
                     self.assertEqual(flag in cmd, linker)
