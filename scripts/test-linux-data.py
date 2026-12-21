@@ -54,7 +54,7 @@ RECOVERY = {
     "test/payer-recovery-ownership.test.mjs": 42,
     "test/payer-transaction-reads.test.mjs": 32,
     "test/payer-v6-submission.test.mjs": 32,
-    "test/payer-v6-funding-continuity.test.mjs": 17,
+    "test/payer-v6-funding-continuity.test.mjs": 19,
     "test/payer-v6-custody-history.test.mjs": 30,
     "test/service-credit-model.test.js": 160,
     "test/service-credit-model-async-callback-boundary.test.js": 2,

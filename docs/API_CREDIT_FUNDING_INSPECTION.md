@@ -111,6 +111,15 @@ The V1 result reports `ABSENT` or the recorded local `PREPARED`, `ATTEMPT_FENCED
 `ATTEMPT_FENCED` is not normalized into another persisted record. An absent
 record produces no manufactured stored checkpoint.
 
+The payer store checks the revision, status and ambiguity flag together on
+every read. Revision 1 is always `PREPARED`. Each attempt adds an even
+`ATTEMPT_FENCED` revision and an odd outcome revision. Only `OUTCOME_UNKNOWN`
+permits another attempt, and it sets the ambiguity flag permanently. A first
+`BOUND` at revision 3 has no ambiguity. A later `BOUND` retains the flag.
+Rejection and conflict are possible only at revision 3 without ambiguity.
+An inconsistent row stops the read without repair. These checks cannot
+detect substitution of an entire, internally consistent history.
+
 Every result keeps reconciliation required, the spending reservation unchanged,
 and payment/signing/funding-submit/service-dispatch/grant activation disabled.
 A local BOUND row is not current provider funding status, chain inclusion,

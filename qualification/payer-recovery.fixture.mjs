@@ -402,14 +402,14 @@ const sha = value => createHash('sha256').update(value).digest('hex');
 const digest = (domain, value) => 'sha256:' + sha('zenon-x402:' + domain + '-v1\0'
   + (typeof value === 'string' ? value : canonicalJson(value)));
 export function populateHistory(selection, count, grants = 1, transcript = null,
-  { revision = 3, ambiguityLatched = false } = {}) {
+  { revision = 3, status = 'BOUND', ambiguityLatched = false } = {}) {
   const { resourceUrl } = selection;
   const custodyPolicy = selection.custodyPolicy;
   const { serviceResourceUrl } = custodyPolicy;
   const { serializedCheckpoint } = transcript ?? fundingPostPreparationInputFixture({ resourceUrl }).checkpoint();
   const { binding, originalBytes } = JSON.parse(serializedCheckpoint);
   const { paymentPayload: paymentHeader, paymentRequirements: challengeHeader } = originalBytes;
-  const state = { schemaVersion: 1, revision, status: 'BOUND', ambiguityLatched,
+  const state = { schemaVersion: 1, revision, status, ambiguityLatched,
     resourceUrl, challengeHeader, paymentHeader };
   const envelope = canonicalJson({ ...state, checksum: digest('payer-recovery-envelope', state) });
   const challengeDigest = digest('payer-recovery-challenge', challengeHeader);
@@ -417,7 +417,7 @@ export function populateHistory(selection, count, grants = 1, transcript = null,
   const funding = { fundingResourceUrl: resourceUrl, paymentHash: binding.paymentHash, network: 'zenon:testnet' };
   const intentBinding = { fundingRevision: revision, challengeDigest, paymentDigest, custodyPolicy };
   const rows = {
-    payer_recovery_state: [{ singleton: 1, revision, status: 'BOUND', ambiguity_latched: Number(ambiguityLatched),
+    payer_recovery_state: [{ singleton: 1, revision, status, ambiguity_latched: Number(ambiguityLatched),
       challenge_digest: challengeDigest, payment_digest: paymentDigest, envelope }],
     original_payment_checkpoint: [{ singleton: 1, envelope: serializedCheckpoint }],
     original_service_requests: [], original_dispatch_intents: [], original_response_observations: [],

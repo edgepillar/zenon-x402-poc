@@ -71,7 +71,6 @@ const REQUEST_TARGET = /^\/[A-Za-z0-9\-._~!$&'()*+,;=:@]+(?:\/[A-Za-z0-9\-._~!$&
 const DOT_SEGMENT = /(?:^|\/)\.{1,2}(?:\/|$)/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
-const STATUSES = Object.freeze(Object.values(ZENON_FUNDING_PAYER_RECOVERY_STATUS));
 const TERMINAL_STATUSES = Object.freeze([
   ZENON_FUNDING_PAYER_RECOVERY_STATUS.BOUND,
   ZENON_FUNDING_PAYER_RECOVERY_STATUS.PAYMENT_REJECTED,
@@ -1023,15 +1022,25 @@ function pairFromChallenge(fixedResource, challengeHeader, paymentRequired, paym
   });
 }
 
-function stateInvariant(status, ambiguityLatched) {
-  if (!STATUSES.includes(status) || typeof ambiguityLatched !== 'boolean') return false;
-  if (status === ZENON_FUNDING_PAYER_RECOVERY_STATUS.PREPARED) return !ambiguityLatched;
-  if (status === ZENON_FUNDING_PAYER_RECOVERY_STATUS.OUTCOME_UNKNOWN) return ambiguityLatched;
-  if (
-    status === ZENON_FUNDING_PAYER_RECOVERY_STATUS.PAYMENT_REJECTED
-    || status === ZENON_FUNDING_PAYER_RECOVERY_STATUS.PAYMENT_CONFLICT
-  ) return !ambiguityLatched;
-  return true;
+// Revision 1 prepares the original pair. Each attempt adds one fence and
+// one outcome. Only an unknown outcome allows a retry, and the latch sticks.
+function stateInvariant({ revision, status, ambiguityLatched }) {
+  if (!Number.isSafeInteger(revision) || revision < 1 || typeof ambiguityLatched !== 'boolean') return false;
+  switch (status) {
+    case ZENON_FUNDING_PAYER_RECOVERY_STATUS.PREPARED:
+      return revision === 1 && !ambiguityLatched;
+    case ZENON_FUNDING_PAYER_RECOVERY_STATUS.ATTEMPT_FENCED:
+      return revision % 2 === 0 && ambiguityLatched === (revision > 2);
+    case ZENON_FUNDING_PAYER_RECOVERY_STATUS.OUTCOME_UNKNOWN:
+      return revision >= 3 && revision % 2 === 1 && ambiguityLatched;
+    case ZENON_FUNDING_PAYER_RECOVERY_STATUS.BOUND:
+      return revision >= 3 && revision % 2 === 1 && ambiguityLatched === (revision > 3);
+    case ZENON_FUNDING_PAYER_RECOVERY_STATUS.PAYMENT_REJECTED:
+    case ZENON_FUNDING_PAYER_RECOVERY_STATUS.PAYMENT_CONFLICT:
+      return revision === 3 && !ambiguityLatched;
+    default:
+      return false;
+  }
 }
 
 function envelope(pair, revision, status, ambiguityLatched) {
@@ -1080,10 +1089,8 @@ function parseRow(row, resourceUrl) {
     ], code);
     if (
       parsed.schemaVersion !== ENVELOPE_SCHEMA_VERSION
-      || !Number.isSafeInteger(parsed.revision)
-      || parsed.revision < 1
       || parsed.resourceUrl !== resourceUrl
-      || !stateInvariant(parsed.status, parsed.ambiguityLatched)
+      || !stateInvariant(parsed)
       || !DIGEST.test(parsed.checksum)
       || canonicalJson(parsed) !== row.envelope
     ) fail(code);

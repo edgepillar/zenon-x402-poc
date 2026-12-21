@@ -851,11 +851,10 @@ check('payer-history-compares-real-v6-rows-with-the-provider-result-for-every-re
   }
   // Rebuild every intent, response and checksum for the alternative funding
   // history. The same originals, receipts and owner epoch still match.
-  for (const funding of [{ revision: 5, ambiguityLatched: true },
-    { revision: 5, ambiguityLatched: false }, { revision: 3, ambiguityLatched: true }]) {
+  for (const revision of [5, 7]) {
     const r = await fixture();
     read(r.token, ports(r).value);
-    await comparePayerRows(r, payerHistory(r).requests, true, funding);
+    await comparePayerRows(r, payerHistory(r).requests, true, { revision, ambiguityLatched: true });
   }
 });
 check('payer-history-refuses-missing-foreign-and-changed-custody', async () => {
@@ -867,6 +866,10 @@ check('payer-history-refuses-missing-foreign-and-changed-custody', async () => {
     history => { history.requests[0].resultCode = 'changed'; },
     history => { history.fundingCheckpointSha256 = '0'.repeat(64); },
     history => { history.historyDigest = history.historyDigest.slice('sha256:'.length); },
+    // Check each field independently at the reader port. These combinations
+    // would already be refused by the persisted funding envelope parser.
+    history => { history.fundingRevision = 5; },
+    history => { history.ambiguityLatched = true; },
     history => { history.fundingRevision = '3'; },
     history => { history.ambiguityLatched = 0; },
     ...[0, 1, 2, 4, '3'].map(epoch => history => { history.ownerEpoch = epoch; }),

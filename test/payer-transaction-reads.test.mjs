@@ -501,7 +501,7 @@ async function checkFundingReads(method) {
       const reader = clients.openServiceCreditCustodiedSqliteHistoryV6(clientOptions(config));
       let commits = 0;
       controls.afterCommit = () => {
-        if (++commits === changeAfter) populateHistory(config, 4, 2, null, { revision: 4 });
+        if (++commits === changeAfter) populateHistory(config, 4, 2, null, { revision: 5, ambiguityLatched: true });
       };
       trace.length = 0;
       try {
@@ -533,7 +533,7 @@ test('paired history checks the complete stopped store again before releasing a 
       const reader = clients.openServiceCreditCustodiedSqlitePairedHistoryV6(clientOptions(config));
       controls.afterCommit = () => {
         controls.afterCommit = null;
-        if (change === 'funding') populateHistory(config, 4, 2, null, { revision: 4 });
+        if (change === 'funding') populateHistory(config, 4, 2, null, { revision: 5, ambiguityLatched: true });
         if (change === 'other grant') rows.original_response_observations.pop();
         if (change === 'checkpoint') rows.original_payment_checkpoint[0].envelope += ' ';
         if (change === 'commit failure') controls.failAt.push('COMMIT');
