@@ -58,6 +58,103 @@ function reply(status, body) {
   return { url: resourceUrl, redirected: false, status, headers, body: new Response(body).body };
 }
 
+test('the 402 challenge must contain only the exact Payment Required bytes', async () => {
+  const client = createClient({ resourceUrl, deadlineMs: 2000,
+    fetchImpl: async () => reply(402, Buffer.from('\uFEFFPayment Required')) });
+  await assert.rejects(client.requestChallenge(), { code: codes.challengeUnavailable });
+});
+
+for (const [status, text] of [[202, 'BOUND'], [400, 'Bad Request'], [409, 'Conflict']]) {
+  test('a UTF-8 prefix on ' + status + ' leaves the original payment unresolved', async () => {
+    const responses = [reply(status, Buffer.from('\uFEFF' + text)), reply(400, 'Bad Request'),
+      reply(409, 'Conflict'), reply(202, 'BOUND')];
+    const sent = [];
+    const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async (_, options) => {
+      sent.push(options.headers['PAYMENT-SIGNATURE']);
+      return responses.shift();
+    } });
+    for (let i = 0; i < 3; i++) {
+      await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+    }
+    assert.equal((await client.submitAuthorizedPayment(input)).status, 'BOUND');
+    assert.deepEqual(sent, Array(4).fill(input.paymentSignatureHeader));
+  });
+}
+
+function streamedReply(read, cancel) {
+  const reader = { read, cancel, releaseLock() {} };
+  return { ...reply(202, 'BOUND'), body: { getReader: () => reader } };
+}
+
+test('later reads cannot change a byte already received in a split response', async () => {
+  for (const first of ['X', 'B']) {
+    const buffer = Buffer.from(first);
+    let reads = 0;
+    const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () =>
+      streamedReply(async () => {
+        if (++reads === 1) return { done: false, value: buffer };
+        buffer.write(first === 'X' ? 'B' : 'X');
+        if (reads === 2) return { done: false, value: Buffer.from('OUND') };
+        return { done: true };
+      }, async () => {}) });
+    const submission = client.submitAuthorizedPayment(input);
+    if (first === 'B') assert.equal((await submission).status, 'BOUND');
+    else await assert.rejects(submission, { code: codes.outcomeUnknown });
+    assert.equal(reads, 3);
+  }
+});
+
+test('the first byte above the declared length keeps the client busy until cancellation', async () => {
+  let reads = 0, cancellations = 0;
+  const gate = Promise.withResolvers();
+  const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () =>
+    streamedReply(async () => ++reads === 1 ? { done: false, value: Buffer.from('BOUND!') }
+      : { done: true }, () => { cancellations++; return gate.promise; }) });
+  const result = assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(cancellations, 1);
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.operationInFlight });
+  } finally {
+    gate.resolve();
+    await result;
+  }
+  assert.equal(reads, 1);
+  assert.equal(cancellations, 1);
+});
+
+test('a declared length cannot supply a missing byte or hide a trailing byte', async () => {
+  for (const data of ['BOUN', 'BOUND\n', 'BOUND\0']) {
+    const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () => {
+      const response = reply(202, data);
+      if (data === 'BOUN') response.headers.set('Content-Length', '5');
+      return response;
+    } });
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+  }
+});
+
+test('empty chunks have a separate bounded allowance and never replace a missing byte', async () => {
+  for (const empty of [64, 65]) {
+    let reads = 0, cancellations = 0;
+    const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () =>
+      streamedReply(async () => {
+        if (++reads <= empty) return { done: false, value: new Uint8Array() };
+        if (reads === empty + 1) return { done: false, value: Buffer.from('BOUND') };
+        return { done: true };
+      }, async () => { cancellations++; }) });
+    const result = client.submitAuthorizedPayment(input);
+    if (empty === 64) {
+      assert.equal((await result).status, 'BOUND');
+      assert.equal(cancellations, 0);
+    } else {
+      await assert.rejects(result, { code: codes.outcomeUnknown });
+      assert.equal(cancellations, 1);
+      assert.equal(reads, 65);
+    }
+  }
+});
+
 for (const phase of ['challenge', 'submission']) {
   test(phase + ' reserves the client before entering the transport callback', async () => {
     let calls = 0, nested;

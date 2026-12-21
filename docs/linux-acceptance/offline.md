@@ -102,6 +102,15 @@ keeps native execution, authentication and product acceptance open.
 
 ## Lost service response on memory ports
 
+The [funding fixture](../../qualification/api-credit-issued-funding.fixture.mjs)
+runs the non-DP submission, payer recovery owner and POST client with a
+declared preparation, inert preflight and memory ports. The transport
+checks the stored attempt fence before recording the grant. An exact
+`202 BOUND` permits the buyer to look up the grant. Losing the reply or
+prefixing the body with a UTF-8 byte order mark keeps the original amount
+reserved even when the provider recorded the grant. Recovery can inspect
+that grant without starting service or authorizing another payment.
+
 The [issued session](../../qualification/api-credit-issued-ledger-session.fixture.mjs)
 uses one funding submission and one grant. It feeds each next command
 only after matching the previous reply. After the provider commits the
