@@ -56,7 +56,7 @@ export async function loadIssuedFundingSubmission(storeUrl) {
 export function issuedFundingTransport({ store, packet, grantId, activate, loss, invalidBound }) {
   if (invalidBound) {
     assert.equal(loss, 'after-grant');
-    assert.ok(['body-prefix', 'framing'].includes(invalidBound));
+    assert.ok(['body-prefix', 'framing', 'partly-read'].includes(invalidBound));
   }
   let posts = 0, completed = 0;
   async function fetchImpl(url, options) {
@@ -80,6 +80,16 @@ export function issuedFundingTransport({ store, packet, grantId, activate, loss,
         'Cache-Control': 'private, no-store, max-age=0', 'Content-Type': 'text/plain; charset=utf-8',
         Vary: 'PAYMENT-SIGNATURE', 'X-Content-Type-Options': 'nosniff', 'Content-Length': String(bytes.length),
       }) };
+    if (invalidBound === 'partly-read') {
+      response.body = new ReadableStream({ start(controller) {
+        controller.enqueue(Buffer.from('!'));
+        controller.enqueue(bytes);
+        controller.close();
+      } });
+      const reader = response.body.getReader();
+      assert.equal((await reader.read()).value.toString(), '!');
+      reader.releaseLock();
+    }
     if (invalidBound === 'framing') response.headers.set('Transfer-Encoding', 'chunked');
     completed++;
     return response;

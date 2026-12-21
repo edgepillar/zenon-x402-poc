@@ -772,8 +772,10 @@ for (const loss of ['submit-write', 'replay-write', 'repeat-write']) {
 }
 check('lost funding reply finds the original grant without releasing the budget', async () => {
   await freshLedger('after-grant');
-  // The fixture already issued its grant. Neither malformed response permits handoff.
-  for (const invalidBound of ['body-prefix', 'framing']) await freshLedger('after-grant', { invalidBound });
+  // The fixture already issued its grant. A malformed response cannot permit handoff.
+  for (const invalidBound of ['body-prefix', 'framing', 'partly-read']) {
+    await freshLedger('after-grant', { invalidBound });
+  }
 });
 check('lost funding reply with no grant cannot start another payment', () => freshLedger('before-grant'));
 check('lost funding reply matches a recorded provider grant without an HTTP lookup', async () => {

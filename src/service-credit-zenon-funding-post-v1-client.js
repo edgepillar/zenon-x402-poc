@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import { types as utilTypes } from 'node:util';
 
 import { preflightZenonPayment } from './zenon-payment.js';
@@ -37,6 +38,10 @@ const REFLECT_OWN_KEYS = NATIVE_REFLECT.ownKeys;
 const NATIVE_URL = URL;
 const IS_PROMISE = utilTypes.isPromise;
 const IS_PROXY = utilTypes.isProxy;
+const IS_DISTURBED = Readable.isDisturbed;
+const BYTE_LENGTH = OBJECT_GET_OWN_PROPERTY_DESCRIPTOR(
+  OBJECT_GET_PROTOTYPE_OF(Uint8Array.prototype), 'byteLength',
+).get;
 const DEFAULT_FETCH = globalThis.fetch;
 const NATIVE_SET_TIMEOUT = setTimeout;
 const NATIVE_CLEAR_TIMEOUT = clearTimeout;
@@ -401,15 +406,16 @@ async function boundedBody(body, expectedLength) {
   try {
     while (true) {
       const result = await reader.read();
-      if (
-        result === null
-        || typeof result !== 'object'
-        || typeof result.done !== 'boolean'
-      ) fail('BODY_INVALID');
-      if (result.done) break;
-      const chunk = result.value;
-      if (!utilTypes.isUint8Array(chunk)) fail('BODY_INVALID');
-      const size = chunk.byteLength;
+      if (result === null || typeof result !== 'object' || IS_PROXY(result)) fail('BODY_INVALID');
+      const { done, value: chunk } = result;
+      if (done === true) {
+        if (chunk !== undefined) fail('BODY_INVALID');
+        break;
+      }
+      if (done !== false || !utilTypes.isUint8Array(chunk)) fail('BODY_INVALID');
+      // TypedArray.set copies the internal byte count, even if the chunk
+      // exposes a different byteLength property.
+      const size = REFLECT_APPLY(BYTE_LENGTH, chunk, []);
       if (size > expectedLength - length) fail('BODY_INVALID');
       // Bound no-progress reads too, even if the reader resolves synchronously.
       if (size === 0 && ++emptyReads > MAX_EMPTY_BODY_READS) fail('BODY_INVALID');
@@ -421,7 +427,16 @@ async function boundedBody(body, expectedLength) {
     await cancelAndWait(reader);
     throw error;
   } finally {
-    try { reader.releaseLock(); } catch {}
+    // EOF or cancellation alone cannot establish that the reader detached.
+    // If release is uncertain, only the public deadline may settle.
+    let released = false;
+    try {
+      const result = reader.releaseLock();
+      if (nativePromise(result)) observe(result, () => undefined, () => undefined);
+      const locked = body.locked;
+      released = result === undefined && (locked === undefined || locked === false);
+    } catch {}
+    if (!released) await new NATIVE_PROMISE(() => {});
   }
   if (length !== expectedLength) fail('BODY_INVALID');
   return bytes;
@@ -437,7 +452,14 @@ async function readResponse(response, resourceUrl, challenge) {
   } catch {}
   if (stream === null) fail(code);
   if (typeof stream !== 'object' || IS_PROXY(stream)) await new NATIVE_PROMISE(() => {});
-  if (before === null) {
+  // The native transport returns a body without a Response wrapper. Check
+  // the stream itself before reading so a prior consumer cannot hide bytes.
+  let fresh = false;
+  try {
+    const used = response.bodyUsed;
+    fresh = (used === undefined || used === false) && !IS_DISTURBED(stream);
+  } catch {}
+  if (before === null || !fresh) {
     await cancelAndWait(stream);
     fail(code);
   }

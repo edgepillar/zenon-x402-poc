@@ -15,7 +15,7 @@ const hooks = registerHooks({
   resolve(name, context, next) {
     if (context.parentURL === entry.href) {
       if (name === './zenon-payment.js') return { url: preflight, shortCircuit: true };
-      assert.ok(name === 'node:util' || name === './x402-wire.js');
+      assert.ok(name === 'node:stream' || name === 'node:util' || name === './x402-wire.js');
     }
     return next(name, context);
   },
@@ -191,6 +191,112 @@ function streamedReply(read, cancel) {
   const reader = { read, cancel, releaseLock() {} };
   return { ...reply(202, 'BOUND'), body: { getReader: () => reader } };
 }
+
+for (const [status, text] of [[402, 'Payment Required'], [202, 'BOUND'], [400, 'Bad Request'], [409, 'Conflict']]) {
+  test('data returned with EOF cannot establish a ' + status + ' result', async () => {
+    let reads = 0, cancellations = 0, releases = 0;
+    const response = reply(status, text);
+    response.body = { getReader: () => ({
+      async read() {
+        return ++reads === 1 ? { done: false, value: Buffer.from(text) }
+          : { done: true, value: Buffer.from('!') };
+      },
+      async cancel() { cancellations++; },
+      releaseLock() { releases++; },
+    }) };
+    const replies = [response, reply(400, 'Bad Request'), reply(202, 'BOUND')];
+    const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () => replies.shift() });
+    if (status === 402) {
+      await assert.rejects(client.requestChallenge(), { code: codes.challengeUnavailable });
+    } else {
+      await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+      await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+      assert.equal((await client.submitAuthorizedPayment(input)).status, 'BOUND');
+    }
+    assert.deepEqual([reads, cancellations, releases], [2, 1, 1]);
+  });
+}
+
+test('a fresh Fetch response can become used during the client read', async () => {
+  const response = new Response('BOUND', { status: 202, headers: reply(202, 'BOUND').headers });
+  Object.defineProperty(response, 'url', { value: resourceUrl });
+  const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () => response });
+  assert.equal(response.bodyUsed, false);
+  assert.equal((await client.submitAuthorizedPayment(input)).status, 'BOUND');
+  assert.equal(response.bodyUsed, true);
+  assert.equal(response.body.locked, false);
+});
+
+test('a previously consumed prefix cannot leave a valid BOUND suffix', async () => {
+  for (const kind of ['stream', 'response']) {
+    const response = reply(202, 'BOUND');
+    if (kind === 'stream') {
+      response.body = new ReadableStream({ start(controller) {
+        controller.enqueue(Buffer.from('!'));
+        controller.enqueue(Buffer.from('BOUND'));
+        controller.close();
+      } });
+      const reader = response.body.getReader();
+      assert.equal((await reader.read()).value.toString(), '!');
+      reader.releaseLock();
+    } else {
+      response.bodyUsed = true;
+    }
+    const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () => response });
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown }, kind);
+    assert.equal(response.body.locked, false);
+    const reader = response.body.getReader();
+    assert.equal((await reader.read()).done, true);
+    reader.releaseLock();
+  }
+});
+
+test('response length uses the bytes copied even when a chunk shadows byteLength', async () => {
+  const first = Buffer.from('B!');
+  Object.defineProperty(first, 'byteLength', { value: 1 });
+  let reads = 0;
+  const response = streamedReply(async () => {
+    if (++reads === 1) return { done: false, value: first };
+    if (reads === 2) return { done: false, value: Buffer.from('OUND') };
+    return { done: true };
+  }, async () => {});
+  const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () => response });
+  await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+  assert.equal(reads, 2);
+});
+
+test('unconfirmed reader release keeps the client busy even after the deadline', async () => {
+  for (const fault of ['throw', 'still-locked', 'cancelled', 'async']) {
+    let calls = 0, releases = 0, cancellations = 0;
+    const response = reply(202, 'BOUND');
+    const getReader = response.body.getReader.bind(response.body);
+    let reader;
+    response.body.getReader = () => {
+      reader = getReader();
+      return {
+        read: () => fault === 'cancelled' ? { done: false, value: null } : reader.read(),
+        cancel() { cancellations++; return reader.cancel(); },
+        releaseLock() {
+          releases++;
+          if (fault === 'async') {
+            reader.releaseLock();
+            return Promise.reject(new Error('invalid asynchronous release'));
+          }
+          if (fault !== 'still-locked') throw new Error('release failed');
+        },
+      };
+    };
+    const client = createClient({ resourceUrl, deadlineMs: 30, fetchImpl: async () => {
+      calls++;
+      return response;
+    } });
+    try {
+      await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown }, fault);
+      await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.operationInFlight }, fault);
+      assert.deepEqual([calls, releases, cancellations], [1, 1, fault === 'cancelled' ? 1 : 0]);
+    } finally { reader?.releaseLock(); }
+  }
+});
 
 test('later reads cannot change a byte already received in a split response', async () => {
   for (const first of ['X', 'B']) {

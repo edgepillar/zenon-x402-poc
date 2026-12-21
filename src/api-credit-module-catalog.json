@@ -2961,8 +2961,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-post-v1-client.js",
-      "bytes": 26047,
-      "sha256": "6949dda002788ea6f1a7013159a222babdc8d609ca50cadc24e1d22142322d70",
+      "bytes": 27228,
+      "sha256": "8bc0b1e8a5c475cf99f14b4896d0116e914050c3719b2080a4729cfd29992ad2",
       "format": "module"
     },
     {

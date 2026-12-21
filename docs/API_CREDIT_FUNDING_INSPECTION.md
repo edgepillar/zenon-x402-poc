@@ -118,6 +118,13 @@ The V1 result reports `ABSENT` or the recorded local `PREPARED`, `ATTEMPT_FENCED
 `ATTEMPT_FENCED` is not normalized into another persisted record. An absent
 record produces no manufactured stored checkpoint.
 
+The funding client requires a fresh response body. It counts the bytes
+actually copied and expects EOF without a final value. If it cannot confirm
+reader release, the public deadline still applies, but this client stays
+busy. A matching suffix on a partly read stream cannot establish `BOUND`,
+rejection or conflict. After an uncertain submission, keep the original
+payment and its reservation for reconciliation.
+
 The payer store checks the revision, status and ambiguity flag together on
 every read. Revision 1 is always `PREPARED`. Each attempt adds an even
 `ATTEMPT_FENCED` revision and an odd outcome revision. Only `OUTCOME_UNKNOWN`
