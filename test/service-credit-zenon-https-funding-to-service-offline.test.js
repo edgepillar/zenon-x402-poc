@@ -13,9 +13,11 @@ import {
   existsSync,
   lstatSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
+  rmdirSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { EventEmitter } from 'node:events';
@@ -134,13 +136,61 @@ function createTestCleanup(t) {
   const nativeHandles = new Map();
   const timers = new Set();
   const stores = new Map();
-  const directories = new Set();
-  const fixturePaths = new Set();
+  const directories = new Map();
+  const fixturePaths = new Map();
   const buffers = new Set();
   const restorers = new Set();
   const deadlineGroups = new Set();
   const events = [];
   let cleanupOperation = null;
+
+  function retainFixturePath(path, { publicCertificate = false } = {}) {
+    const file = lstatSync(path, { bigint: true });
+    const mode = file.mode & 0o7777n;
+    assert.ok(file.isFile() && file.nlink === 1n
+      && (mode === 0o600n || (publicCertificate && (mode & ~0o044n) === 0o600n)));
+    const original = fixturePaths.get(path);
+    if (original) assert.ok(file.dev === original.dev && file.ino === original.ino);
+    else fixturePaths.set(path, file);
+    return path;
+  }
+
+  function retainDirectory(directory) {
+    const root = lstatSync(directory, { bigint: true });
+    assert.ok(!directories.has(directory));
+    assert.ok(root.isDirectory() && (root.mode & 0o7777n) === 0o700n);
+    directories.set(directory, root);
+    return directory;
+  }
+
+  function removeFixtures() {
+    // Check every entry, including the journal, before the first unlink.
+    const remaining = new Set(fixturePaths.keys());
+    for (const [directory, root] of directories) {
+      const current = lstatSync(directory, { bigint: true });
+      assert.ok(current.isDirectory() && current.dev === root.dev && current.ino === root.ino
+        && current.mode === root.mode && current.uid === root.uid);
+      for (const name of readdirSync(directory)) {
+        const path = join(directory, name);
+        if (directories.has(path)) continue;
+        assert.ok(remaining.delete(path));
+        const original = fixturePaths.get(path);
+        const file = lstatSync(path, { bigint: true });
+        assert.ok(file.isFile() && file.dev === original.dev && file.ino === original.ino
+          && file.mode === original.mode && file.uid === original.uid
+          && file.uid === root.uid && file.nlink === 1n);
+      }
+    }
+    assert.equal(remaining.size, 0);
+    for (const path of fixturePaths.keys()) unlinkSync(path);
+    for (const directory of [...directories.keys()].reverse()) {
+      rmdirSync(directory);
+      assert.equal(existsSync(directory), false);
+    }
+    fixturePaths.clear();
+    directories.clear();
+    events.push('FIXTURE_REMOVE');
+  }
 
   function ownerRecord(owner) {
     return owners.find(record => record.owner === owner) ?? null;
@@ -333,8 +383,8 @@ function createTestCleanup(t) {
     },
     retainTimer(timer) { timers.add(timer); return timer; },
     releaseTimer(timer) { timers.delete(timer); },
-    retainDirectory(directory) { directories.add(directory); return directory; },
-    retainFixturePath(path) { fixturePaths.add(path); return path; },
+    retainDirectory,
+    retainFixturePath,
     retainBuffer(buffer) { buffers.add(buffer); return buffer; },
     retainRestorer(restorer) { restorers.add(restorer); return restorer; },
     retainDeadlineGroup(group) { deadlineGroups.add(group); return group; },
@@ -355,7 +405,7 @@ function createTestCleanup(t) {
         events: Object.freeze([...events]),
       });
     },
-    cleanup() {
+    cleanup({ preserve = false } = {}) {
       if (cleanupOperation !== null) return cleanupOperation;
       cleanupOperation = (async () => {
         let failed = false;
@@ -400,14 +450,9 @@ function createTestCleanup(t) {
         if (!unsafe) {
           for (const buffer of buffers) buffer.fill(0);
           buffers.clear();
-          for (const directory of directories) {
-            try { rmSync(directory, { recursive: true, force: true }); }
-            catch { failed = true; }
-            if (existsSync(directory)) failed = true;
-            else events.push('FIXTURE_REMOVE');
+          if (!failed && !preserve) {
+            try { removeFixtures(); } catch { failed = true; }
           }
-          directories.clear();
-          fixturePaths.clear();
         }
 
         if (unsafe || failed) throw fixedFailure('CLEANUP');
@@ -420,7 +465,9 @@ function createTestCleanup(t) {
     },
   };
 
-  t.after(async () => resources.cleanup());
+  // Explicit cleanup handles the success path. A fallback after a failed
+  // construction or close can release resources but must keep the files.
+  t.after(async () => resources.cleanup({ preserve: true }));
   return resources;
 }
 
@@ -614,9 +661,6 @@ function tlsMaterial(directory, resources) {
   const configurationPath = join(directory, 'tls.cnf');
   const keyPath = join(directory, 'tls-key.pem');
   const certificatePath = join(directory, 'tls-cert.pem');
-  resources.retainFixturePath(configurationPath);
-  resources.retainFixturePath(keyPath);
-  resources.retainFixturePath(certificatePath);
   writeFileSync(
     configurationPath,
     '[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=v3_req\n'
@@ -634,6 +678,9 @@ function tlsMaterial(directory, resources) {
   });
   assert.equal(generated.status, 0, 'SYNTHETIC_TLS_GENERATION_FAILED');
   assert.equal(generated.error, undefined, 'SYNTHETIC_TLS_GENERATION_FAILED');
+  resources.retainFixturePath(configurationPath);
+  resources.retainFixturePath(keyPath);
+  resources.retainFixturePath(certificatePath, { publicCertificate: true });
   const key = readFileSync(keyPath);
   const cert = readFileSync(certificatePath);
   assert.equal(new X509Certificate(cert).checkIP('127.0.0.1'), '127.0.0.1');
@@ -1029,8 +1076,6 @@ async function createBoundContext(t, {
     ledgerDomain: LEDGER_DOMAIN,
     maxChallenges: 4,
   };
-  resources.retainFixturePath(serviceConfiguration.databasePath);
-  resources.retainFixturePath(intakeConfiguration.databasePath);
   const selectionKey = deriveZenonFundingIntakeSelectionKey({
     ledgerDomain: LEDGER_DOMAIN,
     selection: selection(),
@@ -1059,6 +1104,8 @@ async function createBoundContext(t, {
       },
     },
   }));
+  resources.retainFixturePath(serviceConfiguration.databasePath);
+  resources.retainFixturePath(intakeConfiguration.databasePath);
   const context = {
     resources,
     directory,
@@ -1439,7 +1486,6 @@ function installSyntheticNode(context, mode) {
 }
 
 function createPublicationBridge(context, mode = 'included') {
-  context.resources.retainFixturePath(join(context.directory, 'journal'));
   context.journal = new SettlementJournal({
     directory: join(context.directory, 'journal'),
     allowedRoot: context.directory,
@@ -1447,6 +1493,15 @@ function createPublicationBridge(context, mode = 'included') {
   });
   installSyntheticNode(context, mode);
   return nextPublicationBridge(context);
+}
+
+function retainSettledJournal({ directory, journal, resources }) {
+  // Settlement replaces the state file. Capture its final identity only
+  // after the last transition has been observed.
+  assert.equal(journal.directory, join(directory, 'journal'));
+  resources.retainDirectory(journal.directory);
+  resources.retainFixturePath(journal.markerPath);
+  resources.retainFixturePath(journal.filePath);
 }
 
 function nextPublicationBridge(context) {
@@ -2024,6 +2079,7 @@ test('real loopback funding converges through retained publication, provider REA
   });
   const retainedSigningCount = caseSigningBaseline + 1;
   assert.equal(paymentSignatureCount, retainedSigningCount);
+  let completed = false;
   try {
     stage('BOUND_IDENTITY');
     assertBoundIdentity(context);
@@ -2047,6 +2103,7 @@ test('real loopback funding converges through retained publication, provider REA
     );
     assert.equal(publicationRecord.transactionHash, context.binding.transactionHash);
     assert.equal(publicationRecord.authorizationKey, context.binding.authorizationKey);
+    retainSettledJournal(context);
     assert.deepEqual(
       publicationRecord.signedAccountBlock,
       context.binding.publication.paymentPayload.payload.transaction,
@@ -2215,8 +2272,9 @@ test('real loopback funding converges through retained publication, provider REA
     assert.equal(reopenedPilot.deadlines.handoff.empty(), true);
     await provePortReleased(reopenedPilot.port, context.resources);
     context.pilot = null;
+    completed = true;
   } finally {
-    await context.cleanup();
+    await context.cleanup({ preserve: !completed });
   }
 });
 
@@ -2226,6 +2284,7 @@ test('ACKNOWLEDGED and UNKNOWN publication reopen without republishing or author
     const context = await createBoundContext(t, { loseFirstResponse: false, stage });
     const retainedSigningCount = caseSigningBaseline + 1;
     assert.equal(paymentSignatureCount, retainedSigningCount);
+    let completed = false;
     try {
       stage(mode === 'unknown' ? 'UNKNOWN' : 'ACKNOWLEDGED');
       assertBoundIdentity(context);
@@ -2277,6 +2336,7 @@ test('ACKNOWLEDGED and UNKNOWN publication reopen without republishing or author
       const reconciled = await reconciliationBridge.settleBound();
       stage(`${mode.toUpperCase()}_RECONCILE_RESULT`);
       assert.equal(reconciled.status, 'INCLUDED');
+      retainSettledJournal(context);
       assertExactLookupActivity(context);
       stage(`${mode.toUpperCase()}_RECONCILE_PUBLICATION_COUNT`);
       assert.equal(context.node.publications.length, 1);
@@ -2286,8 +2346,9 @@ test('ACKNOWLEDGED and UNKNOWN publication reopen without republishing or author
       prepareObservation(context, stage);
       assertNoEconomicAuthority(context);
       assert.equal(paymentSignatureCount, retainedSigningCount);
+      completed = true;
     } finally {
-      await context.cleanup();
+      await context.cleanup({ preserve: !completed });
     }
   }
 });
