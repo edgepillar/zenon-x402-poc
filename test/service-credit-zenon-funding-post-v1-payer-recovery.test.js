@@ -4,11 +4,14 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import {
   chmodSync,
   linkSync,
+  lstatSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
+  rmdirSync,
   symlinkSync,
+  unlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -53,9 +56,14 @@ function fixedFailure() {
   return error;
 }
 
+const completed = new WeakSet();
+
 function test(name, run) {
   return nodeTest(name, async t => {
-    try { await run(t); } catch { throw fixedFailure(); }
+    try {
+      await run(t);
+      completed.add(t);
+    } catch { throw fixedFailure(); }
   });
 }
 
@@ -252,16 +260,31 @@ function fakeResponse(status, body) {
   });
 }
 
-function privateDirectory(t, registerCleanup = true) {
+function createFixture(t, testHooks) {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'payer-recovery-')));
   chmodSync(directory, 0o700);
-  if (registerCleanup) {
-    t.after(() => {
-      try { rmSync(directory, { recursive: true, force: true }); }
-      catch { throw fixedFailure(); }
-    });
-  }
-  return directory;
+  const root = lstatSync(directory, { bigint: true });
+  const options = storeOptions(directory, testHooks);
+  const store = createZenonFundingPayerRecoverySqliteStore(options);
+  const original = lstatSync(options.databasePath, { bigint: true });
+
+  t.after(() => {
+    // A failed body may still own the store or its child. Never recursively
+    // remove evidence, sidecars or files outside the original inventory.
+    if (!completed.has(t)) return;
+    try {
+      const current = lstatSync(directory, { bigint: true });
+      assert.ok(current.isDirectory() && current.dev === root.dev && current.ino === root.ino
+        && current.uid === root.uid && current.mode === root.mode);
+      assert.deepEqual(readdirSync(directory), ['payer-recovery.sqlite']);
+      const file = lstatSync(options.databasePath, { bigint: true });
+      assert.ok(file.isFile() && file.dev === original.dev && file.ino === original.ino
+        && file.uid === root.uid && file.nlink === 1n && (file.mode & 0o7777n) === 0o600n);
+      unlinkSync(options.databasePath);
+      rmdirSync(directory);
+    } catch { throw fixedFailure(); }
+  });
+  return { directory, store };
 }
 
 function storeOptions(directory, testHooks) {
@@ -281,11 +304,8 @@ function owner(store, fetchImpl, deadlineMs = 2_000) {
   });
 }
 
-async function prepareStore(t, pair, testHooks, registerCleanup = true) {
-  const directory = privateDirectory(t, registerCleanup);
-  const store = createZenonFundingPayerRecoverySqliteStore(
-    storeOptions(directory, testHooks),
-  );
+async function prepareStore(t, pair) {
+  const { directory, store } = createFixture(t);
   const recovery = owner(store, async () => {
     throw fixedFailure();
   });
@@ -297,9 +317,8 @@ async function prepareStore(t, pair, testHooks, registerCleanup = true) {
 
 test('prepare is durable before transport and clean reopen reaches durable BOUND', async t => {
   const pair = await authorizedPair();
-  const directory = privateDirectory(t);
   let calls = 0;
-  let store = createZenonFundingPayerRecoverySqliteStore(storeOptions(directory));
+  let { directory, store } = createFixture(t);
   let recovery = owner(store, async () => {
     calls += 1;
     return fakeResponse(202, 'BOUND');
@@ -338,8 +357,7 @@ test('prepare persists only the invocation-time pair across asynchronous preflig
     challenge: first.challenge,
     paymentSignatureHeader: first.paymentSignatureHeader,
   };
-  const directory = privateDirectory(t);
-  const store = createZenonFundingPayerRecoverySqliteStore(storeOptions(directory));
+  const { directory, store } = createFixture(t);
   const recovery = owner(store, async () => {
     throw fixedFailure();
   });
@@ -355,7 +373,7 @@ test('prepare persists only the invocation-time pair across asynchronous preflig
   assert.equal(retained.challengeHeader, first.challenge.paymentRequiredHeader);
   assert.equal(retained.paymentHeader, first.paymentSignatureHeader);
   assert.notEqual(retained.paymentHeader, replacement.paymentSignatureHeader);
-  reopened.close();
+  assert.equal(reopened.close(), undefined);
 });
 
 test('restart preserves unknown and later 400 or 409 cannot downgrade before exact BOUND', async t => {
@@ -364,8 +382,7 @@ test('restart preserves unknown and later 400 or 409 cannot downgrade before exa
     [400, 'Bad Request'],
     [409, 'Conflict'],
   ]) {
-    const directory = privateDirectory(t);
-    let store = createZenonFundingPayerRecoverySqliteStore(storeOptions(directory));
+    let { directory, store } = createFixture(t);
     let recovery = owner(store, async () => {
       throw new Error('SYNTHETIC_PRIVATE_TRANSPORT_DETAIL');
     });
@@ -408,8 +425,7 @@ test('first exact rejection and conflict are terminal only before ambiguity', as
     [400, 'Bad Request', STATUS.PAYMENT_REJECTED],
     [409, 'Conflict', STATUS.PAYMENT_CONFLICT],
   ]) {
-    const directory = privateDirectory(t);
-    const store = createZenonFundingPayerRecoverySqliteStore(storeOptions(directory));
+    const { store } = createFixture(t);
     const recovery = owner(store, async () => fakeResponse(responseStatus, body));
     await recovery.recover();
     await recovery.prepare(pair);
@@ -422,9 +438,8 @@ test('first exact rejection and conflict are terminal only before ambiguity', as
 test('different authorized bytes conflict without transport or public byte disclosure', async t => {
   const first = await authorizedPair(4);
   const second = await authorizedPair(5);
-  const directory = privateDirectory(t);
   let calls = 0;
-  const store = createZenonFundingPayerRecoverySqliteStore(storeOptions(directory));
+  const { store } = createFixture(t);
   const recovery = owner(store, async () => {
     calls += 1;
     return fakeResponse(202, 'BOUND');
@@ -444,14 +459,13 @@ test('different authorized bytes conflict without transport or public byte discl
 test('fence and terminal commit uncertainty never authorize transport or public success', async t => {
   const pair = await authorizedPair(6);
   {
-    const directory = privateDirectory(t);
     let armed = true;
     let calls = 0;
-    let store = createZenonFundingPayerRecoverySqliteStore(storeOptions(directory, {
+    let { directory, store } = createFixture(t, {
       afterCommit(operation) {
         if (armed && operation === 'fenceAttempt') throw fixedFailure();
       },
-    }));
+    });
     let recovery = owner(store, async () => {
       calls += 1;
       return fakeResponse(202, 'BOUND');
@@ -486,13 +500,12 @@ test('fence and terminal commit uncertainty never authorize transport or public 
   }
 
   {
-    const directory = privateDirectory(t);
     let armed = true;
-    let store = createZenonFundingPayerRecoverySqliteStore(storeOptions(directory, {
+    let { directory, store } = createFixture(t, {
       afterCommit(operation) {
         if (armed && operation === 'finishAttempt') throw fixedFailure();
       },
-    }));
+    });
     let recovery = owner(store, async () => fakeResponse(202, 'BOUND'));
     await recovery.recover();
     await recovery.prepare(pair);
@@ -513,12 +526,11 @@ test('fence and terminal commit uncertainty never authorize transport or public 
 
 test('close and reentrant replay wait for a stalled admitted transport before lock release', async t => {
   const pair = await authorizedPair(7);
-  const directory = privateDirectory(t);
   let release;
   let started;
   const startedPromise = new Promise(resolve => { started = resolve; });
   const transport = new Promise(resolve => { release = resolve; });
-  const store = createZenonFundingPayerRecoverySqliteStore(storeOptions(directory));
+  const { directory, store } = createFixture(t);
   const recovery = owner(store, async () => {
     started();
     return transport;
@@ -567,7 +579,7 @@ test('close and reentrant replay wait for a stalled admitted transport before lo
 
 test('abrupt process death leaves a fenced attempt unknown and releases exclusive custody', async t => {
   const pair = await authorizedPair(8);
-  const directory = await prepareStore(t, pair, undefined, false);
+  const directory = await prepareStore(t, pair);
   const storeModule = pathToFileURL(join(
     process.cwd(),
     'src/service-credit-zenon-funding-post-v1-payer-recovery-sqlite-store.js',
@@ -646,7 +658,6 @@ test('abrupt process death leaves a fenced attempt unknown and releases exclusiv
     try {
       await stopChild();
       if (storePending) throw fixedFailure();
-      rmSync(directory, { recursive: true, force: true });
     } catch { throw fixedFailure(); }
   });
   const admitted = await withinDeadline(Promise.race([
@@ -765,7 +776,7 @@ test('unsafe files and checksum-valid schema drift fail closed without recovery 
     const databasePath = join(directory, 'payer-recovery.sqlite');
     const database = new DatabaseSync(databasePath, { allowExtension: false });
     database.exec('PRAGMA user_version = 99');
-    database.close();
+    assert.equal(database.close(), undefined);
     assert.throws(
       () => openZenonFundingPayerRecoverySqliteStore(storeOptions(directory)),
       error => errorCode(error) === 'ZENON_FUNDING_PAYER_RECOVERY_STORE_SCHEMA_UNSUPPORTED',
