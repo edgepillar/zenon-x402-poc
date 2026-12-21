@@ -104,6 +104,13 @@ on repeated calls without invoking SQLite again. The outer coordinator's
 observation budget includes input EOF, inspection and result write. Its
 guards enclose the synchronous snapshot and cannot cancel a native call.
 
+The payer also closes each file descriptor once during store creation,
+parent directory sync, header reads and inactive journal checks. If a
+close throws or returns an unexpected value, the operation withholds
+its result. The process keeps the path and any observed database identity
+reserved. Closing the SQLite connection cannot resolve a failed journal
+descriptor close. Preserve the files for review.
+
 ## Historical facts grant no new authority
 
 The V1 result reports `ABSENT` or the recorded local `PREPARED`, `ATTEMPT_FENCED`,

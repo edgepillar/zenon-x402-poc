@@ -36,6 +36,7 @@ const fixturePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   }
   export const fstatSync = lstatSync;
   export function readSync(path, buffer) {
+    if (path.endsWith('-journal') && files.get(path)?.size === 0n) return 0;
     buffer.write('SQLite format 3\0', 'ascii');
     buffer.writeUInt32BE(files.get(path).version, 60);
     buffer.writeUInt32BE(files.get(path).application, 68);
@@ -43,7 +44,7 @@ const fixturePortUrl = 'data:text/javascript,' + encodeURIComponent(`
   }
   export function fchmodSync() {}
   export function fsyncSync(path) { databasePort.fsync?.(path); }
-  export function closeSync() {}
+  export function closeSync(path) { return databasePort.closeFile(path); }
   export class DatabaseSync {
     constructor(path, options) {
       const database = databasePort.open(path, options);
@@ -178,6 +179,7 @@ export async function payerRecoveryFixture(selection, {
   }
   const trace = [];
   const controls = { failAt: [], close: null };
+  databasePort.closeFile = path => controls.closeFile?.(path);
   const settings = {
     'PRAGMA journal_mode': { journal_mode: 'delete' },
     'PRAGMA journal_mode = DELETE': { journal_mode: 'delete' },

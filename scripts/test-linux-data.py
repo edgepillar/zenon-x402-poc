@@ -51,7 +51,7 @@ RECOVERY = {
     "test/service-credit-funding-close-tracing.test.js": 4,
     "test/funding-client-admission.test.mjs": 24,
     "test/sqlite-database-open-state.test.mjs": 3,
-    "test/payer-recovery-ownership.test.mjs": 42,
+    "test/payer-recovery-ownership.test.mjs": 47,
     "test/payer-transaction-reads.test.mjs": 32,
     "test/payer-v6-submission.test.mjs": 32,
     "test/payer-v6-funding-continuity.test.mjs": 19,
