@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { compareExistingLinks, linkApplicationSources, linkPackageModules, linkProbeSources, linkRpcSources,
-  linkSuiteSources, managedLinkLine }
+  linkSuiteSources, managedLinkLine, preflightLinkedCatalog }
   from './full-package-smoke.mjs';
 
 const read = path => {
@@ -29,6 +29,10 @@ function managedHost() {
 
 const linked = {
   status: 'SELECTED_PACKAGE_SOURCES_LINKED', applicationsExecuted: 0, packagesEvaluated: 0,
+  sourceGuards: {
+    buyer: { rows: 587, absentScopes: 69, resolvedEdges: 9 },
+    provider: { rows: 513, absentScopes: 69, resolvedEdges: 4 },
+  },
   buyer: { packageImports: 5, deferredPackageImports: 4 }, provider: { packageImports: 1, deferredPackageImports: 3 },
   rpc: { packageImports: 1 }, probes: { packageImports: 0, deferredPackageImports: 3 },
   moduleAdmission: 'NOT_ESTABLISHED', packages: { modules: 168, commonjs: 157, json: 79 },
@@ -37,6 +41,110 @@ const linked = {
 };
 
 const existing = { ...linked, suites: { official: { packageImports: 10 }, funding: { packageImports: 4 } } };
+function catalogFixture() {
+  const root = new URL('file:///packages%20only/');
+  const parent = 'src/entry.js', path = 'node_modules/example/dist/index.js';
+  const specifier = 'example', parentURL = new URL(parent, root).href;
+  const target = new URL(path, root).href;
+  const data = new Map([
+    ['package.json', Buffer.from('{}')], [parent, Buffer.from('import "example"')],
+    ['node_modules/example/package.json', Buffer.from('{"type":"module"}')],
+    [path, Buffer.from('throw Error("unexpected execution")')],
+  ]);
+  const rows = Array.from(data, ([path, bytes]) => ({
+    path, bytes: bytes.length, sha256: hash(bytes), format: path.endsWith('.json') ? 'json' : 'module',
+  }));
+  const manifest = { version: 1, rows, edges: [{ parent, specifier, path }] };
+  const scopes = [], reads = [], stages = [];
+  const ports = {
+    root,
+    source(name, expected) {
+      const bytes = data.get(name);
+      assert.equal(bytes.length, expected);
+      reads.push(name);
+      return bytes;
+    },
+    metadata(url, options) {
+      assert.deepEqual(options, { throwIfNoEntry: false });
+      scopes.push(url.href);
+    },
+    resolve(name, from) {
+      assert.deepEqual([name, from], [specifier, parentURL]);
+      return target;
+    },
+  };
+  return { manifest, data, path, parent, parentURL, specifier, target, scopes, reads, stages, ports,
+    start: () => preflightLinkedCatalog('buyer', manifest, ports, stage => stages.push(stage)) };
+}
+
+test('the unmodified catalog preflights every row and checks the actual caller resolution', () => {
+  const f = catalogFixture();
+  const caller = f.start();
+  assert.deepEqual(f.reads, [...f.data.keys()]);
+  assert.equal(caller.lookup(f.specifier, f.parentURL), f.target);
+  assert.deepEqual(f.reads.slice(-2), [f.parent, f.path]);
+  assert.deepEqual(caller.finish(), { rows: 4, absentScopes: 3, resolvedEdges: 1 });
+  const expected = [new URL('node_modules/example/dist/package.json', f.ports.root).href,
+    new URL('node_modules/package.json', f.ports.root).href, new URL('../src/package.json', import.meta.url).href];
+  assert.deepEqual(f.scopes, [...expected, ...expected]);
+});
+
+test('a source guard rejects invalid catalog data and changed local or installed bytes', () => {
+  const extra = catalogFixture();
+  extra.manifest.unselected = true;
+  assert.throws(extra.start);
+  assert.deepEqual(extra.reads, []);
+  for (const path of catalogFixture().data.keys()) {
+    const f = catalogFixture();
+    f.data.get(path)[0] ^= 1;
+    assert.throws(f.start, /API_CREDIT_MODULE_SOURCE_REFUSED/);
+    assert.equal(f.stages.at(-1), 'buyer-guard-row-' + f.reads.length);
+    assert.equal(f.reads.at(-1), path);
+  }
+});
+
+test('unexpected scope entries and unreadable scopes stop the guard before resolution', () => {
+  for (const index of [1, 2, 3]) {
+    for (const failure of ['present', 'unreadable']) {
+      const f = catalogFixture();
+      let i = 0;
+      f.ports.metadata = () => {
+        if (++i !== index) return;
+        if (failure === 'unreadable') throw new Error('metadata unavailable');
+        return { isSymbolicLink: () => true };
+      };
+      assert.throws(f.start);
+      assert.equal(f.stages.at(-1), 'buyer-guard-before-scope-' + index);
+      assert.deepEqual(f.reads, []);
+    }
+  }
+});
+
+test('a new package scope between resolution and completion prevents a source result', () => {
+  const f = catalogFixture();
+  let visible = false;
+  f.ports.metadata = url => visible && url.href.endsWith('dist/package.json') ? {} : undefined;
+  const caller = f.start();
+  caller.lookup(f.specifier, f.parentURL);
+  visible = true;
+  assert.throws(() => caller.finish());
+  assert.equal(f.stages.at(-1), 'buyer-guard-after-scope-1');
+});
+
+test('every declared edge needs its own parent and target before completion', () => {
+  const f = catalogFixture();
+  const caller = f.start();
+  assert.throws(() => caller.lookup(f.specifier, f.target));
+  assert.throws(() => caller.finish());
+  caller.lookup(f.specifier, f.parentURL);
+  assert.throws(() => caller.lookup(f.specifier, f.parentURL));
+  const other = catalogFixture();
+  other.ports.resolve = () => other.parentURL;
+  const wrong = other.start();
+  assert.throws(() => wrong.lookup(other.specifier, other.parentURL), /API_CREDIT_MODULE_SOURCE_REFUSED/);
+  assert.throws(() => wrong.finish());
+});
+
 function existingTree() {
   const runtime = { ...managedHost(), env: {}, versions: { node: '24.22.3' } };
   const info = { isDirectory: () => true, dev: 1n, ino: 2n, ctimeNs: 3n };
@@ -102,7 +210,8 @@ test('a missing package, incomplete links or runtime result cannot produce a com
   await assert.rejects(run(), /missing package/);
   for (const change of [{ suites: undefined }, { suites: { ...existing.suites, funding: { packageImports: 3 } } },
     { suites: { ...existing.suites, official: { packageImports: 9 } } }, { requires: { sha256: '' } },
-    { packageRowsSha256: '' }, { moduleAdmission: 'READY' }, { applicationsExecuted: 1 }, { packagesEvaluated: 1 }]) {
+    { packageRowsSha256: '' }, { moduleAdmission: 'READY' }, { applicationsExecuted: 1 }, { packagesEvaluated: 1 },
+    { sourceGuards: { ...existing.sourceGuards, buyer: existing.sourceGuards.provider } }]) {
     ports.link = async () => ({ ...existing, ...change });
     await assert.rejects(run());
   }
@@ -146,6 +255,7 @@ test('managed linker refuses incomplete, evaluated or suite results and propagat
     { packages: { modules: 167, commonjs: 158, json: 79 } }, { applicationsExecuted: 1 },
     { packagesEvaluated: 1 }, { moduleAdmission: 'READY' }, { suites: {} },
     { probes: { packageImports: 0, deferredPackageImports: 2 } }, { rpc: {} }, { buyer: {} }, { provider: {} },
+    { sourceGuards: undefined }, { sourceGuards: { buyer: linked.sourceGuards.buyer } },
   ]) {
     await assert.rejects(managedLinkLine(managedHost(), () => ({ ...linked, ...change })));
   }

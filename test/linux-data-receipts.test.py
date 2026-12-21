@@ -404,7 +404,7 @@ class ReceiptTests(unittest.TestCase):
         cli_suite = "test/issued-provider-cli-admission.test.mjs"
         for suite, before, current in ((cli_suite, 26, 27), (CHECKS["SPENDING_OWNER"], 10, 11),
                                        (CHECKS["OBSERVER_OWNER"], 4, 5), (CHECKS["JOURNAL_OWNER"], 3, 4),
-                                       (CHECKS["JOURNAL_REVISION"], 5, 6), (link_suite, 50, 54),
+                                       (CHECKS["JOURNAL_REVISION"], 5, 6), (link_suite, 54, 59),
                                        ("test/issued-x402-project.test.mjs", 41, 44),
                                        ("test/issued-x402-bridge.test.mjs", 4, 7)):
             self.assertEqual(suites[suite], current)
