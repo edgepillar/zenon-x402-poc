@@ -753,7 +753,7 @@ test('unsafe files and checksum-valid schema drift fail closed without recovery 
       () => openZenonFundingPayerRecoverySqliteStore(storeOptions(directory)),
       error => errorCode(error) === 'ZENON_FUNDING_PAYER_RECOVERY_STORE_UNSAFE_FILE',
     );
-    rmSync(alias);
+    unlinkSync(alias);
   }
 
   {
@@ -768,7 +768,7 @@ test('unsafe files and checksum-valid schema drift fail closed without recovery 
         resourceUrl: RESOURCE_URL,
       }),
     );
-    rmSync(alias);
+    unlinkSync(alias);
   }
 
   {
