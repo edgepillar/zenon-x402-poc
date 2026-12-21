@@ -1387,7 +1387,7 @@ set to true, all 22 retained files, the owner's matching record and
 successful task closure. A simulation exercised this path. Native Linux
 execution, operational profiles, installed interop and G1 remain unverified.
 
-#### Proposed hosted package check
+#### Hosted package admission
 
 The [manual main workflow](../.github/workflows/package-smoke.yml) runs
 admission only. It checks both applications, the RPC server, G1 helpers
@@ -1411,8 +1411,15 @@ step's result and prevents runtime imports. Both steps and the final
 recheck must succeed. The final checkout check also requires the selected
 revision and unchanged tracked files. After installation the only permitted
 status entry is `!! node_modules/` for a real directory at the repository root.
-The [first hosted attempt](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50719193504/attempts/1)
+
+The [first hosted run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50719193504/attempts/1)
 failed at the checkout step. Its log did not record the status entries.
+After [the checkout correction](https://github.com/edgepillar/zenon-x402-poc/pull/902),
+a [new run on 81e64bd5](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50726099381/attempts/1)
+passed on Ubuntu 24.04 with Node 24.19.0. Both file checks matched 404 files
+including 77 manifests (2,032,787 bytes in total). The fresh lock comparison
+covered 112 entries and 74 package roots. Both roles reported `READY` and
+the final checkout check passed. All eight runtime options were off.
 
 Run `bash qualification/check-fresh-admission.behavior.sh` to exercise
 the shell checks with substitute commands. This uses no installation
