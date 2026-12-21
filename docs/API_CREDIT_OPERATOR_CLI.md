@@ -436,7 +436,7 @@ If capacity runs short at submission, the session stops before sending
 and stays HELD. It keeps the last reply and does not undo the
 local commit, free the spending reservation or retry. A successful check
 still gives only a lower bound. Longer IDs and higher cost ceilings can
-increase the totals. Check the [full channel plan](API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#size-the-full-buyer-channel-before-collecting-service-proofs)
+increase the totals. Check the [full channel plan](linux-acceptance/requests.md#size-the-full-buyer-channel-before-collecting-service-proofs)
 when the four exchanges are available.
 
 After a BOUND reply, the buyer checks the actual handoff command before
