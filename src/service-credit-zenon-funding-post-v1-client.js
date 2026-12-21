@@ -43,6 +43,7 @@ const BYTE_LENGTH = OBJECT_GET_OWN_PROPERTY_DESCRIPTOR(
   OBJECT_GET_PROTOTYPE_OF(Uint8Array.prototype), 'byteLength',
 ).get;
 const DEFAULT_FETCH = globalThis.fetch;
+const MONOTONIC_NOW = performance.now.bind(performance);
 const NATIVE_SET_TIMEOUT = setTimeout;
 const NATIVE_CLEAR_TIMEOUT = clearTimeout;
 const INTERNAL_FAILURES = new WeakSet();
@@ -507,6 +508,7 @@ function runAttempt(configuration, paymentHeader, classify) {
   const fallbackCode = paymentHeader === null
     ? ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable
     : ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown;
+  const deadline = MONOTONIC_NOW() + configuration.deadlineMs;
   let transport;
   try {
     transport = REFLECT_APPLY(configuration.fetchImpl, undefined, [
@@ -552,21 +554,27 @@ function runAttempt(configuration, paymentHeader, classify) {
     drained = true;
   });
   let timer;
-  let timedOut = false;
-  const timeout = new NATIVE_PROMISE((resolve, reject) => {
-    timer = NATIVE_SET_TIMEOUT(() => {
-      timedOut = true;
-      try { controller.abort(); } catch {}
-      reject(new ZenonFundingPostV1ClientError(
-        paymentHeader === null
-          ? ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable
-          : ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown,
-      ));
-    }, configuration.deadlineMs);
+  function deadlineError() {
+    try { controller.abort(); } catch {}
+    return new ZenonFundingPostV1ClientError(fallbackCode);
+  }
+  const timeout = new NATIVE_PROMISE((_, reject) => {
+    function expire() {
+      timer = undefined;
+      reject(deadlineError());
+    }
+    const remaining = deadline - MONOTONIC_NOW();
+    if (remaining > 0) timer = NATIVE_SET_TIMEOUT(expire, Math.ceil(remaining));
+    else expire();
   });
   observe(timeout, () => undefined, () => undefined);
   const publicPromise = NATIVE_PROMISE.race([operation, timeout]).finally(() => {
-    if (!timedOut) NATIVE_CLEAR_TIMEOUT(timer);
+    if (timer === undefined) return;
+    NATIVE_CLEAR_TIMEOUT(timer);
+    // Promise reactions can finish a body before an overdue timer runs.
+    // Apply the same deadline to successful and rejected classifications.
+    // The operation still owns drain independently of the public result.
+    if (MONOTONIC_NOW() >= deadline) throw deadlineError();
   });
   observe(publicPromise, () => undefined, () => undefined);
   return OBJECT_FREEZE({ publicPromise, drainPromise, isDrained: () => drained });

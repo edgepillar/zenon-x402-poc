@@ -473,6 +473,77 @@ for (const [status, text] of [[400, 'Bad Request'], [409, 'Conflict']]) {
   });
 }
 
+// Simulate synchronous work in the adapter or reader. Promise reactions
+// will run before the next timer turn, even though the deadline has passed.
+const shortDeadlineMs = 5;
+function crossDeadline() {
+  const end = performance.now() + shortDeadlineMs + 1;
+  while (performance.now() < end) { /* keep this turn busy */ }
+}
+
+test('the challenge deadline includes time spent entering the transport', async () => {
+  let signal;
+  const response = reply(402, 'Payment Required');
+  const client = createClient({ resourceUrl, deadlineMs: shortDeadlineMs, fetchImpl(_, options) {
+    signal = options.signal;
+    crossDeadline();
+    return Promise.resolve(response);
+  } });
+  await assert.rejects(client.requestChallenge(), { code: codes.challengeUnavailable });
+  assert.equal(signal.aborted, true);
+});
+
+test('an overrun at transport entry requests abort immediately but still waits for drain', async () => {
+  const pending = Promise.withResolvers();
+  let signal, calls = 0;
+  const client = createClient({ resourceUrl, deadlineMs: shortDeadlineMs, fetchImpl(_, options) {
+    calls++;
+    signal = options.signal;
+    crossDeadline();
+    return pending.promise;
+  } });
+  const result = assert.rejects(client.requestChallenge(), { code: codes.challengeUnavailable });
+  try {
+    assert.equal(signal.aborted, true);
+    await result;
+    assert.throws(() => client.requestChallenge(), { code: codes.operationInFlight });
+    assert.equal(calls, 1);
+  } finally {
+    pending.resolve(reply(402, 'Payment Required'));
+    await result;
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(client.submitAuthorizedPayment(null), { code: codes.invalidInput });
+});
+
+for (const [status, text] of [[202, 'BOUND'], [400, 'Bad Request'], [409, 'Conflict']]) {
+  test('a late ' + status + ' body cannot beat a delayed deadline timer', async () => {
+    const response = reply(status, text);
+    let reads = 0, releases = 0, signal;
+    response.body = { getReader: () => ({
+      async read() {
+        if (++reads === 1) return { done: false, value: Buffer.from(text) };
+        crossDeadline();
+        return { done: true };
+      },
+      releaseLock() { releases++; },
+    }) };
+    const sent = [];
+    const client = createClient({ resourceUrl, deadlineMs: shortDeadlineMs, fetchImpl: async (_, options) => {
+      sent.push(options.headers['PAYMENT-SIGNATURE']);
+      if (sent.length > 1) return reply(409, 'Conflict');
+      signal = options.signal;
+      return response;
+    } });
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+    assert.equal(signal.aborted, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(releases, 1);
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown });
+    assert.deepEqual(sent, Array(2).fill(input.paymentSignatureHeader));
+  });
+}
+
 test('a timed-out submission stays busy until drain and ignores a late BOUND', async () => {
   const pending = Promise.withResolvers();
   let calls = 0;

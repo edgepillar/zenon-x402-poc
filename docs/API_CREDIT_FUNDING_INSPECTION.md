@@ -125,6 +125,12 @@ busy. A matching suffix on a partly read stream cannot establish `BOUND`,
 rejection or conflict. After an uncertain submission, keep the original
 payment and its reservation for reconciliation.
 
+The POST deadline starts just before the transport call, after any payment
+preflight. The client checks elapsed time again before accepting the result.
+If the event loop delays the timer, a late challenge is unavailable and a
+late payment reply leaves the outcome unknown, including a rejection or
+conflict. A timeout requests cancellation. It cannot prove transport drain.
+
 An injected funding transport must return a native Promise from the same
 realm. A synchronous throw can occur after dispatch. Like a missing return,
 an unsupported thenable or a Promise with an unreadable constructor, it
