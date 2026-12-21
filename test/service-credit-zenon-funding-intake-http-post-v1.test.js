@@ -54,10 +54,14 @@ function fixedTestFailure(code) {
   return error;
 }
 
+const completed = new WeakSet();
+
 function test(name, run) {
   return nodeTest(name, async t => {
-    try { await run(t); }
-    catch { throw fixedTestFailure('ZENON_FUNDING_INTAKE_HTTP_POST_V1_TEST_FAILED'); }
+    try {
+      await run(t);
+      completed.add(t);
+    } catch { throw fixedTestFailure('ZENON_FUNDING_INTAKE_HTTP_POST_V1_TEST_FAILED'); }
   });
 }
 
@@ -223,12 +227,9 @@ function fixture(t, { afterCommit } = {}) {
     ledgerDomain: LEDGER_DOMAIN,
     maxChallenges: 4,
   };
-  let serviceStore = ServiceCreditSqliteStore.create(serviceConfiguration);
-  serviceStore.registerOffer(offer());
-  let intakeStore = createZenonFundingIntakeSqliteStore({
-    ...intakeConfiguration,
-    ...(afterCommit === undefined ? {} : { testHooks: { afterCommit } }),
-  });
+  let serviceStore;
+  let intakeStore;
+  const originals = new Map();
   let nowValue = NOW;
   let policy = terms;
   let policyCalls = 0;
@@ -267,24 +268,41 @@ function fixture(t, { afterCommit } = {}) {
     return intakeStore.loadBySelectionKey(selectionKey);
   }
 
+  function closeStores() {
+    // Retire each handle before entry. Teardown must not retry a failed
+    // close or close a stale handle after a partially completed reopen.
+    const intake = intakeStore;
+    const service = serviceStore;
+    intakeStore = undefined;
+    serviceStore = undefined;
+    try {
+      if (intake) assertSafeEqual(intake.close(), undefined);
+    } finally {
+      if (service) assertSafeEqual(service.close(), undefined);
+    }
+  }
+
   function reopen() {
-    intakeStore.close();
-    serviceStore.close();
+    closeStores();
     serviceStore = ServiceCreditSqliteStore.openExisting(serviceConfiguration);
     intakeStore = openZenonFundingIntakeSqliteStore(intakeConfiguration);
   }
 
   t.after(() => {
     try {
-      try { intakeStore.close(); } catch {}
-      try { serviceStore.close(); } catch {}
+      const bothOpen = intakeStore !== undefined && serviceStore !== undefined;
+      closeStores();
+      if (!completed.has(t)) return;
+      assert.ok(bothOpen && originals.size === 2);
       const currentRoot = lstatSync(directory, { bigint: true });
       assertSafeEqual(currentRoot.dev, rootIdentity.dev);
       assertSafeEqual(currentRoot.ino, rootIdentity.ino);
       assertSafeEqual(currentRoot.uid, rootIdentity.uid);
       assertSafeEqual(currentRoot.mode, rootIdentity.mode);
       const entries = readdirSync(directory);
-      for (const entry of entries) {
+      for (const name of originals.keys()) assert.ok(entries.includes(name));
+      // Check the entire inventory before removing its first member.
+      const paths = entries.map(entry => {
         assert.ok(
           entry === 'service.sqlite'
             || entry === 'intake.sqlite'
@@ -297,14 +315,31 @@ function fixture(t, { afterCommit } = {}) {
         assertSafeEqual(stat.isSymbolicLink(), false);
         assertSafeEqual(stat.uid, rootIdentity.uid);
         assertSafeEqual(stat.nlink, 1n);
-        assertSafeEqual(stat.mode & 0o777n, 0o600n);
-        unlinkSync(path);
-      }
+        assertSafeEqual(stat.mode & 0o7777n, 0o600n);
+        const original = originals.get(entry);
+        if (original) {
+          assertSafeEqual(stat.dev, original.dev);
+          assertSafeEqual(stat.ino, original.ino);
+        }
+        return path;
+      });
+      for (const path of paths) unlinkSync(path);
       rmdirSync(directory);
     } catch {
       throw fixedTestFailure('ZENON_FUNDING_INTAKE_HTTP_POST_V1_TEST_CLEANUP_UNCERTAIN');
     }
   });
+
+  // Register teardown before acquiring the first handle.
+  serviceStore = ServiceCreditSqliteStore.create(serviceConfiguration);
+  serviceStore.registerOffer(offer());
+  intakeStore = createZenonFundingIntakeSqliteStore({
+    ...intakeConfiguration,
+    ...(afterCommit === undefined ? {} : { testHooks: { afterCommit } }),
+  });
+  for (const name of ['service.sqlite', 'intake.sqlite']) {
+    originals.set(name, lstatSync(join(directory, name), { bigint: true }));
+  }
 
   return {
     adapter,
