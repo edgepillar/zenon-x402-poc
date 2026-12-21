@@ -55,6 +55,12 @@ const MAX_RESOURCE_URL_BYTES = 4096;
 const MAX_RESPONSE_HEADER_BYTES = 16 * 1024;
 const MAX_RESPONSE_HEADER_PAIRS = 64;
 const MAX_RESPONSE_BODY_BYTES = 64;
+const MAX_EMPTY_BODY_READS = 64;
+// Compare protocol tokens as bytes. A UTF-8 decoder can discard a leading BOM.
+const CHALLENGE_BODY = NATIVE_BUFFER.from('Payment Required');
+const BOUND_BODY = NATIVE_BUFFER.from('BOUND');
+const REJECTED_BODY = NATIVE_BUFFER.from('Bad Request');
+const CONFLICT_BODY = NATIVE_BUFFER.from('Conflict');
 const MAX_DEADLINE_MS = 60_000;
 const REQUEST_TARGET = /^\/[A-Za-z0-9\-._~!$&'()*+,;=:@]+(?:\/[A-Za-z0-9\-._~!$&'()*+,;=:@]+)*$/;
 const DOT_SEGMENT = /(?:^|\/)\.{1,2}(?:\/|$)/;
@@ -383,8 +389,9 @@ async function boundedBody(response) {
   let reader;
   try { reader = REFLECT_APPLY(getReader, body, []); } catch { fail('BODY_INVALID'); }
   if (reader === null || typeof reader !== 'object' || IS_PROXY(reader)) fail('BODY_INVALID');
-  const chunks = [];
+  const bytes = NATIVE_BUFFER.alloc(expectedLength);
   let length = 0;
+  let emptyReads = 0;
   try {
     while (true) {
       const result = await reader.read();
@@ -394,10 +401,15 @@ async function boundedBody(response) {
         || typeof result.done !== 'boolean'
       ) fail('BODY_INVALID');
       if (result.done) break;
-      if (!(result.value instanceof Uint8Array)) fail('BODY_INVALID');
-      length += result.value.byteLength;
-      if (length > MAX_RESPONSE_BODY_BYTES) fail('BODY_INVALID');
-      chunks.push(result.value);
+      const chunk = result.value;
+      if (!utilTypes.isUint8Array(chunk)) fail('BODY_INVALID');
+      const size = chunk.byteLength;
+      if (size > expectedLength - length) fail('BODY_INVALID');
+      // Bound no-progress reads too, even if the reader resolves synchronously.
+      if (size === 0 && ++emptyReads > MAX_EMPTY_BODY_READS) fail('BODY_INVALID');
+      // The reader may reuse its buffer as soon as we ask for another chunk.
+      bytes.set(chunk, length);
+      length += size;
     }
   } catch (error) {
     let cancelled;
@@ -411,9 +423,7 @@ async function boundedBody(response) {
     try { reader.releaseLock(); } catch {}
   }
   if (length !== expectedLength) fail('BODY_INVALID');
-  const bytes = NATIVE_BUFFER.concat(chunks.map(chunk => NATIVE_BUFFER.from(chunk)), length);
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
-  catch { fail('BODY_INVALID'); }
+  return bytes;
 }
 
 async function disposeRejectedResponse(response) {
@@ -564,7 +574,7 @@ async function classifyChallengeResponse(response, resourceUrl) {
     await rejectResponse(response, ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable);
   }
   const body = await boundedBody(response);
-  if (body !== 'Payment Required') {
+  if (!body.equals(CHALLENGE_BODY)) {
     fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.challengeUnavailable);
   }
   if (
@@ -606,7 +616,7 @@ async function classifyPaymentResponse(response, resourceUrl, ambiguityWasLatche
   const protocolHeadersAbsent = readHeader(response.headers, 'payment-required') === null
     && readHeader(response.headers, 'payment-response') === null
     && readHeader(response.headers, 'payment-signature') === null;
-  if (response.status === 202 && body === 'BOUND') {
+  if (response.status === 202 && body.equals(BOUND_BODY)) {
     if (!protocolHeadersAbsent) fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.outcomeUnknown);
     return exactRecord([['status', 'BOUND']]);
   }
@@ -614,7 +624,7 @@ async function classifyPaymentResponse(response, resourceUrl, ambiguityWasLatche
     !ambiguityWasLatched
     && protocolHeadersAbsent
     && response.status === 400
-    && body === 'Bad Request'
+    && body.equals(REJECTED_BODY)
   ) {
     fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.paymentRejected);
   }
@@ -622,7 +632,7 @@ async function classifyPaymentResponse(response, resourceUrl, ambiguityWasLatche
     !ambiguityWasLatched
     && protocolHeadersAbsent
     && response.status === 409
-    && body === 'Conflict'
+    && body.equals(CONFLICT_BODY)
   ) {
     fail(ZENON_FUNDING_POST_V1_CLIENT_CODES.paymentConflict);
   }
