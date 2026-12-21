@@ -608,43 +608,55 @@ test('abrupt process death leaves a fenced attempt unknown and releases exclusiv
   ], {
     stdio: ['ignore', 'pipe', 'ignore'],
   });
-  let childExitObserved = false;
-  const childExited = new Promise(resolve => {
-    const observe = () => {
-      childExitObserved = true;
-      resolve();
-    };
-    child.once('exit', observe);
-    child.once('error', observe);
+  let childError = false;
+  let exit = null;
+  child.on('error', () => { childError = true; });
+  child.once('exit', (code, signal) => { exit = { code, signal }; });
+  const childClosed = new Promise(resolve => {
+    child.once('close', (code, signal) => resolve({ code, signal }));
   });
-  t.after(async () => {
-    if (!childExitObserved) child.kill('SIGKILL');
+
+  async function withinDeadline(operation) {
     let timer;
-    const reaped = await Promise.race([
-      childExited.then(() => true),
-      new Promise(resolve => {
-        timer = setTimeout(() => resolve(false), 5_000);
-      }),
-    ]);
-    clearTimeout(timer);
-    if (!reaped) throw fixedFailure();
-    try { rmSync(directory, { recursive: true, force: true }); }
-    catch { throw fixedFailure(); }
-  });
-  let admissionTimer;
-  try {
-    const admitted = await Promise.race([
-      new Promise(resolve => child.stdout.once('data', chunk => {
-        resolve(String(chunk) === 'TRANSPORT\n');
-      })),
-      new Promise(resolve => {
-        admissionTimer = setTimeout(() => resolve(false), 5_000);
-      }),
-    ]);
-    assert.equal(admitted, true);
-  } finally {
-    clearTimeout(admissionTimer);
+    try {
+      return await Promise.race([
+        operation,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(fixedFailure()), 5_000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
+
+  // An error event or an unrelated exit cannot prove the crash cutpoint.
+  // Share one stop attempt with teardown, including its failure.
+  let stop;
+  function stopChild() {
+    return stop ??= (async () => {
+      if (exit !== null || child.kill('SIGKILL') !== true) throw fixedFailure();
+      const closed = await withinDeadline(childClosed);
+      if (childError || !exit || exit.code !== null || exit.signal !== 'SIGKILL'
+          || closed.code !== exit.code || closed.signal !== exit.signal) throw fixedFailure();
+    })();
+  }
+  let storePending = false;
+  t.after(async () => {
+    try {
+      await stopChild();
+      if (storePending) throw fixedFailure();
+      rmSync(directory, { recursive: true, force: true });
+    } catch { throw fixedFailure(); }
+  });
+  const admitted = await withinDeadline(Promise.race([
+    new Promise(resolve => {
+      child.stdout.once('error', () => { childError = true; resolve(false); });
+      child.stdout.once('data', chunk => resolve(String(chunk) === 'TRANSPORT\n'));
+    }),
+    childClosed.then(() => false),
+  ]));
+  assert.equal(admitted, true);
 
   const contenderSource = `
     const storeModule = await import(process.argv[1]);
@@ -672,11 +684,13 @@ test('abrupt process death leaves a fenced attempt unknown and releases exclusiv
     stdio: ['ignore', 'ignore', 'ignore'],
     timeout: 5_000,
   });
+  assert.equal(contender.error, undefined);
+  assert.equal(contender.signal, null);
   assert.equal(contender.status, 0);
-  child.kill('SIGKILL');
-  await childExited;
+  await stopChild();
 
   let calls = 0;
+  storePending = true;
   const store = openZenonFundingPayerRecoverySqliteStore(storeOptions(directory));
   const recovery = owner(store, async () => {
     calls += 1;
@@ -685,6 +699,7 @@ test('abrupt process death leaves a fenced attempt unknown and releases exclusiv
   assert.deepEqual(await recovery.recover(), { status: STATUS.OUTCOME_UNKNOWN });
   assert.equal(calls, 0);
   assert.deepEqual(await recovery.close(), { status: 'CLOSED' });
+  storePending = false;
 });
 
 test('unsafe files and checksum-valid schema drift fail closed without recovery output', async t => {
