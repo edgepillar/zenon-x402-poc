@@ -3,13 +3,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { SERVICE_CREDIT_HTTP_PATH } from '../src/service-credit-http.js';
-import { assertCleanClose, createProvider, post, readTls } from './issued-provider-native-fixture.mjs';
+import {
+  assertCleanClose, createProvider, createServiceClient, post, readTls,
+} from './issued-provider-native-fixture.mjs';
 
 const { profile, port, material, funding, originals, unknown } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const tls = readTls(material);
 const { application, calls } = createProvider(profile, tls);
-const send = authorization => post(port, tls.cert, SERVICE_CREDIT_HTTP_PATH, { Authorization: authorization });
+const send = createServiceClient(port, tls.cert);
 
 try {
   assert.deepEqual(await application.start(), { status: 'LISTENING' });

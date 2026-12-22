@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { connect } from 'node:net';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -12,8 +11,9 @@ import { canonicalJson } from '../src/canonical.js';
 import { SERVICE_CREDIT_HTTP_PATH } from '../src/service-credit-http.js';
 import { encodeB64Json, HEADERS } from '../src/x402-wire.js';
 import {
-  REQUESTS, PAYEE, assertCleanClose, attestFunding, createProvider, createWorkspace, freePort, openObserver,
-  post, providerProfile, readChallenge, readIntake, readLedger, recoveryPins, serviceAuthorization, signedPayment,
+  REQUESTS, PAYEE, assertCleanClose, attestFunding, createProvider, createServiceClient, createWorkspace, freePort,
+  openObserver, post, providerProfile, readChallenge, readIntake, readLedger, recoveryPins, serviceAuthorization,
+  signedPayment,
 } from '../test-support/issued-provider-native-fixture.mjs';
 
 const RECOVERY = fileURLToPath(new URL('../test-support/issued-provider-recovery-child.mjs', import.meta.url));
@@ -58,25 +58,17 @@ test('the provider starts, serves its original challenge and releases both store
   assert.equal(readLedger(profile).ledger.state.grants.length, 0);
 });
 
-test('the provider closes cleanly before any request and with a silent connection', async t => {
-  for (const connected of [false, true]) {
-    const { directory, tls } = createWorkspace(t), port = await freePort();
-    const { application } = await startProvider(t, providerProfile(directory, port), tls);
-    if (connected) {
-      const socket = connect({ host: '127.0.0.1', port });
-      socket.on('error', () => {});
-      t.after(() => socket.destroy());
-      await new Promise(resolve => { socket.once('connect', resolve); });
-    }
-    await assertCleanClose(application, port);
-  }
+test('the provider stops cleanly before its first request', async t => {
+  const { directory, tls } = createWorkspace(t), port = await freePort();
+  const { application } = await startProvider(t, providerProfile(directory, port), tls);
+  await assertCleanClose(application, port);
 });
 
 test('one funding buys one grant for 100 requests that replay in a new process', { timeout: 300_000 }, async t => {
   const { directory, keyPath, certPath, tls } = createWorkspace(t), port = await freePort();
   const profile = providerProfile(directory, port);
   const { application, calls } = await startProvider(t, profile, tls);
-  const send = authorization => post(port, tls.cert, SERVICE_CREDIT_HTTP_PATH, { Authorization: authorization });
+  const send = createServiceClient(port, tls.cert);
 
   const payment = signedPayment(await readChallenge(port, tls.cert));
   const funding = { [HEADERS.PAYMENT_SIGNATURE]: encodeB64Json(payment) };

@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as sdk from 'znn-typescript-sdk';
 
+import { createApiCreditServicePacing } from '../src/api-credit-service-pacing.js';
 import { canonicalJson, paymentIntentDigest } from '../src/canonical.js';
 import {
   bindIssuedProviderOperatorBootstrap,
@@ -24,7 +25,7 @@ import {
   createServiceCreditCapabilitySigningBytes,
   deriveServiceCreditCapabilityCommitment,
 } from '../src/service-credit-capability.js';
-import { SERVICE_CREDIT_HTTP_ROUTE_ID } from '../src/service-credit-http.js';
+import { SERVICE_CREDIT_HTTP_PATH, SERVICE_CREDIT_HTTP_ROUTE_ID } from '../src/service-credit-http.js';
 import { ServiceCreditSqliteStore } from '../src/service-credit-sqlite-store.js';
 import {
   openZenonFundingIntakeOfficialCustodySqliteStore,
@@ -335,6 +336,20 @@ export function post(port, cert, path, headers = {}) {
     call.once('error', reject);
     call.end();
   });
+}
+
+/**
+ * Sends metered requests one at a time with the buyer's own pacing. The
+ * provider refuses request starts above its shared limit per second.
+ */
+export function createServiceClient(port, cert) {
+  const pacing = createApiCreditServicePacing();
+  return async authorization => {
+    assert.equal(await pacing.beforeDispatch(), true);
+    const reply = await post(port, cert, SERVICE_CREDIT_HTTP_PATH, { Authorization: authorization });
+    pacing.completed();
+    return reply;
+  };
 }
 
 export async function readChallenge(port, cert) {
