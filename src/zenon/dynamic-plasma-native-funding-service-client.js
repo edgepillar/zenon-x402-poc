@@ -108,7 +108,8 @@ export async function openZenonNonDpNativeFundingServiceClientWithApiCreditWireO
 }
 /** Separately named existing-owner local qualification. The same non-DP
  * preparer receives the existing loopback read session; no nonce producer,
- * injected factory or fallback to public reads is introduced. SOURCE ONLY. */
+ * injected factory or fallback to public reads is introduced. The native buyer
+ * test runs this entry. */
 export async function openZenonNonDpNativeFundingServiceClientWithApiCreditWireOwnerForLocalQualification(configuration, wireOwner, localReadOptions) {
   if (arguments.length !== 3 || localReadOptions === null || typeof localReadOptions !== 'object') fail('configuration_or_owner_unavailable');
   return openOwnedNonDp(configuration, wireOwner, localReadOptions);
@@ -230,16 +231,17 @@ async function openClient(configuration, localReadOptions, localQualification, w
     transferred = true;
     let preparerOptions;
     if (nonDp) {
+      const guardBudgetMs = Math.min(fundingOptions.deadlineMs, 1000);
       const requireCurrent = F(function requireCurrentNonDpOriginalOwner() {
         if (arguments.length !== 0 || lifecycle !== 'OPEN' || closing !== null || held) fail('funding_unavailable');
-        requireCurrentApiCreditWireOwner(wireOwner, Math.min(fundingOptions.deadlineMs, 1000));
+        requireCurrentApiCreditWireOwner(wireOwner, guardBudgetMs);
       });
-      requireCurrent();
+      // The store admission still reserves this owner. It checks the owner once
+      // more at CLIENT_RETURN, before the caller can start an operation.
       const walletView = fundingOptions.wallet.inspect(), publicView = data(walletView, 'wallet');
       if (data(walletView, 'sdk105WalletOwnerVersion') !== 1 || data(walletView, 'held') !== false
           || data(walletView, 'closeRequested') !== false
           || data(publicView, 'expectedPublicKey') !== fundingOptions.expectedPublicKey) fail('funding_unavailable');
-      requireCurrent();
       preparerOptions = F({ readOptions: session.readSession.readOptions, requireCurrent,
         walletOwner: fundingOptions.wallet, expectedAddress: data(publicView, 'expectedAddress'),
         expectedPublicKey: data(publicView, 'expectedPublicKey') });

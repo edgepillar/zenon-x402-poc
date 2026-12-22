@@ -2,9 +2,10 @@
 
 The fixed first-product source selects the named non-DP coordinator, bootstrap,
 product token, application and native funding client. A JSON field, a zero
-difficulty reply or a failed DP attempt cannot select this path. V78 repins the source catalogs to this candidate. Native application
-qualification remains NOT_EXECUTED. Catalog equality and passing DATA controls
-do not establish native acceptance. G0-G5 remain open.
+difficulty reply or a failed DP attempt cannot select this path. V78 repins the source catalogs to this candidate. A
+[native test](../test/api-credit-buyer-command.test.mjs) runs it on a synthetic
+loopback chain. That test, catalog equality and passing DATA controls do not
+establish native acceptance. G0-G5 remain open.
 
 The funding configuration has these public DATA fields:
 

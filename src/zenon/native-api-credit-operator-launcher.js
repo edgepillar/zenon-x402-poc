@@ -1,4 +1,5 @@
-// SOURCE ONLY. Fixed first-product non-DP binding; no runtime acceptance is established.
+// Fixed first-product non-DP binding. The native buyer test runs it on a loopback
+// chain; no runtime acceptance is established.
 import { Readable, Writable } from 'node:stream';
 import process, { hrtime } from 'node:process';
 import { setTimeout, clearTimeout } from 'node:timers';
