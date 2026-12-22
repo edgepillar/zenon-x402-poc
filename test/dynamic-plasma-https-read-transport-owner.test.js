@@ -484,7 +484,10 @@ for (const [name, headers] of [
   ['duplicate length', ['Content-Type', 'application/json', 'Content-Length', '38', 'content-length', '38']],
   ['conflicting length', ['Content-Type', 'application/json', 'Content-Length', '38', 'Content-Length', '39']],
   ['duplicate type', ['Content-Type', 'application/json', 'content-type', 'application/json', 'Content-Length', '38']],
-  ['chunking', ['Content-Type', 'application/json', 'Content-Length', '38', 'Transfer-Encoding', 'chunked']],
+  ['chunking with a length', ['Content-Type', 'application/json', 'Content-Length', '38', 'Transfer-Encoding', 'chunked']],
+  ['duplicate chunking', ['Content-Type', 'application/json', 'Transfer-Encoding', 'chunked', 'transfer-encoding', 'chunked']],
+  ['compressed chunking', ['Content-Type', 'application/json', 'Transfer-Encoding', 'gzip, chunked']],
+  ['chunking without a type', ['Transfer-Encoding', 'chunked']],
   ['identity encoding', ['Content-Type', 'application/json', 'Content-Length', '38', 'Content-Encoding', 'identity']],
   ['compression', ['Content-Type', 'application/json', 'Content-Length', '38', 'Content-Encoding', 'gzip']],
   ['trailer declaration', ['Content-Type', 'application/json', 'Content-Length', '38', 'Trailer', 'x-proof']],
@@ -574,6 +577,25 @@ test('UTF8 chunk boundaries preserve exact uint64 lexemes and raw JSON whitespac
   for (let index = 0; index < bytes.length; index += 1) res.emit('data', bytes.subarray(index, index + 1));
   res.complete = true; res.emit('end'); h.closeEvents();
   assert.equal(await pending, result); await h.cleanup(owner); h.assertDrained();
+});
+
+const CHUNKED = { rawHeaders: ['Content-Type', 'application/json', 'Transfer-Encoding', 'chunked', 'Connection', 'close'] };
+for (const [name, pieces, changes, accepted] of [
+  ['in one piece', [response()], {}, true],
+  ['in three pieces', [response().slice(0, 7), response().slice(7, 20), response().slice(20)], {}, true],
+  ['of the largest size', [response(), ' '.repeat(MAX_BODY - response().length)], {}, true],
+  ['one byte too large', [response(), ' '.repeat(MAX_BODY - response().length), ' '], {}],
+  ['without a body', [], {}],
+  ['without its last chunk', [response()], { complete: false }],
+  ['with trailers', [response()], { rawTrailers: ['x-proof', 'untrusted'] }],
+]) test(`a chunked reply ${name} is ${accepted ? 'accepted' : 'refused'}`, async () => {
+  const h = harness(); const owner = h.create(); const pending = owner.transport.callRead(request()); h.secure();
+  const res = h.headers('', CHUNKED);
+  for (const piece of pieces) res.emit('data', Buffer.from(piece));
+  Object.assign(res, { complete: true, ...changes }); res.emit('end'); h.closeEvents();
+  if (accepted) assert.equal(await pending, '{}');
+  else await assert.rejects(pending, codeIs(ADAPTER_PREFIX + 'unavailable'));
+  await h.cleanup(owner); h.assertDrained();
 });
 
 test('bounded envelope exact cap reaches the adapter unchanged and cap plus one is refused by the owner', async () => {
@@ -1253,7 +1275,10 @@ test('flow-controlled native double requires the owner to start consumption afte
   await h.cleanup(owner); h.assertDrained();
 });
 
-test('real IncomingMessage from an in-memory HTTP parser needs no auxiliary response consumer', async () => {
+for (const [framing, frame] of [
+  ['a length', text => `Content-Length: ${Buffer.byteLength(text)}\r\n\r\n${text}`],
+  ['chunks', text => `Transfer-Encoding: chunked\r\n\r\n5\r\n${text.slice(0, 5)}\r\n${(text.length - 5).toString(16)}\r\n${text.slice(5)}\r\n0\r\n\r\n`],
+]) test(`real IncomingMessage with ${framing} from an in-memory HTTP parser needs no auxiliary response consumer`, async () => {
   const h = harness({ nativeResponse: true }); const owner = h.create();
   const pending = owner.transport.callRead(request()); h.secure();
   h.hooks.requestDestroy = req => req.emit('close');
@@ -1279,7 +1304,7 @@ test('real IncomingMessage from an in-memory HTTP parser needs no auxiliary resp
     nativeRequest.end();
     await new Promise(resolve => setImmediate(resolve));
     const text = response();
-    wire.push(Buffer.from(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(text)}\r\nConnection: close\r\n\r\n${text}`));
+    wire.push(Buffer.from(`HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n${frame(text)}`));
     await new Promise(resolve => setImmediate(resolve));
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(connectionCalls, 1); assert.notEqual(incoming, undefined);

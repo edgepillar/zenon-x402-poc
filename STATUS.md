@@ -93,6 +93,11 @@ now leads to a real payment. The [test](test/simple-commands.test.mjs) pays once
 on a synthetic node with active Dynamic Plasma. On the real network both commands
 ran with an empty wallet until the server refused it for the missing balance.
 
+**The buyer and the observer can read the public testnet node.** Their HTTPS
+reader accepted only replies with a declared length. The node sends chunked
+replies, so every read failed. The reader now accepts both kinds of framing with
+the same size limit. Four read-only calls passed on the real node.
+
 **The official x402 client can pay the provider with `fetch`.** Before, only the
 buyer of this project could connect. The HTTPS listener dropped clients without
 ALPN, such as Node's `https` module, and answered `fetch` with 503. It now serves
