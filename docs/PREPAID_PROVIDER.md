@@ -1,0 +1,93 @@
+# Sell prepaid requests on the public testnet
+
+One payment in ZNN buys a fixed number of requests. Two commands set up the
+provider and run it. They sell one offer to one buyer. The product is a
+demonstration: every new request returns another receipt code, and repeating a
+request returns the same code without another charge.
+
+This works only on the testnet. It is not the acceptance of the product, which
+the [roadmap](ROADMAP.md) describes.
+
+You need Node.js 24, `openssl` and the network lines in `.env`. Steps 1 and 3 of
+[the first payment](PUBLIC_TESTNET_PAYMENT.md) show how to get them.
+
+## Set up
+
+1. Ask the buyer for the address that will pay and for the public key that will
+   sign the requests. Then write `settings.json`:
+
+   ```json
+   {
+     "name": "my-shop",
+     "origin": "https://127.0.0.1:8443",
+     "payTo": "z1...",
+     "amount": "100000",
+     "requests": 100,
+     "hours": 24,
+     "buyer": { "address": "z1...", "capabilityPublicKey": "..." }
+   }
+   ```
+
+   | Setting | Meaning |
+   | --- | --- |
+   | `name` | names the provider, its offer and its records |
+   | `origin` | the HTTPS address of the provider, with its port |
+   | `payTo` | the address that receives the payment |
+   | `amount` | the price of all requests in atomic units; 100000000 is 1 ZNN |
+   | `requests` | how many requests the payment buys, 100 to 10000 |
+   | `hours` | how long the offer and the requests are valid |
+   | `buyer` | the only buyer who can pay |
+   | `confirmations` | optional, 3 by default |
+
+2. Create the provider. The command reads the newest momentum of the network and
+   writes everything into a new private directory.
+
+   ```sh
+   node src/issued-provider-setup-cli.js settings.json my-shop
+   ```
+
+3. Put a certificate for the address in `origin` into the directory. For a
+   provider on your own computer:
+
+   ```sh
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout my-shop/tls-key.pem -out my-shop/tls-cert.pem
+   ```
+
+4. Give the buyer `my-shop/offer.json` and, for your own certificate,
+   `my-shop/tls-cert.pem`. Keep every other file private.
+
+## Run
+
+```sh
+node src/issued-provider-run-cli.js my-shop
+```
+
+The command waits for the payment, follows its confirmations, activates the grant
+and serves the requests:
+
+```text
+Waiting for the payment at https://127.0.0.1:8443/funding
+AWAITING_INCLUSION at momentum 121494
+INCLUDED_BELOW_THRESHOLD at momentum 121498
+THRESHOLD_OBSERVED at momentum 121500
+Serving grant_... at https://127.0.0.1:8443
+```
+
+The buyer waits about a minute between the payment and the first request. A
+payment that the network would refuse, for example because the buyer owns too
+little, gets the reason as its reply, and the provider keeps waiting.
+
+Stop the provider with Ctrl-C and start it again with the same command. It then
+serves the rest of the grant.
+
+**Do not stop it between the payment and the line `Serving`.** The payment and its
+record stay in the directory, but the provider cannot activate the grant after a
+restart yet.
+
+## What runs behind it
+
+The second command starts the [provider command](ISSUED_PROVIDER_OPERATOR_CLI.md)
+and its [observer](ISSUED_PROVIDER_OPERATOR_CLI.md#observe-the-payment) and sends
+the control requests that an operator would send. The
+[test](../test/issued-provider-run.test.mjs) sells 100 requests on a synthetic
+node with active Dynamic Plasma, kills the command on the way and continues.

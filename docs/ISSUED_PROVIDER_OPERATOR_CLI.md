@@ -4,6 +4,9 @@
 node src/issued-provider-cli.js --profile-fd 3 --tls-fd 4 --input-fd 5 --output-fd 6 --bootstrap-ms 1000
 ```
 
+To sell something without writing a profile and control requests by hand, see
+[Sell prepaid requests on the public testnet](PREPAID_PROVIDER.md).
+
 This is the single candidate provider entry for the existing one-funding,
 one-grant, metered-call and exact-original-recovery application. The
 [command test](../test/issued-provider-command.test.mjs) runs it on hosted Linux

@@ -84,7 +84,7 @@ test('the official client pays the provider command', { timeout: 300_000 }, asyn
   funding.pendingObservationMode = 'ORIGINAL_RPC';
   await initializeJournal(profile);
   const provider = startOperatorCommand(t, {
-    directory, cwd: installCommand(join(directory, 'provider'), 'issued-provider'),
+    cwd: installCommand(join(directory, 'provider'), 'issued-provider'),
     entry: 'src/issued-provider-cli.js', secretFlag: '--tls-fd', profile, secret: tlsFrame(tls),
   });
   assert.deepEqual((await provider.reply()).result, { status: 'LISTENING' });

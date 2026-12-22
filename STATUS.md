@@ -58,6 +58,14 @@ had no way to activate a grant. On 22 December 2026 it followed the public testn
 for one minute, from 300 momentums back to the current one, for a payment that does
 not exist there.
 
+**Two commands set up a provider and run a whole sale.** A provider needed a
+profile that only the tests could write. The [setup command](docs/PREPAID_PROVIDER.md)
+makes it from eight settings, and the run command waits for the payment, observes
+it, activates the grant and serves the requests. The
+[test](test/issued-provider-run.test.mjs) kills it after 60 of 100 requests and
+continues. A provider that stops between the payment and the activation still
+cannot activate the grant afterwards.
+
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator
 can now [resolve the interrupted request](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#resolve-interrupted-requests).

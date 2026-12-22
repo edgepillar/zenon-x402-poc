@@ -20,9 +20,9 @@ function disturb(t, directory) {
   t.after(() => clearInterval(timer));
 }
 
-function startCommand(t, installation, { directory, tls }, profile) {
+function startCommand(t, installation, { tls }, profile) {
   const command = startOperatorCommand(t, {
-    directory, cwd: installation, entry: 'src/issued-provider-cli.js', secretFlag: '--tls-fd',
+    cwd: installation, entry: 'src/issued-provider-cli.js', secretFlag: '--tls-fd',
     profile, secret: tlsFrame(tls),
   });
   return {
