@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { Server as HttpsServer } from 'node:https';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { createServer as createNetServer } from 'node:net';
+import { connect as connectTcp, createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect as connectTls } from 'node:tls';
@@ -579,6 +579,37 @@ test('captured material, policy, events, and frozen synchronous capability drive
   );
   assert.equal(events.length, terminalEventCount);
   clientCert.fill(0);
+});
+
+test('closing all connections ends a client that never started TLS', { timeout: 10_000 }, async t => {
+  const port = await reservePort();
+  const events = [];
+  const started = Promise.withResolvers();
+  const accepted = Promise.withResolvers();
+  const closed = Promise.withResolvers();
+  const factory = createServiceCreditBoundedNodeHttpsServerFactory(factoryConfiguration(port, material));
+  // The handshake timeout is far beyond this test's own limit.
+  const capability = factory(serverOptions({
+    handshakeTimeout: 60_000, keepAliveTimeout: 60_000, timeout: 60_000,
+  }), callbackTable(events, {
+    listening() { started.resolve(); },
+    connection() { accepted.resolve(); },
+    close() { closed.resolve(); },
+  }));
+  capability.listen();
+  await started.promise;
+  const client = connectTcp({ host: '127.0.0.1', port });
+  const ended = new Promise(resolve => { client.once('close', resolve); });
+  client.on('error', () => {});
+  t.after(() => client.destroy());
+  await accepted.promise;
+
+  assert.equal(capability.close(), undefined);
+  assert.equal(events.includes('close'), false);
+  assert.equal(capability.closeAllConnections(), undefined);
+  await Promise.all([closed.promise, ended]);
+  assert.equal(events.filter(name => name === 'close').length, 1);
+  assert.equal(events.includes('secureConnection'), false);
 });
 
 test('the adapter maps exactly the owner event table and applies every fixed native policy', () => {
