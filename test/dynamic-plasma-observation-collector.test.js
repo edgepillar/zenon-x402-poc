@@ -261,7 +261,11 @@ test('import and construction perform zero calls and expose only a frozen collec
   const imported = await import('../src/zenon/dynamic-plasma-observation-collector.js');
   assert.deepEqual(Object.keys(imported).sort(), [
     'DYNAMIC_PLASMA_OBSERVATION_COLLECTOR_CONTRACT',
+    'DYNAMIC_PLASMA_REQUEST_BOUND_OBSERVATION_COLLECTOR_CONTRACT',
+    'DYNAMIC_PLASMA_REQUIRED_FUSED_OBSERVATION_COLLECTOR_CONTRACT',
     'createDynamicPlasmaObservationCollector',
+    'createRequestBoundDynamicPlasmaObservationCollector',
+    'snapshotDynamicPlasmaObservationCollectionInput',
   ]);
   assert.equal(h.log.length, 0);
 });
@@ -1154,10 +1158,13 @@ test('collector output is not a persisted quote commitment or signing authorizat
   assert.equal(DYNAMIC_PLASMA_OBSERVATION_COLLECTOR_CONTRACT.duplicateSporkIds, 'ENDPOINT_UNAVAILABLE');
 });
 
-test('source boundary contains no imported transport or execution authority and never calls the normalizer', () => {
+test('source boundary contains no imported transport or execution authority', () => {
   const source = readFileSync(new URL('../src/zenon/dynamic-plasma-observation-collector.js', import.meta.url), 'utf8');
   const imports = [...source.matchAll(/(?:from\s+|import\s*\()['"]([^'"]+)['"]/g)].map(match => match[1]);
-  assert.deepEqual(imports, ['node:util']);
+  // The base collector only snapshots the request. The request-bound collector
+  // also normalizes its own result with the same pure module.
+  const normalizer = './dynamic-plasma-observation-normalizer.js';
+  assert.deepEqual(imports, ['node:util', normalizer, normalizer]);
   assert.doesNotMatch(source, /\b(?:fetch|WebSocket|XMLHttpRequest|setTimeout|setInterval|AbortSignal)\b/);
   assert.doesNotMatch(source, /\b(?:process|console)\s*\.|Math\.random|node:(?:http|https|net|tls|fs|crypto)/);
   assert.doesNotMatch(source, /\b(?:normalizeDynamicPlasmaObservation|classifyDynamicPlasmaCompatibility)\s*\(/);

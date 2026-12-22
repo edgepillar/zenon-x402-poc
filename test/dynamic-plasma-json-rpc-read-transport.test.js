@@ -28,16 +28,20 @@ function evaluateAdapter(nearExhaustion = false) {
   let source = readFileSync(new URL('../src/zenon/dynamic-plasma-json-rpc-read-transport.js', import.meta.url), 'utf8');
   const utilImport = "import { types as utilTypes } from 'node:util';";
   const coreImport = "import { createBoundedJsonRpcReadTransportCore } from './bounded-json-rpc-read-core.js';";
-  const coreExport = 'export function createBoundedJsonRpcReadTransportCore';
-  const exportLine = 'export function createDynamicPlasmaJsonRpcReadTransport';
+  const coreExports = ['createBoundedJsonRpcReadTransportCore', 'snapshotBoundedJsonRpcReadResultText'];
+  const sourceExports = [
+    'createDynamicPlasmaJsonRpcReadTransport', 'snapshotDynamicPlasmaQuoteRequest', 'decodeZenonUserSendHashCores',
+  ];
   assert.equal(core.split(utilImport).length, 2);
-  assert.equal(core.split(coreExport).length, 2);
   assert.equal(source.split(utilImport).length, 2);
   assert.equal(source.split(coreImport).length, 2);
-  assert.equal(source.split(exportLine).length, 2);
-  core = core.replace(utilImport, '').replace(coreExport, 'function createBoundedJsonRpcReadTransportCore');
-  source = source.replace(utilImport, '').replace(coreImport, '')
-    .replace(exportLine, 'function createDynamicPlasmaJsonRpcReadTransport');
+  // A script cannot hold export declarations. Remove exactly the known ones.
+  function withoutExports(text, names) {
+    assert.deepEqual([...text.matchAll(/^export function (\w+)/gm)].map(match => match[1]), names);
+    return text.replaceAll(/^export function /gm, 'function ');
+  }
+  core = withoutExports(core.replace(utilImport, ''), coreExports);
+  source = withoutExports(source.replace(utilImport, '').replace(coreImport, ''), sourceExports);
   if (nearExhaustion) {
     const initializer = 'let nextId = 1;';
     assert.equal(core.split(initializer).length, 2);
@@ -207,10 +211,12 @@ function composition({ first = replies(), second = replies(), failFirst } = {}) 
   return { log, collector };
 }
 
-test('import and factory are dormant and expose exactly one frozen non-proxy callable', async () => {
+test('import and factory are dormant and the transport exposes one frozen non-proxy callable', async () => {
   const h = harness();
   const module = await import('../src/zenon/dynamic-plasma-json-rpc-read-transport.js');
-  assert.deepEqual(Object.keys(module), ['createDynamicPlasmaJsonRpcReadTransport']);
+  assert.deepEqual(Object.keys(module), [
+    'createDynamicPlasmaJsonRpcReadTransport', 'decodeZenonUserSendHashCores', 'snapshotDynamicPlasmaQuoteRequest',
+  ]);
   assert.deepEqual(Object.keys(h.transport), ['callRead']);
   assert.equal(Object.getPrototypeOf(h.transport), Object.prototype);
   assert.equal(Object.isFrozen(h.transport), true);
@@ -807,8 +813,13 @@ test('call admission drift is unavailable with no input inspection, handoff or I
     }
     await assert.rejects(pending, error => assertFixedError(error, 'unavailable'));
     await assert.rejects(ignoredInput, error => assertFixedError(error, 'unavailable'));
-    assert.equal(Object.isFrozen(pending), true);
-    assert.deepEqual(Object.getOwnPropertyNames(pending), []);
+    // A refusal stays extensible, so that Node can add tracing symbols to it.
+    // Its reaction dispatch is pinned instead.
+    assert.deepEqual(Object.getOwnPropertyNames(pending).sort(), ['constructor', 'then']);
+    for (const name of ['constructor', 'then']) {
+      const { writable, configurable, enumerable } = Object.getOwnPropertyDescriptor(pending, name);
+      assert.deepEqual({ writable, configurable, enumerable }, { writable: false, configurable: false, enumerable: false });
+    }
     assert.throws(() => { pending.then = () => {}; }, TypeError);
     assert.equal(h.calls.length, 0);
     assert.equal(await h.transport.callRead(candidate), '{}');

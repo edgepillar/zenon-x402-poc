@@ -1132,10 +1132,13 @@ const groups = [
     'frozen redacted APIs preserve captured structural store receivers',
     async t => {
       assert.deepEqual(Object.keys(clientModule), [
+        'createServiceCreditCustodiedHistoryClientV6',
         'createServiceCreditCustodiedHttpClient',
         'createServiceCreditCustodiedHttpClientV3',
         'createServiceCreditCustodiedHttpClientV4',
         'createServiceCreditCustodiedHttpClientV5',
+        'createServiceCreditCustodiedHttpClientV6',
+        'createServiceCreditCustodiedPairedHistoryClientV6',
       ]);
       const f = fixture(t);
       const configuration = f.configuration();

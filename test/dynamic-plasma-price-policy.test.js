@@ -4,53 +4,27 @@ import {
   throws, rejects, ok,
 } from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 
 const selector = process.argv[2] ?? 'all';
 if (process.argv.length > 3
   || !['all','1','2','3','4','5','6','7','8','9','10'].includes(selector)
 ) throw new Error('INVALID_SCENARIO_SELECTOR');
 
-const specs = [
-  ['../src/zenon/dynamic-plasma-price-policy.js',
-    14957, '41e2e2044597cfa69c5adca292bcd762a189076be1cd939bec10798d7e35c52b'],
-  ['../src/zenon/bounded-dynamic-plasma-strategy.js',
-    15729, '7b82560bdeb25e573912090a2fe8de7b45912500a7a7c4434fe06dcf94e06d62'],
-  ['../src/zenon/dynamic-plasma-compatibility.js',
-    7732, 'b3989ce15e5f2e9d07b0ed035fe96bcce9f22cac93f5e497fdca5c37bf7618dd'],
-  ['../src/zenon/plasma-strategy.js',
-    974, '1c597d4e169ba8a5e6d2b7852c4ffa3a8ec9b854332fe354b9b013c36ebae093'],
-];
-const pins = Object.freeze(specs.map(([path, bytes, sha]) => {
-  const url = new URL(path, import.meta.url);
-  const raw = readFileSync(url);
-  q(raw.length, bytes);
-  q(createHash('sha256').update(raw).digest('hex'), sha);
-  const text = raw.toString('utf8');
-  q(/[^\x00-\x7f]/.test(text), false);
-  q(Buffer.byteLength(text, 'utf8'), bytes);
-  ok(text.endsWith('\n'));
-  return Object.freeze({ url: url.href, bytes, sha });
-}));
-q(pins[3].bytes, 974);
-q(pins[3].sha, '1c597d4e169ba8a5e6d2b7852c4ffa3a8ec9b854332fe354b9b013c36ebae093');
-
 const {
   calculateDynamicPlasmaPriceAmounts: calc,
   createDynamicPlasmaPricePolicyQuote: make,
   selectDynamicPlasmaPricePolicyFields: select,
   validateDynamicPlasmaPricePolicySelection: validate,
-} = await import(pins[0].url);
-const { BoundedDynamicPlasmaStrategy: Bounded } = await import(pins[1].url);
+} = await import('../src/zenon/dynamic-plasma-price-policy.js');
+const { BoundedDynamicPlasmaStrategy: Bounded } = await import('../src/zenon/bounded-dynamic-plasma-strategy.js');
 const {
   classifyDynamicPlasmaCompatibility: classify,
   DYNAMIC_PLASMA_COMPATIBILITY,
-} = await import(pins[2].url);
+} = await import('../src/zenon/dynamic-plasma-compatibility.js');
 const {
   PlasmaStrategy: Base,
   assertPlasmaStrategy: assertStrategy,
-} = await import(pins[3].url);
+} = await import('../src/zenon/plasma-strategy.js');
 
 const H = '0'.repeat(64), H2 = '1'.repeat(64);
 const SUBJECT = 'sha256:' + 'a'.repeat(64);

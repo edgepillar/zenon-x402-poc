@@ -745,7 +745,11 @@ test('source is an inert normalizer with one compatibility delegation and no eff
     source.indexOf('fields.name.length > MAXIMUM_SPORK_NAME_BYTES') <
       source.indexOf('utf8Encoder.encode(fields.name)'),
   );
-  assert.doesNotMatch(source, /\b(fetch|WebSocket|XMLHttpRequest|console|process|Date|setTimeout|setInterval)\b/);
-  assert.doesNotMatch(source, /\b(wallet|mnemonic|privateKey|sign|publish|broadcast|retry|replace|reprice|fuse|qsr|pow)\b/i);
-  assert.doesNotMatch(source, /node:(fs|net|http|https|tls|crypto|child_process|worker_threads)/);
+  // Comments may name effects that this module does not have.
+  const code = source.replaceAll(/\/\*[\s\S]*?\*\//g, '').replaceAll(/^\s*\/\/.*$/gm, '');
+  assert.doesNotMatch(code, /\b(fetch|WebSocket|XMLHttpRequest|console|process|Date|setTimeout|setInterval)\b/);
+  assert.doesNotMatch(code, /\b(wallet|mnemonic|privateKey|sign|publish|broadcast|retry|replace|reprice|fuse|qsr|pow)\b/i);
+  assert.doesNotMatch(code, /node:(fs|net|http|https|tls|child_process|worker_threads)/);
+  // The only cryptographic import hashes a retained quote request.
+  assert.deepEqual(code.match(/^import .*node:crypto.*$/gm), ["import { createHash } from 'node:crypto';"]);
 });
