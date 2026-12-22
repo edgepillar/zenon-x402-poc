@@ -116,7 +116,20 @@ check('channel-chunked-body-rejected-before-authentication', () => refuseBeforeR
 check('channel-duplicate-host-rejected-before-authentication', () => refuseBeforeRead((r, c) => { r.rawHeaders.push('host', c.selected.authority); }));
 check('channel-duplicate-proof-rejected-before-authentication', () => refuseBeforeRead(r => { r.rawHeaders.push('authorization', r.rawHeaders.at(-1)); }));
 check('channel-payment-header-rejected-before-authentication', () => refuseBeforeRead(r => { r.rawHeaders.push('PAYMENT-SIGNATURE', 'declared'); }));
-check('channel-keepalive-rejected-before-authentication', () => refuseBeforeRead(r => rewrite(r, 'Connection', 'keep-alive')));
+check('channel-other-connection-options-rejected-before-authentication', () => refuseBeforeRead(r => rewrite(r, 'Connection', 'upgrade')));
+check('channel-ordinary-client-headers-change-nothing', () => {
+  const c = channel(), plain = c.server.handle(c.request()), ordinary = c.request();
+  const length = ordinary.rawHeaders.indexOf('Content-Length');
+  ordinary.rawHeaders.splice(length, 2);
+  rewrite(ordinary, 'Connection', 'keep-alive');
+  ordinary.rawHeaders.push('Accept', '*/*', 'User-Agent', 'node', 'Sec-Fetch-Mode', 'cors', 'Accept-Encoding', 'gzip, deflate');
+  assert.deepEqual(c.server.handle(ordinary), plain);
+  assert.equal(plain.statusCode, 200);
+});
+check('channel-missing-proof-or-query-rejected-before-authentication', () => {
+  for (const name of ['Authorization', 'Original-Funding-Query'])
+    refuseBeforeRead(r => { r.rawHeaders.splice(r.rawHeaders.indexOf(name), 2); });
+});
 check('channel-foreign-resource-rejected-before-proof-or-store', () => refuseBeforeRead((r, c) => {
   const q = { ...c.q, originalFunding: { ...c.original, paymentResourceDigest: digest('f') } };
   rewrite(r, 'Original-Funding-Query', Buffer.from(canonicalJson(q)).toString('base64url'));

@@ -22,11 +22,8 @@ import {
 } from '../src/issued-provider-operator-bootstrap.js';
 import { issuedProviderRecoveryPins as recoveryPins, tlsFrame } from '../src/issued-provider-run.js';
 import { createIssuedProviderProfile } from '../src/issued-provider-setup.js';
-import {
-  createServiceCreditCapabilitySigningBytes,
-} from '../src/service-credit-capability.js';
-import { SERVICE_CREDIT_HTTP_PATH, SERVICE_CREDIT_HTTP_ROUTE_ID } from '../src/service-credit-http.js';
-import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
+import { authorizeServiceRequest, createGrantQuery } from '../src/prepaid-buyer.js';
+import { SERVICE_CREDIT_HTTP_PATH } from '../src/service-credit-http.js';
 import {
   captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest,
 } from '../src/service-credit-original-grant-http-binding.js';
@@ -67,7 +64,6 @@ const CHAIN = structuredClone(OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE);
 const CONFIRMATIONS = 3;
 const now = F(() => Date.now());
 const sha256 = value => createHash('sha256').update(value).digest('hex');
-const digest = (domain, value) => `sha256:${sha256(`${domain}\0${canonicalJson(value)}`)}`;
 const momentumHash = height => sha256(`synthetic momentum ${height}`);
 
 function ed25519() {
@@ -511,58 +507,11 @@ export async function interruptProvider({ directory, keyPath, certPath }, port) 
   return F({ ...left, profile: { ...left.profile, applicationMode: 'RECORDED', recovery: recoveryPins(left.profile) } });
 }
 
-/** The holder's proof for one request, signed with the capability key. */
-function capabilityProof(request) {
-  const signature = sign(null, createServiceCreditCapabilitySigningBytes(request), CAPABILITY.privateKey);
-  const { grantId, requestId, maxCostUnits } = request;
-  return {
-    proofVersion: 1, grantId, requestId, publicKey: CAPABILITY.publicKey, maxCostUnits, signature: signature.toString('base64url'),
-  };
-}
-
 /** The holder's signed Authorization header for one metered request. */
-export function serviceAuthorization(grantId, requestId) {
-  const proof = capabilityProof({
-    modelVersion: 1,
-    grantId,
-    requestId,
-    method: 'POST',
-    routeId: SERVICE_CREDIT_HTTP_ROUTE_ID,
-    canonicalBodyDigest: `sha256:${sha256('')}`,
-    selectedContentType: 'application/json',
-    maxCostUnits: 1,
-  });
-  return `ServiceCredit ${Buffer.from(canonicalJson(proof)).toString('base64url')}`;
-}
+export const serviceAuthorization = (grantId, requestId) => authorizeServiceRequest(CAPABILITY.privateKey, grantId, requestId);
 
 /** The holder's signed query for the grant that a payment bought. */
-export function grantQuery(profile, payment) {
-  const { resource, accepted: { network, asset, amount, payTo, extra }, payload } = payment;
-  const { offerId, offerVersion, holderId, capabilityCommitment } = profile.funding.selection;
-  const paymentResourceDigest = digest('zenon-x402-service-credit-payment-resource-v1', resource);
-  const query = {
-    queryVersion: 1,
-    requestId: 'grant.lookup',
-    originalFunding: {
-      transactionId: `zenontx:${payload.transaction.hash}`,
-      network,
-      chainProfile: extra.zenonChain,
-      asset,
-      amount,
-      payee: payTo,
-      offerId,
-      offerVersion,
-      holderId,
-      capabilityCommitment,
-      paymentResourceDigest,
-      paymentRequirementDigest: digest('zenon-x402-service-credit-payment-requirement-v1', payment.accepted),
-      paymentIntentDigest: `sha256:${payload.intentDigest}`,
-      grantFundingCommitment: `sha256:${resource.tags[1]}${resource.tags[2]}`,
-    },
-  };
-  const { request } = captureServiceCreditOriginalFundingGrantQuery(query);
-  return { query, digest: request.canonicalBodyDigest, proof: capabilityProof(request) };
-}
+export const grantQuery = (profile, payment) => createGrantQuery(CAPABILITY.privateKey, profile.funding.selection, payment);
 
 /** Asks the provider for that grant. A test can replace parts of the holder's proof. */
 export function lookUpGrant(profile, port, cert, payment, change = {}) {

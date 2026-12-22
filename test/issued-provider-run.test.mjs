@@ -1,9 +1,9 @@
 // Sets up a provider from a short settings file and lets one command sell its
-// grant. The buyer uses the official x402 client. Only the Zenon node is
-// synthetic, with Dynamic Plasma active as on the public testnet.
+// grant. The buyer uses its own command or the official x402 client. Only the
+// Zenon node is synthetic, with Dynamic Plasma active as on the public testnet.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
-import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
@@ -21,8 +21,8 @@ import {
   OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, TESTNET_LIVE_ACKNOWLEDGEMENT, selectOperatorTrustedTestnetPolicy,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
 import {
-  CAPABILITY_PUBLIC_KEY, PAYEE, REQUESTS, createServiceClient, createWorkspace, freePort, lookUpGrant,
-  post, readLedger, serviceAuthorization,
+  CAPABILITY_PUBLIC_KEY, PAYEE, REQUESTS, createServiceClient, createWorkspace, freePort, post, readLedger,
+  serviceAuthorization,
 } from '../test-support/issued-provider-native-fixture.mjs';
 import { startNode } from '../test-support/synthetic-zenon-node.mjs';
 
@@ -47,7 +47,7 @@ async function createShop(t) {
   };
   const settings = join(directory, 'settings.json'), shop = join(directory, 'shop');
   return {
-    node, network, origin, port, shop, cert: tls.cert,
+    node, network, directory, origin, port, shop, cert: tls.cert,
     async setUp(change = {}) {
       writeFileSync(settings, JSON.stringify({
         name: 'shop', origin, payTo: PAYEE, amount: PRICE, requests: REQUESTS, hours: 1,
@@ -58,6 +58,14 @@ async function createShop(t) {
       });
       copyFileSync(certPath, join(shop, 'tls-cert.pem'));
       copyFileSync(keyPath, join(shop, 'tls-key.pem'));
+    },
+    /** Runs the buyer's command, which trusts the provider's certificate. */
+    async buy(...args) {
+      const { stdout } = await promisify(execFile)(process.execPath, [command('prepaid-buyer-cli.js'), ...args], {
+        cwd: directory,
+        env: { PATH: process.env.PATH, ...network, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath },
+      });
+      return stdout;
     },
     run() {
       const provider = spawn(process.execPath, [command('issued-provider-run-cli.js'), shop], {
@@ -103,47 +111,82 @@ function createBuyer({ network, port, cert }) {
   };
 }
 
-test('two commands set up a provider and sell its grant', { timeout: 300_000 }, async t => {
-  const sale = await createShop(t), { node, origin, port, shop, cert, setUp, run } = sale;
-  await setUp();
+test('a provider and a buyer trade 100 requests with their commands', { timeout: 300_000 }, async t => {
+  const { node, directory, origin, shop, buy, setUp, run } = await createShop(t), wallet = join(directory, 'wallet');
+  await setUp({ buyer: JSON.parse(await buy('create', wallet)) });
   let provider = run();
   await provider.report(`Waiting for the payment at ${origin}/funding`);
 
-  const buyer = createBuyer(sale), payment = await buyer.prepare(await buyer.challenge());
-  assert.equal((await buyer.pay(payment)).statusCode, 202);
-  // The network adds momentums while the provider waits.
+  const bought = buy('buy', wallet, join(shop, 'offer.json'), PRICE);
+  while (node.published.length === 0) await sleep(20);
+  // The network adds momentums while both sides wait.
   node.advance(10);
-  const serving = await provider.report('Serving '), [, grantId] = serving.split(' ');
+  const serving = await provider.report('Serving ');
+  assert.match(await bought, /^Bought 100 requests\. 100 are left$/m);
 
-  const profile = JSON.parse(readFileSync(join(shop, 'provider.json'), 'utf8'));
-  const { status, record } = JSON.parse((await lookUpGrant(profile, port, cert, payment)).body);
-  assert.deepEqual([status, record.grantId, record.availableUnits], ['RECORDED', grantId, REQUESTS]);
-  const serve = createServiceClient(port, cert), results = [];
-  async function use(count) {
-    for (let index = results.length; count > 0; index += 1, count -= 1) {
-      const { statusCode, body } = await serve(serviceAuthorization(grantId, `request.${index}`));
-      assert.equal(statusCode, 200);
-      results.push(body);
-    }
-  }
-  await use(60);
-
+  const results = () => readFileSync(join(wallet, 'results.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  await buy('use', wallet, '60');
   // The provider command does not outlive its killed operator, and the next
   // start serves the rest of the grant.
   provider.kill('SIGKILL');
   assert.deepEqual(await provider.exit, ['SIGKILL', '']);
+  await assert.rejects(buy('use', wallet, '1'), /ECONNREFUSED/);
   provider = run();
   assert.equal(await provider.report('Serving '), serving);
-  assert.equal((await serve(serviceAuthorization(grantId, 'request.0'))).body, results[0]);
-  await use(REQUESTS - 60);
-  assert.equal(new Set(results).size, REQUESTS);
+  await buy('use', wallet, '40');
+  const receipts = results();
+  assert.deepEqual(receipts.map(({ requestId }) => requestId), Array.from({ length: REQUESTS }, (_, index) => `request.${index + 1}`));
+  assert.equal(new Set(receipts.map(({ result }) => JSON.stringify(result))).size, REQUESTS);
+
+  // Paying again sends the same payment, and a lost result costs nothing again.
+  assert.match(await buy('buy', wallet, join(shop, 'offer.json'), PRICE), /^Bought 100 requests\. 0 are left$/m);
+  writeFileSync(join(wallet, 'results.jsonl'), '');
+  await buy('use', wallet, '3');
+  assert.deepEqual(results(), receipts.slice(0, 3));
+  writeFileSync(join(wallet, 'results.jsonl'), receipts.map(receipt => `${JSON.stringify(receipt)}\n`).join(''));
+  await assert.rejects(buy('use', wallet, '1'), /did not serve request\.101/);
 
   provider.kill('SIGTERM');
   await provider.report('Closed');
   assert.deepEqual(await provider.exit, [0, '']);
-  const { grants } = readLedger(profile).ledger.state;
+  const { grants } = readLedger(JSON.parse(readFileSync(join(shop, 'provider.json'), 'utf8'))).ledger.state;
   assert.deepEqual(grants.map(({ consumedUnits, heldUnits }) => [consumedUnits, heldUnits]), [[REQUESTS, 0]]);
   assert.equal(node.published.length, 1);
+});
+
+test('a buyer pays only for its own offer and never twice', { timeout: 300_000 }, async t => {
+  const { node, directory, shop, buy, setUp, run } = await createShop(t);
+  const [wallet, other] = ['wallet', 'other'].map(name => join(directory, name));
+  await setUp({ buyer: JSON.parse(await buy('create', wallet)) });
+  await buy('create', other);
+  const provider = run();
+  await provider.report('Waiting for the payment');
+  const offerPath = join(shop, 'offer.json'), changedPath = join(directory, 'changed.json');
+  const stopped = message => ({ stderr: `Buyer stopped: ${message}\n` });
+
+  await assert.rejects(buy('buy', wallet, offerPath, String(PRICE - 1)), /spendControls/);
+  await assert.rejects(buy('buy', other, offerPath, PRICE), stopped('the offer is for the key of another buyer'));
+  writeFileSync(changedPath, JSON.stringify({ ...JSON.parse(readFileSync(offerPath, 'utf8')), requests: 2 * REQUESTS }));
+  await assert.rejects(buy('buy', wallet, changedPath, PRICE), stopped('the provider asks for something else than its offer'));
+  assert.equal(existsSync(join(wallet, 'payment.json')), false);
+
+  // The wallet is empty, so the provider refuses the payment. The next one is new.
+  node.setBalance(0n);
+  await assert.rejects(buy('buy', wallet, offerPath, PRICE), stopped(
+    'the provider refused the payment: insufficient_payer_balance. Start again to sign a new one',
+  ));
+  assert.equal(existsSync(join(wallet, 'payment.json')), false);
+  const refused = readdirSync(wallet).find(name => name.startsWith('refused-'));
+  // If the network has a refused payment after all, the buyer keeps it.
+  node.call('ledger.publishRawTransaction', [JSON.parse(readFileSync(join(wallet, refused), 'utf8')).payload.transaction]);
+  renameSync(join(wallet, refused), join(wallet, 'payment.json'));
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await assert.rejects(buy('buy', wallet, offerPath, PRICE), stopped(
+      'the provider refused the payment (stale_height), but the network has it. Do not pay again',
+    ));
+  }
+  provider.kill('SIGTERM');
+  assert.deepEqual(await provider.exit, [0, '']);
 });
 
 test('a payment with enough confirmations at once needs no further check', { timeout: 120_000 }, async t => {

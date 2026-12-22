@@ -174,8 +174,12 @@ export async function setUpIssuedProvider({ directory, settings: input, chain, c
   // The provider command applies the same checks when it starts.
   decodeIssuedProviderOperatorBootstrap(text);
 
-  const { resourceUrl, selection, terms } = profile.funding;
-  const offer = { resourceUrl, ...selection, requests: terms.totalUnits, expiresAt: terms.expiresAt, requirement: terms.requirement };
+  const { resourceUrl, selection, terms, authorityRecord } = profile.funding;
+  const offer = {
+    resourceUrl, ...selection, requests: terms.totalUnits, expiresAt: terms.expiresAt, requirement: terms.requirement,
+    // With these a buyer can check that the payment commits to this very offer.
+    provider: { offer: profile.offer, authorityRecord },
+  };
   mkdirSync(root, { mode: 0o700 });
   mkdirSync(profile.funding.observerRoot, { mode: 0o700 });
   await new SettlementJournal(profile.journal).load();

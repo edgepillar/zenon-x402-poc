@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 
 import { loadDotEnv } from './env.js';
 import { setUpIssuedProvider } from './issued-provider-setup.js';
-import { createZenonFundingWebSocketReadTransportOwner } from './service-credit-zenon-funding-websocket-read-transport-owner.js';
+import { readZenonNode } from './service-credit-zenon-funding-websocket-read-transport-owner.js';
 import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-execution-policy-selector.js';
 
 const USAGE = 'usage: node src/issued-provider-setup-cli.js <settings file> <new directory>';
@@ -26,13 +26,9 @@ function selectChain(env) {
   };
 }
 
-async function readCheckpoint({ rpcUrl, rpcTimeoutMs }) {
-  const node = createZenonFundingWebSocketReadTransportOwner({ rpcUrl, timeoutMs: rpcTimeoutMs });
-  try {
-    const request = Object.freeze({ method: 'ledger.getFrontierMomentum', params: Object.freeze([]) });
-    const { height, hash } = JSON.parse(await node.transport.callRead(request));
-    return { height, hash };
-  } finally { await node.close(); }
+async function readCheckpoint({ rpcUrl, rpcTimeoutMs: timeoutMs }) {
+  const { height, hash } = await readZenonNode({ rpcUrl, timeoutMs }, 'ledger.getFrontierMomentum', []);
+  return { height, hash };
 }
 
 try {

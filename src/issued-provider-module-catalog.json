@@ -2817,8 +2817,8 @@
     },
     {
       "path": "src/service-credit-original-grant-http-binding.js",
-      "bytes": 8793,
-      "sha256": "3f8a19c441589a49081a486ab919f788dcfc2658e919bb197292c8f2ba0c9a06",
+      "bytes": 9079,
+      "sha256": "8078ce8eb5d5f15c8d2268bf4816622299bddaf9d0298799541ad8d170f96fd9",
       "format": "module"
     },
     {

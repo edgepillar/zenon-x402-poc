@@ -87,19 +87,23 @@ function headers(raw, allowed, limit) {
   const out = Object.create(null); let size = 0;
   for (let i = 0; i < d.value; i += 2) {
     const key = ascii(own(raw, String(i)), 128).toLowerCase(), value = ascii(own(raw, String(i + 1)), limit);
-    if (!/^[a-z0-9-]+$/.test(key) || OWN(out, key) || !allowed.includes(key) || value.trim() !== value) fail();
+    if (!/^[a-z0-9-]+$/.test(key) || OWN(out, key) || allowed !== null && !allowed.includes(key) || value.trim() !== value) fail();
     size += key.length + value.length + 4; if (size > 16384) fail(); out[key] = value;
   }
   return out;
 }
 /** Metadata and foreign resource rejection precede capability verification or
- * the first store read. Captures only own data; never reads an incoming body. */
+ * the first store read. Captures only own data; never reads an incoming body.
+ * An ordinary HTTP client also sends headers such as Accept or User-Agent. They
+ * select nothing here, and every reply closes the connection. */
 export function captureOriginalFundingGrantHttpsRequest(request, routeInput) {
   if (arguments.length !== 2) fail(); const route = captureOriginalFundingGrantSelectedRoute(routeInput);
   if (own(request, 'method') !== 'GET' || own(request, 'url') !== route.requestTarget || own(request, 'httpVersion') !== '1.1') fail();
-  const h = headers(own(request, 'rawHeaders'), ['host', 'connection', 'content-length', 'authorization', 'original-funding-query'], 8192);
-  if (Object.keys(h).length !== 5 || h.host !== route.authority || h.connection !== 'close'
-      || h['content-length'] !== '0' || !h.authorization.startsWith('ServiceCredit ')) fail();
+  const h = headers(own(request, 'rawHeaders'), null, 8192);
+  if (h.host !== route.authority || !['close', 'keep-alive', undefined].includes(h.connection?.toLowerCase())
+      || !['0', undefined].includes(h['content-length'])
+      || ['transfer-encoding', 'expect', 'upgrade', 'trailer', 'payment-signature'].some(name => OWN(h, name))
+      || h['original-funding-query'] === undefined || !h.authorization?.startsWith('ServiceCredit ')) fail();
   const c = selected(decode(h['original-funding-query'], 6144), decode(h.authorization.slice(14), 768), route);
   return F({ query: c.selected.query, proof: c.proof });
 }

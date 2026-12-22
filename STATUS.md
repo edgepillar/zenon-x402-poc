@@ -68,6 +68,12 @@ settlement, at the last check of the confirmations and after 60 of 100 requests.
 Before, a stop between the payment and the activation left a paid buyer without a
 grant.
 
+**Three commands buy from it.** A buyer had to write code for the grant lookup and
+for every signed request. The [buyer's commands](docs/PREPAID_BUYER.md) make the key,
+pay with the official x402 client and use the requests. They pay only for exactly the
+offer that the provider published, and never twice. The provider now answers the
+grant lookup of any HTTP/1.1 client, such as `fetch`.
+
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator
 can now [resolve the interrupted request](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#resolve-interrupted-requests).

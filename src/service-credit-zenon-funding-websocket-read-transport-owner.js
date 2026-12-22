@@ -75,3 +75,11 @@ export function createZenonFundingWebSocketReadTransportOwner(options) {
     sourcePolicyCommitment: zenonFundingWebSocketSourcePolicyCommitment(options),
   });
 }
+
+/** Asks the node one question over its own connection. */
+export async function readZenonNode(options, method, params) {
+  const node = createZenonFundingWebSocketReadTransportOwner(options);
+  try {
+    return JSON.parse(await node.transport.callRead(Object.freeze({ method, params: Object.freeze(params) })));
+  } finally { await node.close(); }
+}

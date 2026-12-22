@@ -14,7 +14,8 @@ You need Node.js 24, `openssl` and the network lines in `.env`. Steps 1 and 3 of
 ## Set up
 
 1. Ask the buyer for the address that will pay and for the public key that will
-   sign the requests. Then write `settings.json`:
+   sign the requests. The [buyer's first command](PREPAID_BUYER.md#make-the-key)
+   prints both as `buyer`. Then write `settings.json`:
 
    ```json
    {
@@ -54,7 +55,8 @@ You need Node.js 24, `openssl` and the network lines in `.env`. Steps 1 and 3 of
    ```
 
 4. Give the buyer `my-shop/offer.json` and, for your own certificate,
-   `my-shop/tls-cert.pem`. Keep every other file private.
+   `my-shop/tls-cert.pem`. Keep every other file private. The buyer can then
+   [pay and use the requests](PREPAID_BUYER.md#pay).
 
 ## Run
 
