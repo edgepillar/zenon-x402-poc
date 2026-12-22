@@ -34,6 +34,7 @@ function fixture(options={}){
   openServiceStore:F(()=>{s.trace.push('service-open');return options.service?options.service(s,pending,owner):s.service;}),
   openIntakeStore:F(()=>{s.trace.push('intake-open');return options.intake?options.intake(s,pending,owner):s.intake;}),
   openProvider:F((service,intake)=>{s.trace.push('provider-open');assert.equal(service,s.service);assert.equal(intake,s.intake);return options.provider?options.provider(selected,s,pending,owner):Promise.resolve(selected);}),
+  inspectExecutions:F(value=>{assert.equal(value,s.service);return options.executions?options.executions(s):F({generation:'OPEN',unresolved:0});}),
   closeIntakeStore:F(value=>{s.trace.push('intake-close');assert.equal(value,s.intake);return options.closeIntake?options.closeIntake(s,pending,owner):undefined;}),
   closeServiceStore:F(value=>{s.trace.push('service-close');assert.equal(value,s.service);return options.closeService?options.closeService(s,pending,owner):undefined;}),
   release:F(()=>{s.trace.push('release');if(options.release)return options.release(s,owner);s.claimed=false;return undefined;})});
@@ -83,12 +84,19 @@ check('owned-provider-close-during-operator-work-fences-late-success-and-keeps-s
 check('owned-provider-sync-operator-close-reentry-cannot-release-stores',async()=>{let closing;const f=fixture({operation(n,a,s,p,owner){closing=owner.close();return F({status:'ADMITTED',authority:'NONE'});}});await f.owner.start();assert.throws(()=>f.owner.admitCommittedServiceGrant('declared'));await assert.rejects(closing);assert.equal(f.owner.snapshot().activeOperations,0);assert.equal(f.owner.snapshot().intakeCloseCalls,0);});
 check('owned-provider-method-arity-refusal-has-no-operator-entry',async()=>{const f=fixture();await f.owner.start();assert.throws(()=>f.owner.admitCommittedServiceGrant());await assert.rejects(f.owner.activateOriginalCommittedFunding());await assert.rejects(f.owner.resumeOriginalSettlement('unexpected'));assert.equal(f.s.operatorCalls,0);assert.equal(f.owner.snapshot().held,false);await f.owner.close();});
 check('owned-provider-successful-operator-result-preserves-captured-method-contract',async()=>{const f=fixture();await f.owner.start();assert.equal(f.owner.admitCommittedServiceGrant('declared').status,'ADMITTED');assert.equal((await f.owner.activateOriginalCommittedFunding(F({declared:true}))).status,'ADMITTED');assert.equal(f.owner.snapshot().activeOperations,0);assert.equal(f.s.operatorCalls,2);await f.owner.close();});
+check('owned-provider-status-reads-the-ledger-only-while-open-and-never-stops-the-provider',async()=>{
+ let reads=0,answer=F({generation:'SEALED',unresolved:1});const f=fixture({executions(){reads++;if(answer instanceof Error)throw answer;return answer;}});
+ assert.equal(f.owner.snapshot().executions,null);await f.owner.start();assert.deepEqual(f.owner.snapshot().executions,{generation:'SEALED',unresolved:1});
+ for(const invalid of [Error('declared read failure'),null,F({generation:'OTHER',unresolved:0}),F({generation:'OPEN',unresolved:-1}),F({generation:'OPEN',unresolved:0,extra:1}),Promise.resolve()]){
+  answer=invalid;const s=f.owner.snapshot();assert.equal(s.executions,'UNAVAILABLE');assert.equal(s.held,false);assert.equal(s.phase,'OPEN');}
+ const before=reads;await f.owner.close();assert.equal(f.owner.snapshot().executions,null);assert.equal(reads,before);
+});
 check('owned-provider-operator-admission-is-bounded-without-reentering-target',async()=>{const f=fixture();await f.owner.start();for(let i=0;i<128;i++)f.owner.admitCommittedServiceGrant('declared');assert.throws(()=>f.owner.admitCommittedServiceGrant('declared'));assert.equal(f.s.operatorCalls,128);assert.equal(f.owner.snapshot().held,false);await f.owner.close();});
 check('owned-provider-actual-recorded-controller-and-reference-ledger-preserve-100-calls-and-replay-before-store-close',async()=>{
  const f=await recorded(),service=F({declared:'service'}),intake=F({declared:'intake'}),trace=[];let listening=false;
  const root=F({...f.root,start:F(async()=>{await f.root.start();listening=true;return F({status:'LISTENING'});}),snapshot:F(()=>{const v=f.root.snapshot();return F({...v,ingress:view({rootClosed:v.phase==='CLOSED',listening}).ingress});})});
  const owner=create({methods:F(['admitCommittedServiceGrant','resumeOriginalSettlement']),port:F({claim:F(()=> 'CLAIMED'),openServiceStore:F(()=>service),openIntakeStore:F(()=>intake),openProvider:F(async(s,i)=>{assert.equal(s,service);assert.equal(i,intake);return root;}),
-  closeIntakeStore:F(s=>{assert.equal(s,intake);assert.equal(f.root.snapshot().phase,'CLOSED');trace.push('intake');}),closeServiceStore:F(s=>{assert.equal(s,service);assert.equal(f.root.snapshot().phase,'CLOSED');trace.push('service');}),release:F(()=>{trace.push('release');})})});
+  inspectExecutions:F(()=>F({generation:'OPEN',unresolved:0})),closeIntakeStore:F(s=>{assert.equal(s,intake);assert.equal(f.root.snapshot().phase,'CLOSED');trace.push('intake');}),closeServiceStore:F(s=>{assert.equal(s,service);assert.equal(f.root.snapshot().phase,'CLOSED');trace.push('service');}),release:F(()=>{trace.push('release');})})});
  await owner.start();f.ledger.activate();const id=f.ledger.m.exportState().grants[0].grantId;owner.admitCommittedServiceGrant(id);
  for(let i=0;i<100;i++){f.send(f.serviceRequest('owned.'+i));await flush();}f.send(f.serviceRequest('owned.0'));await flush();assert.equal(f.s.debits,100);assert.equal(f.s.executions,100);assert.equal(f.ledger.m.getGrant(id).consumedUnits,100);
  await owner.close();assert.deepEqual(trace,['intake','service','release']);assert.equal(owner.snapshot().phase,'CLOSED');assert.equal(f.ledger.m.getGrant(id).consumedUnits,100);

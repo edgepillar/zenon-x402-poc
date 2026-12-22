@@ -2,6 +2,7 @@
 // FRESH and RECORDED modes. JOURNAL and WITNESSED have no native run.
 import { issuedProviderDatabasePaths, issuedProviderDatabasePathsOverlap } from './issued-provider-database-paths.js';
 import { createIssuedProviderExecutionSetupOwner } from './issued-provider-execution-setup.js';
+import { summarizeIssuedProviderExecutions } from './issued-provider-interrupted-executions.js';
 import { admitRetainedIssuedProviderFundingResource } from './issued-provider-funding-resource-admission.js';
 import { parseZenonFundingProviderAttestationAuthorityRecord } from './service-credit-zenon-funding-provider-attestation.js';
 import { types } from 'node:util';
@@ -132,6 +133,8 @@ function createOwner(configuration, allocate, observer = null) {
     :c.applicationMode==='JOURNAL'?restoreIssuedFundingGrantNativeJournalRecovery(options):restoreIssuedFundingGrantNativeWitnessedJournalRecovery(options);
    frame.root=await frame.opening;return frame.root;
   }),
+  inspectExecutions:F(store=>{if(store!==frame.service||!frame.claimed||frame.released)fail();
+   brand(store,SERVICE,'getDurableExecutionSnapshot',SNAPSHOT);return summarizeIssuedProviderExecutions(A(SNAPSHOT,store,[]).executionState);}),
   closeIntakeStore:F(store=>{if(store!==frame.intake||!frame.claimed||frame.released)fail();brand(store,INTAKE,'close',ICLOSE);return A(ICLOSE,store,[]);}),
   closeServiceStore:F(store=>{if(store!==frame.service||!frame.claimed||frame.released)fail();brand(store,SERVICE,'close',SCLOSE);return A(SCLOSE,store,[]);}),
   release:F(()=>{if(frame.released)return;lease.release();

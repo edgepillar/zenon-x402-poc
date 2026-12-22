@@ -1,23 +1,19 @@
 // Runs the issued provider with its own profile decoder, SQLite stores, x402
 // core and HTTPS listener. The fixture lists what is synthetic.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import { canonicalJson } from '../src/canonical.js';
 import { SERVICE_CREDIT_HTTP_PATH } from '../src/service-credit-http.js';
 import { encodeB64Json, HEADERS } from '../src/x402-wire.js';
 import {
   REQUESTS, PAYEE, assertCleanClose, attestFunding, createProvider, createServiceClient, createWorkspace, freePort,
-  openObserver, post, providerProfile, readChallenge, readIntake, readLedger, recoveryPins, serviceAuthorization,
-  signedPayment,
+  interruptProvider, openObserver, post, providerProfile, readChallenge, readIntake, readLedger, recoveryPins,
+  runSupportProcess, serviceAuthorization, signedPayment,
 } from '../test-support/issued-provider-native-fixture.mjs';
-
-const RECOVERY = fileURLToPath(new URL('../test-support/issued-provider-recovery-child.mjs', import.meta.url));
 
 async function startProvider(t, profile, tls) {
   const provider = createProvider(profile, tls);
@@ -26,21 +22,6 @@ async function startProvider(t, profile, tls) {
   assert.deepEqual(await provider.application.start(), { status: 'LISTENING' });
   assert.equal(provider.application.snapshot().phase, 'OPEN');
   return provider;
-}
-
-function runRecovery(input) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--no-addons', RECOVERY, input], {
-      env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 240_000,
-    });
-    const output = { stdout: '', stderr: '' };
-    for (const name of ['stdout', 'stderr']) child[name].setEncoding('utf8').on('data', text => { output[name] += text; });
-    child.once('error', reject);
-    child.once('close', code => {
-      if (code === 0) resolve(JSON.parse(output.stdout));
-      else reject(new Error(`The recovery process exited with ${code}\n${output.stderr}`));
-    });
-  });
 }
 
 test('the provider starts, serves its original challenge and releases both stores', async t => {
@@ -137,8 +118,48 @@ test('one funding buys one grant for 100 requests that replay in a new process',
     profile: { ...profile, applicationMode: 'RECORDED', recovery: recoveryPins(profile) },
     port, material: { keyPath, certPath }, funding, originals, unknown,
   }), { mode: 0o600 });
-  assert.deepEqual(await runRecovery(input), {
+  assert.deepEqual(await runSupportProcess('issued-provider-recovery-child.mjs', [input], 0), {
     grantId, replayed: REQUESTS, calls: { verify: 0, settle: 0, observe: 0 },
   });
   assert.equal(canonicalJson(readLedger(profile)), canonicalJson(recorded));
+});
+
+test('a request interrupted by a crash keeps its charge and stops blocking the grant', { timeout: 120_000 }, async t => {
+  const workspace = createWorkspace(t), { tls } = workspace, port = await freePort();
+  const { profile, grantId, finished, interrupted, next } = await interruptProvider(workspace, port);
+  const balance = () => {
+    const [grant] = readLedger(profile).ledger.state.grants;
+    return [grant.availableUnits, grant.heldUnits, grant.consumedUnits];
+  };
+  assert.deepEqual(balance(), [REQUESTS - 2, 1, 1]);
+
+  // Without a resolution the restarted provider serves only recorded results.
+  let { application } = await startProvider(t, profile, tls);
+  assert.deepEqual(application.snapshot().executions, { generation: 'OPEN', unresolved: 1 });
+  assert.equal(application.admitOriginalCommittedServiceGrant().status, 'ADMITTED');
+  let send = createServiceClient(port, tls.cert);
+  assert.equal((await send(finished.authorization)).body, finished.body);
+  for (const authorization of [interrupted, next]) assert.equal((await send(authorization)).statusCode, 503);
+  assert.equal(application.resolveInterruptedExecutions().status, 'NOT_READY');
+  await assertCleanClose(application, port);
+  assert.deepEqual(balance(), [REQUESTS - 2, 1, 1]);
+
+  ({ application } = await startProvider(t, profile, tls));
+  assert.deepEqual(application.resolveInterruptedExecutions(), {
+    status: 'RESOLVED', completed: 1, released: 0, authority: 'NONE',
+  });
+  assert.deepEqual(application.resolveInterruptedExecutions(), {
+    status: 'RESOLVED', completed: 0, released: 0, authority: 'NONE',
+  });
+  assert.deepEqual(application.snapshot().executions, { generation: 'OPEN', unresolved: 0 });
+  assert.deepEqual(balance(), [REQUESTS - 2, 0, 2]);
+  assert.equal(application.admitOriginalCommittedServiceGrant().grantId, grantId);
+  send = createServiceClient(port, tls.cert);
+  const replay = await send(interrupted);
+  assert.equal(replay.statusCode, 200);
+  assert.equal((await send(interrupted)).body, replay.body);
+  assert.deepEqual(balance(), [REQUESTS - 2, 0, 2]);
+  assert.equal((await send(next)).statusCode, 200);
+  await assertCleanClose(application, port);
+  assert.deepEqual(balance(), [REQUESTS - 3, 0, 3]);
 });

@@ -43,6 +43,13 @@ and stops. The buyer application takes no part and no payment has passed through
 the command, so G1 remains open. A [separate workflow](.github/workflows/installed-tests.yml)
 runs both tests on pull requests and `main`.
 
+**A crash during a request no longer blocks the grant.** The ledger used to keep
+one unit held and refuse every later request, even after a restart. The operator
+can now [resolve the interrupted request](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#resolve-interrupted-requests).
+It keeps its one charge, the original request returns its result, and the other
+units work again. Both provider tests kill the process between the fence and the
+result. This applies only to the receipt product.
+
 **All 44 installed runtime tests passed on [6a150d8f](https://github.com/edgepillar/zenon-x402-poc/commit/6a150d8fdefe13e904a1dcfa2ff96adfb00420ee).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50857429600/job/156969990617)
 enabled all eight options. Both roles reported `READY`. All 404 selected

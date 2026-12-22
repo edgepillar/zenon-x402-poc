@@ -418,6 +418,7 @@ export async function runNativeIssuedProviderOperator(args, readPackageState) {
         'admitOriginalCommittedServiceGrantResults',
         []
       )),
+      resolveInterruptedExecutions: F(() => invoke('resolveInterruptedExecutions', [])),
       reconcileOriginalFunding: F(budget => invoke('reconcileOriginalFunding', [budget])),
       recoverOriginalFundingFirstResult: F(budget => invoke('recoverOriginalFundingFirstResult', [budget])),
       inspectOriginalFundingHistory: F(() => invoke('inspectOriginalFundingHistory', [])),

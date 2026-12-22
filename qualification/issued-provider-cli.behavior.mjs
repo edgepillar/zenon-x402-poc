@@ -48,6 +48,7 @@ function fixture(options={}){
   admitOriginalCommittedServiceGrantResults:F(()=>{s.operations.push('ADMIT_ORIGINAL_RESULTS');return options.admitOriginalResults?options.admitOriginalResults(s,owner):F({status:'NOT_READY',authority:'NONE'});}),
   reconcileOriginalFunding:F(()=>{s.operations.push('RECONCILE');return Promise.resolve(F({authority:'NONE'}));}),
   recoverOriginalFundingFirstResult:F(()=>{s.operations.push('RECOVER_FIRST');return Promise.resolve(F({authority:'NONE'}));}),
+  resolveInterruptedExecutions:F(()=>{s.operations.push('RESOLVE_INTERRUPTED');return options.resolveInterrupted?options.resolveInterrupted(s):F({status:'RESOLVED',completed:1,released:0,authority:'NONE'});}),
   inspectOriginalFundingHistory:F(()=>{s.operations.push('HISTORY');return F({authority:'NONE'});}),
   readCommand:F(()=>{s.trace.push('read');return options.read?options.read(s,owner):Promise.resolve(input[s.read++]??null);}),
   writeResult:F(value=>{s.trace.push('write');s.writes.push(JSON.parse(value));return options.write?options.write(s,owner):Promise.resolve(undefined);}),
@@ -57,7 +58,7 @@ function fixture(options={}){
   inspectAuxiliary:F(()=>F({closed:s.auxClosed,held:false,active:false})),clock:F(()=>s.ns),
   armTimer:F((ms,callback)=>{const token={callback,cancelled:false,ms};s.tokens.push(token);if(options.arm)options.arm(s,owner,token);return token;}),
   cancelTimer:F(token=>{token.cancelled=true;if(options.cancel)return options.cancel(s,owner,token);})});
- owner=create({mode:options.mode??'FRESH',limits:profile().control&&{maxCommands:options.maxCommands??32,maxLineBytes:16384,maxInputBytes:1048576,maxOutputBytes:1048576,closeWaitMs:100},operationBudgetMs:1000,ports});return {owner,s,ports};
+ owner=create({mode:options.mode??'FRESH',limits:profile().control&&{maxCommands:options.maxCommands??32,maxLineBytes:options.maxLineBytes??16384,maxInputBytes:1048576,maxOutputBytes:1048576,closeWaitMs:100},operationBudgetMs:1000,ports});return {owner,s,ports};
 }
 async function flush(){for(let i=0;i<32;i++)await Promise.resolve();}
 
@@ -143,6 +144,15 @@ check('provider-control-recorded-original-admission-remains-an-explicit-command'
 check('provider-control-witness-history-remains-an-explicit-none-authority-read',async()=>{const f=fixture({mode:'WITNESSED',input:[line('HISTORY'),line('CLOSE')]}),r=await f.owner.run();assert.equal(r.exitCode,0);assert.deepEqual(f.s.operations,['HISTORY']);assert.equal(f.s.writes[1].result.authority,'NONE');});
 check('provider-control-unknown-command-and-arguments-refuse-before-owner-entry',async()=>{for(const raw of [line('PAY'),line('STATUS','bad',{grantId:'foreign'}),line('ACTIVATE','bad',{observerFileName:'../foreign.sqlite',recordKey:'sha256:'+'a'.repeat(64)}),'{}']){const f=fixture({input:[raw]}),r=await f.owner.run();assert.equal(r.exitCode,1);assert.deepEqual(f.s.operations,[]);}});
 check('provider-control-duplicate-command-id-never-repeats-a-prior-operation',async()=>{const f=fixture({input:[line('RESUME','once'),line('RESUME','once')]}),r=await f.owner.run();assert.equal(r.exitCode,1);assert.deepEqual(f.s.operations,['RESUME']);});
+check('provider-control-resolves-interruptions-only-in-restored-modes-and-with-room-for-the-reply',async()=>{
+ for(const mode of ['RECORDED','JOURNAL','WITNESSED']){const f=fixture({mode,input:[line('RESOLVE_INTERRUPTED'),line('CLOSE')]}),r=await f.owner.run();
+  assert.equal(r.status,'CLOSED');assert.deepEqual(f.s.operations.filter(name=>name==='RESOLVE_INTERRUPTED').length,1);
+  assert.deepEqual(f.s.writes[1].result,{status:'RESOLVED',completed:1,released:0,authority:'NONE'});}
+ const fresh=fixture({input:[line('RESOLVE_INTERRUPTED')]});assert.equal((await fresh.owner.run()).status,'INPUT_REFUSED');assert.equal(fresh.s.operations.includes('RESOLVE_INTERRUPTED'),false);
+ // The longest reply for this ID exceeds the line limit, so nothing is resolved.
+ const tight=fixture({mode:'RECORDED',input:[line('RESOLVE_INTERRUPTED','r'.repeat(128))],maxLineBytes:256});
+ assert.equal((await tight.owner.run()).status,'INPUT_REFUSED');assert.equal(tight.s.operations.includes('RESOLVE_INTERRUPTED'),false);
+});
 check('provider-control-command-budget-does-not-reset-on-a-status-command',async()=>{const f=fixture({maxCommands:1,input:[line('STATUS','one'),line('RESUME','two')]}),r=await f.owner.run();assert.equal(r.exitCode,1);assert.deepEqual(f.s.operations,[]);assert.equal(r.commands,1);});
 check('provider-control-start-failure-still-requests-the-original-provider-and-channel-stop',async()=>{const f=fixture({start:()=>Promise.reject(Error('declared start loss'))}),r=await f.owner.run();assert.equal(r.exitCode,4);assert.equal(f.s.trace.filter(v=>v==='provider-close').length,1);assert.equal(f.s.trace.filter(v=>v==='channel-close').length,1);assert.equal(f.s.operations.length,0);});
 check('provider-control-write-loss-keeps-held-and-never-retries-output',async()=>{const f=fixture({write:()=>Promise.reject(Error('declared local write loss'))}),r=await f.owner.run();assert.equal(r.exitCode,4);assert.equal(r.outputOutcomeUnknown,true);assert.equal(f.s.writes.length,1);assert.equal(f.s.operations.length,0);assert.equal(f.s.trace.filter(v=>v==='channel-close').length,1);});

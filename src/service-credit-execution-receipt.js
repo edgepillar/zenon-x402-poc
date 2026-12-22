@@ -36,10 +36,15 @@ export function issuedExecutionReceiptCode(executionId) {
   return 'sha256:' + sha256Hex({ domain: 'zenon-x402-execution-receipt-v1', executionId });
 }
 
+/** The complete stored result, derived again from the execution identity. */
+export function issuedExecutionReceiptResult(executionId) {
+  return Object.freeze(cachedReceipt(issuedExecutionReceiptCode(executionId)));
+}
+
 // The execution contract binds the ID to the original and its timing.
 // Derive the expected success independently of either cached value.
 export function matchesIssuedReceiptExecution(row) {
   if (row.request.costUnits !== 1 || !matchesIssuedReceiptRequest(row.request)) return false;
   if (row.terminalClassification !== 'SUCCEEDED') return true;
-  return row.resultCommitment === commitServiceCreditExecutionResult(cachedReceipt(issuedExecutionReceiptCode(row.executionId)));
+  return row.resultCommitment === commitServiceCreditExecutionResult(issuedExecutionReceiptResult(row.executionId));
 }

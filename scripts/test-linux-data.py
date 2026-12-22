@@ -75,7 +75,7 @@ RECOVERY = {
     SPENDING_OWNER: 11,
     "test/issued-x402-bridge.test.mjs": 7,
     "test/issued-provider-ledger-admission.test.mjs": 27,
-    "qualification/service-credit-execution-contract.cases.mjs": 38,
+    "qualification/service-credit-execution-contract.cases.mjs": 39,
     "test/service-credit-execution-recovery.test.mjs": 26,
     "test/service-credit-execution-preparation-transaction.test.mjs": 9,
     "test/zenon-funding-intake-official-read.test.mjs": 25,

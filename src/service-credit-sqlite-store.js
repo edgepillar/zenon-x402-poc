@@ -48,6 +48,7 @@ import {
   markServiceCreditExecutionUnknown,
   prepareServiceCreditExecution,
   recoverServiceCreditExecutions,
+  resolveInterruptedServiceCreditExecutions,
 } from './service-credit-execution-contract.js';
 import { ISSUED_RECEIPT_COST_POLICY, ISSUED_RECEIPT_GROWTH, matchesIssuedReceiptExecution } from './service-credit-execution-receipt.js';
 
@@ -236,6 +237,25 @@ function captureCachedResult(value) {
     contentType: input.contentType,
     resultCode: input.resultCode,
   });
+}
+
+function captureInterruptedCompletions(value) {
+  if (!ARRAY_IS_ARRAY(value) || IS_PROXY(value) || value.length > HARD_MAX_RECORDS) {
+    failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+  }
+  const captured = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const slot = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(value, index);
+    if (slot === undefined || !OBJECT_HAS_OWN(slot, 'value')) {
+      failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+    }
+    const entry = captureDurableObject(slot.value, ['executionId', 'cachedResult']);
+    if (!validIdentifier(entry.executionId)) failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+    captured.push(OBJECT_FREEZE({
+      executionId: entry.executionId, cachedResult: captureCachedResult(entry.cachedResult),
+    }));
+  }
+  return OBJECT_FREEZE(captured);
 }
 
 function executionContractErrorCode(error) {
@@ -956,7 +976,7 @@ function physicalEnvelopeFor(revision, ledgerState, ledgerStateJson, executionSt
   return { envelope: OBJECT_FREEZE({ ...content, checksum }), text, layout };
 }
 
-function preservesRequest(previous, next, grantClosed) {
+function preservesRequest(previous, next, grantClosed, resolving) {
   if (previous.requestDigest !== next.requestDigest || previous.executionId !== next.executionId) return false;
   if (previous.fencePhase === 'MAY_HAVE_STARTED' && next.fencePhase !== 'MAY_HAVE_STARTED') return false;
   if (previous.state === REQUEST_STATE.RESERVED) {
@@ -967,6 +987,11 @@ function preservesRequest(previous, next, grantClosed) {
   if (previous.state === REQUEST_STATE.OUTCOME_UNKNOWN && previous.executionId === null) {
     return next.state === REQUEST_STATE.OUTCOME_UNKNOWN || next.state === REQUEST_STATE.SUCCEEDED
       || next.state === REQUEST_STATE.FAILED_RELEASED;
+  }
+  // Only the connection that resolves a linked unknown may see it succeed. A
+  // process that still holds this ledger refuses the resolution of another one.
+  if (resolving && previous.state === REQUEST_STATE.OUTCOME_UNKNOWN) {
+    return next.state === REQUEST_STATE.SUCCEEDED && next.reason === null && next.resultCommitment !== null;
   }
   return previous.state === next.state && previous.reason === next.reason
     && previous.resultCommitment === next.resultCommitment;
@@ -1017,7 +1042,7 @@ function advanceGrantHistory(previous, grants) {
 // Each input has already passed hydration and the execution link checks.
 // A peer can advance several revisions and insert keys anywhere in sort
 // order. Merge the two histories without retaining models or result bodies.
-function advanceWriterHistory(previous, encoded, text) {
+function advanceWriterHistory(previous, encoded, text, resolving) {
   const { envelope, layout } = encoded;
   const { revision, checksum, ledgerState, executionState } = envelope;
   const generationId = executionState?.generation.generationId ?? null;
@@ -1065,7 +1090,7 @@ function advanceWriterHistory(previous, encoded, text) {
     // A new key can precede the next retained key but cannot skip it.
     if (old !== null && requestSortsBefore(old, next)) return null;
     if (old?.grantId === grantId && old.requestId === requestId) {
-      if (!preservesRequest(old, next, closed)) return null;
+      if (!preservesRequest(old, next, closed, resolving)) return null;
       oldIndex++;
     } else if (closed) return null;
     requests[index] = next;
@@ -2424,6 +2449,89 @@ export class ServiceCreditSqliteStore {
     });
   }
 
+  /**
+   * Complete every interrupted request with the only result that its execution
+   * identity can produce, release those that never started, and reopen the
+   * generation. The caller owns both premises. No earlier process may still run
+   * a callback for this ledger, and each supplied result must be the one that a
+   * repeated call would return. Nothing is invoked here.
+   */
+  resolveInterruptedDurableExecutions(options) {
+    if (arguments.length !== 1) {
+      failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+    }
+    return this.#runPublicOperation(() => {
+      const input = captureDurableObject(options, ['expectedRevision', 'completions']);
+      const expectedRevision = captureExpectedRevision(input.expectedRevision);
+      const completions = captureInterruptedCompletions(input.completions);
+      const outcome = this.#runTransaction('resolveInterruptedDurableExecutions', () => {
+        this.#validateDatabase();
+        const previous = this.#readLedger('update');
+        const { executionState, physicalEnvelope } = previous;
+        if (physicalEnvelope.revision !== expectedRevision) {
+          return {
+            changed: false,
+            result: receipt({
+              disposition: 'STALE',
+              revision: physicalEnvelope.revision,
+              noInvocationCount: 0,
+              completedCount: 0,
+            }),
+          };
+        }
+        if (executionState === null) {
+          failStore('SERVICE_CREDIT_STORE_DURABLE_EXECUTION_DISABLED');
+        }
+        const resolved = invokeExecutionContract(() => resolveInterruptedServiceCreditExecutions({
+          state: executionState,
+          completions: completions.map(({ executionId, cachedResult }) => ({
+            executionId, resultCommitment: durableResultCommitmentFor(cachedResult),
+          })),
+        }));
+        const { noInvocationCount, completedCount } = resolved;
+        if (!resolved.transitioned) {
+          return {
+            changed: false,
+            result: receipt({
+              disposition: 'UNCHANGED', revision: physicalEnvelope.revision, noInvocationCount, completedCount,
+            }),
+          };
+        }
+        const { model } = previous;
+        for (let index = 0; index < executionState.executions.length; index += 1) {
+          const { executionId, request, terminalClassification } = executionState.executions[index];
+          if (terminalClassification !== 'NONE' && terminalClassification !== 'OUTCOME_UNKNOWN') continue;
+          const reference = { grantId: request.grantId, requestId: request.requestId };
+          checkExecutionReceipt(
+            physicalEnvelope.ledgerState,
+            findLedgerRequest(physicalEnvelope.ledgerState, request.grantId, request.requestId),
+            resolved.state.executions[index],
+          );
+          const completion = completions.find(entry => entry.executionId === executionId);
+          if (completion === undefined) {
+            this.#releaseExecutingWithoutDurableUnknown(model, request);
+          } else if (completion.cachedResult.contentType !== request.selectedContentType) {
+            failStore('SERVICE_CREDIT_STORE_INVALID_EXECUTION_INPUT');
+          } else if (terminalClassification === 'NONE') {
+            model.completeExecution({ ...reference, cachedResult: completion.cachedResult });
+          } else {
+            model.reconcileRequest({
+              ...reference, outcome: REQUEST_STATE.SUCCEEDED, cachedResult: completion.cachedResult,
+            });
+          }
+        }
+        const next = this.#persistCompound(previous, model.exportState(), resolved.state, null, true);
+        return {
+          changed: true,
+          result: receipt({
+            disposition: 'APPLIED', revision: next.revision, noInvocationCount, completedCount,
+          }),
+        };
+      });
+      return outcome.result;
+    });
+  }
+
   load() {
     // Recovery admission can read the last committed ledger under a peer's
     // writer reservation, just like the subsequent exact original lookup.
@@ -2483,8 +2591,8 @@ export class ServiceCreditSqliteStore {
     return released.request;
   }
 
-  #stageWriterHistory(encoded, persisted, text = encoded.text) {
-    const next = advanceWriterHistory(this.#pendingHistory ?? this.#writerHistory, encoded, text);
+  #stageWriterHistory(encoded, persisted, text = encoded.text, resolving = false) {
+    const next = advanceWriterHistory(this.#pendingHistory ?? this.#writerHistory, encoded, text, resolving);
     if (next === null) {
       if (persisted) this.#quarantined = true;
       failStore('SERVICE_CREDIT_STORE_CORRUPT');
@@ -2492,7 +2600,7 @@ export class ServiceCreditSqliteStore {
     this.#pendingHistory = next;
   }
 
-  #persistCompound(previous, ledgerState, executionState, candidate = null) {
+  #persistCompound(previous, ledgerState, executionState, candidate = null, resolving = false) {
     const { physicalEnvelope, physicalEnvelopeJson } = previous;
     // A fence can reuse the ledger verified in this transaction.
     // Recheck the links whenever either side changes.
@@ -2529,7 +2637,7 @@ export class ServiceCreditSqliteStore {
     );
     const { envelope: next, text } = encoded;
     assertPhysicalEnvelopeSize(this.#configuration, text, growth?.envelopeBytes);
-    this.#stageWriterHistory(encoded, false);
+    this.#stageWriterHistory(encoded, false, text, resolving);
     const updated = this.#database.prepare(
       `UPDATE ${TABLE_NAME} SET envelope = ? WHERE singleton = 1 AND envelope = ?`,
     ).run(text, physicalEnvelopeJson);

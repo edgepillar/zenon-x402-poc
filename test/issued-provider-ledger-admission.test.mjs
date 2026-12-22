@@ -995,6 +995,7 @@ async function checkReceiptRefusal(config, selection, read, reads, confirmedClos
       openServiceStore: F(() => admitRecordedIssuedProviderStore(Store.openExisting(config), selection, read)),
       openIntakeStore: F(() => assert.fail('unexpected intake')),
       openProvider: F(() => assert.fail('unexpected provider')),
+      inspectExecutions: F(() => assert.fail('unexpected execution read')),
       closeIntakeStore: F(() => assert.fail('unexpected intake close')),
       closeServiceStore: F(reader => reader.close()),
       release: F(() => { reads.push('release'); }),

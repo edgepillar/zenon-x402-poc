@@ -106,7 +106,7 @@ check('original-grant-inspection-owned-store-wrapper-preserves-zero-argument-rea
   inspectOriginalCommittedServiceGrant:F(()=>{reads++;return F({status:'NOT_RECORDED',authority:'NONE'});}),
   snapshot:F(()=>F({phase:closed?'CLOSED':'OPEN',uncertain:false,admissionRevoked:closed,activeOperations:0,fundingBusy:false,serviceOpening:false,fundingCloseDone:closed,serviceCloseDone:closed,queryCloseDone:closed,
    ingress:F({phase:closed?'CLOSED':'LISTENING',closeClean:closed?1:0,closeUncertain:0,trackedSockets:0,trackedRequests:0,trackedHandlers:0,ownedTimers:0}),funding:F({closed,active:false,held:false})}))});
- const owner=createIssuedProviderStoreOwner({methods:F(['inspectOriginalCommittedServiceGrant']),port:F({claim:F(()=>'CLAIMED'),openServiceStore:F(()=>empty),openIntakeStore:F(()=>F({})),openProvider:F(()=>Promise.resolve(root)),closeIntakeStore:F(()=>{}),closeServiceStore:F(()=>{}),release:F(()=>{release++;})})});
+ const owner=createIssuedProviderStoreOwner({methods:F(['inspectOriginalCommittedServiceGrant']),port:F({claim:F(()=>'CLAIMED'),openServiceStore:F(()=>empty),openIntakeStore:F(()=>F({})),openProvider:F(()=>Promise.resolve(root)),inspectExecutions:F(()=>F({generation:'OPEN',unresolved:0})),closeIntakeStore:F(()=>{}),closeServiceStore:F(()=>{}),release:F(()=>{release++;})})});
  assert.throws(()=>owner.inspectOriginalCommittedServiceGrant());await owner.start();assert.throws(()=>owner.inspectOriginalCommittedServiceGrant('foreign'));assert.equal(owner.inspectOriginalCommittedServiceGrant().authority,'NONE');assert.equal(reads,1);assert.equal(owner.snapshot().operationCalls,1);await owner.close();assert.equal(release,1);
 });
 

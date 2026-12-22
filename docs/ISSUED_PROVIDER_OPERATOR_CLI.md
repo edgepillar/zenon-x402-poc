@@ -217,8 +217,10 @@ renew the grant nor authorize a service call.
 The two stores are read separately. The comparison provides no cross-store
 transaction or proof of an actual restart.
 
-These modes receive no initializer port. They preserve units, executions and
-sealed generations. Grant admission, dispatch and recovery remain separate.
+These modes receive no initializer port. Startup preserves units, executions and
+sealed generations. Grant admission, dispatch and recovery remain separate. An
+operator can [resolve interrupted requests](#resolve-interrupted-requests) after
+startup.
 The SQLite methods and their transaction contracts are unchanged.
 
 The new setup owner and configuration seams are tested with declared memory
@@ -415,9 +417,9 @@ are not reset, and a duplicate ID never reenters an operation.
 | --- | --- |
 | All | STATUS, CLOSE |
 | FRESH | RESUME, ACTIVATE, CLOSE_RECEIPTS |
-| RECORDED | READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL |
-| JOURNAL | READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL, RECONCILE, RECOVER_FIRST |
-| WITNESSED | READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL, RECONCILE, RECOVER_FIRST, HISTORY |
+| RECORDED | RESOLVE_INTERRUPTED, READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL |
+| JOURNAL | RESOLVE_INTERRUPTED, READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL, RECONCILE, RECOVER_FIRST |
+| WITNESSED | RESOLVE_INTERRUPTED, READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL, RECONCILE, RECOVER_FIRST, HISTORY |
 
 Arguments are null except ACTIVATE, whose argument is exactly observerFileName
 and recordKey. The filename must be the existing `funding-observer-<hash>.sqlite`
@@ -520,8 +522,52 @@ command is pure DATA with declared ports and parser-only native sources. The
 runs the owned provider below the command with the actual SQLite stores, x402
 core and HTTPS listener, including recovery in a new process. Its facilitator
 and chain observations are synthetic. The command test covers the FIFOs, an
-initialized journal and a clean stop. Payments through the command, its journal
-setup mode and its recovery modes remain unexecuted.
+initialized journal, a clean stop and a RECORDED start after a crash. Payments
+through the command, its journal setup mode and the JOURNAL and WITNESSED modes
+remain unexecuted.
+
+## Resolve interrupted requests
+
+A provider can stop after a request passed its fence and before its result was
+stored. A result can also arrive after its deadline. In both cases the ledger
+holds one unit and admits no other request. A restart does not change this.
+Recorded results still replay, but the interrupted request and every new one
+return 503.
+
+STATUS reports this in `executions` while the provider is open. `generation` is
+`OPEN` or `SEALED`, and `unresolved` counts the requests without a final result.
+A request that is still running also counts. The field is null before the start
+and after the close. It is `UNAVAILABLE` if the ledger could not be read, which
+does not stop the provider.
+
+After a crash, stop every other process that uses the ledger and start the
+provider in a restored mode. Then send STATUS, RESOLVE_INTERRUPTED and
+ADMIT_ORIGINAL. RESOLVE_INTERRUPTED takes a null argument and handles every
+unresolved request in one ledger write:
+
+- A request that passed its fence gets its receipt and keeps its one charge. The
+  receipt depends only on the execution ID, so it equals the one that the
+  original process would have returned. The buyer reads it by repeating the
+  original request.
+- A request that never passed its fence is released without a charge. Repeating
+  it returns 409.
+
+The reply is `{status:"RESOLVED",completed,released,authority:"NONE"}` with both
+counts, and the ledger accepts new requests again. Without interrupted requests
+both counts are zero, so the command can be repeated after a lost reply. Once a
+service session is open it returns `NOT_READY` and changes nothing. An uncertain
+write holds the provider. The next start reads what was stored.
+
+The command accepts only the receipt cost policy, because a receipt has no
+effect outside the ledger. A service with an outside effect needs evidence of
+what happened. The ledger does not record which results were completed this way.
+A process that has seen the unknown outcome and still has the ledger open
+refuses the ledger after the resolution.
+
+The [native application test](../test/issued-provider-native-application.test.mjs)
+kills the provider between the fence and the result, resolves the request after a
+restart and replays it. The [command test](../test/issued-provider-command.test.mjs)
+repeats this through the operator command.
 
 ## Recorded results for inactive grants
 

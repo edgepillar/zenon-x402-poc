@@ -2823,14 +2823,14 @@
     },
     {
       "path": "src/service-credit-execution-contract.js",
-      "bytes": 32715,
-      "sha256": "17b029829598aec4140d3ad7c6611ea492f246b560929a187c67edba392dd3b6",
+      "bytes": 35331,
+      "sha256": "c70ca9d6517257f399c7360fd3d3f531faa40cc65544f64b3501ad972dc839b6",
       "format": "module"
     },
     {
       "path": "src/service-credit-execution-receipt.js",
-      "bytes": 2376,
-      "sha256": "fa5819e997f804e4c36d12e5f1871132929dd42a8b97f8dd347440d39234ab40",
+      "bytes": 2584,
+      "sha256": "6e9327d3ab4dd92639862457d0436496a7f4188ccf5da1dd23120e10f4db9a1b",
       "format": "module"
     },
     {
@@ -2943,8 +2943,8 @@
     },
     {
       "path": "src/service-credit-sqlite-store.js",
-      "bytes": 127479,
-      "sha256": "079d37a93ae0d740835b27681a4d6bc99f0e6d81329822d48334eeacb75dcf92",
+      "bytes": 132703,
+      "sha256": "50e2671ddae8c467eca4b8925a91da50bd74ba2b1e037270715dcef6ddbe1499",
       "format": "module"
     },
     {
