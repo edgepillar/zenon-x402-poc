@@ -14,10 +14,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  provider:
-    name: Issued provider over SQLite and HTTPS
+  suite:
+    name: All JavaScript tests / part ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Check out the selected revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
@@ -35,10 +39,9 @@ jobs:
       - name: Install the locked packages without lifecycle scripts
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      # The facilitator, the chain observations and all keys are synthetic.
-      # The stores, x402 core, HTTPS listener and recovery process are real.
-      - name: Run the provider from its first challenge to recovery
-        run: node --no-addons --test test/issued-provider-native-application.test.mjs
-
-      - name: Start and stop the provider command over four FIFOs
-        run: node --no-addons --test test/issued-provider-command.test.mjs
+      # No test uses a live node or a real key. Python tests run in the
+      # service credit integration workflow.
+      - name: Run one part of the test files
+        env:
+          PART: ${{ matrix.part }}
+        run: node scripts/run-tests.mjs --shard "$PART/4"
