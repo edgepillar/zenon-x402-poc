@@ -29,8 +29,8 @@ It demonstrates three unique requests and exact replay against a mock grant.
 To see a real transaction, [make one payment on the public testnet](docs/PUBLIC_TESTNET_PAYMENT.md)
 with a disposable test wallet. The page also shows how to pay with the official
 x402 client. To take ZNN in a server of your own, [use the official x402 server](docs/OFFICIAL_X402_SERVER.md).
-For many requests with one payment, [run a prepaid provider](docs/PREPAID_PROVIDER.md)
-and [buy from it](docs/PREPAID_BUYER.md).
+For many requests with one payment, [sell credits](docs/CREDITS.md) there. You can also
+[run a prepaid provider](docs/PREPAID_PROVIDER.md) and [buy from it](docs/PREPAID_BUYER.md).
 
 ## Develop and test
 

@@ -50,6 +50,8 @@ server, without a framework.
 - **Price.** Name the token and its atomic units, for example
   `{ amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' }` for 0.001 ZNN. A price
   in dollars is refused, because ZNN has no fixed value in dollars.
+- **Many requests.** A payment is too slow for every single request. Sell
+  [credits](CREDITS.md) instead: one payment for many requests.
 - **Order.** The server settles before your handler runs. That takes about ten
   seconds, until the next momentum. If your handler fails afterwards, the buyer has
   already paid.
