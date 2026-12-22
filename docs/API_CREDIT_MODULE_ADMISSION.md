@@ -35,6 +35,11 @@ the catalog; unexpected metadata is refused. A close failure retains the known
 descriptor privately as UNKNOWN. There is no automatic close retry or cleanup.
 These are cooperative observations, not atomic filesystem exclusion.
 
+A directory inside the installation must not change around a read. A parent
+above it must keep its identity, permissions and owner, but its entries may
+change. Unrelated programs create files in shared parents such as `/tmp` or a
+home directory at any time, and the catalog hash already decides the content.
+
 ## Ordinary resolution and actual loader source
 
 [Node 24.19 synchronous hooks](https://nodejs.org/download/release/v24.19.0/docs/api/module.html#customization-hooks)

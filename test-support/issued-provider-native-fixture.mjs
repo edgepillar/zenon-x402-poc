@@ -27,6 +27,7 @@ import {
 } from '../src/service-credit-capability.js';
 import { SERVICE_CREDIT_HTTP_PATH, SERVICE_CREDIT_HTTP_ROUTE_ID } from '../src/service-credit-http.js';
 import { ServiceCreditSqliteStore } from '../src/service-credit-sqlite-store.js';
+import { SettlementJournal } from '../src/settlement-journal.js';
 import {
   openZenonFundingIntakeOfficialCustodySqliteStore,
 } from '../src/service-credit-zenon-funding-intake-sqlite-store.js';
@@ -124,7 +125,7 @@ export function createWorkspace(t) {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'issued-provider-')));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   chmodSync(directory, 0o700);
-  for (const name of ['observers', 'journal']) mkdirSync(join(directory, name), { mode: 0o700 });
+  mkdirSync(join(directory, 'observers'), { mode: 0o700 });
   const [config, keyPath, certPath] = ['tls.cnf', 'tls-key.pem', 'tls-cert.pem'].map(name => join(directory, name));
   writeFileSync(config, [
     '[req]', 'prompt=no', 'distinguished_name=dn', 'x509_extensions=v3',
@@ -397,6 +398,11 @@ export function signedPayment(challenge) {
     accepted: structuredClone(accepted),
     payload: { transaction, intentDigest },
   };
+}
+
+/** The operator command opens an existing journal and never creates one. */
+export async function initializeJournal(profile) {
+  await new SettlementJournal({ ...profile.journal, clock: () => new Date() }).load();
 }
 
 /** The grant, its requests and every execution, read from the closed ledger. */
