@@ -35,6 +35,8 @@ const server = new x402ResourceServer(facilitatorClient)
   .register('zenon:*', new ExactZenonScheme());
 ```
 
+This part exists as [`ExactZenonServerScheme`](../src/x402-exact-zenon-server-scheme.js).
+
 Facilitator:
 
 ```ts
@@ -48,6 +50,12 @@ registerExactZenonScheme(facilitator, {
 });
 ```
 
+This part exists as [`ExactZenonFacilitatorScheme`](../src/x402-exact-zenon-facilitator-scheme.js),
+and [a command](OFFICIAL_X402_SERVER.md) serves it over HTTP. The official
+facilitator passes on the chosen offer and the payment, but not the challenge. A
+Zenon payment signs the resource, so the facilitator takes the resource from the
+payment, and the server scheme compares it with the resource that the server sells.
+
 No canonical Zenon network identifier is asserted here. The current PoC label `zenon:testnet` is descriptive only and must not be used as authenticated chain identity.
 
 ## Official interoperability compatibility matrix
@@ -60,13 +68,13 @@ The evidence below is pinned to `@x402/core@2.23.0`. `EXECUTED` means that this 
 | Official client registration and HTTP lifecycle | EXECUTED | `@x402/core/client` `x402Client` and `x402HTTPClient`; `@x402/core/schemas` `PaymentRequiredV2Schema` | `test/official-x402-client-interop.test.js`, `test/x402-exact-zenon-client-scheme.test.mjs` | Version-pinned registration, selection, spend-control, and HTTP lifecycle characterization. The second test signs real blocks and pays the provider command on a synthetic node. |
 | Official resource-server registration and upfront lifecycle | EXECUTED | `@x402/core/server` `x402ResourceServer` and `x402HTTPResourceServer`; `@x402/core/http` codecs; `@x402/core/schemas` `PaymentRequiredV2Schema` | `test/official-x402-resource-server-interop.test.js` | Version-pinned registration and upfront settlement characterization through a test-local bridge. |
 | Direct official client-to-resource-server composition | EXECUTED | `@x402/core/client` `x402Client` and `x402HTTPClient`; `@x402/core/server` `x402ResourceServer` and `x402HTTPResourceServer`; `@x402/core/http` codecs; `@x402/core/schemas` `PaymentRequiredV2Schema` | `test/official-x402-client-resource-server-interop.test.js` | In-memory composition with independently bound client and server contexts. |
-| Official facilitator registration | DEFERRED | Not exercised | None | The pinned public verify/settle callbacks omit the complete authoritative `PaymentRequired`/`ResourceInfo` context required by strict local intent binding. |
+| Official facilitator registration | EXECUTED | `@x402/core/facilitator` `x402Facilitator`; `@x402/core/server` `HTTPFacilitatorClient`, `x402ResourceServer` and `x402HTTPResourceServer`; `@x402/core/client` `x402Client` and `x402HTTPClient` | `test/simple-commands.test.mjs` | Verification and upfront settlement over HTTP with real blocks on a synthetic node. The public callbacks omit the challenge, so the server scheme checks the resource. |
 
 Selected-offer object identity continuity is characterized only for the pinned 2.23.0 runtime and is not a general public guarantee. The direct composition test keeps independently detached, test-local client and server contexts and crosses their boundary only through public `PAYMENT-REQUIRED`, `PAYMENT-SIGNATURE`, and `PAYMENT-RESPONSE` artifacts.
 
 All evidence is mock/local only. Tests use local loopback where applicable, while direct composition is in-memory; no live chain or real funds are used. Absent or empty extension-container compatibility does not enable non-empty extensions. The local malformed-payment HTTP 400 lane and PoC-specific recovery HTTP 409 lane remain local behavior, not official behavior claims.
 
-Official facilitator registration remains deferred rather than using hidden context sharing or a side channel to bypass the missing callback context. Dependency upgrades, CI setup, production adapters, official package implementation or publication, upstream issue filing, a canonical network identifier, authenticated chain identity, live-chain integration, hardware wallets, and Phase 2C remain out of scope.
+The facilitator needs no hidden context: the signed payment carries the resource, and the server scheme compares it before settlement. Dependency upgrades, CI setup, production adapters, official package implementation or publication, upstream issue filing, a canonical network identifier, authenticated chain identity, live-chain integration, hardware wallets, and Phase 2C remain out of scope.
 
 ## Local supported-offer negotiation boundary
 

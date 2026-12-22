@@ -1,0 +1,84 @@
+# Sell for ZNN with the official x402 server
+
+A server that uses the official `@x402/core` packages can take ZNN. It needs two
+parts of this repository: a class that explains Zenon payments to the official
+server, and a facilitator, which checks the payments and sends them to the network.
+This works only on the testnet.
+
+## Try it
+
+1. Follow steps 1 to 3 of [the first payment](PUBLIC_TESTNET_PAYMENT.md). They
+   install the dependencies, make a certificate and fill `.env`.
+
+2. Start the facilitator, and the example server in a second terminal.
+
+   ```sh
+   node src/facilitator-cli.js
+   ```
+
+   ```sh
+   node examples/official-server.mjs
+   ```
+
+3. Type the mnemonic of the test wallet in a third terminal, as in step 5 of the
+   first payment. Then pay with the official client.
+
+   ```sh
+   NODE_EXTRA_CA_CERTS=tls-cert.pem node examples/official-client.mjs https://127.0.0.1:8402/paid
+   ```
+
+## In your own server
+
+```js
+import { HTTPFacilitatorClient, x402ResourceServer } from '@x402/core/server';
+import { ExactZenonServerScheme } from './src/x402-exact-zenon-server-scheme.js';
+
+const facilitator = new HTTPFacilitatorClient({ url: 'http://127.0.0.1:8403', timeoutMs: 90_000 });
+const server = new x402ResourceServer(facilitator)
+  .register('zenon:testnet', new ExactZenonServerScheme());
+```
+
+The official middlewares take such a server object. The
+[example](../examples/official-server.mjs) shows the complete code for a plain Node
+server, without a framework.
+
+- **Price.** Name the token and its atomic units, for example
+  `{ amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' }` for 0.001 ZNN. A price
+  in dollars is refused, because ZNN has no fixed value in dollars.
+- **Order.** The server settles before your handler runs. That takes about ten
+  seconds, until the next momentum. If your handler fails afterwards, the buyer has
+  already paid.
+- **Waiting.** If no momentum includes the payment within `maxTimeoutSeconds`, the
+  buyer gets 402 with the reason `settlement_pending`. The buyer can send the same
+  payment again. It is not taken twice.
+- **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price
+  asks for more momentums. The buyer sends the same payment again until they exist,
+  as the [example client](../examples/official-client.mjs) does.
+
+## The facilitator
+
+It answers `GET /supported`, `POST /verify` and `POST /settle` as the x402
+specification describes. It has no wallet and only sends blocks that buyers have
+signed. It listens on 127.0.0.1 without authentication, so run it on the same
+computer as the servers. `FACILITATOR_PORT` changes its port.
+
+Each payment buys one delivery. A second one ends with `duplicate_settlement`. The
+facilitator remembers used payments in `.runtime/facilitator`, at most 10,000, and
+refuses new ones after that. Keep this folder. Without it, the facilitator refuses
+every payment that is already on the network.
+
+Problems have the names of the x402 specification where it has one, such as
+`insufficient_funds`. The others start with `invalid_exact_zenon_`. The message next
+to the name says what exactly was wrong.
+
+A payment is also bound to the address of the resource. Let all servers that sell
+the same resource use the same facilitator.
+
+## What the test shows
+
+The [test](../test/simple-commands.test.mjs) starts the facilitator and the example
+server and pays with the official client on a synthetic node with active Dynamic
+Plasma. It covers an empty wallet, a payment for another address, a late inclusion,
+three confirmations, and a second use of the same payment, also after a restart and
+without the journal. Only `@x402/core` 2.23.0 was tested, without the framework
+middlewares and without a real payment.

@@ -1,69 +1,79 @@
-// Runs `npm run server` and a buyer as two people would and pays once over HTTPS.
-// One buyer is `npm run buyer`, the other uses the official x402 client. Only the
-// Zenon node is synthetic. Dynamic Plasma is active on it, as on the public
-// testnet. The wallet is a public test key.
+// Runs the simple commands as separate people would and pays over HTTPS: first
+// `npm run server` with two buyers, then the official x402 server with the
+// facilitator command. Only the Zenon node is synthetic. Dynamic Plasma is active on
+// it, as on the public testnet. The wallet is a public test key.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cpSync, symlinkSync } from 'node:fs';
+import { cpSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { fileURLToPath } from 'node:url';
+import { x402Client, x402HTTPClient } from '@x402/core/client';
+import { HTTPFacilitatorClient } from '@x402/core/server';
 import * as sdk from 'znn-typescript-sdk';
 
+import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
+import { ExactZenonClient } from '../src/zenon-payment.js';
 import {
   OPERATOR_TRUST_ACKNOWLEDGEMENT, OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE,
-  OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, TESTNET_LIVE_ACKNOWLEDGEMENT,
+  OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, TESTNET_LIVE_ACKNOWLEDGEMENT, selectOperatorTrustedTestnetPolicy,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { PAYEE, createWorkspace, freePort } from '../test-support/issued-provider-native-fixture.mjs';
 import { startNode } from '../test-support/synthetic-zenon-node.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const network = 'zenon:testnet', asset = sdk.ZNN_ZTS.toString();
+const { mnemonic } = sdk.KeyStore.fromEntropy('42'.repeat(32));
+const payer = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(0).getAddress().toString();
 
-for (const script of ['src/buyer-cli.js', 'examples/official-client.mjs']) test(`${script} pays the simple server over HTTPS`, { timeout: 120_000 }, async t => {
-  const { directory, certPath, keyPath, tls } = createWorkspace(t), port = await freePort();
-  const { mnemonic } = sdk.KeyStore.fromEntropy('42'.repeat(32));
-  const payer = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(0).getAddress().toString();
+/** A node, a certificate and a copy of the commands, which keep their journals next to their source files. */
+async function createLab(t) {
+  const { directory, certPath, keyPath, tls } = createWorkspace(t);
   const node = await startNode(t, tls, {
-    requirement: {
-      asset: sdk.ZNN_ZTS.toString(), amount: '1', payTo: PAYEE,
-      extra: { zenonChain: OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE },
-    },
+    requirement: { asset, amount: '1', payTo: PAYEE, extra: { zenonChain: OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } },
     payer,
     dynamicPlasma: true,
   });
-  // The server keeps its settlement journal next to its source files.
   for (const name of ['src', 'examples']) cpSync(join(ROOT, name), join(directory, name), { recursive: true });
   symlinkSync(join(ROOT, 'node_modules'), join(directory, 'node_modules'));
+  const settings = {
+    PAYMENT_MODE: 'zenon',
+    ZENON_CHAIN_PROFILE_NAME: OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME,
+    ZENON_OPERATOR_TRUST_ACK: OPERATOR_TRUST_ACKNOWLEDGEMENT,
+    ZENON_LIVE_ACK: TESTNET_LIVE_ACKNOWLEDGEMENT,
+    ZENON_RPC_URL: node.rpcUrl,
+  };
+  return {
+    node, directory, tls, certPath, settings, server: { ZENON_PAY_TO: PAYEE, TLS_CERT_FILE: certPath, TLS_KEY_FILE: keyPath },
+    start(file, args, env) {
+      const child = spawn(process.execPath, [file, ...args], {
+        cwd: directory, env: { PATH: process.env.PATH, ...settings, ...env }, stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      t.after(() => { child.kill('SIGKILL'); });
+      const lines = createInterface({ input: child.stdout }), exit = new Promise(resolve => { child.once('close', resolve); });
+      return {
+        lines, exit,
+        async ready(line) {
+          for await (const text of lines) if (text.startsWith(line)) break;
+          child.stdout.resume();
+        },
+        async stop() {
+          child.kill('SIGTERM');
+          assert.equal(await exit, 0);
+        },
+      };
+    },
+  };
+}
 
-  function start(file, args, env) {
-    const child = spawn(process.execPath, [file, ...args], {
-      cwd: directory,
-      env: {
-        PATH: process.env.PATH,
-        PAYMENT_MODE: 'zenon',
-        ZENON_CHAIN_PROFILE_NAME: OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME,
-        ZENON_OPERATOR_TRUST_ACK: OPERATOR_TRUST_ACKNOWLEDGEMENT,
-        ZENON_LIVE_ACK: TESTNET_LIVE_ACKNOWLEDGEMENT,
-        ZENON_RPC_URL: node.rpcUrl,
-        ...env,
-      },
-      stdio: ['ignore', 'pipe', 'inherit'],
-    });
-    t.after(() => { child.kill('SIGKILL'); });
-    const exit = new Promise(resolve => { child.once('close', resolve); });
-    return { child, exit, lines: createInterface({ input: child.stdout }) };
-  }
+for (const script of ['src/buyer-cli.js', 'examples/official-client.mjs']) test(`${script} pays the simple server over HTTPS`, { timeout: 120_000 }, async t => {
+  const { node, certPath, server: settings, start } = await createLab(t), port = await freePort();
+  const server = start('src/server-cli.js', [], { PORT: String(port), ...settings });
+  await server.ready('Zenon resource server listening.');
 
-  const server = start('src/server-cli.js', [], {
-    PORT: String(port), ZENON_PAY_TO: PAYEE, TLS_CERT_FILE: certPath, TLS_KEY_FILE: keyPath,
-  });
-  for await (const line of server.lines) if (line === 'Zenon resource server listening.') break;
-  server.child.stdout.resume();
-
-  const buyer = start(script, [`https://127.0.0.1:${port}/paid`], {
-    ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath,
-  });
+  const buyer = start(script, [`https://127.0.0.1:${port}/paid`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath });
   const output = [];
   for await (const line of buyer.lines) output.push(line);
   assert.equal(await buyer.exit, 0);
@@ -74,7 +84,105 @@ for (const script of ['src/buyer-cli.js', 'examples/official-client.mjs']) test(
     const { success, transaction } = JSON.parse(output.find(line => line.startsWith('Receipt: ')).slice(9));
     assert.deepEqual([success, transaction], [true, hash]);
   }
+  await server.stop();
+});
 
-  server.child.kill('SIGTERM');
-  assert.equal(await server.exit, 0);
+test('the example client waits until the official server has enough confirmations', { timeout: 120_000 }, async t => {
+  const { node, certPath, server: settings, start } = await createLab(t);
+  const [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String);
+  const facilitator = start('src/facilitator-cli.js', [], { FACILITATOR_PORT });
+  await facilitator.ready('x402 facilitator listening');
+  const seller = start('examples/official-server.mjs', [], {
+    PORT, FACILITATOR_PORT, ZENON_MINIMUM_MOMENTUM_CONFIRMATIONS: '3', ...settings,
+  });
+  await seller.ready('Selling ');
+  const buyer = start('examples/official-client.mjs', [`https://127.0.0.1:${PORT}/paid`], {
+    ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath,
+  });
+  const output = [];
+  for await (const line of buyer.lines) {
+    if (line === 'Waiting for the network') node.advance(3);
+    output.push(line);
+  }
+  assert.equal(await buyer.exit, 0);
+  assert.equal(output.includes('Waiting for the network') && output.includes('HTTP status: 200'), true, output.join('\n'));
+  assert.equal(node.published.length, 1);
+  await seller.stop();
+  await facilitator.stop();
+});
+
+test('the official x402 server sells for ZNN through the facilitator command', { timeout: 120_000 }, async t => {
+  const { node, directory, tls, settings, server: sellerSettings, start } = await createLab(t);
+  const [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), url = `https://127.0.0.1:${PORT}/paid`;
+  const startFacilitator = async () => {
+    const started = start('src/facilitator-cli.js', [], { FACILITATOR_PORT });
+    await started.ready('x402 facilitator listening');
+    return started;
+  };
+  let facilitator = await startFacilitator();
+  const seller = start('examples/official-server.mjs', [], {
+    PORT, FACILITATOR_PORT, ZENON_MAX_TIMEOUT_SECONDS: '2', ZENON_MINIMUM_MOMENTUM_CONFIRMATIONS: '3', ...sellerSettings,
+  });
+  await seller.ready('Selling ');
+
+  const trusted = getCACertificates('default');
+  setDefaultCACertificates([...trusted, tls.cert.toString('ascii')]);
+  t.after(() => setDefaultCACertificates(trusted));
+  const client = new x402HTTPClient(new x402Client()
+    .setSpendControls({ allowedAssets: [{ network, asset, maxAmountPerPayment: '1' }] })
+    .register(network, new ExactZenonScheme(new ExactZenonClient({
+      mnemonic,
+      environment: settings,
+      operatorTrustedChainPolicy: selectOperatorTrustedTestnetPolicy(
+        OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, OPERATOR_TRUST_ACKNOWLEDGEMENT, TESTNET_LIVE_ACKNOWLEDGEMENT,
+      ),
+    }))));
+  const unpaid = await fetch(url);
+  assert.equal(unpaid.status, 402);
+  const payment = await client.createPaymentPayload(client.getPaymentRequiredResponse(name => unpaid.headers.get(name)));
+  /** Sends the same payment to an address of the seller. */
+  async function pay(address) {
+    const reply = await fetch(address, { headers: client.encodePaymentSignatureHeader(payment) });
+    const { success, transaction, errorReason, errorMessage } = client.getPaymentSettleResponse(name => reply.headers.get(name));
+    return { status: reply.status, success, transaction, reason: errorReason, message: errorMessage };
+  }
+
+  const service = new HTTPFacilitatorClient({ url: `http://127.0.0.1:${FACILITATOR_PORT}` });
+  node.setBalance(0n);
+  assert.deepEqual(await service.verify(payment, payment.accepted), {
+    isValid: false, invalidReason: 'insufficient_funds', invalidMessage: 'insufficient_payer_balance',
+  });
+  node.setBalance(1n);
+  assert.deepEqual(await service.verify(payment, payment.accepted), { isValid: true, payer });
+
+  const { hash: transaction } = payment.payload.transaction;
+  const refused = (reason, message = reason) => ({ status: 402, success: false, transaction: '', reason, message });
+  const pending = message => ({ ...refused('settlement_pending', message), transaction });
+  assert.deepEqual(await pay(`${url}?for=another`), refused('invalid_exact_zenon_resource_mismatch'));
+  assert.equal(node.published.length, 0);
+  // Until enough momentums confirm the payment, the buyer sends the same one again.
+  node.hold(true);
+  assert.deepEqual(await pay(url), pending('momentum_inclusion_timeout'));
+  node.hold(false);
+  node.advance(1);
+  assert.deepEqual(await pay(url), pending('momentum_confirmation_threshold_pending'));
+  node.advance(2);
+  // Two requests at once get one delivery. The payment is used up then, even for
+  // a facilitator that starts again.
+  const used = { ...refused('duplicate_settlement', 'the payment was already used'), transaction };
+  const replies = await Promise.all([pay(url), pay(url)]);
+  assert.deepEqual(replies.sort((first, second) => first.status - second.status), [
+    { status: 200, success: true, transaction, reason: undefined, message: undefined }, used,
+  ]);
+  await facilitator.stop();
+  facilitator = await startFacilitator();
+  assert.deepEqual(await pay(url), used);
+  // Without its journal, the facilitator still finds the payment on the network.
+  await facilitator.stop();
+  rmSync(join(directory, '.runtime'), { recursive: true });
+  facilitator = await startFacilitator();
+  assert.deepEqual(await pay(url), refused('invalid_exact_zenon_chain_state', 'stale_height'));
+  assert.deepEqual(node.published.map(({ hash }) => hash), [transaction]);
+  await seller.stop();
+  await facilitator.stop();
 });
