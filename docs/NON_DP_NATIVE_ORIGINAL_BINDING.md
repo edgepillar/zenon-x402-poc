@@ -2,7 +2,7 @@
 
 This draft connects the fixed operator product entry to the explicitly named
 non-DP application, native client, original submission and preparation owner.
-A [native test](../test/api-credit-buyer-command.test.mjs) now runs it on a synthetic
+A [native test](../test/purchase-commands.test.mjs) now runs it on a synthetic
 loopback chain. The V77 source profile repins the buyer catalog to this changed graph.
 Catalog equality is source evidence; real runtime qualification remains required.
 G0-G5 remain open.

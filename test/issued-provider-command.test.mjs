@@ -7,16 +7,11 @@ import test from 'node:test';
 
 import {
   assertPortReleased, createServiceClient, createWorkspace, freePort, initializeJournal, interruptProvider,
-  providerProfile, readChallenge,
+  providerProfile, readChallenge, tlsFrame,
 } from '../test-support/issued-provider-native-fixture.mjs';
-import { installCatalog, startOperatorCommand } from '../test-support/operator-command.mjs';
+import { installCommand, startOperatorCommand } from '../test-support/operator-command.mjs';
 
 const options = { timeout: 90_000 };
-
-// The catalog cannot list the two modules that check it.
-const install = directory => installCatalog('src/issued-provider-module-catalog.json', [
-  'src/issued-provider-native-package-admission.js', 'src/api-credit-module-source-guard.js',
-], directory);
 
 /** Adds and removes an unrelated file until the test ends. */
 function disturb(t, directory) {
@@ -25,13 +20,10 @@ function disturb(t, directory) {
   t.after(() => clearInterval(timer));
 }
 
-function startCommand(t, installation, { directory, tls: { key, cert } }, profile) {
-  const sizes = Buffer.alloc(8);
-  sizes.writeUInt32BE(key.length, 0);
-  sizes.writeUInt32BE(cert.length, 4);
+function startCommand(t, installation, { directory, tls }, profile) {
   const command = startOperatorCommand(t, {
     directory, cwd: installation, entry: 'src/issued-provider-cli.js', secretFlag: '--tls-fd',
-    profile, secret: Buffer.concat([sizes, key, cert]),
+    profile, secret: tlsFrame(tls),
   });
   return {
     ...command,
@@ -43,7 +35,7 @@ test('the provider command starts, serves and stops while unrelated files change
   const workspace = createWorkspace(t), { directory, tls } = workspace, port = await freePort();
   const profile = providerProfile(directory, port);
   await initializeJournal(profile);
-  const installation = install(join(directory, 'installation'));
+  const installation = installCommand(join(directory, 'installation'), 'issued-provider');
   // The workspace is a parent of the installation, like a home directory.
   disturb(t, directory);
   const command = startCommand(t, installation, workspace, profile);
@@ -65,7 +57,7 @@ test('the provider command refuses an installation that changes while it starts'
   const workspace = createWorkspace(t), { directory } = workspace;
   const profile = providerProfile(directory, await freePort());
   await initializeJournal(profile);
-  const installation = install(join(directory, 'installation'));
+  const installation = installCommand(join(directory, 'installation'), 'issued-provider');
   disturb(t, join(installation, 'src'));
   assert.deepEqual(await startCommand(t, installation, workspace, profile).exit, {
     code: 4, stderr: 'ISSUED_PROVIDER_PACKAGES_REFUSED\n',
@@ -76,7 +68,7 @@ test('the provider command resolves a request that a crash interrupted', options
   const workspace = createWorkspace(t), { directory, tls } = workspace, port = await freePort();
   const { profile, grantId, interrupted, next } = await interruptProvider(workspace, port);
   await initializeJournal(profile);
-  const command = startCommand(t, install(join(directory, 'installation')), workspace, profile);
+  const command = startCommand(t, installCommand(join(directory, 'installation'), 'issued-provider'), workspace, profile);
   const ask = async (id, operation) => {
     command.send(id, operation);
     const { id: answered, result } = await command.reply();

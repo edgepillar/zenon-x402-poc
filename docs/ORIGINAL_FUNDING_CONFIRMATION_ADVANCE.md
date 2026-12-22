@@ -23,16 +23,23 @@ methods and explicit new-journal setup are unchanged. No publication, resigning,
 replacement, grant activation or delivery operation is added.
 
 This is a prerequisite for a complete original-only pending observation path.
-The current issued-provider pending observer remains JOURNAL_ONLY. General
+The issued-provider observer is JOURNAL_ONLY unless its profile selects
+[ORIGINAL_RPC](ORIGINAL_FUNDING_CHAIN_OBSERVER.md). General
 maintenance scans other records and can terminalize them; it is not selected as
 a fallback. A future live original-only producer must bind the same payment,
 chain, resource and journal tuple, consume the existing observation reservation,
 perform only the selected observation and retain ambiguity. This change does
 not implement or silently enable that RPC binding.
 
-Current qualification executes only the actual pure comparison. The native
-journal file is parsed, never imported or opened. Actual CAS persistence,
-concurrent writers, revision conflict/lost write, crash/reopen, observer SDK/RPC
-binding and physical release are unexecuted. The source catalogs/readers are
+An older rule kept this comparison out of reach. The journal accepted only
+records without an inclusion for any update, so it refused every included record
+first. It now also accepts an included record if the update is about an
+inclusion, and the comparison above decides. The [journal test](../test/journal.test.js)
+covers that update. The [purchase test](../test/purchase-commands.test.mjs) uses it
+when the provider's operator sends RESUME.
+
+The original qualification executes only the actual pure comparison. Concurrent
+writers, revision conflict/lost write, crash/reopen and physical release are
+unexecuted. The source catalogs/readers are
 repinned; existing package rows and bare edges retain their original policy.
 G0/G1/G2 and the full Linux one-grant/100-call/exact-replay acceptance remain OPEN.

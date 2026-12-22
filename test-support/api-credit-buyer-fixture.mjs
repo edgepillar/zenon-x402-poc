@@ -1,9 +1,8 @@
-// Synthetic inputs for the native test of the buyer command. The key, the
-// balance and the chain are disposable test data. The command signs one real
-// Zenon transaction, but only the test provider ever receives it.
+// Synthetic inputs for the native test of the buyer command. The key and the
+// chain are disposable test data. The command signs one real Zenon transaction,
+// but it never leaves this computer.
 import { createHash } from 'node:crypto';
 import { mkdirSync, statSync } from 'node:fs';
-import { createServer } from 'node:https';
 import { join } from 'node:path';
 
 import { canonicalJson } from '../src/canonical.js';
@@ -17,104 +16,18 @@ import {
 import { restoreOriginalPaymentCheckpoint } from '../src/service-credit-pilot-original-payment-checkpoint.js';
 import { decodeB64Json } from '../src/x402-wire.js';
 import { PAYER_KEY, grantQuery, serviceAuthorization } from './issued-provider-native-fixture.mjs';
+import { SPORKS } from './synthetic-zenon-node.mjs';
 
-const FRONTIER = 100, ZERO_HASH = '0'.repeat(64);
-const SPORKS = { libp2pId: '01'.repeat(32), dynamicPlasmaId: '02'.repeat(32) };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
-const momentumHash = height => sha256(`synthetic momentum ${height}`);
-
-/** A chain that never moves. The payer has received one deposit and sent nothing. */
-function createChain({ zenonChain, payer, payee, asset, amount }) {
-  const chainIdentifier = Number(zenonChain.chainIdentifier);
-  const momentum = height => ({
-    version: 1,
-    chainIdentifier,
-    hash: momentumHash(height),
-    previousHash: height === 2 ? zenonChain.genesisMomentumHash : momentumHash(height - 1),
-    height,
-    timestamp: height,
-    data: '',
-    content: [],
-    changesHash: ZERO_HASH,
-    publicKey: Buffer.alloc(32).toString('base64'),
-    signature: Buffer.alloc(64).toString('base64'),
-    nextFusionPrice: 0,
-    nextWorkPrice: 0,
-    producer: payee,
-  });
-  const deposit = {
-    version: 1,
-    chainIdentifier,
-    blockType: 3,
-    hash: sha256('synthetic deposit'),
-    previousHash: ZERO_HASH,
-    height: 1,
-    momentumAcknowledged: { height: 50, hash: momentumHash(50) },
-    address: payer,
-    toAddress: payer,
-    amount: '0',
-    tokenStandard: asset,
-    fromBlockHash: sha256('synthetic faucet'),
-    descendantBlocks: [],
-    data: '',
-    fusedPlasma: 21_000,
-    difficulty: 0,
-    nonce: '0'.repeat(16),
-    basePlasma: 21_000,
-    usedPlasma: 21_000,
-    changesHash: ZERO_HASH,
-    publicKey: '',
-    signature: '',
-    token: null,
-    confirmationDetail: null,
-    pairedAccountBlock: null,
-  };
-  const sporks = [
-    { id: SPORKS.libp2pId, name: 'libp2p', description: '', activated: true, enforcementHeight: 1 },
-    { id: SPORKS.dynamicPlasmaId, name: 'Dynamic Plasma', description: '', activated: false, enforcementHeight: 0 },
-  ];
-  return {
-    'ledger.getFrontierMomentum': () => momentum(FRONTIER),
-    'ledger.getMomentumsByHeight': ([height]) => ({ count: FRONTIER, list: [momentum(height)] }),
-    'embedded.spork.getAll': () => ({ count: sporks.length, list: sporks }),
-    'embedded.plasma.getRequiredPoWForAccountBlock': () => (
-      { availablePlasma: 84_000, basePlasma: 21_000, requiredDifficulty: 0 }
-    ),
-    'ledger.getFrontierAccountBlock': () => deposit,
-    'ledger.getAccountInfoByAddress': () => ({
-      address: payer,
-      accountHeight: 1,
-      balanceInfoMap: { [asset]: { token: { tokenStandard: asset }, balance: String(2n * BigInt(amount)) } },
-    }),
-  };
-}
-
-async function serveChain(t, chain, { key, cert }) {
-  const server = createServer({ key, cert, minVersion: 'TLSv1.3' }, async (request, response) => {
-    const chunks = [];
-    for await (const chunk of request) chunks.push(chunk);
-    const { id, method, params } = JSON.parse(Buffer.concat(chunks));
-    const body = JSON.stringify({ jsonrpc: '2.0', id, result: chain[method](params) });
-    response.writeHead(200, {
-      'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), Connection: 'close',
-    });
-    response.end(body);
-  });
-  await new Promise((resolve, reject) => { server.once('error', reject).listen(0, '127.0.0.1', resolve); });
-  t.after(() => server.close());
-  return server.address().port;
-}
 
 /**
- * A buyer for one offer of the test provider. It has a complete command profile,
- * an empty payment store and the chain that its profile points to. The other
- * members build the inputs of its commands.
+ * A buyer for one offer of the test provider. It has a complete command profile
+ * and an empty payment store, and it reads the chain at the given port. The
+ * other members build the inputs of its commands.
  */
-export async function createBuyer(t, { directory, tls }, provider, paymentRequiredHeader) {
+export function createBuyer({ directory, tls }, provider, paymentRequiredHeader, port) {
   const { resourceUrl, selection, terms, authorityRecord } = provider.funding, { requirement } = terms;
-  const { network, asset, amount, payTo, extra } = requirement, payer = selection.holderId;
-  const chain = createChain({ zenonChain: extra.zenonChain, payer, payee: payTo, asset, amount });
-  const port = await serveChain(t, chain, tls);
+  const { network, asset, amount, payTo } = requirement, payer = selection.holderId;
   const [payments, budget] = ['buyer-payments', 'buyer-budget'].map(name => {
     const path = join(directory, name);
     mkdirSync(path, { mode: 0o700 });

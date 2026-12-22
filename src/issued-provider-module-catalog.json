@@ -2529,8 +2529,8 @@
     },
     {
       "path": "src/issued-provider-cli.js",
-      "bytes": 4220,
-      "sha256": "df158f44548056af2ab3c7f83cf31c41afeeb2abf3083698ec6d11f4b81743e8",
+      "bytes": 4497,
+      "sha256": "f66371567f5e51daba86ac09fab20e5d62b9f63cf40980293320a5bd02061796",
       "format": "module"
     },
     {
@@ -2571,8 +2571,8 @@
     },
     {
       "path": "src/issued-provider-native-funding-roles.js",
-      "bytes": 5917,
-      "sha256": "55c05ee1601da562d568f436ff2bbb449746942edb9ac0a4fe46b9c79e119599",
+      "bytes": 7362,
+      "sha256": "b435022fcccfdbeecdb01bb5de6d2789d9f2f9ca803f8980cbd2521c536c91e7",
       "format": "module"
     },
     {
@@ -2583,8 +2583,8 @@
     },
     {
       "path": "src/issued-provider-native-operator.js",
-      "bytes": 21689,
-      "sha256": "1b740549adde39aac98508dcaa5f996e65f5fffe4624c68f4a0a569e67c27fb5",
+      "bytes": 21596,
+      "sha256": "75f934bb6fcb3b162e5b595100f22546f9233b856842646992761faba9e09d77",
       "format": "module"
     },
     {
@@ -2907,8 +2907,8 @@
     },
     {
       "path": "src/settlement-journal.js",
-      "bytes": 74906,
-      "sha256": "72c705e0d638fa3ef41d11239fba92e100302596a803c90709daabfbf1013866",
+      "bytes": 75061,
+      "sha256": "69631490fac3dd7a1e458fd0240d0034df852a3e0b82937dcbb073a3ff45437e",
       "format": "module"
     },
     {
@@ -3045,8 +3045,8 @@
     },
     {
       "path": "src/zenon-payment.js",
-      "bytes": 134965,
-      "sha256": "dfce16b424b4d05c0747c568e1fabe3567082c47f776e3dfef7221cb027638ce",
+      "bytes": 135149,
+      "sha256": "cdac396173e1e69dc6148bae452cf523e9d268805793fe03132d1d62b96e9fe7",
       "format": "module"
     },
     {

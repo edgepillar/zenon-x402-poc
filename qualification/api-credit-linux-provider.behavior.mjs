@@ -93,8 +93,9 @@ check('historical clean provider selects the reviewed loopback endpoint through 
     serviceSelection: provider.funding.selection, journal,
     maximumPendingReconciliations: provider.funding.maxPendingReconciliations,
     pendingObservationMode: provider.funding.pendingObservationMode, currentGuard: F(() => {}) });
-  assert.equal(roles.official.localFacilitator.rpcUrl, undefined);
-  assert.equal(roles.official.localFacilitator.rpcTimeoutMs, provider.chain.rpcTimeoutMs);
+  // The official core gets two methods with plain results. The facilitator, its
+  // endpoint and its journal stay behind them.
+  assert.deepEqual(Object.keys(roles.official.localFacilitator), ['verify', 'settle']);
   assert.equal(roles.remoteChainAuthenticated, false);
   assert.deepEqual(roles.chainProfile, requirement.extra.zenonChain);
   roles.close();

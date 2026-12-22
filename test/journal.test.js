@@ -3413,6 +3413,28 @@ test('maintenance candidate and entry snapshots are detached and evidence CAS is
     }),
     error => error?.code === 'journal_compare_and_replace_failed',
   );
+
+  // An included payment can gain confirmations. Nothing else about it can change.
+  const { revision, entry } = await journal.getEntrySnapshot(attempt.authorizationKey, attempt.transactionHash);
+  const { confirmationDetail } = entry.momentumEvidence;
+  const update = (evidenceState, detail) => journal.compareAndUpdateEvidence({
+    expectedRevision: revision, expectedRecord: entry, evidenceState, confirmationDetail: detail,
+  });
+  const include = change => update(EVIDENCE_STATES.MOMENTUM_INCLUDED, { ...confirmationDetail, ...change });
+  assert.equal((await include({})).changed, false);
+  for (const refused of [
+    () => include({ numConfirmations: confirmationDetail.numConfirmations - 1 }),
+    () => include({ momentumHeight: confirmationDetail.momentumHeight + 1 }),
+    () => include({ momentumHash: 'f'.repeat(64) }),
+    () => update(EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED, null),
+  ]) await assert.rejects(refused(), error => error?.code === 'journal_compare_and_replace_failed');
+  const numConfirmations = confirmationDetail.numConfirmations + 2;
+  const advanced = await include({ numConfirmations });
+  assert.equal(advanced.changed, true);
+  assert.deepEqual(advanced.record.momentumEvidence, {
+    ...entry.momentumEvidence, confirmationDetail: { ...confirmationDetail, numConfirmations },
+  });
+
   for (const invalid of [undefined, 0, MINIMUM_RETENTION_MS - 1, 2_592_000_001]) {
     await assert.rejects(
       journal.listReconciliationCandidates(invalid),

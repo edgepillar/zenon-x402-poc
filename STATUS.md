@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `b1646a50e108581e947fb2d9f888d5580fb10357`.
+pins the buyer and provider catalog inputs at `780c50770d52e9c992a4154f182299eafc7d5bf0`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 00caa2a89fcbc97fb626b0461d1b4c9ff5650b9aa6ccf01bd27f5e4ad37f1b61
+  --source-only-sha256 468f85d63cdb600825dfc0a6cb903aa1b43d3146cd884ed11826a837306f8ab5
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -39,19 +39,24 @@ and stops. A new process then replays all 100 results without another
 settlement, debit or execution. The facilitator, chain observations and keys
 are synthetic. The [provider command](test/issued-provider-command.test.mjs)
 starts from an installation with only the cataloged files, serves its challenge
-and stops. No payment has passed through this command, so G1 remains open. A
-[separate workflow](.github/workflows/installed-tests.yml) runs the native tests
-on pull requests and `main`.
+and stops. A [separate workflow](.github/workflows/installed-tests.yml) runs the
+native tests on pull requests and `main`.
 
-**The buyer command completes a purchase.** It had never run, and three mistakes
-stopped it on every system: the client checked an owner that its own store
-admission had reserved, read a setting that it had already cleared, and refused
-to start after a normal `npm ci`. On macOS its budget store also rejected its own
-new file. The [native test](test/api-credit-buyer-command.test.mjs) now starts the
-[command](docs/API_CREDIT_OPERATOR_CLI.md) as an operator would. It signs one
-payment, gets 100 results from the native provider, repeats one and closes. The
-key, the chain and the settlement are synthetic. The command cannot pay on the
-public testnet yet, because it needs a network without Dynamic Plasma.
+**One payment between the two operator commands buys 100 results.** The
+[purchase test](test/purchase-commands.test.mjs) starts both commands as their
+operators would. The [buyer](docs/API_CREDIT_OPERATOR_CLI.md) signs one payment.
+The [provider](docs/ISSUED_PROVIDER_OPERATOR_CLI.md) publishes it to a synthetic
+node, waits for three confirmations, activates one grant and serves 100 requests.
+Both commands then stop cleanly.
+
+Neither command had handled a payment before. The buyer could not open its own
+application. The provider stopped at its first settlement: the official core
+refused every result of the Zenon facilitator, and the journal refused to record
+a second confirmation. After a normal `npm ci`, both also failed when the Zenon
+SDK looked for an optional native addon. The node, the keys and the chain
+attestation in the test are synthetic, so G1 remains open. The buyer command
+cannot pay on the public testnet yet, because it needs a network without Dynamic
+Plasma.
 
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator

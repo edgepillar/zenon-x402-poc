@@ -1,8 +1,8 @@
-// SOURCE/PARSER ONLY. No actual SDK, journal, network or native run is claimed.
+// A native test runs these roles with a synthetic node. No live network is claimed.
 import { types } from 'node:util';
 import { canonicalJson } from './canonical.js';
 import { validatePaymentRequired,snapshotActiveUpfrontRequirement } from './x402-wire.js';
-import { SettlementJournal } from './settlement-journal.js';
+import { EVIDENCE_STATES,SettlementJournal } from './settlement-journal.js';
 import { ExactZenonFacilitator,createZenonOriginalFundingChainObserver } from './zenon-payment.js';
 import { captureIssuedProviderChainSelection } from './issued-provider-chain-selection.js';
 import { createIssuedProviderSelectedJournalObserver } from './issued-provider-selected-journal-observer.js';
@@ -17,6 +17,23 @@ function fields(v,names){if(v===null||typeof v!=='object'||types.isProxy(v)||Obj
 function brand(journal){if(journal===null||typeof journal!=='object'||types.isProxy(journal)||Object.getPrototypeOf(journal)!==JOURNAL
  ||Object.hasOwn(journal,'getEntrySnapshot')||D(JOURNAL,'getEntrySnapshot')?.value!==READ)fail();
  const mode=D(journal,'existingOnly');if(!mode||!Object.hasOwn(mode,'value')||mode.value!==true||mode.configurable||mode.writable||mode.enumerable)fail();}
+
+/** The official core takes plain x402 results. The facilitator's own results
+ * also carry journal fields and a hidden "then", and the core refuses both. */
+export function projectFacilitatorVerification({isValid,payer,invalidReason}){
+ return isValid===true?{isValid,payer}:{isValid:false,invalidReason};
+}
+/** A published payment stays pending until its observer has enough confirmations.
+ * Without a certain publication outcome nobody may assume that it failed. */
+export function projectFacilitatorSettlement({success,payer,transaction,network,errorReason,state}){
+ if(success===true)return {success,payer,transaction,network,disposition:'SUCCEEDED',publicationStatus:'ACKNOWLEDGED'};
+ const outcome=(reason,disposition,publicationStatus)=>({success:false,transaction,network,errorReason:reason,disposition,publicationStatus});
+ if(errorReason==='payment_reconciliation_terminal'||state===EVIDENCE_STATES.SUBMISSION_OUTCOME_UNKNOWN)
+  return outcome('settlement_outcome_unknown','UNKNOWN','UNKNOWN');
+ if(state===EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED||state===EVIDENCE_STATES.MOMENTUM_INCLUDED)
+  return outcome('settlement_pending','PENDING','ACKNOWLEDGED');
+ return outcome(errorReason,'FAILED','NOT_ESTABLISHED');
+}
 
 /** Fixed facilitator and separate ORIGINAL pending observer for
  * the existing owned provider's funding.official configuration. The operator
@@ -38,10 +55,10 @@ export function createIssuedProviderNativeFundingRoles(options){
  const requirement=snapshotActiveUpfrontRequirement(c.requirement),selected=captureIssuedProviderChainSelection(c.chain,requirement);
  // Constructor is inert with respect to SDK/RPC/journal work. Only the real
  // bridge's explicit first verify/settle entry may acquire those capabilities.
- const localFacilitator=new ExactZenonFacilitator({environment:selected.environment,operatorTrustedChainPolicy:selected.operatorTrustedChainPolicy,
+ const facilitator=new ExactZenonFacilitator({environment:selected.environment,operatorTrustedChainPolicy:selected.operatorTrustedChainPolicy,
   journal:c.journal,rpcUrl:selected.boundRpcUrl,rpcTimeoutMs:selected.rpcTimeoutMs,
   ...(isPublicTestnetDynamicPlasmaExecutionPolicy(selected.operatorTrustedChainPolicy)?{expectedPayer:serviceSelection.holderId}:{})});
- const chainObserver=c.pendingObservationMode==='ORIGINAL_RPC'?createZenonOriginalFundingChainObserver({facilitator:localFacilitator,chainProfile:selected.chainProfile,
+ const chainObserver=c.pendingObservationMode==='ORIGINAL_RPC'?createZenonOriginalFundingChainObserver({facilitator,chainProfile:selected.chainProfile,
   expectedPayer:serviceSelection.holderId,maximumObservations:c.maximumPendingReconciliations,check:c.currentGuard}):null;
  const reader=F(original=>{brand(c.journal);if(c.currentGuard()!==undefined)fail();return chainObserver===null?A(READ,c.journal,[original.authorizationKey,original.transactionHash]):chainObserver.observe(original);});
  const observer=createIssuedProviderSelectedJournalObserver({requirement,readJournal:reader,maximumObservations:c.maximumPendingReconciliations});
@@ -57,6 +74,8 @@ export function createIssuedProviderNativeFundingRoles(options){
  });
  const validateChallenge=F(function validateChallenge(challenge){if(arguments.length!==1)fail();validatePaymentRequired(challenge);
   if(challenge.accepts.length!==1||canonicalJson(snapshotActiveUpfrontRequirement(challenge.accepts[0]))!==canonicalJson(requirement))fail();});
+ const localFacilitator=F({verify:F(async(...input)=>projectFacilitatorVerification(await facilitator.verify(...input))),
+  settle:F(async(...input)=>projectFacilitatorSettlement(await facilitator.settle(...input)))});
  return F({official:F({localFacilitator,validateChallenge,reconcilePendingSettlement:observer.observe,maxPendingReconciliations:c.maximumPendingReconciliations}),
   stop,close,snapshot,chainProfile:selected.chainProfile,trustMode:selected.trustMode,remoteChainAuthenticated:false});
 }

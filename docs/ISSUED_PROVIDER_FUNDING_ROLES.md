@@ -1,7 +1,8 @@
 # Issued-provider funding roles
 
-Source candidate for the one-funding, one-grant API-credit provider. Native
-execution is disabled. The single operator command is documented in
+Source candidate for the one-funding, one-grant API-credit provider. The
+[purchase test](../test/purchase-commands.test.mjs) runs these roles with a
+synthetic node. The single operator command is documented in
 [the source command contract](ISSUED_PROVIDER_OPERATOR_CLI.md); Linux and full
 G1/G2 acceptance remain OPEN.
 
@@ -15,6 +16,19 @@ funding.official configuration. Its challenge validator returns only void.
 The first verify/settle retains its original separate operational authority.
 No arbitrary verifier, settlement callback, module path, implicit environment
 or mock facilitator is selected.
+
+The official core accepts only plain x402 results. The facilitator's own results
+also carry journal fields and a hidden `then`, so the roles translate them:
+
+| Facilitator evidence | Official result |
+| --- | --- |
+| Enough confirmations | succeeded |
+| Published or included, but not enough confirmations | pending |
+| Publication uncertain, or reconciliation abandoned | unknown |
+| Stopped before the publication | failed |
+
+A pending payment is not lost. The provider replies BOUND without a receipt, and
+RESUME continues the observation.
 
 JOURNAL_ONLY retains the existing original-journal reader. Bootstrap version 1
 always selects this mode and rejects new mode fields. Bootstrap version 2
@@ -85,8 +99,7 @@ settings are refused. Operator trust does not authenticate a running network,
 binary, genesis, active rules, canonicality or finality. G3a and applicable DP
 G3b acceptance remain separate and OPEN.
 
-Current local proof covers actual pure DATA with declared memory ports and
-parser-only native source. The actual SDK/core/SQLite/HTTPS/FIFO graph, Linux
-startup, one grant and 100 real calls/replay, fresh-process recovery and physical
-release have not been executed. Existing native evidence keeps its original
-source/runtime scope; source changes do not extend its qualification.
+The purchase test covers the actual SDK, core, SQLite, HTTPS and pipes for one
+grant and 100 calls with a synthetic node. Linux acceptance, a live network and
+physical release have not been executed. Existing native evidence keeps its
+original source/runtime scope; source changes do not extend its qualification.
