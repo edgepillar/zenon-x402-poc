@@ -70,12 +70,12 @@ ALPN, such as Node's `https` module, and answered `fetch` with 503. It now serve
 [ordinary HTTP/1.1 clients](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#which-clients-can-connect).
 The native test covers the challenge, the payment and a metered request.
 
-**All 44 installed runtime tests passed on [6a150d8f](https://github.com/edgepillar/zenon-x402-poc/commit/6a150d8fdefe13e904a1dcfa2ff96adfb00420ee).**
-The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50857429600/job/156969990617)
+**All 44 installed runtime tests passed on [ee747dc7](https://github.com/edgepillar/zenon-x402-poc/commit/ee747dc7ca40c8694c75c93b9ec717501123951e).**
+The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51071263454/job/157692157207)
 enabled all eight options. Both roles reported `READY`. All 404 selected
 package files matched before and after the 17 official x402 mock cases
 and 27 synthetic Zenon funding cases. These included payer recovery,
-SQLite reopen and loopback HTTPS replay. See the [run evidence](docs/linux-acceptance/hosted.md#installed-runtime-on-6a150d8f).
+SQLite reopen and loopback HTTPS replay. See the [run evidence](docs/linux-acceptance/hosted.md#installed-runtime-on-ee747dc7).
 G1 still requires one grant, 100 distinct requests, exact replay and
 recovery of the same results in a fresh process.
 
