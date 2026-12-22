@@ -122,6 +122,11 @@ was true for `npm run server`. Now each payment has its own connection. The faci
 also keeps a small journal for each payment, because a single one became slower with every
 payment. `npm run server` still has a single one, for at most 256 payments.
 
+**One payment buys many requests from an official server.** A payment needs about ten
+seconds, which is too slow for each request to an API. With [credits](docs/CREDITS.md) a
+buyer pays once and signs each request with a key of its own. The seller charges a request
+once, also when a reply is lost. This serves any number of buyers.
+
 **A stopped buyer does not pay twice.** The simple buyers held their payment only in
 memory. If one stopped after it had paid, the next start paid again. They now keep each
 payment in a file until it has an outcome. The test stops both while the network has the

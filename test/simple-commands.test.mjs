@@ -1,6 +1,6 @@
 // Runs the simple commands as separate people would and pays over HTTPS: first
 // `npm run server` with two buyers, then the official x402 server with the
-// facilitator command. Only the Zenon node is synthetic. Dynamic Plasma is active on
+// facilitator command, for single requests and for credits. Only the Zenon node is synthetic. Dynamic Plasma is active on
 // it, as on the public testnet. The wallet is a public test key.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -251,5 +251,40 @@ test('the official x402 server sells for ZNN through the facilitator command', {
   assert.deepEqual(await pay(url), refused('invalid_exact_zenon_chain_state', 'stale_height'));
   assert.deepEqual(node.published.map(({ hash }) => hash), [transaction]);
   await seller.stop();
+  await facilitator.stop();
+});
+
+test('one payment buys many requests, also when its first reply is lost', { timeout: 120_000 }, async t => {
+  const { node, directory, certPath, server: settings, start } = await createLab(t);
+  const [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), origin = `https://127.0.0.1:${PORT}`;
+  const facilitator = start('src/facilitator-cli.js', [], { FACILITATOR_PORT });
+  await facilitator.ready('x402 facilitator listening');
+  const openShop = async () => {
+    const shop = start('examples/credits-server.mjs', [], { PORT, FACILITATOR_PORT, CREDIT_REQUESTS: '2', ...settings });
+    await shop.ready('Selling ');
+    return shop;
+  };
+  const run = (...args) => start('examples/credits-client.mjs', args, { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath });
+  const buy = () => run('buy', `${origin}/credits`, 'credit.json'), use = about => run('use', 'credit.json', `${origin}/report?about=${about}`).output();
+
+  // The seller stops after the network has the payment.
+  let shop = await openShop();
+  node.hold(true);
+  const buyer = buy();
+  while (node.published.length === 0) await sleep(50);
+  await shop.kill();
+  node.hold(false);
+  assert.equal(await buyer.exit, 1);
+  shop = await openShop();
+  assert.deepEqual((await buy().output()).slice(-1), ['Bought 2 requests. 2 are left']);
+  assert.equal(node.published.length, 1);
+  assert.deepEqual(readdirSync(join(directory, '.runtime', 'payments')), []);
+
+  for (const about of ['one', 'two']) {
+    const [line] = await use(about);
+    assert.equal(line.startsWith(`200 {"about":"${about}",`), true, line);
+  }
+  assert.deepEqual(await use('three'), ['402 {"error":"no_requests_left"}']);
+  await shop.stop();
   await facilitator.stop();
 });

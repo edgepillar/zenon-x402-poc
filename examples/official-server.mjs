@@ -10,6 +10,7 @@ import { HTTPFacilitatorClient, x402HTTPResourceServer, x402ResourceServer } fro
 
 import { envInt, loadDotEnv } from '../src/env.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
+import { createListener, takePayment } from '../src/x402-node-http.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 
 loadDotEnv();
@@ -37,29 +38,11 @@ const shop = new x402HTTPResourceServer(
 );
 await shop.initialize();
 
-/** What the official server needs to know about a Node request. */
-function describe({ method, url, headers }) {
-  const { href, pathname } = new URL(url, origin), getHeader = name => headers[name.toLowerCase()];
-  const adapter = {
-    getHeader, getMethod: () => method, getPath: () => pathname, getUrl: () => href,
-    getAcceptHeader: () => headers.accept ?? '', getUserAgent: () => headers['user-agent'] ?? '',
-  };
-  return { adapter, method, path: pathname, paymentHeader: getHeader('PAYMENT-SIGNATURE') };
-}
-
-const server = createServer({ cert: readFileSync(env.TLS_CERT_FILE), key: readFileSync(env.TLS_KEY_FILE) }, async (request, response) => {
-  const reply = (status, headers, body) => {
-    response.writeHead(status, { 'Content-Type': 'application/json', ...headers });
-    response.end(JSON.stringify(body));
-  };
-  const context = describe(request), result = await shop.processHTTPRequest(context);
-  if (result.type === 'no-payment-required') return reply(404, {}, { error: 'not_found' });
-  if (result.type === 'payment-error') return reply(result.response.status, result.response.headers, result.response.body ?? {});
-  const { paymentPayload, paymentRequirements, declaredExtensions, beforeHandlerSettlement } = result;
-  const { headers } = await shop.processSettlement(
-    paymentPayload, paymentRequirements, declaredExtensions, { request: context }, undefined, beforeHandlerSettlement,
-  );
-  return reply(200, headers, { message: 'Paid with Zenon', at: new Date().toISOString() });
-});
+const tls = { cert: readFileSync(env.TLS_CERT_FILE), key: readFileSync(env.TLS_KEY_FILE) };
+const server = createServer(tls, createListener(origin, async (request, url) => {
+  const { settlement, reply } = await takePayment(shop, request, url);
+  if (reply) return reply;
+  return { status: 200, headers: settlement.headers, body: { message: 'Paid with Zenon', at: new Date().toISOString() } };
+}));
 server.listen(port, '127.0.0.1', () => console.log(`Selling ${origin}/paid`));
 for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => server.close());
