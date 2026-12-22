@@ -74,6 +74,12 @@ pay with the official x402 client and use the requests. They pay only for exactl
 offer that the provider published, and never twice. The provider now answers the
 grant lookup of any HTTP/1.1 client, such as `fetch`.
 
+**Official x402 servers can take ZNN.** The repository had the client half only. A
+[server scheme and a facilitator](docs/OFFICIAL_X402_SERVER.md) complete the official
+`@x402/core` roles. The [test](test/simple-commands.test.mjs) pays the official
+server with the official client on a synthetic node. Each payment buys one delivery,
+also after a restart of the facilitator.
+
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator
 can now [resolve the interrupted request](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#resolve-interrupted-requests).
