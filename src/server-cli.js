@@ -1,4 +1,4 @@
-import { writeSync } from 'node:fs';
+import { readFileSync, writeSync } from 'node:fs';
 
 import {
   selectOperatorTrustedCliExecution,
@@ -115,6 +115,11 @@ async function loadServerRuntime(mode) {
   return { buildRequirement, createResourceServer, envInt, Facilitator: ExactZenonFacilitator };
 }
 
+/** A certificate and its key turn on HTTPS, which a live payment needs. */
+function readTls({ TLS_CERT_FILE: cert, TLS_KEY_FILE: key }) {
+  return cert || key ? { cert: readFileSync(cert), key: readFileSync(key) } : undefined;
+}
+
 export async function prepareServerCli({
   env = process.env,
   loadRuntime = loadServerRuntime,
@@ -143,6 +148,7 @@ export async function prepareServerCli({
     requirement,
     port,
     advertisedBaseUrl: env.RESOURCE_BASE_URL,
+    tls: readTls(env),
   });
   return { app, mode, operatorTrust, policy, requirement };
 }

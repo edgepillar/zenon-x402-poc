@@ -86,13 +86,23 @@ could not be selected at all, because its endpoint has no trailing slash. A
 passes a read-only check at the public endpoint, including a Dynamic Plasma
 quote. No payment has been made on this network.
 
+**The simple server and buyer can use the public testnet too.** `npm run server`
+and `npm run buyer` could not select the current network, and the server had no
+HTTPS, which a live payment needs. [One page](docs/PUBLIC_TESTNET_PAYMENT.md)
+now leads to a real payment. The [test](test/simple-commands.test.mjs) pays once
+on a synthetic node with active Dynamic Plasma. On the real network both commands
+ran with an empty wallet until the server refused it for the missing balance.
+
 **The official x402 client can pay the provider with `fetch`.** Before, only the
 buyer of this project could connect. The HTTPS listener dropped clients without
 ALPN, such as Node's `https` module, and answered `fetch` with 503. It now serves
 [ordinary HTTP/1.1 clients](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#which-clients-can-connect).
 The reply to a settled payment now carries the official `PAYMENT-RESPONSE`, which
 the client expects and the provider used to keep for itself. The native test
-covers the challenge, the payment, its receipt and a metered request.
+covers the challenge, the payment, its receipt and a metered request. A small
+[Zenon scheme](docs/UPSTREAM_X402.md#proposed-package-api) now connects the wallet
+of this repository to the official client. Its test signs a real block and pays
+the provider command on a synthetic node.
 
 **All 44 installed runtime tests passed on [ee747dc7](https://github.com/edgepillar/zenon-x402-poc/commit/ee747dc7ca40c8694c75c93b9ec717501123951e).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51071263454/job/157692157207)

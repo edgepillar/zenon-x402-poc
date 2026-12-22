@@ -625,7 +625,7 @@ function packageGraph(changes = {}, extra = []) {
 }
 
 const suiteCounts = {
-  official: { modules: 13, relativeImports: 25, builtinImports: 23, packageImports: 10 },
+  official: { modules: 13, relativeImports: 25, builtinImports: 24, packageImports: 10 },
   funding: { modules: 73, relativeImports: 198, builtinImports: 156, packageImports: 4 },
 };
 

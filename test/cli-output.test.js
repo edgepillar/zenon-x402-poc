@@ -20,6 +20,9 @@ import {
   PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_WARNING,
   PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_WSS_ACKNOWLEDGEMENT,
   PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_WSS_ENDPOINT,
+  PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_OPERATOR_TRUST_ACKNOWLEDGEMENT,
+  PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ACKNOWLEDGEMENT,
+  PUBLIC_TESTNET_EPOCHS,
   TESTNET_LIVE_ACKNOWLEDGEMENT,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
 import {
@@ -169,6 +172,8 @@ test('server CLI emits one fixed failure line without diagnostics',
     await withEmptyCwd(async cwd => {
       for (const env of [
         { PAYMENT_MODE: 'mock', PORT: '-1' },
+        { PAYMENT_MODE: 'mock', PORT: '0', TLS_CERT_FILE: 'missing.pem', TLS_KEY_FILE: 'missing.pem' },
+        { PAYMENT_MODE: 'mock', PORT: '0', TLS_KEY_FILE: 'missing.pem' },
         liveEnv({ ZENON_CHAIN_PROFILE_NAME: '' }),
         liveEnv({ ZENON_OPERATOR_TRUST_ACK: '' }),
         liveEnv({ ZENON_LIVE_ACK: '' }),
@@ -305,6 +310,34 @@ test('Dynamic Plasma epoch selection is explicit, side-effect-free, and fail-clo
   });
   assert.throws(() => selectOperatorTrustedExecutionPolicy(proxiedEnvironment));
   assert.equal(proxyTrapCalls, 0);
+});
+
+test('both commands can select every listed epoch of the public testnet', () => {
+  for (const { profileName, eventId, rpcEndpoint, chainProfile } of PUBLIC_TESTNET_EPOCHS) {
+    const epochEnv = overrides => dynamicPlasmaEnv({
+      ZENON_CHAIN_PROFILE_NAME: profileName,
+      ZENON_DYNAMIC_PLASMA_EPOCH_EVENT_ID: eventId,
+      ZENON_RPC_URL: rpcEndpoint,
+      ZENON_OPERATOR_TRUST_ACK: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_OPERATOR_TRUST_ACKNOWLEDGEMENT,
+      ZENON_DYNAMIC_PLASMA_WSS_ACK: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ACKNOWLEDGEMENT,
+      ...overrides,
+    });
+    const selected = selectOperatorTrustedExecutionPolicy(epochEnv());
+    assert.deepEqual(
+      [selected.profileName, selected.epochEventId, selected.rpcUrl], [profileName, eventId, rpcEndpoint],
+    );
+    assert.deepEqual(selected.chainProfile, chainProfile);
+    for (const overrides of [
+      { ZENON_DYNAMIC_PLASMA_EPOCH_EVENT_ID: PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_EVENT_ID },
+      { ZENON_RPC_URL: 'wss://rpc.example/' },
+      { ZENON_OPERATOR_TRUST_ACK: undefined },
+      { ZENON_DYNAMIC_PLASMA_WSS_ACK: PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_WSS_ACKNOWLEDGEMENT },
+      { ZENON_LIVE_ACK: '' },
+      { ZENON_LOCAL_DEVNET_ACK: 'set' },
+    ]) {
+      assert.throws(() => selectOperatorTrustedExecutionPolicy(epochEnv(overrides)));
+    }
+  }
 });
 
 test('Dynamic Plasma epoch CLI preparation binds the exact WSS endpoint before runtime construction', async () => {

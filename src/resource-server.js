@@ -1,4 +1,5 @@
 import http from 'node:http';
+import https from 'node:https';
 import { types as utilTypes } from 'node:util';
 import { paymentIntentDigest, sha256Hex } from './canonical.js';
 import {
@@ -62,13 +63,14 @@ export function createResourceServer({
   host = '127.0.0.1',
   advertisedBaseUrl,
   resourceHandler,
+  tls,
 }) {
   let actualPort = port;
+  const origin = () => `${tls === undefined ? 'http' : 'https'}://${host}:${actualPort}`;
   const handle = createResourceRequestHandler({
-    facilitator, requirement, resourceHandler,
-    baseUrl: () => advertisedBaseUrl ?? `http://${host}:${actualPort}`,
+    facilitator, requirement, resourceHandler, baseUrl: () => advertisedBaseUrl ?? origin(),
   });
-  const server = http.createServer(handle);
+  const server = tls === undefined ? http.createServer(handle) : https.createServer(tls, handle);
 
   return {
     server,
@@ -84,7 +86,7 @@ export function createResourceServer({
       return shieldAuthorizationOutcome({
         host,
         port: actualPort,
-        url: `http://${host}:${actualPort}`,
+        url: origin(),
       });
     },
     async close() {
