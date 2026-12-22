@@ -99,7 +99,10 @@ ALPN, such as Node's `https` module, and answered `fetch` with 503. It now serve
 [ordinary HTTP/1.1 clients](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#which-clients-can-connect).
 The reply to a settled payment now carries the official `PAYMENT-RESPONSE`, which
 the client expects and the provider used to keep for itself. The native test
-covers the challenge, the payment, its receipt and a metered request.
+covers the challenge, the payment, its receipt and a metered request. A small
+[Zenon scheme](docs/UPSTREAM_X402.md#proposed-package-api) now connects the wallet
+of this repository to the official client. Its test signs a real block and pays
+the provider command on a synthetic node.
 
 **All 44 installed runtime tests passed on [ee747dc7](https://github.com/edgepillar/zenon-x402-poc/commit/ee747dc7ca40c8694c75c93b9ec717501123951e).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51071263454/job/157692157207)

@@ -27,7 +27,8 @@ For the separate prepaid credit example, use `npm run --silent demo:service-cred
 It demonstrates three unique requests and exact replay against a mock grant.
 
 To see a real transaction, [make one payment on the public testnet](docs/PUBLIC_TESTNET_PAYMENT.md)
-with a disposable test wallet.
+with a disposable test wallet. The page also shows how to pay with the official
+x402 client.
 
 ## Develop and test
 

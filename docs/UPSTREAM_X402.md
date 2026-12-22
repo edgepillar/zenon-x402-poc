@@ -12,6 +12,19 @@ const client = new x402Client()
   .register('zenon:*', new ExactZenonScheme(zenonSigner));
 ```
 
+The client part exists in this repository. [`ExactZenonScheme`](../src/x402-exact-zenon-client-scheme.js)
+takes an `ExactZenonClient`, which holds the wallet and the chain policy, instead
+of a bare signer. The [example](../examples/official-client.mjs) shows a complete
+payment.
+
+- The official client pays only in tokens that `setSpendControls` allows. ZNN is
+  not pegged to the dollar, so the scheme names no default asset.
+- The official client does not compare the resource in the offer with the address
+  you asked for. The example does.
+- One challenge is paid once. If the reply is unclear, send the same payment again.
+- Pay one offer at a time with each wallet. Each block of a Zenon account builds on
+  the one before it, so the provider refuses the second of two parallel payments.
+
 Server:
 
 ```ts
@@ -44,7 +57,7 @@ The evidence below is pinned to `@x402/core@2.23.0`. `EXECUTED` means that this 
 | Slice | Status | Public surface | Evidence | Boundary |
 | --- | --- | --- | --- | --- |
 | Official HTTP codecs | EXECUTED | `@x402/core/http` codecs | `test/official-x402-http-interop.test.js` | Partial HTTP wire interoperability in mock/local tests. |
-| Official client registration and HTTP lifecycle | EXECUTED | `@x402/core/client` `x402Client` and `x402HTTPClient`; `@x402/core/schemas` `PaymentRequiredV2Schema` | `test/official-x402-client-interop.test.js` | Version-pinned registration, selection, spend-control, and HTTP lifecycle characterization. |
+| Official client registration and HTTP lifecycle | EXECUTED | `@x402/core/client` `x402Client` and `x402HTTPClient`; `@x402/core/schemas` `PaymentRequiredV2Schema` | `test/official-x402-client-interop.test.js`, `test/x402-exact-zenon-client-scheme.test.mjs` | Version-pinned registration, selection, spend-control, and HTTP lifecycle characterization. The second test signs real blocks and pays the provider command on a synthetic node. |
 | Official resource-server registration and upfront lifecycle | EXECUTED | `@x402/core/server` `x402ResourceServer` and `x402HTTPResourceServer`; `@x402/core/http` codecs; `@x402/core/schemas` `PaymentRequiredV2Schema` | `test/official-x402-resource-server-interop.test.js` | Version-pinned registration and upfront settlement characterization through a test-local bridge. |
 | Direct official client-to-resource-server composition | EXECUTED | `@x402/core/client` `x402Client` and `x402HTTPClient`; `@x402/core/server` `x402ResourceServer` and `x402HTTPResourceServer`; `@x402/core/http` codecs; `@x402/core/schemas` `PaymentRequiredV2Schema` | `test/official-x402-client-resource-server-interop.test.js` | In-memory composition with independently bound client and server contexts. |
 | Official facilitator registration | DEFERRED | Not exercised | None | The pinned public verify/settle callbacks omit the complete authoritative `PaymentRequired`/`ResourceInfo` context required by strict local intent binding. |

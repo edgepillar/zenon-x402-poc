@@ -39,6 +39,13 @@ You need Node.js 24, a testnet wallet with a little ZNN and `openssl`.
    NODE_EXTRA_CA_CERTS=tls-cert.pem npm run buyer -- https://127.0.0.1:8402/paid
    ```
 
+   Or pay with the official x402 client. This prints the receipt with the
+   transaction hash as well.
+
+   ```sh
+   NODE_EXTRA_CA_CERTS=tls-cert.pem node examples/official-client.mjs https://127.0.0.1:8402/paid
+   ```
+
 `HTTP status: 200` means that the server's node showed the payment in a momentum
 and the server delivered the document. The payment then also appears in the
 history of the wallet. `HTTP status: 402` means that the server refused or could
@@ -59,8 +66,8 @@ describe how to add it.
 
 ## What this does and does not show
 
-The [test](../test/simple-commands.test.mjs) runs the same two commands against a
-synthetic node. On 22 December 2026 both also ran on the public testnet with an
-empty wallet and with publishing blocked. The server refused the payment because
-of the missing balance. A successful payment is not the G1 acceptance of the
+The [test](../test/simple-commands.test.mjs) runs the server and both buyers
+against a synthetic node. On 22 December 2026 they also ran on the public testnet
+with an empty wallet and with publishing blocked. The server refused the payments
+because of the missing balance. A successful payment is not the G1 acceptance of the
 prepaid API credit product. See the [roadmap](ROADMAP.md).
