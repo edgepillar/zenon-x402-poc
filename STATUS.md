@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `17acfb86ccc8cd8964e0979b46743cf43ed5a81f`.
+pins the buyer and provider catalog inputs at `1abc102945ac31f7f2e1b7b054fe706d513c24a4`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 f23b2d3f8f020c098778b9f93955e07c3421fe7d7c3d2dd3c70f2eec3569e79a
+  --source-only-sha256 965a8c34cc16992c0997cfc36485a9ce5bb924350236dc2c4a2139a996c33155
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -37,9 +37,11 @@ uses the actual profile decoder, SQLite stores, x402 core and HTTPS listener.
 One synthetic funding buys one grant. The provider serves 100 distinct requests
 and stops. A new process then replays all 100 results without another
 settlement, debit or execution. The facilitator, chain observations and keys
-are synthetic. The buyer application and both operator commands take no part,
-so G1 remains open. A [separate workflow](.github/workflows/installed-tests.yml)
-runs the test on pull requests and `main`.
+are synthetic. The [provider command](test/issued-provider-command.test.mjs)
+starts from an installation with only the cataloged files, serves its challenge
+and stops. The buyer application takes no part and no payment has passed through
+the command, so G1 remains open. A [separate workflow](.github/workflows/installed-tests.yml)
+runs both tests on pull requests and `main`.
 
 **All 44 installed runtime tests passed on [6a150d8f](https://github.com/edgepillar/zenon-x402-poc/commit/6a150d8fdefe13e904a1dcfa2ff96adfb00420ee).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50857429600/job/156969990617)
@@ -82,7 +84,7 @@ passed the package and role checks but failed at the final checkout check.
 | Current offline checks | The [offline commands](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#run-the-offline-checks) run the Linux DATA suites and simulated exchange or the separate recovery contracts. Both check the V3 plan without running its 108 tests. See [recorded result interpretation](docs/API_CREDIT_RECORDED_SERVICE_RESULTS.md#reading-an-inspection-result) for the distinction between a provider cache and an observed response. |
 | Required hosted CI | [Current capacity profile V3](docs/CURRENT_CAPACITY_QUALIFICATION_PROFILE_V3.md) selects 108 controls over 22 inputs. Its workflow does not install dependencies or execute SDK/x402 packages, SQL, sockets, signing, nonce search or the native application. Each hosted result requires its own exact-head check. |
 | Service credit integration | The [workflow](.github/workflows/integration.yml) runs on pull requests targeting `main` and pushes to `main`. [All seven jobs passed on PR 917](docs/linux-acceptance/hosted.md#service-credit-integration-on-pr-917). SQLite recovery, loopback HTTP and installed x402 ran in separate tests. The 100-request example ran in memory. G1 remains open. |
-| Native Linux product | The [acceptance harness](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md) and [operator command contract](docs/API_CREDIT_OPERATOR_CLI.md) describe the candidate flow. Native execution of the operator commands, installed-namespace qualification and Linux product acceptance remain unestablished. |
+| Native Linux product | The [acceptance harness](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md) and [operator command contract](docs/API_CREDIT_OPERATOR_CLI.md) describe the candidate flow. Payments through the operator commands, installed-namespace qualification and Linux product acceptance remain unestablished. |
 | Retained qualification | Historical clean, bounded-pending, response-loss and recovery records keep their original source/runtime scopes. Reuse requires unchanged inputs and valid provenance; failures and UNKNOWN outcomes stay recorded. |
 
 The funding recovery application retains the original operation and child
