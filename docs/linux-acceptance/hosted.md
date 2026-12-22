@@ -8,6 +8,7 @@ Run examples from the repository root. Native G1 acceptance remains open.
 
 - [Service credit integration on PR 917](#service-credit-integration-on-pr-917)
 - [Hosted package admission](#hosted-package-admission)
+  - [Installed runtime on ee747dc7](#installed-runtime-on-ee747dc7)
   - [Installed runtime on 6a150d8f](#installed-runtime-on-6a150d8f)
 - [Runtime options and expected results](#runtime-options-and-expected-results)
   - [Exchange an issued POST across the two package catalogs](#exchange-an-issued-post-across-the-two-package-catalogs)
@@ -120,6 +121,29 @@ chunks and wait for confirmed termination before reopening. The intake and
 HTTPS tests now check closure before removing fixtures. The required
 [108-check workflow](../../.github/workflows/test.yml) does not run these
 tests. The earlier failure remains unattributed.
+
+### Installed runtime on ee747dc7
+
+On 22 December 2026, [attempt 1](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51071263454/attempts/1)
+of the [manual workflow](https://github.com/edgepillar/zenon-x402-poc/blob/ee747dc7ca40c8694c75c93b9ec717501123951e/.github/workflows/package-smoke.yml)
+passed on [ee747dc7](https://github.com/edgepillar/zenon-x402-poc/commit/ee747dc7ca40c8694c75c93b9ec717501123951e).
+The [job log](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51071263454/job/157692157207)
+records `scope=runtime` with all eight options enabled on Ubuntu 24.04,
+Node 24.19.0, Zenon SDK 1.0.5 and x402 core 2.23.0. The job took 36 seconds.
+
+| Check | Result |
+| --- | --- |
+| Fresh install | 112 packages installed. The 404 selected files included 77 manifests and totaled 2,032,787 bytes. |
+| Application probes | Buyer and provider reported `READY`. Exports, idle RPC, static and deferred imports, issued header exchange and both startup refusal checks passed. |
+| Official x402 mock suites | All four suites passed with their required 17 tests. |
+| [Zenon funding suites](#optional-package-test-suites) | All four suites passed with their required 27 tests. |
+| Final checks | Installed files matched again. The checkout check passed. |
+
+The packages are the same as in the run below. The provider has one more source
+module, so the first comparison covered 280 application sources instead of 279.
+The source plan SHA-256 was `80ddc1a3f499becd75ae06bba9be20fd3367fa36b200a151de0ab78f15148208`.
+The installation snapshot SHA-256 was `939aa035c477229d493f0841e294997573a1862c004f29ba31f5fb1cce0e7164`.
+This result does not establish the full [G1 scenario](scenario.md).
 
 ### Installed runtime on 6a150d8f
 
@@ -567,7 +591,7 @@ order and still rejects the group.
 
 Hosted installation, installed code and these optional suites require
 separate execution scope. The local DATA tests exercise the reporter
-with synthetic summaries. The [installed run](#installed-runtime-on-6a150d8f)
+with synthetic summaries. The [installed run](#installed-runtime-on-ee747dc7)
 verified the complete funding group. Linux G1 acceptance remains open.
 
 ---
