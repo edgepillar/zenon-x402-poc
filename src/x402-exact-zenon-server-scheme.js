@@ -20,7 +20,7 @@ export class ExactZenonServerScheme {
     onBeforeSettle: async ({ paymentPayload, requirements }) => {
       const resource = this.#resources.get(requirements);
       if (resource !== undefined && sameResource(paymentPayload.resource, resource)) return undefined;
-      return { abort: true, reason: 'resource_mismatch' };
+      return { abort: true, reason: 'invalid_exact_zenon_resource_mismatch' };
     },
   };
 

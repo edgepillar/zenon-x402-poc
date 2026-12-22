@@ -49,10 +49,11 @@ server, without a framework.
   seconds, until the next momentum. If your handler fails afterwards, the buyer has
   already paid.
 - **Waiting.** If no momentum includes the payment within `maxTimeoutSeconds`, the
-  buyer gets 402 with `momentum_inclusion_timeout`. The buyer can send the same
+  buyer gets 402 with the reason `settlement_pending`. The buyer can send the same
   payment again. It is not taken twice.
 - **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price
-  asks for more momentums. The buyer sends the same payment again until they exist.
+  asks for more momentums. The buyer sends the same payment again until they exist,
+  as the [example client](../examples/official-client.mjs) does.
 
 ## The facilitator
 
@@ -61,10 +62,14 @@ specification describes. It has no wallet and only sends blocks that buyers have
 signed. It listens on 127.0.0.1 without authentication, so run it on the same
 computer as the servers. `FACILITATOR_PORT` changes its port.
 
-Each payment buys one delivery. The facilitator remembers used payments in
-`.runtime/facilitator`, at most 10,000, and refuses new ones after that. Keep this
-folder. Without it, the facilitator refuses every payment that is already on the
-network.
+Each payment buys one delivery. A second one ends with `duplicate_settlement`. The
+facilitator remembers used payments in `.runtime/facilitator`, at most 10,000, and
+refuses new ones after that. Keep this folder. Without it, the facilitator refuses
+every payment that is already on the network.
+
+Problems have the names of the x402 specification where it has one, such as
+`insufficient_funds`. The others start with `invalid_exact_zenon_`. The message next
+to the name says what exactly was wrong.
 
 A payment is also bound to the address of the resource. Let all servers that sell
 the same resource use the same facilitator.

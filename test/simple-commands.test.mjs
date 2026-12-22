@@ -87,6 +87,30 @@ for (const script of ['src/buyer-cli.js', 'examples/official-client.mjs']) test(
   await server.stop();
 });
 
+test('the example client waits until the official server has enough confirmations', { timeout: 120_000 }, async t => {
+  const { node, certPath, server: settings, start } = await createLab(t);
+  const [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String);
+  const facilitator = start('src/facilitator-cli.js', [], { FACILITATOR_PORT });
+  await facilitator.ready('x402 facilitator listening');
+  const seller = start('examples/official-server.mjs', [], {
+    PORT, FACILITATOR_PORT, ZENON_MINIMUM_MOMENTUM_CONFIRMATIONS: '3', ...settings,
+  });
+  await seller.ready('Selling ');
+  const buyer = start('examples/official-client.mjs', [`https://127.0.0.1:${PORT}/paid`], {
+    ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath,
+  });
+  const output = [];
+  for await (const line of buyer.lines) {
+    if (line === 'Waiting for the network') node.advance(3);
+    output.push(line);
+  }
+  assert.equal(await buyer.exit, 0);
+  assert.equal(output.includes('Waiting for the network') && output.includes('HTTP status: 200'), true, output.join('\n'));
+  assert.equal(node.published.length, 1);
+  await seller.stop();
+  await facilitator.stop();
+});
+
 test('the official x402 server sells for ZNN through the facilitator command', { timeout: 120_000 }, async t => {
   const { node, directory, tls, settings, server: sellerSettings, start } = await createLab(t);
   const [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), url = `https://127.0.0.1:${PORT}/paid`;
@@ -119,32 +143,36 @@ test('the official x402 server sells for ZNN through the facilitator command', {
   /** Sends the same payment to an address of the seller. */
   async function pay(address) {
     const reply = await fetch(address, { headers: client.encodePaymentSignatureHeader(payment) });
-    const { success, transaction, errorReason } = client.getPaymentSettleResponse(name => reply.headers.get(name));
-    return { status: reply.status, success, transaction, errorReason };
+    const { success, transaction, errorReason, errorMessage } = client.getPaymentSettleResponse(name => reply.headers.get(name));
+    return { status: reply.status, success, transaction, reason: errorReason, message: errorMessage };
   }
 
   const service = new HTTPFacilitatorClient({ url: `http://127.0.0.1:${FACILITATOR_PORT}` });
   node.setBalance(0n);
-  assert.deepEqual(await service.verify(payment, payment.accepted), { isValid: false, invalidReason: 'insufficient_payer_balance' });
+  assert.deepEqual(await service.verify(payment, payment.accepted), {
+    isValid: false, invalidReason: 'insufficient_funds', invalidMessage: 'insufficient_payer_balance',
+  });
   node.setBalance(1n);
   assert.deepEqual(await service.verify(payment, payment.accepted), { isValid: true, payer });
 
   const { hash: transaction } = payment.payload.transaction;
-  const refused = errorReason => ({ status: 402, success: false, transaction, errorReason });
-  assert.deepEqual(await pay(`${url}?for=another`), { ...refused('resource_mismatch'), transaction: '' });
+  const refused = (reason, message = reason) => ({ status: 402, success: false, transaction: '', reason, message });
+  const pending = message => ({ ...refused('settlement_pending', message), transaction });
+  assert.deepEqual(await pay(`${url}?for=another`), refused('invalid_exact_zenon_resource_mismatch'));
   assert.equal(node.published.length, 0);
   // Until enough momentums confirm the payment, the buyer sends the same one again.
   node.hold(true);
-  assert.deepEqual(await pay(url), refused('momentum_inclusion_timeout'));
+  assert.deepEqual(await pay(url), pending('momentum_inclusion_timeout'));
   node.hold(false);
   node.advance(1);
-  assert.deepEqual(await pay(url), refused('momentum_confirmation_threshold_pending'));
+  assert.deepEqual(await pay(url), pending('momentum_confirmation_threshold_pending'));
   node.advance(2);
   // Two requests at once get one delivery. The payment is used up then, even for
   // a facilitator that starts again.
-  const used = refused('payment_already_used'), replies = await Promise.all([pay(url), pay(url)]);
+  const used = { ...refused('duplicate_settlement', 'the payment was already used'), transaction };
+  const replies = await Promise.all([pay(url), pay(url)]);
   assert.deepEqual(replies.sort((first, second) => first.status - second.status), [
-    { status: 200, success: true, transaction, errorReason: undefined }, used,
+    { status: 200, success: true, transaction, reason: undefined, message: undefined }, used,
   ]);
   await facilitator.stop();
   facilitator = await startFacilitator();
@@ -153,7 +181,7 @@ test('the official x402 server sells for ZNN through the facilitator command', {
   await facilitator.stop();
   rmSync(join(directory, '.runtime'), { recursive: true });
   facilitator = await startFacilitator();
-  assert.deepEqual(await pay(url), { ...refused('stale_height'), transaction: '' });
+  assert.deepEqual(await pay(url), refused('invalid_exact_zenon_chain_state', 'stale_height'));
   assert.deepEqual(node.published.map(({ hash }) => hash), [transaction]);
   await seller.stop();
   await facilitator.stop();

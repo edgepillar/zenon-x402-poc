@@ -1,4 +1,37 @@
+import { EVIDENCE_STATES } from './settlement-journal.js';
+import { isNodeFailure } from './zenon-payment.js';
+
 const HASH = /^[0-9a-f]{64}$/;
+
+// The block is on the network, or it may be.
+const SENT = [
+  EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED, EVIDENCE_STATES.SUBMISSION_OUTCOME_UNKNOWN, EVIDENCE_STATES.MOMENTUM_INCLUDED,
+];
+
+// The x402 specification shares the first names between all networks. Clients act on
+// these names. The message next to each one says what exactly was wrong.
+const REASONS = new Map(Object.entries({
+  invalid_x402_version: ['unsupported_version'],
+  invalid_network: ['unsupported_network', 'wrong_chain_identifier'],
+  invalid_payment_requirements: ['requirements_mismatch', 'live_resource_requires_https'],
+  insufficient_funds: ['insufficient_payer_balance'],
+  invalid_exact_zenon_recipient_mismatch: ['wrong_recipient', 'unsupported_recipient_address', 'noncanonical_address'],
+  invalid_exact_zenon_asset_mismatch: ['wrong_asset'],
+  invalid_exact_zenon_amount_mismatch: ['wrong_amount'],
+  invalid_exact_zenon_intent_mismatch: ['intent_mismatch'],
+  invalid_exact_zenon_signature: ['invalid_signature', 'payer_key_mismatch', 'block_hash_mismatch'],
+  invalid_exact_zenon_plasma: ['invalid_proof_of_work', 'dynamic_plasma_compatibility_guard_failed'],
+  invalid_exact_zenon_chain_state: [
+    'stale_height', 'stale_frontier', 'stale_momentum_acknowledgement', 'invalid_first_frontier',
+    'payer_has_conflicting_unconfirmed_block',
+  ],
+}).flatMap(([name, reasons]) => reasons.map(reason => [reason, name])));
+
+/** The public name of a problem. `unexpected` is the one for a node that did not answer. */
+function nameOf(reason, unexpected) {
+  if (REASONS.has(reason)) return REASONS.get(reason);
+  return isNodeFailure(reason) || !/^(malformed|wrong|unexpected|unsupported)_/.test(reason) ? unexpected : 'invalid_payload';
+}
 
 /** The official facilitator hands over only the chosen offer. The payment names its resource. */
 const challengeOf = ({ x402Version, resource }, requirements) => ({ x402Version, resource, accepts: [requirements] });
@@ -32,7 +65,8 @@ export class ExactZenonFacilitatorScheme {
     const { isValid, payer, invalidReason } = await this.#facilitator.verify(
       payload, requirements, challengeOf(payload, requirements),
     );
-    return isValid ? { isValid, payer } : { isValid, invalidReason };
+    if (isValid) return { isValid, payer };
+    return { isValid, invalidReason: nameOf(invalidReason, 'unexpected_verify_error'), invalidMessage: invalidReason };
   }
 
   /** The journal knows a payment before the network does. */
@@ -42,16 +76,24 @@ export class ExactZenonFacilitatorScheme {
   }
 
   async settle(payload, requirements) {
+    const { network } = requirements, challenge = challengeOf(payload, requirements);
+    const failed = (errorReason, errorMessage, transaction = '') => (
+      { success: false, transaction, network, errorReason, errorMessage }
+    );
+    const refused = reason => failed(nameOf(reason, 'unexpected_settle_error'), reason);
     if (!await this.#isKnown(payload)) {
-      const { isValid, invalidReason: errorReason } = await this.verify(payload, requirements);
-      if (!isValid) return { success: false, transaction: '', network: requirements.network, errorReason };
+      const { isValid, invalidReason } = await this.#facilitator.verify(payload, requirements, challenge);
+      if (!isValid) return refused(invalidReason);
     }
-    const settlement = await this.#facilitator.settle(payload, requirements, challengeOf(payload, requirements));
-    const { success, payer, transaction, network, errorReason } = settlement;
-    const failed = reason => ({ success: false, transaction, network, errorReason: reason });
+    const settlement = await this.#facilitator.settle(payload, requirements, challenge);
+    const { success, payer, transaction, errorReason, state } = settlement;
+    const used = () => failed('duplicate_settlement', 'the payment was already used', transaction);
+    if (success) {
+      const { deliveryClaimed } = await this.#facilitator.markDeliveryPending(settlement, requirements);
+      return deliveryClaimed ? { success, payer, transaction, network } : used();
+    }
     // This outcome means that the journal already has a claim for the payment.
-    if (!success) return failed(errorReason === 'delivery_outcome_unknown' ? 'payment_already_used' : errorReason);
-    const { deliveryClaimed } = await this.#facilitator.markDeliveryPending(settlement, requirements);
-    return deliveryClaimed ? { success, payer, transaction, network } : failed('payment_already_used');
+    if (errorReason === 'delivery_outcome_unknown') return used();
+    return SENT.includes(state) ? failed('settlement_pending', errorReason, transaction) : refused(errorReason);
   }
 }

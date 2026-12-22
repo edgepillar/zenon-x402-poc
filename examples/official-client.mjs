@@ -4,6 +4,7 @@
 //
 // The settings and the wallet are those of `npm run buyer`. See
 // docs/PUBLIC_TESTNET_PAYMENT.md.
+import { setTimeout as sleep } from 'node:timers/promises';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { loadDotEnv } from '../src/env.js';
@@ -29,10 +30,19 @@ const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(n
 if (challenge.resource.url !== url) throw new Error('The offer is for another resource');
 const payment = await client.createPaymentPayload(challenge);
 
-// If the connection breaks, send the same payment again. It is paid only once.
-const send = () => fetch(url, { headers: client.encodePaymentSignatureHeader(payment) });
-const reply = await send().catch(send);
-const { settleResponse } = await client.processPaymentResult(payment, name => reply.headers.get(name), reply.status);
+// If the connection breaks or the network needs more time, send the same payment
+// again. It is paid only once.
+async function pay() {
+  const reply = await fetch(url, { headers: client.encodePaymentSignatureHeader(payment) });
+  const { settleResponse } = await client.processPaymentResult(payment, name => reply.headers.get(name), reply.status);
+  return { reply, settleResponse };
+}
+let { reply, settleResponse } = await pay().catch(pay);
+while (settleResponse?.errorReason === 'settlement_pending') {
+  console.log('Waiting for the network');
+  await sleep(5_000);
+  ({ reply, settleResponse } = await pay());
+}
 console.log('HTTP status:', reply.status);
 console.log('Receipt:', JSON.stringify(settleResponse));
 console.log('Resource:', await reply.text());
