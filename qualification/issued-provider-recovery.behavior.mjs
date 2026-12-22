@@ -76,7 +76,7 @@ async function app(options={}){
    transport:{origin:new URL(f.x.d.config.resourceUrl).origin,generation:F({generationId:'generation.recovered',generationVersion:2}),
      limits:F({maxHeaderBytes:16384,maxHeaderCount:64,maxConcurrentSockets:8,maxConnectionStarts:128,maxConcurrentRequests:8,maxRequestStarts:128,
        tlsHandshakeDeadlineMs:50,headerDeadlineMs:50,requestResponseDeadlineMs:100,idleSocketDeadlineMs:100,startDeadlineMs:100,closeGraceMs:200,metricsCounterLimit:1000}),
-     deadlineRuntime:F({schedule:runtime.schedule,cancel:noop}),httpsServerFactory:F(()=>{throw Error('DATA listener forbidden');})}};
+     deadlineRuntime:F({schedule:runtime.schedule,cancel:F(()=>true)}),httpsServerFactory:F(()=>{throw Error('DATA listener forbidden');})}};
  const ports=F({validateStores:F((i,c)=>{assert.equal(i,intake);assert.equal(c,service);}),loadBound:F(()=>options.startupRows?options.startupRows(s,f):f.s.rows),
    createFunding:F(async c=>{s.creates++;assert.deepEqual(c.recovery,f.x.expected);if(options.construct)options.construct(s,f);return options.fundingView?options.fundingView(f.owner):f.owner;}),
    readCommittedGrant:F((store,id)=>{assert.equal(store,service);s.grantReads++;if(options.grantRead)return options.grantRead(s,f,ledger,id);return ledger.m.getGrant(id);}),
@@ -95,8 +95,8 @@ async function app(options={}){
    })});}),
    createQueryDownstream:F(()=>F({inspect:F(()=>F({authority:'NONE'})),reject:F((req,res,ctx,done)=>{res.statusCode=503;res.end('unavailable');done.success();}),
      downstream:F({close:F(done=>{done.success();}),handle:F((req,res,ctx,done)=>{s.queryReads++;res.statusCode=200;res.end('declared history');done.success();})})})),
-   createIngress:F(c=>{s.ingressCreates++;s.transport=c;let closing=null;return F({start:F(()=>Promise.resolve(undefined)),snapshotMetrics:F(()=>F({phase:s.closed?'CLOSED':'OPEN'})),
-     close:F(()=>{if(closing)return closing;const p=deferred();closing=p.promise;s.closed=true;c.downstream.close(F({success:F(()=>p.resolve(undefined)),failure:F(()=>p.reject(Error('declared close held')))}));return closing;})});}),
+   createIngress:F(c=>{s.ingressCreates++;s.transport=c;let closing=null;return F({start:F(()=>Promise.resolve(F({status:'LISTENING'}))),snapshotMetrics:F(()=>F({phase:s.closed?'CLOSED':'OPEN'})),
+     close:F(()=>{if(closing)return closing;const p=deferred();closing=p.promise;s.closed=true;c.downstream.close(F({success:F(()=>p.resolve(F({status:'CLOSED'}))),failure:F(()=>p.reject(Error('declared close held')))}));return closing;})});}),
  });
  const root=await application(config,ports);
  function send(req,res=response()){const done=completion();s.transport.downstream.handle(req,res,F({declaredContext:true}),done.cap);return {res,done};}

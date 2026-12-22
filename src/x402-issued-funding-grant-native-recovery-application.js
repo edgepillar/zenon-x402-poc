@@ -1,4 +1,5 @@
-// SOURCE/PARSER ONLY. Explicit recorded restore on one shared listener.
+// Explicit recorded restore on one shared listener. The native application
+// test runs it in a new process after a completed grant.
 // No funding SDK server is constructed or imported by this entry.
 import { types } from 'node:util';
 import { hrtime } from 'node:process';
@@ -44,12 +45,15 @@ export async function restoreIssuedFundingGrantNativeApplication(options){
   const funding=F({...f,official,intake:F({...i,selection,observerCatchUp:F(exact(i.observerCatchUp,['maximumPageEntries','maximumBackfillSpan','maximumMembersPerMomentum']))})});
   const t=exact(c.transport,['origin','generation','limits','bind','tlsMaterial']),s=exact(c.service,['store','execute','selectedDurationMs']);
   const bind=F(exact(t.bind,['host','port','exclusive'])),tlsMaterial=F(exact(t.tlsMaterial,['key','cert']));
-  const schedule=F((callback,delay)=>SCHEDULE(callback,delay)),cancel=F(token=>{CANCEL(token);});
+  // The two owners read a cancellation result differently. The HTTPS ingress
+  // accepts only true. The durable execution owner accepts only undefined.
+  const schedule=F((callback,delay)=>SCHEDULE(callback,delay));
+  const cancelIngress=F(token=>{CANCEL(token);return true;}),cancelExecution=F(token=>{CANCEL(token);});
   // Material is copied by the real factory only when the owned start enters
   // server construction. A refused core constructor acquires no TLS copy.
   const nativeServerFactory=F((settings,callbacks)=>createServiceCreditBoundedNodeHttpsServerFactory(F({bind,tlsMaterial}))(settings,callbacks));
-  const transport=F({origin:t.origin,generation:t.generation,limits:t.limits,deadlineRuntime:F({schedule,cancel}),httpsServerFactory:nativeServerFactory});
-  const service=F({...s,deadlineRuntime:F({monotonicNowNs:F(()=>A(CLOCK,hrtime,[])),schedule,cancel})});
+  const transport=F({origin:t.origin,generation:t.generation,limits:t.limits,deadlineRuntime:F({schedule,cancel:cancelIngress}),httpsServerFactory:nativeServerFactory});
+  const service=F({...s,deadlineRuntime:F({monotonicNowNs:F(()=>A(CLOCK,hrtime,[])),schedule,cancel:cancelExecution})});
   const readBoundOfficialSnapshot=F(()=>readBoundSnapshot(i.store));
   const root=await restoreIssuedFundingGrantApplicationCore(F({funding,service,transport,recovery}),F({
     createFunding:F(async c=>{

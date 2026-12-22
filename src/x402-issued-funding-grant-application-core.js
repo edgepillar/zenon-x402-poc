@@ -894,14 +894,30 @@ async function createCore(options, ports, restoring) {
     // Fence local operator operations BEFORE entering the actual native owner.
     nativeCloseClaimed = true;
     admissionRevoked = true;
-    try {
-      nativeCloseReceipt = NATIVE.close();
-      return nativeCloseReceipt;
-    } catch {
+    const c = capability();
+    nativeCloseReceipt = c.promise;
+
+    function unknown() {
       hold();
-      nativeCloseReceipt = rejected('close_unknown');
-      return nativeCloseReceipt;
+      c.reject(error('close_unknown'));
     }
+    try {
+      // The ingress confirms a clean close with its own { status: 'CLOSED' }
+      // receipt. The outer owners accept only undefined, so convert it here.
+      // Any other value leaves the close uncertain.
+      observe(NATIVE.close(), value => {
+        try {
+          if (exact(value, ['status'], true).status !== 'CLOSED') fail('close_unknown');
+        } catch {
+          unknown();
+          return;
+        }
+        c.resolve(undefined);
+      }, unknown);
+    } catch {
+      unknown();
+    }
+    return nativeCloseReceipt;
   });
   return F({
     start: NATIVE.start,
