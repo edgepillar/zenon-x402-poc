@@ -507,9 +507,13 @@ An uncertain offer read, store close or resource release retains `HELD`.
 Exit 0 means the observed control/provider/channel closure completed; exit 1
 means input was refused with known closure; exit 4 retains HELD/unknown. None
 proves physical release, native durability, G1/G2, current chain identity,
-testnet/pilot readiness or production behavior. Current qualification is pure
-DATA with declared ports and parser-only native sources. Actual journal,
-SDK/core, SQL, TLS/FIFO, fresh-process and Linux execution remain unexecuted.
+testnet/pilot readiness or production behavior. Current qualification of this
+command is pure DATA with declared ports and parser-only native sources. The
+[native application test](../test/issued-provider-native-application.test.mjs)
+runs the owned provider below the command with the actual SQLite stores, x402
+core and HTTPS listener, including recovery in a new process. Its facilitator
+and chain observations are synthetic. The command itself, its FIFOs and its
+journal remain unexecuted.
 
 ## Recorded results for inactive grants
 
