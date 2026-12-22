@@ -5,7 +5,8 @@ node src/issued-provider-cli.js --profile-fd 3 --tls-fd 4 --input-fd 5 --output-
 ```
 
 To sell something without writing a profile and control requests by hand, see
-[Sell prepaid requests on the public testnet](PREPAID_PROVIDER.md).
+[Sell prepaid requests on the public testnet](PREPAID_PROVIDER.md). To buy, see
+[Buy prepaid requests on the public testnet](PREPAID_BUYER.md).
 
 This is the single candidate provider entry for the existing one-funding,
 one-grant, metered-call and exact-original-recovery application. The

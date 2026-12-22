@@ -10,6 +10,7 @@ The selected provider's canonical `https://origin/funding` URL and independently
 retained payment-resource digest select the fixed GET endpoint
 `/service-credit/v1/original-funding-grant`. No redirect, query string, body,
 alternate Host, payment-signature header or caller-selected route is accepted.
+Other headers of an ordinary client, such as `Accept`, are ignored.
 `Original-Funding-Query` carries canonical base64url JSON with the original
 identity and request ID. `Authorization: ServiceCredit ...` carries the existing
 capability proof in its separate `funding_lookup_...` read namespace. Query

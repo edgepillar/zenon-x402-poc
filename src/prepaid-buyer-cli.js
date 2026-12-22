@@ -1,0 +1,115 @@
+import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { x402Client, x402HTTPClient } from '@x402/core/client';
+import { KeyStore } from 'znn-typescript-sdk';
+
+import { createApiCreditServicePacing } from './api-credit-service-pacing.js';
+import { envInt, loadDotEnv } from './env.js';
+import { PrepaidBuyer, capabilityPublicKey } from './prepaid-buyer.js';
+import { readZenonNode } from './service-credit-zenon-funding-websocket-read-transport-owner.js';
+import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
+import { ExactZenonClient } from './zenon-payment.js';
+import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-execution-policy-selector.js';
+
+const USAGE = `usage: node src/prepaid-buyer-cli.js create <new directory>
+       node src/prepaid-buyer-cli.js buy <directory> <offer file> <limit in atomic units>
+       node src/prepaid-buyer-cli.js use <directory> <number of requests>`;
+const PAUSE_MS = 5_000;
+const RPC_TIMEOUT_MS = 15_000;
+
+const [command, directory, ...values] = process.argv.slice(2);
+const path = name => join(directory, name);
+const read = name => readFileSync(path(name), 'utf8');
+const save = (name, text) => writeFileSync(path(name), text, { mode: 0o600, flag: 'wx' });
+
+/** The wallet, the network and its acknowledgements are those of `npm run buyer`. */
+function openBuyer(offer, limit) {
+  const { env } = process, { policy, rpcUrl } = selectOperatorTrustedExecutionPolicy(env);
+  const { network, asset } = offer.requirement;
+  const client = new x402Client()
+    .setSpendControls({ allowedAssets: [{ network, asset, maxAmountPerPayment: limit }] })
+    .register(network, new ExactZenonScheme(new ExactZenonClient({
+      operatorTrustedChainPolicy: policy, rpcUrl, environment: env,
+    })));
+  return new PrepaidBuyer({
+    offer, client: new x402HTTPClient(client), capabilityKey: createPrivateKey(read('capability-key.pem')),
+  });
+}
+
+/** Makes the key that signs the requests and prints what the provider needs. */
+function create() {
+  const { ZENON_MNEMONIC: mnemonic } = process.env;
+  if (!mnemonic) throw new Error('set ZENON_MNEMONIC to the wallet that will pay');
+  const address = KeyStore.fromMnemonic(mnemonic).getKeyPair(envInt('ZENON_ACCOUNT_INDEX', 0)).getAddress().toString();
+  const { privateKey } = generateKeyPairSync('ed25519');
+  mkdirSync(directory, { mode: 0o700 });
+  save('capability-key.pem', privateKey.export({ format: 'pem', type: 'pkcs8' }));
+  console.log(JSON.stringify({ address, capabilityPublicKey: capabilityPublicKey(privateKey) }));
+}
+
+/** A new payment is safe only if the network never got the refused one. */
+async function giveUp(payment, reason) {
+  const { ZENON_RPC_URL } = process.env, { rpcUrl = ZENON_RPC_URL } = selectOperatorTrustedExecutionPolicy(process.env);
+  const { hash } = payment.payload.transaction;
+  if (await readZenonNode({ rpcUrl, timeoutMs: RPC_TIMEOUT_MS }, 'ledger.getAccountBlockByHash', [hash]) !== null) {
+    throw new Error(`the provider refused the payment (${reason}), but the network has it. Do not pay again`);
+  }
+  renameSync(path('payment.json'), path(`refused-${hash}.json`));
+  throw new Error(`the provider refused the payment: ${reason}. Start again to sign a new one`);
+}
+
+/** Pays once, even if it is started again, and waits for the grant. */
+async function buy(offerPath, limit) {
+  const signed = existsSync(path('payment.json')), text = signed ? read('offer.json') : readFileSync(offerPath, 'utf8');
+  const offer = JSON.parse(text), buyer = openBuyer(offer, limit);
+  if (!signed) {
+    const payment = JSON.stringify(await buyer.preparePayment());
+    writeFileSync(path('offer.json'), text, { mode: 0o600 });
+    save('payment.json', payment);
+  }
+  const payment = JSON.parse(read('payment.json')), refusal = await buyer.pay(payment);
+  if (refusal !== null) await giveUp(payment, refusal);
+  console.log(`Paid ${offer.requirement.amount} atomic units. Waiting for the grant`);
+  let grant = null;
+  for (;;) {
+    try { grant = await buyer.findGrant(payment); }
+    catch (error) {
+      // The provider may restart meanwhile.
+      if (error.cause?.code === undefined) throw error;
+    }
+    if (grant !== null) break;
+    if (Date.now() >= offer.expiresAt) throw new Error('the offer expired and the provider activated no grant');
+    await sleep(PAUSE_MS);
+  }
+  if (!existsSync(path('grant.json'))) save('grant.json', JSON.stringify({ grantId: grant.grantId }));
+  console.log(`Bought ${grant.totalUnits} requests. ${grant.availableUnits} are left`);
+}
+
+/** Uses the next requests and keeps every result. */
+async function use(count) {
+  if (!existsSync(path('grant.json'))) throw new Error('buy the offer first');
+  const buyer = openBuyer(JSON.parse(read('offer.json')), '1'), { grantId } = JSON.parse(read('grant.json'));
+  const results = existsSync(path('results.jsonl')) ? read('results.jsonl').split('\n').length - 1 : 0;
+  const pacing = createApiCreditServicePacing();
+  for (let number = results + 1; number <= results + count; number += 1) {
+    const requestId = `request.${number}`;
+    await pacing.beforeDispatch();
+    const result = await buyer.request(grantId, requestId);
+    pacing.completed();
+    appendFileSync(path('results.jsonl'), `${JSON.stringify({ requestId, result })}\n`, { mode: 0o600 });
+    console.log(requestId, JSON.stringify(result));
+  }
+}
+
+try {
+  loadDotEnv();
+  if (command === 'create' && directory !== undefined && values.length === 0) create();
+  else if (command === 'buy' && values.length === 2) await buy(...values);
+  else if (command === 'use' && /^[1-9]\d*$/.test(values.join(' '))) await use(Number(values[0]));
+  else throw new Error(USAGE);
+} catch (error) {
+  console.error(`Buyer stopped: ${error.message}${error.cause?.code ? ` (${error.cause.code})` : ''}`);
+  process.exitCode = 1;
+}

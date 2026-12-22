@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `0df35ab50f97962447ce9c2294b7ef03f7579ea6`.
+pins the buyer and provider catalog inputs at `50caccefd58a1ab2cdedc02fc8507b1487c3c383`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 947647dad616368573ba0a24339975cb618c244bb031b92103dc6f96d45b04cb
+  --source-only-sha256 9ccd4722faa73764c0c98f10dd5b4ed0ec7b9a41f7e71695884eebbd21c17228
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -67,6 +67,12 @@ time and continues from what the provider recorded. The
 settlement, at the last check of the confirmations and after 60 of 100 requests.
 Before, a stop between the payment and the activation left a paid buyer without a
 grant.
+
+**Three commands buy from it.** A buyer had to write code for the grant lookup and
+for every signed request. The [buyer's commands](docs/PREPAID_BUYER.md) make the key,
+pay with the official x402 client and use the requests. They pay only for exactly the
+offer that the provider published, and never twice. The provider now answers the
+grant lookup of any HTTP/1.1 client, such as `fetch`.
 
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator
