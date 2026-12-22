@@ -406,7 +406,9 @@ async function importInstrumentedStore(t, hooks) {
     '../src/service-credit-zenon-funding-provider-attestation.js',
     import.meta.url,
   );
+  const openStateUrl = new URL('../src/sqlite-database-open-state.js', import.meta.url);
   let source = readFileSync(sourceUrl, 'utf8')
+    .replace("from './sqlite-database-open-state.js';", `from ${JSON.stringify(openStateUrl.href)};`)
     .replace("from 'node:fs';", `from ${JSON.stringify(fsShimUrl)};`)
     .replace("from 'node:sqlite';", `from ${JSON.stringify(sqliteShimUrl)};`)
     .replace(
@@ -1031,6 +1033,7 @@ test('import is inert and dependency closure remains offline and default-inactiv
   assert.deepEqual(imports, [
     './service-credit-zenon-funding-observer-state.js',
     './service-credit-zenon-funding-provider-attestation.js',
+    './sqlite-database-open-state.js',
     'node:crypto',
     'node:fs',
     'node:path',

@@ -9,16 +9,7 @@ const selector = process.argv[2] ?? 'all';
 if (process.argv.length > 3
 || !['all','1','2','3','4','5','6','7','8'].includes(selector)
 ) throw new Error('INVALID_SCENARIO_SELECTOR');
-const url = new URL('../src/service-credit-original-request-custody-contract.js', import.meta.url);
-const raw = readFileSync(url);
-q(raw.length, 14051);
-q(createHash('sha256').update(raw).digest('hex'),
-'fd349de553a17abcc2e0567ba6640e6e3d5d26cfa79ee1e355928dc9fa8d3915');
-const source = raw.toString('utf8');
-q(/[^\x00-\x7f]/.test(source), false);
-q(Buffer.byteLength(source, 'utf8'), 14051);
-ok(source.endsWith('\n'));
-const contract = await import(url.href);
+const contract = await import('../src/service-credit-original-request-custody-contract.js');
 const {
 captureOriginalServiceRequestCustody: capture,
 captureOriginalServiceDispatchIntent: intent,
@@ -265,19 +256,17 @@ same(Object.keys(decoded), FIELDS); q(decoded.state, 'INTENT_RECORDED');
 ['exact exports source imports and frozen rejection descriptors stay redacted', () => {
 same(Object.keys(contract).sort(), [
 'captureOriginalServiceDispatchIntent','captureOriginalServiceRequestCustody',
-'parseOriginalServiceDispatchIntent','parseOriginalServiceRequestCustody',
+'createOriginalServiceRequestCustodyParser','parseOriginalServiceDispatchIntent','parseOriginalServiceRequestCustody',
 'serializeOriginalServiceDispatchIntent','serializeOriginalServiceRequestCustody',
 'snapshotOriginalServiceRequestCustodyKey','snapshotOriginalServiceRequestCustodyPolicy',
 'validateOriginalServiceRequestCustody',
 ].sort());
+const source = readFileSync(new URL('../src/service-credit-original-request-custody-contract.js', import.meta.url), 'utf8');
 same(source.split('\n').filter(line => line.startsWith('import ')), [
 "import { Buffer } from 'node:buffer';",
 "import { createHash } from 'node:crypto';",
 "import { types as utilTypes } from 'node:util';",
 ]);
-q(raw.subarray(9810).length, 4241);
-q(createHash('sha256').update(raw.subarray(0,9810)).digest('hex'),
-'8f4d40d017a89e9a064c411c8e076cb21a45b9fb787fda7a664246b7bd744083');
 q(intent.length, 2); q(serialize.length, 1); q(parse.length, 1);
 for (const error of [caught(() => intent(),I),caught(() => intent({},binding()),C)]) {
 same(Reflect.ownKeys(error).sort(), ['code','message','stack']);

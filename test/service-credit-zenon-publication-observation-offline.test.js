@@ -396,13 +396,15 @@ function batch(context, frontier = 14) {
     numConfirmations: 9999, momentumHeight: 11, momentumHash: momentumHash(11), momentumTimestamp: 11,
   };
   const header = { address: accountBlock.address, hash: accountBlock.hash, height: accountBlock.height };
+  // The source must repeat the same momentum with the same content everywhere.
+  const momentumAtHeight = height => nativeMomentum(height, height === 11 ? [header] : []);
   const list = [];
   const through = Math.min(frontier, state.checkpoint.height + state.catchUp.maximumPageEntries);
   for (let height = state.checkpoint.height + 1; height <= through; height += 1) {
-    list.push(nativeMomentum(height, height === 11 ? [header] : []));
+    list.push(momentumAtHeight(height));
   }
   return {
-    checkpoint: nativeMomentum(state.checkpoint.height), frontier: nativeMomentum(frontier),
+    checkpoint: momentumAtHeight(state.checkpoint.height), frontier: momentumAtHeight(frontier),
     momentums: { count: list.length, list }, accountBlock,
     inclusionMomentum: nativeMomentum(11, [header]),
   };
@@ -703,11 +705,11 @@ test('publication inclusion and a raw confirmation count cannot replace a linked
   const context = await fixture(t);
   await context.bind();
   await publishIncluded(context);
+  const before = context.observerStore.load();
   const reply = batch(context);
   reply.momentums.list[0].content = [];
-  const result = context.producer.apply(input(context, reply));
-  assert.equal(result.status, 'QUARANTINED');
-  assert.equal(context.observerStore.load().state.quarantine.reason, 'MEMBERSHIP_NOT_LINKED');
+  assert.throws(() => context.producer.apply(input(context, reply)), codeIs(producerCode('SOURCE_CONTEXT_CONFLICT')));
+  assert.deepEqual(context.observerStore.load(), before);
   assert.equal(context.observerStore.peekPreparedAttestation(), null);
   assert.equal(context.node.publications.length, 1);
   noEconomicProgress(context);
@@ -740,10 +742,14 @@ for (const conflict of ['parent', 'checkpoint', 'frontier']) {
     await context.bind();
     await publishIncluded(context);
     const reply = batch(context, 12);
-    if (conflict === 'parent') reply.momentums.list[1].previousHash = hash('wrong-parent');
+    if (conflict === 'parent') {
+      reply.momentums.list[1].previousHash = hash('wrong-parent');
+      reply.frontier.previousHash = hash('wrong-parent');
+    }
     if (conflict === 'checkpoint') {
       reply.checkpoint.hash = hash('wrong-checkpoint');
       reply.momentums.list[0].previousHash = reply.checkpoint.hash;
+      reply.inclusionMomentum.previousHash = reply.checkpoint.hash;
     }
     if (conflict === 'frontier') reply.frontier.hash = hash('wrong-frontier');
     const result = context.producer.apply(input(context, reply));

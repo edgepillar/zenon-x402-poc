@@ -10,6 +10,7 @@ import nodeTest from 'node:test';
 import { createDynamicPlasmaJsonRpcReadTransport } from '../src/zenon/dynamic-plasma-json-rpc-read-transport.js';
 import { createDynamicPlasmaObservationCollector } from '../src/zenon/dynamic-plasma-observation-collector.js';
 import { normalizeDynamicPlasmaObservation } from '../src/zenon/dynamic-plasma-observation-normalizer.js';
+import { EXCHANGE_LOCAL_BINDINGS, EXCHANGE_LOCAL_IMPORTS } from '../test-support/bounded-json-rpc-exchange-locals.js';
 
 const OWNER_URL = new URL('../src/zenon/dynamic-plasma-https-read-transport-owner.js', import.meta.url);
 const CORE_URL = new URL('../src/zenon/bounded-json-rpc-https-exchange-owner.js', import.meta.url);
@@ -126,11 +127,11 @@ function evaluate(bindings) {
   const coreName = 'createBoundedJsonRpcHttpsExchangeOwner';
   const coreFactory = evaluateSource(
     coreSourceText(),
-    CORE_IMPORTS,
+    [...CORE_IMPORTS, ...EXCHANGE_LOCAL_IMPORTS],
     `export function ${coreName}`,
     `function ${coreName}`,
-    CORE_BINDINGS,
-    bindings.slice(0, CORE_BINDINGS.length),
+    [...CORE_BINDINGS, ...Object.keys(EXCHANGE_LOCAL_BINDINGS)],
+    [...bindings.slice(0, CORE_BINDINGS.length), ...Object.values(EXCHANGE_LOCAL_BINDINGS)],
   );
   const ownerName = 'createDynamicPlasmaHttpsReadTransportOwner';
   return evaluateSource(
@@ -630,7 +631,11 @@ for (const phase of ['inert', 'before socket', 'handshake', 'headers', 'partial 
     assert.equal(closing, owner.close());
     assert.equal(utilTypes.isPromise(closing), true);
     assert.equal(Object.getPrototypeOf(closing), Promise.prototype);
-    assert.deepEqual(Object.getOwnPropertyNames(closing), []);
+    // The reserved promise pins constructor, so that Node can add tracing symbols.
+    assert.deepEqual(Object.getOwnPropertyNames(closing), ['constructor']);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(closing, 'constructor'), {
+      value: Promise, writable: false, enumerable: false, configurable: false,
+    });
     const count = h.requests.length;
     if (pending) await assert.rejects(pending, codeIs(ADAPTER_PREFIX + 'unavailable'));
     await assert.rejects(owner.transport.callRead(request()), codeIs(ADAPTER_PREFIX + 'unavailable'));

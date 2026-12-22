@@ -467,9 +467,12 @@ test('only reset boundaries import the parser and ordinary runtime roots cannot 
     '../src/zenon-payment.js',
   ].map(path => new URL(path, import.meta.url).href));
   for (const [name, script] of Object.entries(packageJson.scripts)) {
-    if (script === 'node --test') continue;
     const match = /^node (src\/[A-Za-z0-9._/-]+\.js)$/.exec(script);
-    assert.ok(match);
+    if (match === null) {
+      // Checks and test selections run from other directories.
+      assert.doesNotMatch(script, /\bsrc\//, name);
+      continue;
+    }
     if (name === CLI_SCRIPT_NAME) continue;
     roots.add(new URL(`../${match[1]}`, import.meta.url).href);
   }

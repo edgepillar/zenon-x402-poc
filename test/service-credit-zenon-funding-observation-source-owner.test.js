@@ -99,6 +99,8 @@ function transportScenario({
   const calls = [];
   const outstanding = [];
   const closeCapability = controlled();
+  // The actual transport owner pins constructor on its reserved close promise.
+  Object.defineProperty(closeCapability.promise, 'constructor', { value: Promise });
   let readIndex = 0;
   let closeCalls = 0;
   const callRead = Object.freeze(function callRead(request) {

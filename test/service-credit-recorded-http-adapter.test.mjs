@@ -1,20 +1,24 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
 import { commitServiceCreditExecutionResult } from '../src/service-credit-execution-contract.js';
+import { computeServiceCreditRequestDigest } from '../src/service-credit-model.js';
 
 const grantId = 'grant_' + 'a'.repeat(64);
 const request = Object.freeze({
   modelVersion: 1, grantId, requestId: 'original', method: 'POST', routeId: 'api.recorded',
   canonicalBodyDigest: 'sha256:' + 'b'.repeat(64), selectedContentType: 'application/json', maxCostUnits: 1,
 });
-const requestDigest = 'sha256:' + 'c'.repeat(64);
+const charge = Object.freeze({ offerId: 'offer.recorded', offerVersion: 1, costUnits: 1 });
+const requestDigest = computeServiceCreditRequestDigest(request, charge);
 const cachedResult = Object.freeze({ statusCode: 200, contentType: 'application/json', resultCode: 'recorded.result' });
 const recorded = Object.freeze({
   revision: 12,
-  request: Object.freeze({ ...request, requestDigest, state: 'SUCCEEDED', cachedResult }),
+  request: Object.freeze({ ...request, ...charge, requestDigest, state: 'SUCCEEDED', cachedResult }),
   execution: Object.freeze({
-    request: Object.freeze({ grantId, requestId: request.requestId, requestDigest }),
-    terminalClassification: 'SUCCEEDED', resultCommitment: commitServiceCreditExecutionResult(cachedResult),
+    request: Object.freeze({ ...request, requestDigest, costUnits: charge.costUnits }),
+    fencePhase: 'MAY_HAVE_STARTED',
+    terminalClassification: 'SUCCEEDED', terminalReason: null, uncertaintyReason: null,
+    resultCommitment: commitServiceCreditExecutionResult(cachedResult),
   }),
 });
 const recordedState = Object.freeze({

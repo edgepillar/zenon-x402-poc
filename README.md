@@ -73,6 +73,21 @@ Keep the two output lines private.
 Use the [fresh refusal rehearsal](docs/linux-acceptance/fresh.md#rehearse-a-fresh-payment-mismatch)
 to check the expected response to a changed payment hash before opening a task.
 
+### All JavaScript tests
+
+Install the locked dependencies, then run every JavaScript test file in its own
+process:
+
+```sh
+npm ci --ignore-scripts
+node scripts/run-tests.mjs
+```
+
+Pass file names to run only those files, or `--shard 1/4` for one of four parts.
+GitHub Actions runs all four parts on pull requests and `main`. Use Node.js
+24.19.0 for a complete run, because one file checks the pinned runtime. No test
+needs a live node, a wallet or a real key.
+
 ### Capacity checks and runtime dependencies
 
 Use `npm ci --ignore-scripts` when working on code that needs the locked runtime
