@@ -7,28 +7,32 @@ import { captureOriginalFundingSignerPreparation as legacyCapture,
   captureNonDpOriginalFundingSignerPreparation as capture } from '../src/original-funding-signer-context-custody.js';
 import { createApiCreditNonDpPurchasedGrantRecoveryApplication as create,
   createApiCreditPurchasedGrantRecoveryApplication as legacyCreate } from '../src/api-credit-funding-grant-recovery-application.js';
+import { recordedResultFixture } from './api-credit-recorded-result.fixture.mjs';
 import { fundingPostPreparationInputFixture } from './dynamic-plasma-funding-post-input.fixture.mjs';
 
 const F=Object.freeze,copy=x=>JSON.parse(JSON.stringify(x)),checks=[],owners=[];
 const selected=()=>({policyVersion:1,maxFusedPlasma:30000,maxMomentumAdvances:2});
+// The owner accepts a packet only for the exact input that it was prepared from.
+const purchased=recordedResultFixture({nonDp:true}).h;
 function check(id,run){checks.push({id,run});}
 function input(p=selected()){
   const f=fundingPostPreparationInputFixture();f.input.plannerContext.readInput.policy=p;return f;
 }
 function fixture(options={}){
-  const f=input(),r={f,prepares:0,commits:0,funding:0,service:0,handoffs:0,closes:0,retains:0,reads:0,current:0,queries:0,lifecycle:'OPEN',lastInput:null,viewHook:null};
+  const f=options.legacy?fundingPostPreparationInputFixture():{resourceUrl:purchased.f.resourceUrl,input:copy(purchased.f.input)};
+  const r={f,prepares:0,commits:0,funding:0,service:0,handoffs:0,closes:0,retains:0,reads:0,current:0,queries:0,lifecycle:'OPEN',lastInput:null,viewHook:null};
   const unexpected=()=>Promise.reject(new TypeError('DECLARED_OPERATION_NOT_SELECTED'));
   const child=F({prepareOriginalFunding:F(incoming=>{
     r.prepares++;r.lastInput=incoming;
     if(options.refuseChild)return Promise.reject(new TypeError('DECLARED_DOWNSTREAM_REFUSAL'));
-    return Promise.resolve(F({phase:'AWAITING_INDEPENDENT_PINS',packet:F({serializedCheckpoint:f.checkpoint().serializedCheckpoint})}));
+    return Promise.resolve(F({phase:'AWAITING_INDEPENDENT_PINS',packet:purchased.packet}));
   }),commitOriginalFunding:F(()=>{r.commits++;return unexpected();}),submitOriginalFunding:F(()=>{r.funding++;return unexpected();}),
   handoffToService:F(()=>{r.handoffs++;return unexpected();}),submitOriginal:F(()=>{r.service++;return unexpected();}),
   inspect:F(()=>{const hook=r.viewHook;r.viewHook=null;if(hook)hook();return F({lifecycle:r.lifecycle,held:false,publicOperationActive:false,closeRequested:r.lifecycle!=='OPEN',phase:'FUNDING'});}),
   close:F(()=>{r.closes++;r.lifecycle='CLOSED';return Promise.resolve(undefined);})});
   const custody=F({retain:F(()=>{r.retains++;throw Error('unexpected custody');}),read:F(()=>{r.reads++;throw Error('unexpected custody');}),assertCurrent:F(()=>{r.current++;})});
   const c=F({application:child,custody,paymentId:'synthetic.prepare-admission',fundingResourceUrl:f.resourceUrl,
-    purchase:F({declaredUnusedPurchase:true}),inspectGrant:F(()=>{r.queries++;return unexpected();}),lookupPolicy:F({declaredUnusedLookup:true})});
+    purchase:F({holderId:f.input.plannerContext.readInput.payerAddress}),inspectGrant:F(()=>{r.queries++;return unexpected();}),lookupPolicy:F({declaredUnusedLookup:true})});
   r.root=(options.legacy?legacyCreate:create)(c);owners.push(r);return r;
 }
 function untouched(r){
@@ -96,7 +100,7 @@ check('non-dp-admitted-child-refusal-remains-held-and-cannot-be-retried',async()
   assert.equal(r.root.inspect().grantQueryRecovery.prepareClaimed,true);await assert.rejects(r.root.prepareOriginalFunding(r.f.input));assert.equal(r.prepares,1);
 });
 check('generic-purchased-owner-retains-its-dp-policy-and-child-failure-contract',async()=>{
-  const r=fixture({legacy:true,refuseChild:true}),f=fundingPostPreparationInputFixture();await assert.rejects(r.root.prepareOriginalFunding(f.input));
+  const r=fixture({legacy:true,refuseChild:true});await assert.rejects(r.root.prepareOriginalFunding(r.f.input));
   assert.equal(r.prepares,1);assert.equal(r.root.inspect().held,true);assert.equal(r.root.inspect().grantQueryRecovery.prepareClaimed,true);
 });
 check('non-dp-policy-getter-refusal-enters-neither-caller-code-nor-child',async()=>{

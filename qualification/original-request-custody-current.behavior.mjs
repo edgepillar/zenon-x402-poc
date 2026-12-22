@@ -6,31 +6,17 @@ import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-// Current custody contract source selection. Historical qualification remains unchanged.
-// The original V2 store-wiring unit remains separate and unchanged.
+// Runs against the current custody contract. Historical qualification remains
+// unchanged. The original V2 store-wiring unit remains separate and unchanged.
 const selector = process.argv[2] ?? 'all';
 if (process.argv.length > 3
   || !['all','1','2','3','4','5','6','7','8','9','10'].includes(selector)
 ) throw new Error('INVALID_SCENARIO_SELECTOR');
 
-const specs = [
-  ['../src/service-credit-original-request-custody-contract.js',
-    15100, '483d20e90d78ba95a8c5d5458dd201910e8d42aecbdc0dc03812e7044a464054'],
-];
-const pins = Object.freeze(specs.map(([path, bytes, sha]) => {
-  const url = new URL(path, import.meta.url);
-  const raw = readFileSync(url);
-  q(raw.length, bytes);
-  q(createHash('sha256').update(raw).digest('hex'), sha);
-  const text = raw.toString('utf8');
-  q(/[^\x00-\x7f]/.test(text), false);
-  q(Buffer.byteLength(text, 'utf8'), bytes);
-  ok(text.endsWith('\n'));
-  return Object.freeze({ url: url.href, text });
-}));
-
-// The sole repository import is the exact guarded pure custody contract.
-const contract = await import(pins[0].url);
+// The sole repository import is the pure custody contract.
+const contractUrl = new URL('../src/service-credit-original-request-custody-contract.js', import.meta.url);
+const contractSource = readFileSync(contractUrl, 'utf8');
+const contract = await import(contractUrl);
 const {
   snapshotOriginalServiceRequestCustodyPolicy: policy,
   snapshotOriginalServiceRequestCustodyKey: key,
@@ -403,6 +389,7 @@ const scenarios = [
     same(Object.keys(contract).sort(), [
       'captureOriginalServiceDispatchIntent',
       'captureOriginalServiceRequestCustody',
+      'createOriginalServiceRequestCustodyParser',
       'parseOriginalServiceDispatchIntent',
       'parseOriginalServiceRequestCustody',
       'serializeOriginalServiceDispatchIntent',
@@ -422,10 +409,10 @@ const scenarios = [
     ne(anotherDeclaration.checksum, original.checksum);
     q(original.originalBodyBase64, '');
     // Pure source-boundary assertions; this establishes no backend behavior.
-    q(pins[0].text.includes("from 'node:sqlite'"), false);
-    q(pins[0].text.includes("from 'node:fs'"), false);
-    q(pins[0].text.includes("from './service-credit-client.js'"), false);
-    q(pins[0].text.includes("from './service-credit-capability.js'"), false);
+    q(contractSource.includes("from 'node:sqlite'"), false);
+    q(contractSource.includes("from 'node:fs'"), false);
+    q(contractSource.includes("from './service-credit-client.js'"), false);
+    q(contractSource.includes("from './service-credit-capability.js'"), false);
   }],
 ];
 

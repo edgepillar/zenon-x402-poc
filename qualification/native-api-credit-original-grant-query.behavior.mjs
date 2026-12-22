@@ -124,3 +124,4 @@ for (const { name, run } of cases) {
   await run();
   console.log(name + ' PASS');
 }
+console.log(JSON.stringify({ qualification: 'NATIVE_ORIGINAL_GRANT_QUERY_DATA', passed: cases.length, failed: 0 }));
