@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `281ab179501131c47ed51cd11dca07172515dc0c`.
+pins the buyer and provider catalog inputs at `783d2f19fc4e67c670465a6f95b34c10b97b93bc`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 3f39fc22fbf65ca38cc7e483cb16f27fc8068c9d1e4f9dea2a0675c8afb62bf5
+  --source-only-sha256 5ca93b670fcace714755427e2462844e309db799037953615207ddf5f884e269
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -56,6 +56,13 @@ budget of a test profile in 0.3 seconds, and the listener stayed closed until a
 restart. The optional [`startPeriodMs`](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#explicit-public-profile)
 renews the budgets after each period. `STATUS` now shows whether the listener
 still accepts connections. There is no limit per client yet.
+
+**One grant lookup from a stranger no longer stops the provider.** The HTTPS
+listener and the [lookup route](docs/ORIGINAL_FUNDING_GRANT_HTTP.md) disagreed
+about the type of a connection token. Any well-formed lookup, even with a made-up
+proof, made the provider refuse all later requests until a restart. No holder
+could look up a grant either. A made-up proof now gets 401, and the holder gets
+the recorded grant.
 
 **The provider can select the current public testnet.** The network was reset on
 6 December, and none of the pinned profiles matched it any more. The newest one

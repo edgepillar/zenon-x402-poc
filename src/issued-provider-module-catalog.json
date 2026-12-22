@@ -2823,8 +2823,8 @@
     },
     {
       "path": "src/service-credit-original-grant-http-downstream-core.js",
-      "bytes": 3917,
-      "sha256": "fecb06c76668df84d3b1f302219e379b952c5c8e349fb3368859e9a96fa3e935",
+      "bytes": 3838,
+      "sha256": "6d22707e5c45af55e8fb9b436a0a780ad9ca693305decbc45406b7c80df98dba",
       "format": "module"
     },
     {

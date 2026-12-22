@@ -14,7 +14,7 @@ export function createOriginalFundingGrantHttpDownstreamCore(httpReader,writeRes
   if(!Object.values(reader).every(callable))fail();const seen=new WeakSet();let held=false,closed=false,busy=false;
   function claim(value){const done=record(value,['success','failure']);if(!Object.values(done).every(callable)||seen.has(value))fail();seen.add(value);return done;}
   function finish(done,clean){try{if(A(clean?done.success:done.failure,undefined,[])!==undefined)held=true;}catch{held=true;}}
-  function context(value){const c=record(value,['peerToken','abort']);if(c.peerToken===null||typeof c.peerToken!=='object'||types.isProxy(c.peerToken)||!Object.isFrozen(c.peerToken)||!callable(c.abort))fail();}
+  function context(value){const c=record(value,['peerToken','abort']);if(typeof c.peerToken!=='symbol'||!callable(c.abort))fail();}
   function readerState(){const state=A(reader.inspect,undefined,[]);if(state===null||typeof state!=='object'||types.isProxy(state)||Object.getPrototypeOf(state)!==Object.prototype||!Object.isFrozen(state))fail();
     const d=D(state,'held');if(!d?.enumerable||!O(d,'value')||typeof d.value!=='boolean')fail();return state;}
   function operation(request,response,transportContext,completion,refused,argc){

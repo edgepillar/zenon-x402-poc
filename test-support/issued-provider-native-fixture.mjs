@@ -27,6 +27,10 @@ import {
   deriveServiceCreditCapabilityCommitment,
 } from '../src/service-credit-capability.js';
 import { SERVICE_CREDIT_HTTP_PATH, SERVICE_CREDIT_HTTP_ROUTE_ID } from '../src/service-credit-http.js';
+import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
+import {
+  captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest,
+} from '../src/service-credit-original-grant-http-binding.js';
 import { ServiceCreditSqliteStore } from '../src/service-credit-sqlite-store.js';
 import { SettlementJournal } from '../src/settlement-journal.js';
 import {
@@ -63,6 +67,7 @@ const CHAIN = structuredClone(OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE);
 const CONFIRMATIONS = 3;
 const now = F(() => Date.now());
 const sha256 = value => createHash('sha256').update(value).digest('hex');
+const digest = (domain, value) => `sha256:${sha256(`${domain}\0${canonicalJson(value)}`)}`;
 const momentumHash = height => sha256(`synthetic momentum ${height}`);
 
 function ed25519() {
@@ -318,14 +323,14 @@ export function createProvider(profile, tls, clock = now, pending = false) {
   return F({ application, calls });
 }
 
-/** An empty POST with the framing that the provider accepts. */
-export function post(port, cert, path, headers = {}) {
+/** An empty request with the framing that the provider accepts. */
+function send(method, port, cert, path, headers = {}) {
   return new Promise((resolve, reject) => {
     const call = request({
       host: '127.0.0.1',
       port,
       path,
-      method: 'POST',
+      method,
       ca: cert,
       agent: false,
       ALPNProtocols: ['http/1.1'],
@@ -346,6 +351,8 @@ export function post(port, cert, path, headers = {}) {
     call.end();
   });
 }
+
+export const post = (...call) => send('POST', ...call);
 
 /**
  * Sends metered requests one at a time with the buyer's own pacing. The
@@ -576,9 +583,18 @@ export async function interruptProvider({ directory, keyPath, certPath }, port) 
   return F({ ...left, profile: { ...left.profile, applicationMode: 'RECORDED', recovery: recoveryPins(left.profile) } });
 }
 
+/** The holder's proof for one request, signed with the capability key. */
+function capabilityProof(request) {
+  const signature = sign(null, createServiceCreditCapabilitySigningBytes(request), CAPABILITY.privateKey);
+  const { grantId, requestId, maxCostUnits } = request;
+  return {
+    proofVersion: 1, grantId, requestId, publicKey: CAPABILITY.publicKey, maxCostUnits, signature: signature.toString('base64url'),
+  };
+}
+
 /** The holder's signed Authorization header for one metered request. */
 export function serviceAuthorization(grantId, requestId) {
-  const signature = sign(null, createServiceCreditCapabilitySigningBytes({
+  const proof = capabilityProof({
     modelVersion: 1,
     grantId,
     requestId,
@@ -587,9 +603,37 @@ export function serviceAuthorization(grantId, requestId) {
     canonicalBodyDigest: `sha256:${sha256('')}`,
     selectedContentType: 'application/json',
     maxCostUnits: 1,
-  }), CAPABILITY.privateKey).toString('base64url');
-  const proof = {
-    proofVersion: 1, grantId, requestId, publicKey: CAPABILITY.publicKey, maxCostUnits: 1, signature,
-  };
+  });
   return `ServiceCredit ${Buffer.from(canonicalJson(proof)).toString('base64url')}`;
+}
+
+/** Looks up the grant that a payment bought. A test can replace parts of the holder's proof. */
+export async function lookUpGrant(profile, port, cert, payment, change = {}) {
+  const { resource, accepted: { network, asset, amount, payTo, extra }, payload } = payment;
+  const { offerId, offerVersion, holderId, capabilityCommitment } = profile.funding.selection;
+  const paymentResourceDigest = digest('zenon-x402-service-credit-payment-resource-v1', resource);
+  const query = {
+    queryVersion: 1,
+    requestId: 'grant.lookup',
+    originalFunding: {
+      transactionId: `zenontx:${payload.transaction.hash}`,
+      network,
+      chainProfile: extra.zenonChain,
+      asset,
+      amount,
+      payee: payTo,
+      offerId,
+      offerVersion,
+      holderId,
+      capabilityCommitment,
+      paymentResourceDigest,
+      paymentRequirementDigest: digest('zenon-x402-service-credit-payment-requirement-v1', payment.accepted),
+      paymentIntentDigest: `sha256:${payload.intentDigest}`,
+      grantFundingCommitment: `sha256:${resource.tags[1]}${resource.tags[2]}`,
+    },
+  };
+  const route = captureOriginalFundingGrantRoute(profile.funding.resourceUrl, paymentResourceDigest);
+  const proof = { ...capabilityProof(captureServiceCreditOriginalFundingGrantQuery(query).request), ...change };
+  const { headers } = createOriginalFundingGrantWireRequest(route, query, proof);
+  return send('GET', port, cert, route.requestTarget, headers);
 }
