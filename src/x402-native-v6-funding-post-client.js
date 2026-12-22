@@ -40,8 +40,8 @@ const SPECIES = DESC(NativePromise, Symbol.species);
  *
  * A cached fulfilled close Promise is historical, not a current handoff permit:
  * snapshot can report later native UNKNOWN without rewriting that Promise.
- * This source graph has NOT run with TLS/SQLite/SDK. No physical-drain, full P1,
- * installed namespace, restart, pilot or production qualification is inferred.
+ * The native buyer test runs this graph over loopback TLS. No physical-drain, full
+ * P1, installed namespace, restart, pilot or production qualification is inferred.
  */
 export async function openNativeOfficialV6FundingPostOriginalPaymentClient(configuration) {
   if (arguments.length !== 1 || !invariant()) fail('configuration_rejected');

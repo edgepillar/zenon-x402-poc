@@ -2451,8 +2451,8 @@
     },
     {
       "path": "src/api-credit-cli.js",
-      "bytes": 7261,
-      "sha256": "0f26d1b1edbfd5d2e4aea24a79328aa5d682fd838cbaaad0bf976af181b04f0b",
+      "bytes": 7489,
+      "sha256": "25340796dedcdf8eedec543bd11a1842ebb1e116af11a51aeb12eef98cd023c6",
       "format": "module"
     },
     {
@@ -2703,8 +2703,8 @@
     },
     {
       "path": "src/original-funding-spending-file-owner.js",
-      "bytes": 13666,
-      "sha256": "f0f68cb0abd45c9c3e806995cc0a0d79f0450d42e3072c77dc3d2e500659e042",
+      "bytes": 13941,
+      "sha256": "ca0ac65835a551ebe3a063a5878b43c0991be926fb95bf01a9cd3e99b8b7cd32",
       "format": "module"
     },
     {
@@ -3003,8 +3003,8 @@
     },
     {
       "path": "src/x402-native-v6-funding-post-client.js",
-      "bytes": 21195,
-      "sha256": "c52992598439e3648650a6742e801f90efa61779ef5353ef7c5c8b01c992e396",
+      "bytes": 21201,
+      "sha256": "9d09d563232d7f9af2e8e7ba80429dc220a3b41e0cfed6be34f641e70f1571f2",
       "format": "module"
     },
     {
@@ -3117,8 +3117,8 @@
     },
     {
       "path": "src/zenon/dynamic-plasma-native-funding-service-client.js",
-      "bytes": 36491,
-      "sha256": "a448c9988f43483bda0775a6f981445900fad3cd986b6fddac5dfceda888b623",
+      "bytes": 36670,
+      "sha256": "d9f18ab04b47240caa3dff2aceb1aa9629df9312a36778af0e1c11bf04a1a33b",
       "format": "module"
     },
     {
@@ -3339,8 +3339,8 @@
     },
     {
       "path": "src/zenon/native-api-credit-operator-launcher.js",
-      "bytes": 7772,
-      "sha256": "ad5b921c53f9364557519214898ad08adae30d800803172b955798cd4191edf5",
+      "bytes": 7813,
+      "sha256": "f62c66545e5e159837561f52d89e92d430cbd0c1759ca06fdcfd2474992bf6f3",
       "format": "module"
     },
     {
@@ -3495,8 +3495,8 @@
     },
     {
       "path": "src/zenon/sdk105-native-api-credit-application.js",
-      "bytes": 12720,
-      "sha256": "51588a7a0772281cc48ad1730854c7f239b6c67e0e2440678543b4fa78bf1210",
+      "bytes": 12763,
+      "sha256": "032da255f33ad079ad3403b6d98f1c714e68e569bd22dd00282652c519381cd1",
       "format": "module"
     },
     {

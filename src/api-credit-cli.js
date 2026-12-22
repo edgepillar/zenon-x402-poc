@@ -46,6 +46,10 @@ export async function runApiCreditCli(argv) {
       if (state !== 'READY' || admission.readNativeApiCreditPackageAdmissionState() !== 'READY') {
         process.stderr.write('API_CREDIT_OPERATOR_PACKAGES_UNKNOWN\n'); return 4;
       }
+      // ws looks for two optional native addons, and npm installs them. The
+      // catalog refuses native code, so tell ws not to look.
+      process.env.WS_NO_BUFFER_UTIL = '1';
+      process.env.WS_NO_UTF_8_VALIDATE = '1';
       await import('./api-credit-native-package-entries.js');
       packageState = admission.readNativeApiCreditPackageAdmissionState;
       if (packageState() !== 'READY') {

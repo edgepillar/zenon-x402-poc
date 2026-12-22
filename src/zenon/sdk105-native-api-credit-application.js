@@ -1,4 +1,5 @@
-// SOURCE ONLY; this complete native binding has not been executed.
+// The native buyer test runs the non-DP binding on a loopback chain. The DP
+// binding has not been executed.
 import { createApiCreditPurchasedGrantRecoveryApplication, createApiCreditNonDpPurchasedGrantRecoveryApplication } from '../api-credit-funding-grant-recovery-application.js';
 import { types } from 'node:util';
 import { decodeApiCreditOriginalGrantQueryProfile, releaseApiCreditOriginalGrantQueryProfile } from '../api-credit-original-grant-query-profile.js';

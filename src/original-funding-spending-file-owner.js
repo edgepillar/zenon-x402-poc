@@ -14,6 +14,9 @@ const EXEC = PROTO.exec, PREPARE = PROTO.prepare, CLOSE = PROTO.close;
 const OWNERS = new Map();
 function fail(code) { const e = new TypeError('ORIGINAL_SPENDING_FILE_' + code); Object.defineProperty(e, 'stack', { value: e.message }); throw F(e); }
 function identity(s) { return [s.dev, s.ino, s.uid, s.gid, s.mode, s.nlink].map(String).join(':'); }
+// On macOS the link count of a directory grows with every file in it, also
+// with the store's own. The guard compares the names in the directory instead.
+function directoryIdentity(s) { return [s.dev, s.ino, s.uid, s.gid, s.mode].map(String).join(':'); }
 /** Own one dedicated private file/connection and the actual SQLite backend.
  * Never create a directory, adopt an existing file in CREATE_NEW, migrate,
  * unlink a journal, retry an unknown close or claim a filesystem/OS lease. */
@@ -72,8 +75,8 @@ function openFile(configuration, signerCustodyEnabled, signerContextEnabled = fa
       const s = lstatSync(at, { bigint: true }); if (!s.isDirectory() || s.isSymbolicLink()) fail('DIRECTORY');
       if (at === c.allowedRoot) {
         if (s.uid !== uid || (s.mode & 0o777n) !== 0o700n || String(s.dev) !== c.filePolicy.expectedDevice) fail('DIRECTORY');
-        if (rootIdentity !== null && identity(s) !== rootIdentity) fail('DIRECTORY_IDENTITY');
-        rootIdentity ??= identity(s);
+        if (rootIdentity !== null && directoryIdentity(s) !== rootIdentity) fail('DIRECTORY_IDENTITY');
+        rootIdentity ??= directoryIdentity(s);
       }
       const parent = dirname(at); if (parent === at) break; at = parent;
     }

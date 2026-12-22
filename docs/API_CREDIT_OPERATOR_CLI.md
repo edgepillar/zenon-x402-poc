@@ -9,8 +9,16 @@ node src/api-credit-cli.js --profile-fd 3 --key-fd 4 --input-fd 5 --output-fd 6 
 This is the single proposed operator entry for the fixed API-credit product.
 It is not an accepted installation, native launch or Linux product profile.
 Do not use this command with a real key or payment until those gates pass.
-The command has not been executed as part of its source/DATA qualification.
 The existing `buyer-cli.js` modes retain their separate admission contracts.
+
+The [native test](../test/api-credit-buyer-command.test.mjs) runs this command in
+its own process against the native provider. It reads a synthetic chain, signs
+and sends one payment, looks up its grant, gets 100 results, repeats one and
+closes. The key, the chain and the provider's settlement are synthetic, so this
+is not an acceptance run. The other modes below have no such test yet.
+
+**This command cannot pay on the public testnet yet.** It supports only networks
+on which Dynamic Plasma is inactive, and the public testnet has activated it.
 
 The same source candidate also has an explicit original-funding grant-history
 query mode, with two distinct owned FIFO ends and no key descriptor:
@@ -22,7 +30,7 @@ node src/api-credit-cli.js --funding-grant-query-fd 3 --output-fd 6 --bootstrap-
 Its canonical input retains the original checkpoint/pins, exact grant selection,
 ready read proof and selected provider CA. One query and its own CLOSED receipt
 precede result output; UNKNOWN retains uncertainty and spending reservations.
-It is source/DATA-qualified only; the native CLI has not been executed. See the
+This mode is source/DATA-qualified only and has not been executed. See the
 [query contract](ORIGINAL_FUNDING_GRANT_QUERY_CLI.md). An explicit version-two
 input instead selects only existing spending custody and independently pinned
 original/full-profile expectations. Its source reader closes that same known
@@ -100,8 +108,9 @@ their SDK-free graph and do not require this RUN-only package catalog.
 
 The catalog is source policy, not proof of an installed namespace. No installer,
 cache fallback, old qualification resolver, bare-import override, transformation
-or new authority is selected. The actual native reader/hooks/CLI and ordinary
-installed SDK namespace have not run under this source/DATA qualification.
+or new authority is selected. The native test starts the command from the
+cataloged files plus two optional addons that `npm ci` also installs. `ws` would
+load them, so the command tells it not to. The catalog refuses native code.
 
 ## Bootstrap DATA
 

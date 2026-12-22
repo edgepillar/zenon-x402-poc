@@ -76,8 +76,10 @@ function ed25519() {
   return F({ privateKey, publicKey: raw.toString('base64url') });
 }
 
+const privateKey = byte => Buffer.alloc(32, byte);
+
 function withKey(byte, use) {
-  const key = sdk.KeyPair.fromPrivateKey(Buffer.alloc(32, byte));
+  const key = sdk.KeyPair.fromPrivateKey(privateKey(byte));
   try { return use(key); } finally { key.clear(); }
 }
 
@@ -90,6 +92,9 @@ const ATTESTOR = ed25519();
 const CAPABILITY = ed25519();
 const PAYER = withKey(17, key => key.getAddress().toString());
 export const PAYEE = withKey(18, key => key.getAddress().toString());
+export const PAYER_KEY = F({
+  privateKey: privateKey(17), publicKey: withKey(17, key => Buffer.from(key.getPublicKey()).toString('base64')),
+});
 
 const AUTHORITY_RECORD = canonicalJson({
   authorityRecordVersion: 1,
@@ -126,7 +131,7 @@ const SOURCE = deepFreeze({
   bootstrapCheckpoint: structuredClone(AUTHORITY.bootstrapCheckpoint),
 });
 
-/** A private directory with a one-day certificate for 127.0.0.1. */
+/** A private directory with a one-day certificate for this computer. */
 export function createWorkspace(t) {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'issued-provider-')));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
@@ -136,7 +141,7 @@ export function createWorkspace(t) {
   writeFileSync(config, [
     '[req]', 'prompt=no', 'distinguished_name=dn', 'x509_extensions=v3',
     '[dn]', 'CN=127.0.0.1',
-    '[v3]', 'subjectAltName=IP:127.0.0.1', 'basicConstraints=CA:FALSE', 'extendedKeyUsage=serverAuth', '',
+    '[v3]', 'subjectAltName=IP:127.0.0.1,DNS:localhost', 'basicConstraints=CA:FALSE', 'extendedKeyUsage=serverAuth', '',
   ].join('\n'), { mode: 0o600 });
   const generated = spawnSync('/usr/bin/openssl', [
     'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-sha256', '-nodes',
@@ -368,10 +373,14 @@ export function createServiceClient(port, cert) {
   };
 }
 
-export async function readChallenge(port, cert) {
+export async function readChallengeHeader(port, cert) {
   const reply = await post(port, cert, '/funding');
   assert.equal(reply.statusCode, 402);
-  return decodeB64Json(reply.headers[HEADERS.PAYMENT_REQUIRED.toLowerCase()], { maxEncodedBytes: 8_192 });
+  return reply.headers[HEADERS.PAYMENT_REQUIRED.toLowerCase()];
+}
+
+export async function readChallenge(port, cert) {
+  return decodeB64Json(await readChallengeHeader(port, cert), { maxEncodedBytes: 8_192 });
 }
 
 export async function assertPortReleased(port) {
@@ -607,8 +616,8 @@ export function serviceAuthorization(grantId, requestId) {
   return `ServiceCredit ${Buffer.from(canonicalJson(proof)).toString('base64url')}`;
 }
 
-/** Looks up the grant that a payment bought. A test can replace parts of the holder's proof. */
-export async function lookUpGrant(profile, port, cert, payment, change = {}) {
+/** The holder's signed query for the grant that a payment bought. */
+export function grantQuery(profile, payment) {
   const { resource, accepted: { network, asset, amount, payTo, extra }, payload } = payment;
   const { offerId, offerVersion, holderId, capabilityCommitment } = profile.funding.selection;
   const paymentResourceDigest = digest('zenon-x402-service-credit-payment-resource-v1', resource);
@@ -632,8 +641,14 @@ export async function lookUpGrant(profile, port, cert, payment, change = {}) {
       grantFundingCommitment: `sha256:${resource.tags[1]}${resource.tags[2]}`,
     },
   };
-  const route = captureOriginalFundingGrantRoute(profile.funding.resourceUrl, paymentResourceDigest);
-  const proof = { ...capabilityProof(captureServiceCreditOriginalFundingGrantQuery(query).request), ...change };
-  const { headers } = createOriginalFundingGrantWireRequest(route, query, proof);
+  const { request } = captureServiceCreditOriginalFundingGrantQuery(query);
+  return { query, digest: request.canonicalBodyDigest, proof: capabilityProof(request) };
+}
+
+/** Asks the provider for that grant. A test can replace parts of the holder's proof. */
+export function lookUpGrant(profile, port, cert, payment, change = {}) {
+  const { query, proof } = grantQuery(profile, payment);
+  const route = captureOriginalFundingGrantRoute(profile.funding.resourceUrl, query.originalFunding.paymentResourceDigest);
+  const { headers } = createOriginalFundingGrantWireRequest(route, query, { ...proof, ...change });
   return send('GET', port, cert, route.requestTarget, headers);
 }

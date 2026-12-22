@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `783d2f19fc4e67c670465a6f95b34c10b97b93bc`.
+pins the buyer and provider catalog inputs at `b1646a50e108581e947fb2d9f888d5580fb10357`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 5ca93b670fcace714755427e2462844e309db799037953615207ddf5f884e269
+  --source-only-sha256 00caa2a89fcbc97fb626b0461d1b4c9ff5650b9aa6ccf01bd27f5e4ad37f1b61
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -39,9 +39,19 @@ and stops. A new process then replays all 100 results without another
 settlement, debit or execution. The facilitator, chain observations and keys
 are synthetic. The [provider command](test/issued-provider-command.test.mjs)
 starts from an installation with only the cataloged files, serves its challenge
-and stops. The buyer application takes no part and no payment has passed through
-the command, so G1 remains open. A [separate workflow](.github/workflows/installed-tests.yml)
-runs both tests on pull requests and `main`.
+and stops. No payment has passed through this command, so G1 remains open. A
+[separate workflow](.github/workflows/installed-tests.yml) runs the native tests
+on pull requests and `main`.
+
+**The buyer command completes a purchase.** It had never run, and three mistakes
+stopped it on every system: the client checked an owner that its own store
+admission had reserved, read a setting that it had already cleared, and refused
+to start after a normal `npm ci`. On macOS its budget store also rejected its own
+new file. The [native test](test/api-credit-buyer-command.test.mjs) now starts the
+[command](docs/API_CREDIT_OPERATOR_CLI.md) as an operator would. It signs one
+payment, gets 100 results from the native provider, repeats one and closes. The
+key, the chain and the settlement are synthetic. The command cannot pay on the
+public testnet yet, because it needs a network without Dynamic Plasma.
 
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator
