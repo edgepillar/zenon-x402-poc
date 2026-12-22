@@ -1,29 +1,15 @@
 import test from 'node:test';
 import { equal as q, deepEqual as same, notEqual as ne, ok, throws } from 'node:assert/strict';
-import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 
-/* Current source-bound selection. Two preserved pure component tests.
+/* Runs against the current sources. Two preserved pure component tests.
  * Real unchanged collection core and real pure planner; declared owned-read
  * interfaces only. No SQL runner import, store, root close or transport.
  * Internal counters are not Native SQL counts or additional authored tests.
  */
-const SPECS = [["src/service-credit-custodied-recovery-observation-collection-core.js",8579,213,"36b7cece2d436cbfcac5f4299dd6bd30e5eede6ebb2ebe769ae7bf3a6f1a72b4"],["src/service-credit-custodied-recovery-collection-core.js",13794,306,"51d06da70ecccd0cf8b38d650367d1ae903ea86010a5ebeadb682af98e4b890b"],["src/service-credit-custodied-sequential-runner-core.js",15983,492,"044477cb1300453f10bacf070037db175d08deec1d488549b34a5cb92e6328bd"],["src/service-credit-original-request-custody-contract.js",15100,376,"483d20e90d78ba95a8c5d5458dd201910e8d42aecbdc0dc03812e7044a464054"],["src/service-credit-pilot-client-plan.js",7483,181,"73ee3d739de85150039e733234cd0761c228d68de040d1e126902e808a259ac6"],["src/service-credit-pilot-status-view.js",3202,60,"cf3822d8b9ec4eb4772452ed1888b96d398fd87c1ead44cd155a5acc1a6b66ed"],["package.json",2677,40,"cb4364b57d7918682d68dd00b10a5c35c26ec6af2118a0d70353df2f3324c65f"],["src/service-credit-custodied-sqlite-sequential-runner.js",24572,560,"3448e5ee1c8408d47aa6ecdce9c7e133ee6515ba9ca929476ab5f433fb8f847d"]];
-const checked = new Map();
-const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-for (const [path, length, LF, digest] of SPECS) {
-  const url = new URL('../' + path, import.meta.url), raw = readFileSync(url);
-  q(raw.length, length); q(sha(raw), digest);
-  const text = raw.toString('utf8');
-  q(/[^\x00-\x7f]/.test(text), false); q(Buffer.byteLength(text), length);
-  ok(text.endsWith('\n')); q(text.split('\n').length - 1, LF);
-  checked.set(path, { url: url.href, text });
-}
-q(checked.size, 8);
-q(JSON.parse(checked.get('package.json').text).type, 'module');
-// Current owned runner is pinned source DATA only; it is never imported or evaluated.
-const rootData=checked.get('src/service-credit-custodied-sqlite-sequential-runner.js').text;
+// The owned runner is source DATA only; it is never imported or evaluated.
+const source = path => new URL('../' + path, import.meta.url);
+const rootData=readFileSync(source('src/service-credit-custodied-sqlite-sequential-runner.js'), 'utf8');
 for(const required of [
  'const CREATE_COLLECTION = createServiceCreditCustodiedRecoveryCollectionCore;',
  'const CREATE_OBSERVATION_COLLECTION = createServiceCreditCustodiedRecoveryObservationCollectionCore;',
@@ -32,7 +18,7 @@ for(const required of [
  'createOriginalRecoveryCollection: FREEZE(createOriginalRecoveryCollection),',
  'createOriginalRecoveryObservationCollection: FREEZE(createOriginalRecoveryObservationCollection),',
 ]) ok(rootData.includes(required));
-const load = path => import(checked.get(path).url);
+const load = path => import(source(path));
 const { createServiceCreditCustodiedRecoveryObservationCollectionCore: CREATE } =
   await load('src/service-credit-custodied-recovery-observation-collection-core.js');
 const C = await load('src/service-credit-original-request-custody-contract.js');

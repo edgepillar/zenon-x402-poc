@@ -1,8 +1,8 @@
 /* Actual pure writer with declared response capabilities. No SDK/client import,
- * HTTP server, SQLite, key, signature, nonce or native application execution. */
+ * HTTP server, SQLite, key, signature, nonce or native application execution.
+ * The native application test connects it to the funding client. */
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { readFileSync } from 'node:fs';
 import { writeIssuedApplicationResponse as write } from '../src/x402-issued-application-response-writer.js';
 
 const F = Object.freeze, cases = [];
@@ -16,9 +16,7 @@ function response(overrides = {}) {
     setHeader(name, value) { headers.set(name.toLowerCase(), value); },
     end(body) { bodies.push(body); this.writableEnded = true; }, ...overrides };
 }
-const consumer = readFileSync(new URL('../src/service-credit-zenon-funding-post-v1-client.js', import.meta.url), 'ascii');
-assert.ok(consumer.includes("readHeader(response.headers, 'vary') === 'PAYMENT-SIGNATURE'"));
-check('funding BOUND frame meets the source-pinned client metadata contract', () => {
+check('funding BOUND frame has the exact metadata of the funding client contract', () => {
   const r = response(); assert.equal(write(r, frame(), '/funding'), true);
   assert.equal(r.statusCode, 202); assert.deepEqual(r.bodies, ['BOUND']);
   assert.equal(r.headers.get('vary'), 'PAYMENT-SIGNATURE');
@@ -27,6 +25,12 @@ check('funding BOUND frame meets the source-pinned client metadata contract', ()
   assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(r.headers.get('content-length'), '5');
   for (const h of ['payment-required', 'payment-response', 'payment-signature']) assert.equal(r.headers.has(h), false);
+});
+check('settled BOUND frame keeps the official receipt next to the same metadata', () => {
+  const r = response(), receipt = 'ZGVjbGFyZWQtcmVjZWlwdA==';
+  assert.equal(write(r, frame(202, 'BOUND', F({ 'PAYMENT-RESPONSE': receipt })), '/funding'), true);
+  assert.equal(r.headers.get('payment-response'), receipt); assert.equal(r.headers.get('vary'), 'PAYMENT-SIGNATURE');
+  assert.deepEqual(r.bodies, ['BOUND']); assert.equal(r.headers.get('content-length'), '5');
 });
 check('previous combined Vary would fail the exact funding contract', () => {
   assert.notEqual('PAYMENT-SIGNATURE, Authorization', 'PAYMENT-SIGNATURE');

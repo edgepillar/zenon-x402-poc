@@ -1,4 +1,5 @@
-// Runs every JavaScript test file under test/, each in its own process.
+// Runs every JavaScript test file under test/ and every qualification file that
+// needs no explicit selection, each in its own process.
 //
 //   node scripts/run-tests.mjs                       all files
 //   node scripts/run-tests.mjs --shard 2/4           the second of four parts
@@ -7,7 +8,7 @@
 // Install the locked packages first. The required V3 check (npm test) selects
 // a fixed subset and does not replace this run. Python tests are separate.
 import { spawn } from 'node:child_process';
-import { readdirSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import process from 'node:process';
@@ -15,11 +16,16 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const FILE_TIMEOUT_MS = 10 * 60_000;
-const TEST_FILE = /\.test\.m?js$/;
+const TEST_FILE = /\.(?:test\.m?js|behavior\.mjs)$/;
+
+// A qualification file that reads such a variable refuses a plain run. An
+// operator or a script of its own selects its exact runtime and inputs.
+const SELECTION = /\benv\.X402_\w+/;
+const OPTIONAL_SELECTION = new Set(['bounded-json-rpc-result-byte-budget']);
 
 // These files link or replace modules through APIs that Node still gates.
 const FLAGS = new Map([
-  ...['issued-provider-cli-admission', 'managed-journal-owner', 'managed-journal-revision',
+  ...['full-package-link', 'issued-provider-cli-admission', 'managed-journal-owner', 'managed-journal-revision',
     'managed-observer-owner', 'managed-spending-owner'].map(name => [name, '--experimental-vm-modules']),
   ...['service-credit-loopback-response', 'service-credit-recorded-http-adapter']
     .map(name => [name, '--experimental-test-module-mocks']),
@@ -55,20 +61,36 @@ function parseArguments(argv) {
   return options;
 }
 
+const nameOf = file => basename(file).replace(TEST_FILE, '');
+
 /** Large files take longest. Deal them out first, so that the parts finish together. */
 function selectFiles({ files, shard }) {
   if (files.length > 0) return files.map(file => relative(ROOT, join(process.cwd(), file)));
-  const all = readdirSync(join(ROOT, 'test'), { recursive: true })
-    .map(file => join('test', file))
+  const found = ['test', 'qualification']
+    .flatMap(folder => readdirSync(join(ROOT, folder), { recursive: true }).map(file => join(folder, file)))
     .filter(file => TEST_FILE.test(file))
-    .map(file => ({ file, size: statSync(join(ROOT, file)).size }))
-    .sort((a, b) => b.size - a.size || (a.file < b.file ? -1 : 1))
+    .map(file => ({ file, text: readFileSync(join(ROOT, file), 'utf8') }));
+  const all = found
+    .filter(({ file, text }) => file.startsWith('test') || !SELECTION.test(text) || OPTIONAL_SELECTION.has(nameOf(file)))
+    .sort((a, b) => b.text.length - a.text.length || (a.file < b.file ? -1 : 1))
     .map(({ file }) => file);
+  process.stdout.write(`${found.length - all.length} qualification files need an explicit selection and do not run here.\n`);
   return shard === null ? all : all.filter((_, index) => index % shard.count === shard.index);
 }
 
+/** Test files report TAP. Most qualification files print one line of JSON instead. */
+function readCounts(output) {
+  const count = key => Number(new RegExp(`^# ${key} (\\d+)$`, 'm').exec(output)?.[1] ?? NaN);
+  const counts = Object.fromEntries(['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo'].map(key => [key, count(key)]));
+  if (counts.tests > 0) return counts;
+  let summary = {};
+  try { summary = JSON.parse(output.trim().split('\n').at(-1)); } catch {}
+  const pass = summary?.passed === true ? summary.cases : summary?.passed, fail = summary?.failed ?? 0;
+  return { tests: pass + fail, pass, fail };
+}
+
 function run(file) {
-  const name = basename(file).replace(TEST_FILE, ''), flag = FLAGS.get(name);
+  const name = nameOf(file), flag = FLAGS.get(name);
   const started = performance.now();
   return new Promise(resolve => {
     const child = spawn(process.execPath, [
@@ -78,8 +100,7 @@ function run(file) {
     for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => { output += text; });
     child.once('error', error => { output += error.message; });
     child.once('close', (code, signal) => {
-      const count = key => Number(new RegExp(`^# ${key} (\\d+)$`, 'm').exec(output)?.[1] ?? NaN);
-      const counts = Object.fromEntries(['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo'].map(key => [key, count(key)]));
+      const counts = readCounts(output);
       let problem = null;
       if (signal !== null) problem = `stopped by ${signal}`;
       else if (code !== 0) problem = `exit code ${code}`;

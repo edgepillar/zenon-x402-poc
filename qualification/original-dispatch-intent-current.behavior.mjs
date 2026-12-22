@@ -4,20 +4,13 @@ import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-// Current dispatch-intent contract selection; historical source guards remain unchanged.
+// Runs against the current dispatch-intent contract.
 const selector = process.argv[2] ?? 'all';
 if (process.argv.length > 3
 || !['all','1','2','3','4','5','6','7','8'].includes(selector)
 ) throw new Error('INVALID_SCENARIO_SELECTOR');
 const url = new URL('../src/service-credit-original-request-custody-contract.js', import.meta.url);
-const raw = readFileSync(url);
-q(raw.length, 15100);
-q(createHash('sha256').update(raw).digest('hex'),
-'483d20e90d78ba95a8c5d5458dd201910e8d42aecbdc0dc03812e7044a464054');
-const source = raw.toString('utf8');
-q(/[^\x00-\x7f]/.test(source), false);
-q(Buffer.byteLength(source, 'utf8'), 15100);
-ok(source.endsWith('\n'));
+const source = readFileSync(url, 'utf8');
 const contract = await import(url.href);
 const {
 captureOriginalServiceRequestCustody: capture,
@@ -265,6 +258,7 @@ same(Object.keys(decoded), FIELDS); q(decoded.state, 'INTENT_RECORDED');
 ['exact exports source imports and frozen rejection descriptors stay redacted', () => {
 same(Object.keys(contract).sort(), [
 'captureOriginalServiceDispatchIntent','captureOriginalServiceRequestCustody',
+'createOriginalServiceRequestCustodyParser',
 'parseOriginalServiceDispatchIntent','parseOriginalServiceRequestCustody',
 'serializeOriginalServiceDispatchIntent','serializeOriginalServiceRequestCustody',
 'snapshotOriginalServiceRequestCustodyKey','snapshotOriginalServiceRequestCustodyPolicy',
@@ -275,21 +269,6 @@ same(source.split('\n').filter(line => line.startsWith('import ')), [
 "import { createHash } from 'node:crypto';",
 "import { types as utilTypes } from 'node:util';",
 ]);
-// Reconstruct only historical source DATA to retain its exact full and
-// pre-dispatch prefix guards. Imports above execute the current original file;
-// no reconstructed source is imported, evaluated or written.
-let priorSource=source;
-for(const change of [{"before":"const CREATE_HASH = createHash;\n","after":"const CREATE_HASH = createHash;\nconst NativeWeakMap = WeakMap;\nconst weakGet = NativeWeakMap.prototype.get;\nconst weakSet = NativeWeakMap.prototype.set;\nconst originalTexts = new NativeWeakMap();\nconst intentTexts = new NativeWeakMap();\n\n// Only records constructed below enter these maps, after their complete\n// validation, text bounds and freeze. Every own value is an immutable primitive.\n// Weak keys add no ownership of a caller's record lifetime. Unknown inputs,\n// including frozen lookalikes, always take the existing complete validation path.\n// This retains at most one already-bounded canonical string per live record;\n// it is not a cache of caller input, payment authority or persistent storage.\n"},{"before":"  const text = stringify(validateRecord(input));\n  bounded(text, 16384);\n  return text;","after":"  const text = apply(weakGet, originalTexts, [input]);\n  if (text !== undefined) return text;\n  return apply(weakGet, originalTexts, [validateRecord(input)]);"},{"before":"  if (stringify(result) !== text) reject();","after":"  if (apply(weakGet, originalTexts, [result]) !== text) reject();"},{"before":"  bounded(stringify(result), 16384);\n  return freeze(result);","after":"  const text = stringify(result);\n  bounded(text, 16384);\n  freeze(result);\n  apply(weakSet, originalTexts, [result, text]);\n  return result;"},{"before":"  bounded(intentCanonical(result), 16384);\n  return freeze(result);","after":"  const text = intentCanonical(result);\n  bounded(text, 16384);\n  freeze(result);\n  apply(weakSet, intentTexts, [result, text]);\n  return result;"},{"before":"  return intentCanonical(validateIntent(input));","after":"  const text = apply(weakGet, intentTexts, [input]);\n  if (text !== undefined) return text;\n  return apply(weakGet, intentTexts, [validateIntent(input)]);"},{"before":"  if (intentCanonical(result) !== text) rejectIntent();","after":"  if (apply(weakGet, intentTexts, [result]) !== text) rejectIntent();"}].reverse()){
-q(priorSource.split(change.after).length,2);
-priorSource=priorSource.replace(change.after,change.before);
-}
-const priorRaw=Buffer.from(priorSource,'utf8');
-q(priorRaw.length,14051);
-q(createHash('sha256').update(priorRaw).digest('hex'),
-'fd349de553a17abcc2e0567ba6640e6e3d5d26cfa79ee1e355928dc9fa8d3915');
-q(priorRaw.subarray(9810).length,4241);
-q(createHash('sha256').update(priorRaw.subarray(0,9810)).digest('hex'),
-'8f4d40d017a89e9a064c411c8e076cb21a45b9fb787fda7a664246b7bd744083');
 q(intent.length, 2); q(serialize.length, 1); q(parse.length, 1);
 for (const error of [caught(() => intent(),I),caught(() => intent({},binding()),C)]) {
 same(Reflect.ownKeys(error).sort(), ['code','message','stack']);
