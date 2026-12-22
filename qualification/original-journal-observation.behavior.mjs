@@ -83,7 +83,22 @@ check('journal-observation-nonclosed-or-active-provider-never-writes',async()=>{
 check('journal-observation-unreleased-native-metrics-prevent-custody',async()=>{const f=fixture({view(s){const v=clone(cleanView(s));v.ingress.trackedSockets=1;return deep(v);}});await held(f);assert.equal(f.s.writes+f.s.journalReads,0);});
 check('journal-observation-current-closed-view-is-rechecked-after-close-await',async()=>{const f=fixture({view(s){return deep({...cleanView(s),uncertain:s.inspections>1});}});await held(f);assert.equal(f.s.writes+f.s.journalReads,0);});
 check('journal-observation-independent-outcome-pin-is-checked-before-reservation',async()=>{const f=fixture({configure(c){c.expectation={...c.expectation,outcomeRecordDigest:'sha256:'+'0'.repeat(64)};}});await held(f);assert.equal(f.s.writes+f.s.journalReads,0);});
-check('journal-observation-zero-budget-and-existing-settled-state-never-call-journal',async()=>{for(const options of [{maximum:0},{phase:'SETTLED'},{phase:'OBSERVATION_IN_FLIGHT'}]){const f=fixture(options),before=f.s.raw;await assert.rejects(f.owner.observe());assert.equal(f.owner.snapshot().held,false);assert.equal(f.s.raw,before);assert.equal(f.s.writes+f.s.journalReads,0);await f.owner.close();}});
+check('journal-observation-zero-budget-and-existing-settled-state-never-call-journal',async()=>{for(const options of [{maximum:0},{phase:'SETTLED'}]){const f=fixture(options),before=f.s.raw;await assert.rejects(f.owner.observe());assert.equal(f.owner.snapshot().held,false);assert.equal(f.s.raw,before);assert.equal(f.s.writes+f.s.journalReads,0);await f.owner.close();}});
+check('journal-observation-finishes-an-interrupted-observation-under-its-own-entry', async () => {
+  const options = { phase: 'OBSERVATION_IN_FLIGHT', maximum: 1 };
+  const f = fixture(options), interrupted = inspect(f.s.raw);
+  assert.deepEqual([interrupted.phase, interrupted.observations], ['OBSERVATION_IN_FLIGHT', 1]);
+  const { history } = await f.owner.observe();
+  assert.deepEqual([history.phase, history.observations], ['SETTLED', 1]);
+  assert.deepEqual([f.s.journalReads, f.s.writes], [1, 1]);
+  await f.owner.close();
+  // Without the confirmations the last entry of the budget is still used up.
+  const early = fixture({ ...options, minimum: 3, confirmations: 2 });
+  assert.equal((await early.owner.observe()).history.phase, 'EXHAUSTED');
+  await assert.rejects(early.owner.observe());
+  assert.equal(early.s.journalReads, 1);
+  await early.owner.close();
+});
 check('journal-observation-lost-reservation-ack-retains-count-without-reading-journal',async()=>{const f=fixture({cas(s,d,p,o,e,n){s.raw=n;throw Error('declared lost claim');}});await held(f);assert.equal(inspect(f.s.raw).phase,'OBSERVATION_IN_FLIGHT');assert.equal(inspect(f.s.raw).observations,1);assert.equal(f.s.journalReads,0);});
 check('journal-observation-strict-cas-refuses-a-stale-identical-claim',async()=>{const f=fixture({cas(s,d,p,o,e,n){s.raw=n;assert.equal(s.raw,e);}});await held(f);assert.equal(f.s.writes,1);assert.equal(f.s.journalReads,0);});
 check('journal-observation-missing-claim-readback-does-not-fall-back-to-a-second-claim',async()=>{const f=fixture({read(s){return s.reads>1?null:s.raw;}});await held(f);assert.equal(f.s.writes,1);assert.equal(f.s.journalReads,0);});

@@ -77,12 +77,11 @@ The buyer waits about a minute between the payment and the first request. A
 payment that the network would refuse, for example because the buyer owns too
 little, gets the reason as its reply, and the provider keeps waiting.
 
-Stop the provider with Ctrl-C and start it again with the same command. It then
-serves the rest of the grant.
-
-**Do not stop it between the payment and the line `Serving`.** The payment and its
-record stay in the directory, but the provider cannot activate the grant after a
-restart yet.
+Stop the provider with Ctrl-C whenever you like. Started again with the same
+command, it continues where it stopped: it waits for the payment, completes a
+payment that it had accepted, or serves the rest of the grant. The payment is
+never taken twice. If the command ends by itself, for example because the node
+did not answer, start it again.
 
 ## What runs behind it
 
@@ -90,4 +89,11 @@ The second command starts the [provider command](ISSUED_PROVIDER_OPERATOR_CLI.md
 and its [observer](ISSUED_PROVIDER_OPERATOR_CLI.md#observe-the-payment) and sends
 the control requests that an operator would send. The
 [test](../test/issued-provider-run.test.mjs) sells 100 requests on a synthetic
-node with active Dynamic Plasma, kills the command on the way and continues.
+node with active Dynamic Plasma. It kills the command before the payment, during
+its settlement and while it serves, and lets the node fail in between.
+
+After a stop, the command first takes the port of the provider, so that no second
+one works on the same sale. It asks the network for the payment that the provider
+accepted. Only if the network never got it, it sends the same signed block again,
+and never for an offer that has expired. The provider command then completes its
+own record of the payment.

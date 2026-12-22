@@ -61,10 +61,12 @@ not exist there.
 **Two commands set up a provider and run a whole sale.** A provider needed a
 profile that only the tests could write. The [setup command](docs/PREPAID_PROVIDER.md)
 makes it from eight settings, and the run command waits for the payment, observes
-it, activates the grant and serves the requests. The
-[test](test/issued-provider-run.test.mjs) kills it after 60 of 100 requests and
-continues. A provider that stops between the payment and the activation still
-cannot activate the grant afterwards.
+it, activates the grant and serves the requests. The run command can stop at any
+time and continues from what the provider recorded. The
+[test](test/issued-provider-run.test.mjs) stops it before the payment, during its
+settlement, at the last check of the confirmations and after 60 of 100 requests.
+Before, a stop between the payment and the activation left a paid buyer without a
+grant.
 
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator

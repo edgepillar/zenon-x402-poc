@@ -23,16 +23,20 @@ const TP = Object.getPrototypeOf(Uint8Array.prototype),
   SET = TP.set,
   FILL = Buffer.prototype.fill;
 const REGISTER = InMemoryServiceCreditModel.prototype.registerOffer;
+const BEFORE_PAYMENT = F([
+  'admitCommittedServiceGrant',
+  'resumeOriginalSettlement',
+  'activateOriginalCommittedFunding',
+  'selectOriginalActivationObserver'
+]);
 const METHODS = F({
-  FRESH: F([
-    'admitCommittedServiceGrant',
-    'resumeOriginalSettlement',
-    'activateOriginalCommittedFunding',
-    'selectOriginalActivationObserver'
-  ]),
+  FRESH: BEFORE_PAYMENT,
+  UNPAID: BEFORE_PAYMENT,
   RECORDED: F([
     'admitCommittedServiceGrant',
     'resumeOriginalSettlement',
+    'activateOriginalCommittedFunding',
+    'selectOriginalActivationObserver',
     'inspectOriginalCommittedServiceGrant',
     'admitOriginalCommittedServiceGrant',
     'admitOriginalCommittedServiceGrantResults',
@@ -236,10 +240,13 @@ export function captureIssuedProviderOwnedConfiguration(options) {
     offer = A(REGISTER, model, [c.offer]);
   if (offer.offerId !== selected.offerId || offer.offerVersion !== selected.offerVersion)
     fail();
-  const recovery = c.applicationMode === 'FRESH'
+  // UNPAID is FRESH again on the stores that it created. The provider itself
+  // still refuses to start when one of them holds a payment.
+  const applicationMode = c.applicationMode === 'UNPAID' ? 'FRESH' : c.applicationMode;
+  const recovery = applicationMode === 'FRESH'
     ? null
     : captureIssuedFundingGrantRecoveryExpectation(c.recovery);
-  if (c.applicationMode === 'FRESH' && c.recovery !== null) fail();
+  if (applicationMode === 'FRESH' && c.recovery !== null) fail();
   let observation = null;
   if (['JOURNAL', 'WITNESSED'].includes(c.applicationMode)) {
     const v = fields(
@@ -255,7 +262,7 @@ export function captureIssuedProviderOwnedConfiguration(options) {
   try {
     const key = copyBytes(material.key, copies), cert = copyBytes(material.cert, copies);
     const configuration = F({
-      applicationMode: c.applicationMode,
+      applicationMode,
       executionSetup,
       storageMode: c.applicationMode === 'FRESH' ? 'CREATE_NEW' : 'OPEN_EXISTING',
       serviceStore: F(s),

@@ -8,7 +8,7 @@ not close G0/G1/G2, authenticate a chain or qualify Linux/product operation.
 
 Bootstrap version 1 retains JOURNAL_ONLY. Version 2 requires an explicit
 funding.pendingObservationMode, either JOURNAL_ONLY or ORIGINAL_RPC. RPC mode
-is restricted to FRESH. No restored process obtains live continuation from a
+is restricted to FRESH and UNPAID. No restored process obtains live continuation from a
 historical ACK, witness, journal record or new configuration field.
 
 The actual intake reserves and reads back its durable observation before the

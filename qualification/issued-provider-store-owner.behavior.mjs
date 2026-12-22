@@ -55,7 +55,19 @@ async function heldStart(f){await assert.rejects(f.owner.start());assert.equal(f
 
 check('owned-provider-configuration-and-owner-creation-have-no-operational-callbacks',async()=>{const x=configuration(),selected=capture(x.c),f=fixture();assert.equal(x.spies.calls,0);assert.deepEqual(f.s.trace,[]);assert.equal(selected.configuration.storageMode,'CREATE_NEW');assert.equal(selected.methods.includes('activateOriginalCommittedFunding'),true);selected.release();await f.owner.close();});
 check('owned-provider-configuration-captures-paths-offer-and-bounds-before-entry',()=>{const x=configuration();for(const change of [c=>c.intakeStore.databasePath=c.serviceStore.databasePath,c=>c.serviceStore.maxGrants=2,c=>c.serviceStore.maxRequests=99,c=>c.serviceStore.maxOffers=2,c=>c.intakeStore.testHooks={},c=>c.offer.offerVersion++,c=>c.recovery={boundRowDigest:'sha256:'+'0'.repeat(64),outcomeRecordDigest:'sha256:'+'0'.repeat(64)}]){const v=configuration();change(v.c);assert.throws(()=>capture(v.c));assert.equal(v.spies.calls,0);}assert.equal(x.spies.calls,0);});
-check('owned-provider-recorded-mode-is-explicit-existing-only-with-independent-pins',()=>{const x=configuration();x.c.applicationMode='RECORDED';x.c.recovery={boundRowDigest:'sha256:'+'a'.repeat(64),outcomeRecordDigest:'sha256:'+'b'.repeat(64)};const v=capture(x.c);assert.equal(v.configuration.storageMode,'OPEN_EXISTING');assert.equal(v.methods.includes('admitOriginalCommittedServiceGrant'),true);assert.equal(v.methods.includes('activateOriginalCommittedFunding'),false);assert.equal(x.spies.calls,0);v.release();});
+check('owned-provider-recorded-mode-is-explicit-existing-only-with-independent-pins',()=>{const x=configuration();x.c.applicationMode='RECORDED';x.c.recovery={boundRowDigest:'sha256:'+'a'.repeat(64),outcomeRecordDigest:'sha256:'+'b'.repeat(64)};const v=capture(x.c);assert.equal(v.configuration.storageMode,'OPEN_EXISTING');assert.equal(v.methods.includes('admitOriginalCommittedServiceGrant'),true);assert.equal(v.methods.includes('activateOriginalCommittedFunding'),true);assert.equal(x.spies.calls,0);v.release();});
+check('owned-provider-unpaid-mode-is-fresh-on-existing-stores', () => {
+  const fresh = capture(configuration().c), { c, spies } = configuration();
+  c.applicationMode = 'UNPAID';
+  const { configuration: unpaid, methods, release } = capture(c);
+  assert.deepEqual([unpaid.applicationMode, unpaid.storageMode, unpaid.recovery], ['FRESH', 'OPEN_EXISTING', null]);
+  assert.deepEqual(methods, fresh.methods);
+  assert.equal(spies.calls, 0);
+  release();
+  fresh.release();
+  c.recovery = { boundRowDigest: `sha256:${'a'.repeat(64)}`, outcomeRecordDigest: `sha256:${'b'.repeat(64)}` };
+  assert.throws(() => capture(c));
+});
 check('owned-provider-configuration-getters-never-run',()=>{const x=configuration();let hooks=0;Object.defineProperty(x.c.serviceStore,'now',{enumerable:true,get(){hooks++;throw Error();}});assert.throws(()=>capture(x.c));assert.equal(hooks,0);assert.equal(x.spies.calls,0);});
 check('owned-provider-tls-byte-copies-are-independent-and-release-clears-only-the-copies',()=>{const x=configuration(),v=capture(x.c),key=v.configuration.transport.tlsMaterial.key,cert=v.configuration.transport.tlsMaterial.cert,first=key[0];x.c.transport.tlsMaterial.key.fill(77);assert.equal(key[0],first);v.release();v.release();assert.equal(key.every(v=>v===0),true);assert.equal(cert.every(v=>v===0),true);assert.equal(x.c.transport.tlsMaterial.key[0],77);assert.equal(x.spies.calls,0);});
 check('owned-provider-claims-before-stores-and-starts-one-actual-selected-root',async()=>{const f=fixture(),a=f.owner.start(),b=f.owner.start();assert.equal(a,b);assert.deepEqual(await a,{status:'LISTENING'});assert.deepEqual(f.s.trace,['claim','service-open','intake-open','provider-open','start']);assert.equal(f.owner.snapshot().phase,'OPEN');assert.equal(f.owner.snapshot().providerStartCalls,1);await f.owner.close();});
@@ -103,7 +115,7 @@ check('owned-provider-operator-admission-is-bounded-without-reentering-target',a
 check('owned-provider-actual-recorded-controller-and-reference-ledger-preserve-100-calls-and-replay-before-store-close',async()=>{
  const f=await recorded(),service=F({declared:'service'}),intake=F({declared:'intake'}),trace=[];let listening=false;
  const root=F({...f.root,start:F(async()=>{await f.root.start();listening=true;return F({status:'LISTENING'});}),snapshot:F(()=>{const v=f.root.snapshot();return F({...v,ingress:view({rootClosed:v.phase==='CLOSED',listening}).ingress});})});
- const owner=create({methods:F(['admitCommittedServiceGrant','resumeOriginalSettlement']),port:F({claim:F(()=> 'CLAIMED'),openServiceStore:F(()=>service),openIntakeStore:F(()=>intake),openProvider:F(async(s,i)=>{assert.equal(s,service);assert.equal(i,intake);return root;}),
+ const owner=create({methods:F(['admitCommittedServiceGrant','resumeOriginalSettlement','selectOriginalActivationObserver']),port:F({claim:F(()=> 'CLAIMED'),openServiceStore:F(()=>service),openIntakeStore:F(()=>intake),openProvider:F(async(s,i)=>{assert.equal(s,service);assert.equal(i,intake);return root;}),
   inspectExecutions:F(()=>F({generation:'OPEN',unresolved:0})),closeIntakeStore:F(s=>{assert.equal(s,intake);assert.equal(f.root.snapshot().phase,'CLOSED');trace.push('intake');}),closeServiceStore:F(s=>{assert.equal(s,service);assert.equal(f.root.snapshot().phase,'CLOSED');trace.push('service');}),release:F(()=>{trace.push('release');})})});
  await owner.start();f.ledger.activate();const id=f.ledger.m.exportState().grants[0].grantId;owner.admitCommittedServiceGrant(id);
  for(let i=0;i<100;i++){f.send(f.serviceRequest('owned.'+i));await flush();}f.send(f.serviceRequest('owned.0'));await flush();assert.equal(f.s.debits,100);assert.equal(f.s.executions,100);assert.equal(f.ledger.m.getGrant(id).consumedUnits,100);

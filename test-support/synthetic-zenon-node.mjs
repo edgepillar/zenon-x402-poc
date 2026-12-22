@@ -17,7 +17,7 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
   // The provider recognizes its network by the first two momentums.
   const known = [ZERO_HASH, zenonChain.genesisMomentumHash, OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE.observationHash];
   const published = [];
-  let frontier = 100, included = Infinity, forkedAfter = Infinity, balance = 2n * BigInt(amount);
+  let frontier = 100, included = Infinity, forkedAfter = Infinity, balance = 2n * BigInt(amount), held = false, refused = null;
   const hashOf = height => known[height] ?? sha256(`synthetic ${height > forkedAfter ? 'fork ' : ''}momentum ${height}`);
   const momentum = height => ({
     version: 1,
@@ -96,7 +96,7 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
     'ledger.getUnconfirmedBlocksByAddress': () => ({ count: 0, list: [], more: false }),
     'ledger.publishRawTransaction': ([transaction]) => {
       published.push(block(transaction));
-      included = frontier + 1;
+      if (!held) included = frontier + 1;
       return null;
     },
     // The first lookup finds the payment published but not yet included. The
@@ -105,7 +105,7 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
       const found = published.find(transaction => transaction.hash === hash);
       if (found === undefined) return null;
       const numConfirmations = frontier - included + 1;
-      if (numConfirmations < 1) frontier = included;
+      if (numConfirmations < 1 && !held) frontier = included;
       return { ...found, confirmationDetail: numConfirmations < 1 ? null : {
         numConfirmations, momentumHeight: included, momentumHash: hashOf(included), momentumTimestamp: included,
       } };
@@ -115,13 +115,20 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
     published,
     advance(momentums) { frontier += momentums; },
     setBalance(value) { balance = value; },
+    /** While it holds payments, no momentum includes them. */
+    hold(value) {
+      held = value;
+      if (!held && published.length > 0) included = frontier + 1;
+    },
+    /** From now on the node answers this method with an error. */
+    refuse(method) { refused = method; },
     checkpoint: () => ({ height: frontier, hash: hashOf(frontier) }),
     /** From here on the node follows another chain with other momentums above this height. */
     fork(height) { forkedAfter = height; },
     call: (method, params) => methods[method](params),
     answer(text) {
       const { id, method, params = [] } = JSON.parse(text);
-      return JSON.stringify({ jsonrpc: '2.0', id, ...Object.hasOwn(methods, method)
+      return JSON.stringify({ jsonrpc: '2.0', id, ...Object.hasOwn(methods, method) && method !== refused
         ? { result: methods[method](params) } : { error: { code: -32_601, message: 'This node has no such method' } } });
     },
   };

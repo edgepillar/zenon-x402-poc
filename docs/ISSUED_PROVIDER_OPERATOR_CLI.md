@@ -146,7 +146,7 @@ bounds; this is not OS cancellation or physical-release qualification.
 
 ## Restore the original resource after expiry
 
-FRESH continues to use the original issuance preparer and actual clock. A new
+FRESH and UNPAID use the original issuance preparer and actual clock. A new
 issuance at or after the configured expiresAt is rejected. No expiry, terms,
 clock or grant policy is refreshed or defaulted.
 
@@ -301,8 +301,8 @@ All top-level fields are required:
   same payment again or another one.
 - Version 1 keeps the exact original funding fields and selects JOURNAL_ONLY.
   Version 2 requires one additional funding.pendingObservationMode field,
-  exactly JOURNAL_ONLY or ORIGINAL_RPC. ORIGINAL_RPC is FRESH-only; recorded,
-  journal and witnessed recovery remain journal-only. There is no default RPC
+  exactly JOURNAL_ONLY or ORIGINAL_RPC. ORIGINAL_RPC is for FRESH and UNPAID;
+  recorded, journal and witnessed recovery remain journal-only. There is no default RPC
   activation or broad maintenance fallback. See the
   [original-only observation contract](ORIGINAL_FUNDING_CHAIN_OBSERVER.md).
 - `chain` is the existing explicit selection, RPC URL and timeout contract from
@@ -338,7 +338,7 @@ All top-level fields are required:
   RUN requires an already initialized dedicated journal. It constructs
   the actual class with immutable existingOnly=true and loads it before store
   startup. A missing file/marker is refused; no initializer or empty replacement
-  is selected. FRESH requires the initial schema (1), revision zero and
+  is selected. FRESH and UNPAID require the initial schema (1), revision zero and
   an empty record list. The load view omits tombstones, so checking the
   list alone could admit a previously used journal. Restored modes continue
   to use the original journal.
@@ -352,7 +352,10 @@ All top-level fields are required:
   Journal loading uses the operation observation budget. A timeout retains
   the pending read and stops startup. RUN never falls back to journal
   provisioning. Native provisioning and lifecycle acceptance remain OPEN.
-- FRESH requires new service/intake files and null recovery/witness. RECORDED,
+- FRESH requires new service/intake files and null recovery/witness. UNPAID is
+  the same provider after a stop before its payment: it opens the stores that
+  FRESH created and serves the same offer. It refuses to start if they hold a
+  payment. RECORDED,
   JOURNAL and WITNESSED require existing stores and independent complete bound
   and official-outcome digest pins. JOURNAL supplies the same journal to the
   existing recovery entry. WITNESSED additionally takes directory, expectedDevice
@@ -457,8 +460,8 @@ are not reset, and a duplicate ID never reenters an operation.
 | Mode | Explicit operations |
 | --- | --- |
 | All | STATUS, CLOSE |
-| FRESH | RESUME, ACTIVATE, CLOSE_RECEIPTS |
-| RECORDED | RESOLVE_INTERRUPTED, READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL |
+| FRESH, UNPAID | RESUME, ACTIVATE, CLOSE_RECEIPTS |
+| RECORDED | ACTIVATE, RESOLVE_INTERRUPTED, READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL |
 | JOURNAL | RESOLVE_INTERRUPTED, READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL, RECONCILE, RECOVER_FIRST |
 | WITNESSED | RESOLVE_INTERRUPTED, READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL, RECONCILE, RECOVER_FIRST, HISTORY |
 
@@ -474,10 +477,13 @@ and recordKey. The filename must be the existing `funding-observer-<hash>.sqlite
 name beneath the selected observer root. At most one actual existing observer
 store is acquired. The existing activation path still verifies original bound
 identity, committed observer evidence and authority; an ACK, BOUND, raw READY
-flag, journal history or a supplied grant ID does not mint authority.
+flag, journal history or a supplied grant ID does not mint authority. A provider
+that stopped after its payment settled activates the grant in RECORDED, with the
+same evidence. The [test](../test/issued-provider-native-application.test.mjs)
+stops before the payment and again before the activation.
 
 RESUME uses only the original pending continuation and the selected observer
-(`JOURNAL_ONLY` or the explicit FRESH `ORIGINAL_RPC` selection). It never
+(`JOURNAL_ONLY` or the explicit `ORIGINAL_RPC` selection). It never
 starts general settlement maintenance.
 
 A payment that needs more than one confirmation is normally still pending after
@@ -727,7 +733,7 @@ obligations and delivery/compensation acceptance remain separate OPEN gates.
 
 ## Expired original funding without grant activation
 
-The existing explicit FRESH ACTIVATE command distinguishes an original intent
+The existing explicit ACTIVATE command distinguishes an original intent
 that is already expired when preparation observes the trusted clock. The
 selected native observer must still match the original row, authority, target,
 chain profile and confirmation policy, with a READY outbox. A READY or SETTLED

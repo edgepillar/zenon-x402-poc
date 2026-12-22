@@ -7,6 +7,8 @@ import { setTimeout, clearTimeout } from 'node:timers';
 import { restoreIssuedFundingGrantApplicationCore } from './x402-issued-funding-grant-application-core.js';
 import { restoreIssuedFundingGrantRecordedBackend,captureIssuedFundingGrantRecoveryExpectation } from './x402-issued-funding-grant-recovery.js';
 import { createIssuedOriginalGrantAdmissionOwner } from './issued-original-grant-admission-owner.js';
+import { createIssuedFundingGrantActivationOwner } from './issued-funding-grant-activation-owner.js';
+import { createIssuedFundingGrantNativeActivationPreparation } from './x402-issued-funding-grant-native-activation.js';
 import { createServiceCreditBoundedHttpsIngressOwnerForIssuedFundingGrant } from './service-credit-bounded-https-ingress-owner.js';
 import { createDurableServiceCreditHttpSession } from './service-credit-durable-http-session.js';
 import { createOriginalFundingGrantNativeHttpDownstream } from './service-credit-original-grant-native-http-downstream.js';
@@ -35,8 +37,9 @@ function readBoundSnapshot(store) {
   brand(store, INTAKE, 'readBoundOfficialSnapshot', BOUND_SNAPSHOT);
   return A(BOUND_SNAPSHOT, store, []);
 }
-/** Fixed native factories only. Explicit pinned history restore. Both SQL stores are borrowed; activation stays
- * external and explicit. Never reopen, replace or force-close a held owner. */
+/** Fixed native factories only. Explicit pinned history restore. Both SQL stores are borrowed. The operator can
+ * activate a settled payment that has no grant yet, with the same evidence as before the restart. Never reopen,
+ * replace or force-close a held owner. */
 export async function restoreIssuedFundingGrantNativeApplication(options){
   if(arguments.length!==1)throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_RECOVERY_CONFIGURATION');
   const c=exact(options,['funding','service','transport','recovery']);
@@ -73,13 +76,17 @@ export async function restoreIssuedFundingGrantNativeApplication(options){
     loadBound:F(store=>readBoundSnapshot(store).rows),
     readCommittedGrant:F((store,id)=>{brand(store,SERVICE,'getGrant',GET);return A(GET,store,[id]);}),
   }));
-  let admission;
+  let admission,activation;
   try{
     admission=createIssuedOriginalGrantAdmissionOwner(F({expectation:recovery,selection,resourceUrl:i.resourceUrl,maximumPendingReconciliations:official.maxPendingReconciliations,
       port:F({providerSnapshot:root.snapshot,providerClose:root.close,readBoundOfficialSnapshot,
         readOriginalFundingGrant:F(identity=>{brand(s.store,SERVICE,'readOriginalFundingGrant',ORIGINAL);return A(ORIGINAL,s.store,[identity]);}),
         admitCommittedServiceGrant:root.admitCommittedServiceGrant,
-        admitCommittedServiceGrantResults:F(id=>root.admitCommittedServiceGrant(id,'RECORDED_RESULT_ONLY'))})}));}
+        admitCommittedServiceGrantResults:F(id=>root.admitCommittedServiceGrant(id,'RECORDED_RESULT_ONLY'))})}));
+    const preparation=createIssuedFundingGrantNativeActivationPreparation(F({intakeStore:i.store,serviceStore:s.store,
+      authorityRecord:i.authorityRecord,deriveFundingTerms:i.deriveFundingTerms,now:i.now}));
+    activation=createIssuedFundingGrantActivationOwner(F({selection,resourceUrl:i.resourceUrl,port:F({providerSnapshot:root.snapshot,
+      providerClose:admission.close,...preparation,admitCommittedServiceGrant:root.admitCommittedServiceGrant})}));}
   catch{try{await root.close();}catch{throw new TypeError('ISSUED_ORIGINAL_GRANT_ADMISSION_CLOSE_HELD');}throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_RECOVERY_CONFIGURATION');}
   // An earlier process may have stopped between the fence and the completion of
   // a request. Resolve it before admission, when no request of this process can
@@ -94,6 +101,6 @@ export async function restoreIssuedFundingGrantNativeApplication(options){
       costPolicyId:A(OFFER,s.store,[{offerId:selection.offerId,offerVersion:selection.offerVersion}]).costPolicyId,
       readExecutions:F(()=>A(EXECUTIONS,s.store,[])),resolveExecutions:F(input=>A(RESOLVE,s.store,[input]))}));
   });
-  return F({...root,close:admission.close,resolveInterruptedExecutions,admitCommittedServiceGrant:admission.admitCommittedServiceGrant,inspectOriginalCommittedServiceGrant:admission.inspectOriginalCommittedServiceGrant,admitOriginalCommittedServiceGrant:admission.admitOriginalCommittedServiceGrant,admitOriginalCommittedServiceGrantResults:admission.admitOriginalCommittedServiceGrantResults,
-    snapshot:F(function snapshot(){if(arguments.length!==0)throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_RECOVERY_CONFIGURATION');return F({...root.snapshot(),originalGrantAdmission:admission.snapshot()});})});
+  return F({...root,close:activation.close,activateOriginalCommittedFunding:activation.activateOriginalCommittedFunding,resolveInterruptedExecutions,admitCommittedServiceGrant:admission.admitCommittedServiceGrant,inspectOriginalCommittedServiceGrant:admission.inspectOriginalCommittedServiceGrant,admitOriginalCommittedServiceGrant:admission.admitOriginalCommittedServiceGrant,admitOriginalCommittedServiceGrantResults:admission.admitOriginalCommittedServiceGrantResults,
+    snapshot:F(function snapshot(){if(arguments.length!==0)throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_RECOVERY_CONFIGURATION');return F({...root.snapshot(),originalGrantAdmission:admission.snapshot(),localActivation:activation.snapshot()});})});
 }
