@@ -25,6 +25,13 @@ const FLAGS = new Map([
     .map(name => [name, '--experimental-test-module-mocks']),
 ]);
 
+// Some tests in these files need macOS and skip themselves elsewhere. A skip in
+// any other file means that a test lost its prerequisites, so Linux refuses it.
+const MACOS_ONLY = new Set([
+  'gate-b-buyer-wallet', 'gate-b-operator-coordinator', 'gate-b-public-ws-inputs',
+  'provider-attestor-bootstrap-gui', 'provider-attestor-development-provision', 'provider-attestor-native-conformance',
+]);
+
 function usage(message) {
   process.stderr.write(`${message}\nUsage: node scripts/run-tests.mjs [--shard INDEX/COUNT] [--jobs COUNT] [FILE...]\n`);
   process.exit(2);
@@ -61,7 +68,7 @@ function selectFiles({ files, shard }) {
 }
 
 function run(file) {
-  const flag = FLAGS.get(basename(file).replace(TEST_FILE, ''));
+  const name = basename(file).replace(TEST_FILE, ''), flag = FLAGS.get(name);
   const started = performance.now();
   return new Promise(resolve => {
     const child = spawn(process.execPath, [
@@ -71,13 +78,16 @@ function run(file) {
     for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => { output += text; });
     child.once('error', error => { output += error.message; });
     child.once('close', (code, signal) => {
-      const count = name => Number(new RegExp(`^# ${name} (\\d+)$`, 'm').exec(output)?.[1] ?? NaN);
-      const counts = Object.fromEntries(['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo'].map(name => [name, count(name)]));
+      const count = key => Number(new RegExp(`^# ${key} (\\d+)$`, 'm').exec(output)?.[1] ?? NaN);
+      const counts = Object.fromEntries(['tests', 'pass', 'fail', 'cancelled', 'skipped', 'todo'].map(key => [key, count(key)]));
       let problem = null;
       if (signal !== null) problem = `stopped by ${signal}`;
       else if (code !== 0) problem = `exit code ${code}`;
       // A file that exits early can succeed without reporting its tests.
       else if (!(counts.tests > 0)) problem = 'no test summary';
+      else if (counts.skipped > 0 && process.platform === 'linux' && !MACOS_ONLY.has(name)) {
+        problem = `${counts.skipped} unexpectedly skipped`;
+      }
       resolve({ file, counts, problem, output, seconds: (performance.now() - started) / 1_000 });
     });
   });
