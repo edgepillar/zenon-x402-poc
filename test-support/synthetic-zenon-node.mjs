@@ -127,11 +127,9 @@ export async function startNode(t, { key, cert }, { requirement, payer, dynamicP
   const reads = createServer({ key, cert, minVersion: 'TLSv1.3' }, async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    const body = chain.answer(Buffer.concat(chunks));
-    response.writeHead(200, {
-      'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body), Connection: 'close',
-    });
-    response.end(body);
+    // Like the public testnet, it sends a chunked reply without its length.
+    response.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
+    response.end(chain.answer(Buffer.concat(chunks)));
   });
   const readPort = await listen(reads);
   t.after(() => reads.close());

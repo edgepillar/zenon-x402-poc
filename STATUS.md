@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `87ace8085f83402f104fd7b598b8128cd5163bb1`.
+pins the buyer and provider catalog inputs at `d2d04f8ffa4fc24285723b778b854839de1203d8`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 c19049fd6365ec145cdf0be2e520c48687ab208fbc355b3b52b1be61fbd55e82
+  --source-only-sha256 97daa64529f0fc62c86ba7502c57a355ff7d335de078a88589d8242f720f4250
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -92,6 +92,11 @@ HTTPS, which a live payment needs. [One page](docs/PUBLIC_TESTNET_PAYMENT.md)
 now leads to a real payment. The [test](test/simple-commands.test.mjs) pays once
 on a synthetic node with active Dynamic Plasma. On the real network both commands
 ran with an empty wallet until the server refused it for the missing balance.
+
+**The buyer and the observer can read the public testnet node.** Their HTTPS
+reader accepted only replies with a declared length. The node sends chunked
+replies, so every read failed. The reader now accepts both kinds of framing with
+the same size limit. Four read-only calls passed on the real node.
 
 **The official x402 client can pay the provider with `fetch`.** Before, only the
 buyer of this project could connect. The HTTPS listener dropped clients without

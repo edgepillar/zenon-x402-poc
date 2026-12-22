@@ -73,6 +73,7 @@ const bufferAlloc = Buffer.alloc;
 const bufferIsBuffer = Buffer.isBuffer;
 const bufferCopy = Buffer.prototype.copy;
 const bufferFill = Buffer.prototype.fill;
+const bufferSubarray = Buffer.prototype.subarray;
 const typedLength = descriptor(prototype(Uint8Array.prototype), 'length').get;
 const decode = TextDecoder.prototype.decode;
 const on = EventEmitter.prototype.on;
@@ -288,6 +289,7 @@ function headerName(value) {
   }
   return lowered;
 }
+// The declared length, or null for a chunked reply. The parser finds its end.
 function responseLength(response) {
   if (field(response, 'httpVersion') !== '1.1' || field(response, 'httpVersionMajor') !== 1
       || field(response, 'httpVersionMinor') !== 1 || field(response, 'statusCode') !== 200) invalid();
@@ -296,6 +298,7 @@ function responseLength(response) {
   const seen = create(null);
   let bytes = 2;
   let length = null;
+  let chunked = false;
   let contentType = false;
   for (let index = 0; index < raw.length; index += 2) {
     const name = headerName(raw[index]);
@@ -308,7 +311,11 @@ function responseLength(response) {
       const character = codeAt(value, offset);
       if (character < 32 || character > 126) invalid();
     }
-    if (name === 'transfer-encoding' || name === 'content-encoding' || name === 'trailer' || name === 'upgrade') invalid();
+    if (name === 'content-encoding' || name === 'trailer' || name === 'upgrade') invalid();
+    if (name === 'transfer-encoding') {
+      if (value !== 'chunked') invalid();
+      chunked = true;
+    }
     if (name === 'connection' && value !== 'close') invalid();
     if (name === 'content-type') {
       if (value !== 'application/json' && value !== 'application/json; charset=utf-8') invalid();
@@ -325,7 +332,9 @@ function responseLength(response) {
       if (length < 1 || length > MAX_BODY) invalid();
     }
   }
-  if (!contentType || length === null || rawArray(field(response, 'rawTrailers'), 0).length !== 0) invalid();
+  // Exactly one kind of framing. Both together could hide a second reply.
+  if (!contentType || chunked === (length !== null)
+      || rawArray(field(response, 'rawTrailers'), 0).length !== 0) invalid();
   return length;
 }
 
@@ -742,20 +751,22 @@ export function createBoundedJsonRpcHttpsExchangeOwner(
       });
       if (!gen.secure || gen.failed || closing || terminal) invalid();
       gen.expectedLength = responseLength(value);
-      gen.buffer = apply(bufferAlloc, Buffer, [gen.expectedLength]);
+      gen.capacity = gen.expectedLength ?? MAX_BODY;
+      gen.buffer = apply(bufferAlloc, Buffer, [gen.capacity]);
       listen(gen, value, 'data', guarded(gen, chunk => {
         if (gen.bodyEnded || gen.failed || closing || terminal || isProxy(chunk) || !apply(bufferIsBuffer, Buffer, [chunk])
             || prototype(chunk) !== Buffer.prototype) invalid();
         const length = apply(typedLength, chunk, []);
-        if (gen.received + length > gen.expectedLength) invalid();
+        if (gen.received + length > gen.capacity) invalid();
         apply(bufferCopy, chunk, [gen.buffer, gen.received]);
         gen.received += length;
       }));
       listen(gen, value, 'end', guarded(gen, () => {
         if (gen.bodyEnded || gen.failed || closing || terminal || field(value, 'complete') !== true
-            || gen.received !== gen.expectedLength || rawArray(field(value, 'rawTrailers'), 0).length !== 0) invalid();
+            || gen.received !== (gen.expectedLength ?? gen.received)
+            || rawArray(field(value, 'rawTrailers'), 0).length !== 0) invalid();
         const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-        gen.text = apply(decode, decoder, [gen.buffer]);
+        gen.text = apply(decode, decoder, [apply(bufferSubarray, gen.buffer, [0, gen.received])]);
         gen.bodyEnded = true;
         cleanup(gen);
       }));
@@ -790,7 +801,7 @@ export function createBoundedJsonRpcHttpsExchangeOwner(
       outward, request: null, response: null, socket: null, agent: null,
       listeners: [], requestBody: null, buffer: null, text: null,
       deadline: 0, cleanupDeadline: 0, deadlineTimer: null, graceTimer: null,
-      received: 0, expectedLength: 0, creating: true, cleaning: false, resuming: false,
+      received: 0, expectedLength: 0, capacity: 0, creating: true, cleaning: false, resuming: false,
       requestStarted: false, requestClosed: false, requestClosedAt: null, socketAssigned: false, socketClosed: false,
       responseClosed: false,
       requestDestroyed: false, responseDestroyed: false, socketDestroyed: false, agentDestroyed: false,

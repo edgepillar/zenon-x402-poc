@@ -3057,8 +3057,8 @@
     },
     {
       "path": "src/zenon/bounded-json-rpc-https-exchange-owner.js",
-      "bytes": 45335,
-      "sha256": "dd0eab71ea0ec9ab4cc593bd23e6e8f474d682a72a957cbd7a9bab3d57277107",
+      "bytes": 45786,
+      "sha256": "7785759ada515b437c8e9a4d483d492ef4c9fb8be790cb0ca25d0f3f718cb981",
       "format": "module"
     },
     {
