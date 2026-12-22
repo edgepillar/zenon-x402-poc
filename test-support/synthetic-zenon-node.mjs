@@ -17,7 +17,7 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
   // The provider recognizes its network by the first two momentums.
   const known = [ZERO_HASH, zenonChain.genesisMomentumHash, OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE.observationHash];
   const published = [];
-  let frontier = 100, included = Infinity, forkedAfter = Infinity;
+  let frontier = 100, included = Infinity, forkedAfter = Infinity, balance = 2n * BigInt(amount);
   const hashOf = height => known[height] ?? sha256(`synthetic ${height > forkedAfter ? 'fork ' : ''}momentum ${height}`);
   const momentum = height => ({
     version: 1,
@@ -91,7 +91,7 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
     'ledger.getAccountInfoByAddress': () => ({
       address: payer,
       accountHeight: 1 + published.length,
-      balanceInfoMap: { [asset]: { token, balance: String(2n * BigInt(amount)) } },
+      balanceInfoMap: { [asset]: { token, balance: String(balance) } },
     }),
     'ledger.getUnconfirmedBlocksByAddress': () => ({ count: 0, list: [], more: false }),
     'ledger.publishRawTransaction': ([transaction]) => {
@@ -114,6 +114,7 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
   return {
     published,
     advance(momentums) { frontier += momentums; },
+    setBalance(value) { balance = value; },
     checkpoint: () => ({ height: frontier, hash: hashOf(frontier) }),
     /** From here on the node follows another chain with other momentums above this height. */
     fork(height) { forkedAfter = height; },

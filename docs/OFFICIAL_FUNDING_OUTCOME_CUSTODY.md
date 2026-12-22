@@ -36,7 +36,8 @@ The pure codec performs no authentication or cryptographic signing.
 
 ## Ordering and uncertainty
 
-1. Actual intake binding commits `BOUND` before any official SDK entry.
+1. The facilitator verifies the payment. Actual intake binding then commits
+   `BOUND` before any official SDK entry.
 2. Strict CAS claims `FIRST_IN_FLIGHT` from an empty selected outcome row.
    The identical proposal from a stale second writer is not another claim.
 3. Exact synchronous acknowledgement and same-row readback precede SDK entry.

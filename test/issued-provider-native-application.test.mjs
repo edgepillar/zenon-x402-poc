@@ -196,6 +196,31 @@ test('forged payments use none of the funding attempts', async t => {
   await assertCleanClose(application, port);
 });
 
+test('a payment that the node refuses or cannot check changes nothing', async t => {
+  const { directory, tls } = createWorkspace(t), port = await freePort();
+  const profile = providerProfile(directory, port);
+  assert.equal(profile.funding.maxIntakeAttempts, 1);
+  const { application, calls, answers } = await startProvider(t, profile, tls);
+  const challenge = await readChallenge(port, tls.cert), payment = signedPayment(challenge);
+  const invalidReason = 'insufficient_payer_balance';
+  answers.push({ isValid: false, invalidReason }, new Error('The node did not answer'));
+
+  const refused = await pay(port, tls.cert, payment);
+  assert.equal(refused.statusCode, 402);
+  assert.deepEqual(decodeB64Json(refused.headers[HEADERS.PAYMENT_REQUIRED.toLowerCase()]), {
+    ...challenge, error: invalidReason,
+  });
+  assert.equal((await pay(port, tls.cert, payment)).statusCode, 503);
+  assert.deepEqual(calls, { verify: 2, settle: 0, observe: 0 });
+  assert.equal(application.snapshot().held, false);
+
+  // The offer is still open, and both requests used none of its attempts.
+  assert.deepEqual(await readChallenge(port, tls.cert), challenge);
+  assert.equal((await pay(port, tls.cert, payment)).statusCode, 202);
+  assert.deepEqual(calls, { verify: 3, settle: 1, observe: 0 });
+  await assertCleanClose(application, port);
+});
+
 test('a payment gets its receipt only after a pending settlement succeeded', async t => {
   const { directory, tls } = createWorkspace(t), port = await freePort();
   const { application, calls } = await startProvider(t, providerProfile(directory, port), tls, undefined, true);

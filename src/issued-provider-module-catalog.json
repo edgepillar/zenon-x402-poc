@@ -2571,8 +2571,8 @@
     },
     {
       "path": "src/issued-provider-native-funding-roles.js",
-      "bytes": 7362,
-      "sha256": "b435022fcccfdbeecdb01bb5de6d2789d9f2f9ca803f8980cbd2521c536c91e7",
+      "bytes": 7554,
+      "sha256": "69ecfe471e76d6bee0d6d85c9a2c2a6ab1104e82c074041a8cd1705e6578e6fd",
       "format": "module"
     },
     {
@@ -2883,8 +2883,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-intake.js",
-      "bytes": 20138,
-      "sha256": "00212a99711f3e554e0f92031394f94aabce79dac0316e3f706e35f2edc062e2",
+      "bytes": 20140,
+      "sha256": "966de923c703f19dea8e53682aa02589923f96c2abfa27cc92d5b64d94f658c7",
       "format": "module"
     },
     {
@@ -2937,8 +2937,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-application-core.js",
-      "bytes": 33968,
-      "sha256": "d3d3d118a9edabafdd0d5720144f57e0b9e70aba8022c55c4bfd1f31be0312a0",
+      "bytes": 34279,
+      "sha256": "26141b7ba44818396a1e1ae14ac31e71ad9333b7b1c69fea8796f7eb1daa97cd",
       "format": "module"
     },
     {
@@ -2985,8 +2985,8 @@
     },
     {
       "path": "src/x402-issued-funding-post-application-binding.js",
-      "bytes": 11392,
-      "sha256": "3aaac91cb127fb267cc7f6cec9f4df37b0fde7264be2ea4f85b43cdd38e85304",
+      "bytes": 11859,
+      "sha256": "4e323b7409e42849b8c75ba07e9ab97fb8906c2a33368c3c54270140af852994",
       "format": "module"
     },
     {
@@ -3003,8 +3003,8 @@
     },
     {
       "path": "src/x402-official-funding-post-intake-composition.js",
-      "bytes": 19437,
-      "sha256": "cd68e55b8e0f6f0265197f4e472df2b9c25cd0007d0a37782b210aa16c153fc2",
+      "bytes": 20475,
+      "sha256": "4db4b252218dbd8e13d0c28afa12ceec49789d89922458509c5bfe5f33a5fe8f",
       "format": "module"
     },
     {
@@ -3045,8 +3045,8 @@
     },
     {
       "path": "src/zenon-payment.js",
-      "bytes": 138201,
-      "sha256": "296314e0c460446ce2a314b5351e06c34824828bce2a954d59f82031c8b1667b",
+      "bytes": 138727,
+      "sha256": "22b3cc7b48ccdf5e6127ae3b4b6e76c8799ac6c80bd2781f0b8e7941bd5e56d3",
       "format": "module"
     },
     {

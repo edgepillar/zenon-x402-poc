@@ -20,8 +20,15 @@ const settle = result => normalizeSelectedSettlementCallbackResult(projectFacili
 
 test('verification results keep only the fields that the official core accepts', () => {
   assert.deepEqual(projectFacilitatorVerification(hidden({ isValid: true, payer })), { isValid: true, payer });
-  assert.deepEqual(projectFacilitatorVerification(hidden({ isValid: false, invalidReason: 'node_not_synchronized', payer: '' })),
-    { isValid: false, invalidReason: 'node_not_synchronized' });
+  assert.deepEqual(projectFacilitatorVerification(hidden({ isValid: false, invalidReason: 'stale_height', payer: '' })),
+    { isValid: false, invalidReason: 'stale_height' });
+});
+
+test('a failure of the node or an unknown error does not refuse the payment', () => {
+  for (const invalidReason of [
+    'node_connection_unavailable', 'node_not_synchronized', 'live_rpc_read_timeout', 'live_runtime_poisoned_restart_required',
+    'operator_trusted_chain_observation_unavailable', 'payer_balance_lookup_failed', 'ECONNRESET',
+  ]) assert.throws(() => projectFacilitatorVerification(hidden({ isValid: false, invalidReason, payer: '' })), TypeError);
 });
 
 test('a settled payment succeeds with exactly the four receipt fields', () => {

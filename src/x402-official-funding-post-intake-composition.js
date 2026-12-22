@@ -26,8 +26,10 @@ const STORE = ZenonFundingIntakeSqliteStore.prototype, CUSTODY_PORT = DESC(STORE
  * Construction can read/write SQL/observer state through the actual intake.
  * No SDK/intake/factory substitute, automatic recovery, signer or default cutover.
  *
- * For an original paid POST: bind through actual intake/preflight FIRST, retain
- * its genuine BOUND result, THEN enter official verification/first settlement.
+ * For an original paid POST: the facilitator verifies a payment that carries
+ * the selected payer's signature. A refused one, or one that nobody could check,
+ * changes nothing. The intake binds a verified one, and only THEN the official
+ * core takes that verification and enters the first settlement.
  * BOUND and official settlement are independent results, NEVER response aliases.
  * No chain publication/inclusion/grant/delivery authority follows from BOUND.
  * Trusted localFacilitator remains an explicit operational capability.
@@ -54,7 +56,7 @@ export async function createDurableOfficialFundingPostIntakeComposition(options)
 }
 async function createComposition(options, durable) {
   if (!invariant()) fail('configuration_rejected');
-  let intake = null, official = null, custody = null, fixed, maxAttempts, budget, route;
+  let intake = null, official = null, custody = null, fixed, maxAttempts, budget, route, verify, verified = null;
   try {
     const c = exact(options,['intake','official','maxIntakeAttempts','closeBudgetMs']);
     const i = exact(c.intake,['store','serviceCreditStore','authorityRecord','deriveFundingTerms','now',
@@ -78,9 +80,11 @@ async function createComposition(options, durable) {
     if (durable) custody = createOfficialFundingPostOutcomeCustody(F({ context:F({ issuedFrame:selected.frame,
       resourceUrl:i.resourceUrl,serviceSelection:selection,maximumPendingReconciliations:sdk.maxPendingReconciliations }),port:custodyPort }));
     // Recheck after intake issuance callbacks, immediately before wrapping.
-    captureSelectedSettlementServerCallbackRoles(sdk.localFacilitator,sdk.validateChallenge,sdk.reconcilePendingSettlement);
+    const roles = captureSelectedSettlementServerCallbackRoles(sdk.localFacilitator,sdk.validateChallenge,sdk.reconcilePendingSettlement);
+    verify = payload => APPLY(roles.verify,roles.receiver,[payload,selected.requirement,selected.paymentRequired]);
+    const localFacilitator = F({ verify:F(() => verified), settle:F((...input) => APPLY(roles.first,roles.receiver,input)) });
     const reservedObserver=custody===null||sdk.reconcilePendingSettlement===null?sdk.reconcilePendingSettlement:custody.bindPendingObserver(sdk.reconcilePendingSettlement);
-    official = await SERVER({ ...sdk, reconcilePendingSettlement:reservedObserver,issuedFrame:selected.frame, resourceUrl:i.resourceUrl, contextLimit:1 });
+    official = await SERVER({ ...sdk, localFacilitator, reconcilePendingSettlement:reservedObserver,issuedFrame:selected.frame, resourceUrl:i.resourceUrl, contextLimit:1 });
   } catch {
     if (custody !== null) { try { if (custody.close() !== undefined) fail('construction_close_unknown'); } catch { fail('construction_close_unknown'); } }
     if (intake !== null) {
@@ -135,6 +139,12 @@ async function createComposition(options, durable) {
     } catch { c.reject(error('operation_unavailable')); }
     return c.promise;
   }
+  /** Null for a verified payment, which the official core can then settle. */
+  async function refuse(payload) {
+    try { verified = await verify(payload); }
+    catch { return F({ phase:'PAYMENT_NOT_VERIFIED', reason:null }); }
+    return verified.isValid === true ? null : F({ phase:'PAYMENT_REFUSED', reason:verified.invalidReason });
+  }
   async function process(captured) {
     if (originalHeader !== null) {
       if (captured.paymentSignature !== originalHeader || cached === null) fail('original_unavailable');
@@ -146,11 +156,18 @@ async function createComposition(options, durable) {
     validatePaymentPayloadEnvelope(payload);
     if (!sameResource(payload.resource,FIXED.resource) || !sameRequirements(payload.accepted,FIXED.requirement))
       fail('original_unavailable');
-    let actualBound;
-    // Anyone can copy the public challenge. Count only a payment that carries
-    // the selected payer's signature, or forged ones would use every attempt.
-    try { actualBound = await IN.bind(payload, () => { attempts++; }); }
-    catch (caught) {
+    let actualBound, refusal = null;
+    // Anyone can copy the public challenge. Check and count only a payment that
+    // carries the selected payer's signature, or forged ones would use every
+    // attempt. A payment that was not verified is not an attempt.
+    try {
+      actualBound = await IN.bind(payload, async () => {
+        refusal = await refuse(payload);
+        if (refusal !== null) fail('payment_refused');
+        attempts++;
+      });
+    } catch (caught) {
+      if (refusal !== null) return refusal;
       // Only the actual intake's known refusals precede SDK entry. They store
       // nothing and made no SDK context/hash claim, so the original can follow.
       if (!knownRefusal(caught)) hold();

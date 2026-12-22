@@ -104,10 +104,22 @@ test('the official client pays the provider command', { timeout: 300_000 }, asyn
       environment: { ZENON_LIVE_ACK: liveAcknowledgement, ZENON_RPC_URL: node.rpcUrl },
     }))));
   const headersOf = reply => name => reply.headers[name.toLowerCase()];
-  const challenge = client.getPaymentRequiredResponse(headersOf(await post(port, tls.cert, '/funding')));
-  const payment = await client.createPaymentPayload(challenge), { hash } = payment.payload.transaction;
+  const prepare = async () => client.createPaymentPayload(
+    client.getPaymentRequiredResponse(headersOf(await post(port, tls.cert, '/funding'))),
+  );
+  const send = paid => post(port, tls.cert, '/funding', client.encodePaymentSignatureHeader(paid));
+
+  // A payment without the money does not use up the offer.
+  node.setBalance(0n);
+  const poor = await send(await prepare());
+  assert.equal(poor.statusCode, 402);
+  assert.equal(client.getPaymentRequiredResponse(headersOf(poor)).error, 'insufficient_payer_balance');
+  assert.equal(node.published.length, 0);
+
+  node.setBalance(BigInt(amount));
+  const payment = await prepare(), { hash } = payment.payload.transaction;
   async function pay() {
-    const reply = await post(port, tls.cert, '/funding', client.encodePaymentSignatureHeader(payment));
+    const reply = await send(payment);
     assert.equal(reply.statusCode, 202);
     return (await client.processPaymentResult(payment, headersOf(reply), reply.statusCode)).settleResponse;
   }

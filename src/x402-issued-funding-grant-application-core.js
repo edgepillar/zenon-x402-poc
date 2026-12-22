@@ -265,6 +265,14 @@ async function createCore(options, ports, restoring) {
     if (!available()) fail('recovery_unknown');
   }
 
+  /** A payment that was not bound changed nothing, so the payer can send it again. */
+  function replyTo(outcome) {
+    const phase = own(outcome, 'phase');
+    if (phase === 'PAYMENT_NOT_VERIFIED') return UNAVAILABLE;
+    if (phase === 'PAYMENT_REFUSED') return binding.getRefusal(own(outcome, 'reason'));
+    return binding.captureBoundOutcome(outcome);
+  }
+
   function finish(done, clean) {
     try {
       if (A(clean ? done.success : done.failure, undefined, []) !== undefined) hold();
@@ -574,8 +582,7 @@ async function createCore(options, ports, restoring) {
           return;
         }
         try {
-          const reply = binding.captureBoundOutcome(value);
-          op.settle(write(op.cell.response, reply, target));
+          op.settle(write(op.cell.response, replyTo(value), target));
         } catch {
           write(op.cell.response, UNAVAILABLE, target);
           op.settle(false);

@@ -109,7 +109,7 @@ function momentum(label, {
   };
 }
 
-function accountInfo(address) {
+function accountInfo(address, blockCount = 0) {
   const token = new sdk.Token(
     'Synthetic',
     'SYN',
@@ -123,7 +123,7 @@ function accountInfo(address) {
     false,
     false,
   );
-  return new sdk.AccountInfo(address, 0, {
+  return new sdk.AccountInfo(address, blockCount, {
     [sdk.ZNN_ZTS.toString()]: new sdk.BalanceInfoListItem(token, 1n),
   });
 }
@@ -1601,7 +1601,9 @@ for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.nam
       assert.equal(next.payload.transaction.height, previous.height + 1);
 
       const verifyAfter = ({ height, hash }) => verify({
-        ...ahead, accountBlock: { ...previous, momentumAcknowledged: { height, hash } },
+        ...ahead,
+        accountBlock: { ...previous, momentumAcknowledged: { height, hash } },
+        account: address => accountInfo(address, previous.height),
       }, next);
       assert.equal((await verifyAfter(stable)).isValid, true);
       assert.equal((await verifyAfter(later)).invalidReason, 'stale_momentum_acknowledgement');

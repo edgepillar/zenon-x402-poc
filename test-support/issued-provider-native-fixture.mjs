@@ -300,10 +300,10 @@ export function providerProfile(directory, port, expiresAt = now() + 3_600_000) 
  * Builds the provider with the same decoder, binder and owned application as
  * its CLI. Only the facilitator is replaced. It accepts the synthetic payment
  * once and reports it as settled, or as pending until the first observation. A
- * test can also supply the clock.
+ * test can also supply the clock, and other answers for the next verifications.
  */
 export function createProvider(profile, tls, clock = now, pending = false) {
-  const calls = { verify: 0, settle: 0, observe: 0 };
+  const calls = { verify: 0, settle: 0, observe: 0 }, answers = [];
   const settled = payment => ({
     success: true, payer: PAYER, transaction: payment.payload.transaction.hash, network: 'zenon:testnet',
   });
@@ -311,7 +311,9 @@ export function createProvider(profile, tls, clock = now, pending = false) {
     localFacilitator: F({
       verify: F(async () => {
         calls.verify += 1;
-        return { isValid: true, payer: PAYER };
+        const answer = answers.shift() ?? { isValid: true, payer: PAYER };
+        if (answer instanceof Error) throw answer;
+        return answer;
       }),
       settle: F(async payment => {
         calls.settle += 1;
@@ -333,7 +335,7 @@ export function createProvider(profile, tls, clock = now, pending = false) {
   const application = createOwnedIssuedFundingGrantNativeApplication(
     bindIssuedProviderOperatorBootstrap(prepared, official, tls, F(clock), null),
   );
-  return F({ application, calls });
+  return F({ application, calls, answers });
 }
 
 /** An empty request with the framing that the provider accepts. */

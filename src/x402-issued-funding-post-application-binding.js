@@ -10,6 +10,7 @@ const SELECT=['offerId','offerVersion','holderId','capabilityCommitment'];
 const OUTCOME=['phase','intake','official','transactionHash','acknowledgementDomainsIndependent','authority','grantActivation','serviceDelivery'];
 const BOUND=['status','transactionHash','observerRecordKey','observerFileName'];
 const TEXT='text/plain; charset=utf-8',HASH=/^[0-9a-f]{64}$/,COMMITMENT=/^sha256:[0-9a-f]{64}$/;
+const REASON=/^[a-z][a-z0-9_]{0,127}$/;
 const RESOURCE_DOMAIN='zenon-x402-service-credit-payment-resource-v1';
 const REQUIREMENT_DOMAIN='zenon-x402-service-credit-payment-requirement-v1';
 
@@ -19,7 +20,8 @@ const REQUIREMENT_DOMAIN='zenon-x402-service-credit-payment-requirement-v1';
  * The native application must hardwire its actual intake/root and store read.
  * Preserve the funding POST-v1 wire contract. A 202 BOUND carries the official
  * PAYMENT-RESPONSE only after the settlement succeeded. A pending or failed one
- * gets no x402 header. Observer filenames/keys never leave in frames.
+ * gets no x402 header. A refused payment gets the same challenge again with the
+ * reason. Observer filenames/keys never leave in frames.
  * A scoped service session is eligible only after a separate actual committed
  * grant matches the same original transaction, issued resource and selection.
  */
@@ -46,6 +48,9 @@ export function createIssuedFundingPostApplicationBinding(options) {
   let held=false,boundHash=null,boundRecord=null,boundObserver=null,phase=null,serviceGrantPinned=false;
   function live(){if(held)fail();}
   const getChallenge=F(function getChallenge(){if(arguments.length!==0)fail();live();return challenge;});
+  const getRefusal=F(function getRefusal(reason){if(arguments.length!==1||typeof reason!=='string'||!REASON.test(reason))fail();live();
+    const {x402Version,resource,accepts}=required;
+    return frame(402,'Payment Required',F({'PAYMENT-REQUIRED':Buffer.from(JSON.stringify({x402Version,error:reason,resource,accepts})).toString('base64')}));});
   const captureBoundOutcome=F(function captureBoundOutcome(input){
     if(arguments.length!==1)fail();live();
     try{
@@ -123,7 +128,7 @@ export function createIssuedFundingPostApplicationBinding(options) {
     return F({issuedFundingPostApplicationBindingVersion:1,held,boundRetained:boundHash!==null,
       transactionHash:boundHash,officialPhase:phase,serviceGrantPinned,issuanceAuthenticated:false,
       committedRecordAuthenticated:false,grantActivation:'NONE',authority:'NONE'});});
-  return F({getChallenge,captureBoundOutcome,captureOriginalActivationObserver,captureCommittedGrant,inspect});
+  return F({getChallenge,getRefusal,captureBoundOutcome,captureOriginalActivationObserver,captureCommittedGrant,inspect});
 }
 function frame(statusCode,body,headers){return F({statusCode,contentType:TEXT,body,headers});}
 function identifier(value){return typeof value==='string'&&value.length<=128&&/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value)&&!value.includes('://');}
