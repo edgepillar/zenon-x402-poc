@@ -16,7 +16,9 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
   const chainIdentifier = Number(zenonChain.chainIdentifier);
   // The provider recognizes its network by the first two momentums.
   const known = [ZERO_HASH, zenonChain.genesisMomentumHash, OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE.observationHash];
-  const hashOf = height => known[height] ?? sha256(`synthetic momentum ${height}`);
+  const published = [];
+  let frontier = 100, included = Infinity, forkedAfter = Infinity;
+  const hashOf = height => known[height] ?? sha256(`synthetic ${height > forkedAfter ? 'fork ' : ''}momentum ${height}`);
   const momentum = height => ({
     version: 1,
     chainIdentifier,
@@ -25,7 +27,7 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
     height,
     timestamp: height,
     data: '',
-    content: [],
+    content: height === included ? published.map(({ address, hash, height: of }) => ({ address, hash, height: of })) : [],
     changesHash: ZERO_HASH,
     publicKey: Buffer.alloc(32).toString('base64'),
     signature: Buffer.alloc(64).toString('base64'),
@@ -70,13 +72,17 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
       activated: dynamicPlasma, enforcementHeight: dynamicPlasma ? PRICES_FROM : 0,
     },
   ];
-  const peer = { publicKey: 'a'.repeat(64), ip: '127.0.0.1' }, published = [];
-  let frontier = 100, included = 0;
+  const peer = { publicKey: 'a'.repeat(64), ip: '127.0.0.1' };
+  const heights = (first, count) => Array.from({ length: Math.min(count, frontier - first + 1) }, (_, index) => first + index);
   const methods = {
     'stats.networkInfo': () => ({ numPeers: 1, self: peer, peers: [peer] }),
     'stats.syncInfo': () => ({ state: 2, currentHeight: frontier, targetHeight: frontier }),
     'ledger.getFrontierMomentum': () => momentum(frontier),
-    'ledger.getMomentumsByHeight': ([height]) => ({ count: frontier, list: [momentum(height)] }),
+    'ledger.getMomentumsByHeight': ([height, count]) => ({ count: frontier, list: heights(height, count).map(momentum) }),
+    'ledger.getMomentumByHash': ([hash]) => {
+      const height = heights(1, frontier).find(known => hashOf(known) === hash);
+      return height === undefined ? null : momentum(height);
+    },
     'embedded.spork.getAll': () => ({ count: sporks.length, list: sporks }),
     'embedded.plasma.getRequiredPoWForAccountBlock': () => (
       { availablePlasma: 84_000, basePlasma: 21_000, requiredDifficulty: 0 }
@@ -93,13 +99,13 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
       included = frontier + 1;
       return null;
     },
-    // Each lookup of the payment takes one momentum. The first one finds it
-    // published but not yet included.
+    // The first lookup finds the payment published but not yet included. The
+    // next momentum includes it. More of them arrive only through "advance".
     'ledger.getAccountBlockByHash': ([hash]) => {
       const found = published.find(transaction => transaction.hash === hash);
       if (found === undefined) return null;
       const numConfirmations = frontier - included + 1;
-      frontier += 1;
+      if (numConfirmations < 1) frontier = included;
       return { ...found, confirmationDetail: numConfirmations < 1 ? null : {
         numConfirmations, momentumHeight: included, momentumHash: hashOf(included), momentumTimestamp: included,
       } };
@@ -108,6 +114,10 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
   return {
     published,
     advance(momentums) { frontier += momentums; },
+    checkpoint: () => ({ height: frontier, hash: hashOf(frontier) }),
+    /** From here on the node follows another chain with other momentums above this height. */
+    fork(height) { forkedAfter = height; },
+    call: (method, params) => methods[method](params),
     answer(text) {
       const { id, method, params = [] } = JSON.parse(text);
       return JSON.stringify({ jsonrpc: '2.0', id, ...Object.hasOwn(methods, method)
@@ -136,6 +146,12 @@ export async function startNode(t, { key, cert }, { requirement, payer, dynamicP
   const sockets = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise((resolve, reject) => { sockets.once('error', reject).once('listening', resolve); });
   t.after(() => sockets.close());
-  sockets.on('connection', socket => socket.on('message', message => socket.send(chain.answer(message))));
-  return { ...chain, readPort, rpcUrl: `ws://127.0.0.1:${sockets.address().port}/` };
+  let paused = false;
+  sockets.on('connection', socket => socket.on('message', message => {
+    if (paused) socket.terminate();
+    else socket.send(chain.answer(message));
+  }));
+  return {
+    ...chain, readPort, rpcUrl: `ws://127.0.0.1:${sockets.address().port}/`, pause(value) { paused = value; },
+  };
 }
