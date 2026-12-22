@@ -286,6 +286,10 @@ All top-level fields are required:
   exact resource/offer/terms/authority before TLS; FRESH also checks absolute expiry, while restored modes require the pinned original resource without a new issuance clock decision.
   Its candidate is not persisted or served; actual intake issuance still
   rechecks its own contract.
+- `funding.maxIntakeAttempts` (1 to 16) counts only payments that carry the
+  selected holder's signature. Anyone can read the public challenge, so a forged
+  payment returns 400 and uses no attempt. A payment after the expiry also
+  returns 400 and does not hold the provider.
 - Version 1 keeps the exact original funding fields and selects JOURNAL_ONLY.
   Version 2 requires one additional funding.pendingObservationMode field,
   exactly JOURNAL_ONLY or ORIGINAL_RPC. ORIGINAL_RPC is FRESH-only; recorded,
@@ -302,6 +306,13 @@ All top-level fields are required:
   Request/connection-start budgets must explicitly cover at least 106 starts
   for the 100-call/replay scenario and protocol overhead; no limit is raised or
   defaulted on the operator's behalf. This is not a capacity claim.
+  Both budgets count every start since the process began, and a connection
+  counts even before TLS. Anyone who can reach the port can therefore use up a
+  budget, and the listener then stays closed until a restart. The optional
+  `startPeriodMs` (1000 to 86400000) renews both budgets after each period. A
+  flood can still delay other clients, but the listener serves them again in the
+  next period. It requires `metricsCounterLimit` 9007199254740991, because the
+  counters cover the whole process. Set it for a provider that others can reach.
   FRESH needs room for four headers on the funding POST and five on
   the subsequent grant lookup. Before reading TLS material the provider
   checks both header sets against the per-request byte limit. The estimate
@@ -420,6 +431,13 @@ are not reset, and a duplicate ID never reenters an operation.
 | RECORDED | RESOLVE_INTERRUPTED, READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL |
 | JOURNAL | RESOLVE_INTERRUPTED, READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL, RECONCILE, RECOVER_FIRST |
 | WITNESSED | RESOLVE_INTERRUPTED, READ_ORIGINAL_GRANT, ADMIT_ORIGINAL_RESULTS, ADMIT_ORIGINAL, RECONCILE, RECOVER_FIRST, HISTORY |
+
+STATUS reports the phase of the HTTPS listener in `listener` while the provider
+is open. `LISTENING` is the normal value. `EXHAUSTED` means that a start budget is
+used up and no client can connect until a restart. `QUARANTINED` means that the
+listener could not confirm an operation. The field is null before the start and
+after the close, and `UNAVAILABLE` if it could not be read. The same reply shows
+[interrupted requests](#resolve-interrupted-requests).
 
 Arguments are null except ACTIVATE, whose argument is exactly observerFileName
 and recordKey. The filename must be the existing `funding-observer-<hash>.sqlite`

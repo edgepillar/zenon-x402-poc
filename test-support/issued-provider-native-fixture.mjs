@@ -281,9 +281,9 @@ export function providerProfile(directory, port, expiresAt = now() + 3_600_000) 
 /**
  * Builds the provider with the same decoder, binder and owned application as
  * its CLI. Only the facilitator is replaced. It accepts the synthetic payment
- * once and reports it as settled.
+ * once and reports it as settled. A test can also supply the clock.
  */
-export function createProvider(profile, tls) {
+export function createProvider(profile, tls, clock = now) {
   const calls = { verify: 0, settle: 0, observe: 0 };
   const official = F({
     localFacilitator: F({
@@ -306,7 +306,7 @@ export function createProvider(profile, tls) {
   });
   const prepared = decodeIssuedProviderOperatorBootstrap(canonicalJson(profile));
   const application = createOwnedIssuedFundingGrantNativeApplication(
-    bindIssuedProviderOperatorBootstrap(prepared, official, tls, now, null),
+    bindIssuedProviderOperatorBootstrap(prepared, official, tls, F(clock), null),
   );
   return F({ application, calls });
 }
@@ -399,6 +399,13 @@ export function signedPayment(challenge) {
     accepted: structuredClone(accepted),
     payload: { transaction, intentDigest },
   };
+}
+
+/** The same payment with a signature that the payer never made. */
+export function forgedPayment(payment) {
+  const forged = structuredClone(payment);
+  forged.payload.transaction.signature = Buffer.alloc(64, 7).toString('base64');
+  return forged;
 }
 
 /** The operator command opens an existing journal and never creates one. */

@@ -2517,8 +2517,8 @@
     },
     {
       "path": "src/issued-provider-chain-selection.js",
-      "bytes": 4138,
-      "sha256": "b965165e5e672c1c3025a9a78e863c87863699559d207406bd0b1c529be70b40",
+      "bytes": 4440,
+      "sha256": "a044a160c31d1197b6ac1fbebd1ce90667b17db6bacc065d244afe838db525f0",
       "format": "module"
     },
     {
@@ -2571,8 +2571,8 @@
     },
     {
       "path": "src/issued-provider-native-funding-roles.js",
-      "bytes": 5952,
-      "sha256": "9c3aa50aca51379822c27ec83d16da27f9e43ff8f1f715aa36ab7ecb0fb63ae5",
+      "bytes": 5917,
+      "sha256": "55c05ee1601da562d568f436ff2bbb449746942edb9ac0a4fe46b9c79e119599",
       "format": "module"
     },
     {
@@ -2595,8 +2595,8 @@
     },
     {
       "path": "src/issued-provider-operator-bootstrap.js",
-      "bytes": 29927,
-      "sha256": "fbcfb94fcfd4394ee78953ca5222f2ab0fb3ce20150b18537295348434622338",
+      "bytes": 29800,
+      "sha256": "1d9fc064be039067ea031e7d3b9b142b4d0563520fd9536eb8dbce2c2f72a07f",
       "format": "module"
     },
     {
@@ -2613,8 +2613,8 @@
     },
     {
       "path": "src/issued-provider-owned-configuration.js",
-      "bytes": 10210,
-      "sha256": "0f2c6556a60d1dbc0a6385fd99c64380e81229f7b439b7a723865760aec731b8",
+      "bytes": 10083,
+      "sha256": "465861820ef704540fee319e212b1c3dfcaddfe1a7eb67d01665ee5001277d79",
       "format": "module"
     },
     {
@@ -2631,8 +2631,8 @@
     },
     {
       "path": "src/issued-provider-store-owner.js",
-      "bytes": 20927,
-      "sha256": "2951acb186e6651fee9302bdb134b9f96605d84620b1a9499ba83620eb1cb63e",
+      "bytes": 21231,
+      "sha256": "7208281f414021b8d525aa4922cef8bedfaf87d14e63bb3bcfb02bbde01f451d",
       "format": "module"
     },
     {
@@ -2715,14 +2715,14 @@
     },
     {
       "path": "src/service-credit-bounded-https-ingress-limits.js",
-      "bytes": 2661,
-      "sha256": "35e2cc603398a929979b2f939f558d43002079038922d6248cc654c425eafb68",
+      "bytes": 3041,
+      "sha256": "2a2ea36a3c62b6b1c12aa745395c0b99e3c2fdb762843b2651ca72d2e199ca81",
       "format": "module"
     },
     {
       "path": "src/service-credit-bounded-https-ingress-owner.js",
-      "bytes": 143261,
-      "sha256": "88f31af7493ebc4f622b72845ce7c33a7ffa3b6cb8e4b8ae78dddd10d8787a45",
+      "bytes": 144512,
+      "sha256": "7f8bcb5dc95e8c7a84cca26055d7449e37f295e4b06f7308a336d397bf9bb54b",
       "format": "module"
     },
     {
@@ -2883,8 +2883,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-intake.js",
-      "bytes": 19817,
-      "sha256": "86982dad3a3d4dfcab885d311f53e0d8bd454d94d1a1cfd17b76b295cbbf1235",
+      "bytes": 20138,
+      "sha256": "00212a99711f3e554e0f92031394f94aabce79dac0316e3f706e35f2edc062e2",
       "format": "module"
     },
     {
@@ -2937,8 +2937,8 @@
     },
     {
       "path": "src/x402-issued-funding-grant-application-core.js",
-      "bytes": 34105,
-      "sha256": "4097bb7abbe806fab2f6b71282c225763faff84d7b1075fa7f5cb09636db5243",
+      "bytes": 33968,
+      "sha256": "d3d3d118a9edabafdd0d5720144f57e0b9e70aba8022c55c4bfd1f31be0312a0",
       "format": "module"
     },
     {
@@ -3003,8 +3003,8 @@
     },
     {
       "path": "src/x402-official-funding-post-intake-composition.js",
-      "bytes": 19224,
-      "sha256": "320fa7a4d6c31151f6365a6a281116777eff4153d0a91682c638af7b2cf1fb97",
+      "bytes": 19437,
+      "sha256": "cd68e55b8e0f6f0265197f4e472df2b9c25cd0007d0a37782b210aa16c153fc2",
       "format": "module"
     },
     {
@@ -3045,8 +3045,8 @@
     },
     {
       "path": "src/zenon-payment.js",
-      "bytes": 135577,
-      "sha256": "ed62ceb8314c7ac2f70f8970080f515cf5eae26b4f5b60ed4c6dc642d5c912d5",
+      "bytes": 134965,
+      "sha256": "dfce16b424b4d05c0747c568e1fabe3567082c47f776e3dfef7221cb027638ce",
       "format": "module"
     },
     {
@@ -3081,8 +3081,8 @@
     },
     {
       "path": "src/zenon/operator-trusted-testnet-profile.js",
-      "bytes": 43153,
-      "sha256": "ec30bbcfc6b443b7839d1306eaae8d7bd25dbbbf616fafd64afcaefa8af1e526",
+      "bytes": 47946,
+      "sha256": "0fa9424cbf0005493cf40b2a9896119519400299425f709511f84e3285d8812b",
       "format": "module"
     }
   ],

@@ -91,6 +91,14 @@ check('owned-provider-status-reads-the-ledger-only-while-open-and-never-stops-th
   answer=invalid;const s=f.owner.snapshot();assert.equal(s.executions,'UNAVAILABLE');assert.equal(s.held,false);assert.equal(s.phase,'OPEN');}
  const before=reads;await f.owner.close();assert.equal(f.owner.snapshot().executions,null);assert.equal(reads,before);
 });
+check('owned-provider-status-reports-a-listener-that-stopped-by-itself',async()=>{
+ let answer=null;const f=fixture({view:s=>answer===null?view(s):answer(view(s))});
+ assert.equal(f.owner.snapshot().listener,null);await f.owner.start();assert.equal(f.owner.snapshot().listener,'LISTENING');
+ answer=v=>F({...v,ingress:F({...v.ingress,phase:'EXHAUSTED'})});assert.equal(f.owner.snapshot().listener,'EXHAUSTED');
+ for(const invalid of [()=>null,()=>F({}),v=>F({...v,ingress:null}),v=>F({...v,ingress:F({phase:1})}),()=>{throw Error('declared read failure');}]){
+  answer=invalid;const s=f.owner.snapshot();assert.equal(s.listener,'UNAVAILABLE');assert.equal(s.held,false);assert.equal(s.phase,'OPEN');}
+ answer=null;await f.owner.close();assert.equal(f.owner.snapshot().listener,null);
+});
 check('owned-provider-operator-admission-is-bounded-without-reentering-target',async()=>{const f=fixture();await f.owner.start();for(let i=0;i<128;i++)f.owner.admitCommittedServiceGrant('declared');assert.throws(()=>f.owner.admitCommittedServiceGrant('declared'));assert.equal(f.s.operatorCalls,128);assert.equal(f.owner.snapshot().held,false);await f.owner.close();});
 check('owned-provider-actual-recorded-controller-and-reference-ledger-preserve-100-calls-and-replay-before-store-close',async()=>{
  const f=await recorded(),service=F({declared:'service'}),intake=F({declared:'intake'}),trace=[];let listening=false;

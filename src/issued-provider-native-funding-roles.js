@@ -7,7 +7,7 @@ import { ExactZenonFacilitator,createZenonOriginalFundingChainObserver } from '.
 import { captureIssuedProviderChainSelection } from './issued-provider-chain-selection.js';
 import { createIssuedProviderSelectedJournalObserver } from './issued-provider-selected-journal-observer.js';
 import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-post-application-binding.js';
-import { PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_PROFILE_NAME } from './zenon/operator-trusted-testnet-profile.js';
+import { isPublicTestnetDynamicPlasmaExecutionPolicy } from './zenon/operator-trusted-testnet-profile.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply;
 const JOURNAL=SettlementJournal.prototype,READ=D(JOURNAL,'getEntrySnapshot').value;
@@ -40,7 +40,7 @@ export function createIssuedProviderNativeFundingRoles(options){
  // bridge's explicit first verify/settle entry may acquire those capabilities.
  const localFacilitator=new ExactZenonFacilitator({environment:selected.environment,operatorTrustedChainPolicy:selected.operatorTrustedChainPolicy,
   journal:c.journal,rpcUrl:selected.boundRpcUrl,rpcTimeoutMs:selected.rpcTimeoutMs,
-  ...(selected.operatorTrustedChainPolicy.profileName===PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_PROFILE_NAME?{expectedPayer:serviceSelection.holderId}:{})});
+  ...(isPublicTestnetDynamicPlasmaExecutionPolicy(selected.operatorTrustedChainPolicy)?{expectedPayer:serviceSelection.holderId}:{})});
  const chainObserver=c.pendingObservationMode==='ORIGINAL_RPC'?createZenonOriginalFundingChainObserver({facilitator:localFacilitator,chainProfile:selected.chainProfile,
   expectedPayer:serviceSelection.holderId,maximumObservations:c.maximumPendingReconciliations,check:c.currentGuard}):null;
  const reader=F(original=>{brand(c.journal);if(c.currentGuard()!==undefined)fail();return chainObserver===null?A(READ,c.journal,[original.authorizationKey,original.transactionHash]):chainObserver.observe(original);});

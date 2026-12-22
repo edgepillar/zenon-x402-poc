@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `20af2087edf933504ad926c3a323f4391655d9d6`.
+pins the buyer and provider catalog inputs at `254894554da6c12dd44135ef117993814c19ec11`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 b5978e0942459aab4185ad14309cfc656c0154598273535544c1205c66539f5b
+  --source-only-sha256 c676ded8cb2a7073c70d4c827ab46cec500152c3c56da95426abd3d9afe8cbab
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -49,6 +49,20 @@ can now [resolve the interrupted request](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#r
 It keeps its one charge, the original request returns its result, and the other
 units work again. Both provider tests kill the process between the fence and the
 result. This applies only to the receipt product.
+
+**An unauthenticated client can no longer stop the provider for good, if the
+operator sets a start period.** 130 bare TCP connections used up the connection
+budget of a test profile in 0.3 seconds, and the listener stayed closed until a
+restart. The optional [`startPeriodMs`](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#explicit-public-profile)
+renews the budgets after each period. `STATUS` now shows whether the listener
+still accepts connections. There is no limit per client yet.
+
+**The provider can select the current public testnet.** The network was reset on
+6 December, and none of the pinned profiles matched it any more. The newest one
+could not be selected at all, because its endpoint has no trailing slash. A
+[new epoch profile](docs/ISSUED_PROVIDER_FUNDING_ROLES.md#public-testnet-epochs)
+passes a read-only check at the public endpoint, including a Dynamic Plasma
+quote. No payment has been made on this network.
 
 **All 44 installed runtime tests passed on [6a150d8f](https://github.com/edgepillar/zenon-x402-poc/commit/6a150d8fdefe13e904a1dcfa2ff96adfb00420ee).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50857429600/job/156969990617)

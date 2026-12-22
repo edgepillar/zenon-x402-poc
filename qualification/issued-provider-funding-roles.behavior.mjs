@@ -11,7 +11,9 @@ import { createSelectedSettlementServerBridgeForOfficialX402Core223 as bridge } 
 import { originalJournalObservationDataFixture as original,originalJournalObservationDataFlush as flush } from './original-journal-observation.behavior.mjs';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME,OPERATOR_TRUST_ACKNOWLEDGEMENT,TESTNET_LIVE_ACKNOWLEDGEMENT,
  OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE,GATE_B_CURRENT_TESTNET_PROFILE_NAME,GATE_B_CURRENT_TESTNET_OPERATOR_TRUST_ACKNOWLEDGEMENT,
- GATE_B_CURRENT_TESTNET_CHAIN_PROFILE } from '../src/zenon/operator-trusted-testnet-profile.js';
+ GATE_B_CURRENT_TESTNET_CHAIN_PROFILE,PUBLIC_TESTNET_EPOCHS,PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_PROFILE_NAME,PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_EVENT_ID,
+ PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_CHAIN_PROFILE,
+ PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_OPERATOR_TRUST_ACKNOWLEDGEMENT,PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ACKNOWLEDGEMENT } from '../src/zenon/operator-trusted-testnet-profile.js';
 
 const F=Object.freeze,checks=[],clone=v=>JSON.parse(JSON.stringify(v));
 function check(id,run){checks.push({id,run});}
@@ -49,6 +51,19 @@ check('provider-selected-journal-input-getters-are-not-invoked',async()=>{const 
 check('provider-selected-journal-wrong-arity-and-closed-state-have-no-read',async()=>{const f=fixture();await assert.rejects(f.owner.observe(...f.args(),true));f.owner.close();f.owner.close();await assert.rejects(f.owner.observe(...f.args()));assert.equal(f.state.reads,0);});
 check('provider-chain-selection-is-explicit-and-environment-is-detached',()=>{const {c,r}=policy(),s=chain(c,r);assert.equal(s.remoteChainAuthenticated,false);assert.equal(s.environment.ZENON_LIVE_ACK,TESTNET_LIVE_ACKNOWLEDGEMENT);assert.equal(s.environment.ZENON_NETWORK_ID,'3');assert.equal(Object.keys(s.environment).length,2);c.rpcUrl='wss://different.invalid/';assert.equal(s.rpcUrl,'wss://operator-selected.invalid/');});
 check('provider-chain-selection-current-profile-reuses-existing-explicit-policy',()=>{const {c,r}=policy(true),s=chain(c,r);assert.deepEqual(s.chainProfile,GATE_B_CURRENT_TESTNET_CHAIN_PROFILE);assert.equal(s.currentNetworkAcceptance,'NOT_ESTABLISHED');});
+check('provider-chain-selection-accepts-each-pinned-network-only-at-its-own-endpoint',()=>{
+ const reset={profileName:PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_PROFILE_NAME,eventId:PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_EVENT_ID,
+  rpcEndpoint:PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,chainProfile:PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_CHAIN_PROFILE};
+ for(const {profileName,eventId,rpcEndpoint,chainProfile} of [reset,...PUBLIC_TESTNET_EPOCHS]){
+  const select=(rpcUrl,network=chainProfile)=>{const {r}=policy();r.extra.zenonChain=clone(network);
+   return chain({selection:{profileName,eventId,rpcEndpoint,operatorTrustAcknowledgement:PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_OPERATOR_TRUST_ACKNOWLEDGEMENT,
+    liveAcknowledgement:TESTNET_LIVE_ACKNOWLEDGEMENT,wssAcknowledgement:PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ACKNOWLEDGEMENT},rpcUrl,rpcTimeoutMs:1000},r);};
+  const s=select(rpcEndpoint);assert.deepEqual(s.chainProfile,chainProfile);assert.equal(s.boundRpcUrl,rpcEndpoint);assert.equal(s.remoteChainAuthenticated,false);
+  const other=rpcEndpoint.endsWith('/')?rpcEndpoint.slice(0,-1):rpcEndpoint+'/';
+  for(const url of [other,'wss://other.invalid/','ws://127.0.0.1:36999/'])assert.throws(()=>select(url));
+  assert.throws(()=>select(rpcEndpoint,GATE_B_CURRENT_TESTNET_CHAIN_PROFILE));
+ }
+});
 check('provider-chain-selection-does-not-default-or-fall-back-on-mismatch',()=>{for(const change of [c=>delete c.selection.profileName,c=>c.selection.profileName='unknown',c=>c.selection.liveAcknowledgement='',c=>c.selection.operatorTrustAcknowledgement='',c=>c.rpcTimeoutMs=0,c=>c.rpcTimeoutMs=60001,c=>c.selection.extra=true]){const {c,r}=policy();change(c);assert.throws(()=>chain(c,r));}const {c,r}=policy();r.extra.zenonChain=clone(GATE_B_CURRENT_TESTNET_CHAIN_PROFILE);assert.throws(()=>chain(c,r));});
 check('provider-chain-selection-refuses-ambiguous-or-unencrypted-remote-endpoints',()=>{for(const url of ['ws://external.invalid/','https://operator-selected.invalid/','wss://operator-selected.invalid/path','wss://user:secret@operator-selected.invalid/','wss://operator-selected.invalid/?x=1','wss://operator-selected.invalid/#x','wss://operator-selected.invalid']){const {c,r}=policy();c.rpcUrl=url;assert.throws(()=>chain(c,r));}const {c,r}=policy();c.rpcUrl='ws://127.0.0.1:36999/';assert.equal(chain(c,r).rpcUrl,c.rpcUrl);});
 check('provider-chain-selection-proxies-and-getters-are-rejected-without-hooks',()=>{const {c,r}=policy();let hooks=0;c.selection=new Proxy(c.selection,{getOwnPropertyDescriptor(){hooks++;throw Error();}});assert.throws(()=>chain(c,r));assert.equal(hooks,0);const v=policy();Object.defineProperty(v.c.selection,'profileName',{enumerable:true,get(){hooks++;throw Error();}});assert.throws(()=>chain(v.c,v.r));assert.equal(hooks,0);});

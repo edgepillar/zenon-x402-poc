@@ -38,8 +38,7 @@ import { captureIssuedProviderChainSelection } from './issued-provider-chain-sel
 import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-post-application-binding.js';
 import { captureIssuedFundingGrantRecoveryExpectation } from './x402-issued-funding-grant-recovery.js';
 import {
-  captureServiceCreditBoundedHttpsIngressLimits,
-  SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_LIMIT_FIELDS
+  captureServiceCreditBoundedHttpsIngressLimits
 } from './service-credit-bounded-https-ingress-limits.js';
 import { captureBuyerOriginalFundingCommandLimits } from './buyer-original-funding-command.js';
 import { measureIssuedProviderControlReplies } from './issued-provider-operator-control.js';
@@ -552,10 +551,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw) {
   text(generation.generationId, 128);
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(generation.generationId)) fail();
   integer(generation.generationVersion, 1, Number.MAX_SAFE_INTEGER);
-  const limits = captureServiceCreditBoundedHttpsIngressLimits(F(fields(
-    transport.limits,
-    SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_LIMIT_FIELDS
-  )));
+  const limits = captureServiceCreditBoundedHttpsIngressLimits(transport.limits);
   if (limits === null) fail();
   if (limits.maxRequestStarts < 106 || limits.maxConnectionStarts < 106) fail();
   const layout = c.applicationMode === 'FRESH'

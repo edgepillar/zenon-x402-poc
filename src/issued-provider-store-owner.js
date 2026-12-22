@@ -584,8 +584,18 @@ export function createIssuedProviderStoreOwner(options) {
     else finish();
     return closing.promise;
   });
-  // A request can seal the ledger while the provider itself stays open. Read
-  // the ledger for each status, but never let that read stop the provider.
+  // The listener and the ledger can stop taking requests while the provider
+  // itself stays open. Report both, but never let that read stop the provider.
+  function listener() {
+    if (phase !== 'OPEN') return null;
+    try {
+      const state = own(own(A(root.snapshot, undefined, []), 'ingress'), 'phase');
+      if (typeof state !== 'string') fail();
+      return state;
+    } catch {
+      return 'UNAVAILABLE';
+    }
+  }
   function executions() {
     if (phase !== 'OPEN') return null;
     try {
@@ -672,6 +682,7 @@ export function createIssuedProviderStoreOwner(options) {
       opening,
       started,
       activeOperations: active,
+      listener: listener(),
       executions: executions(),
       claimed,
       released,

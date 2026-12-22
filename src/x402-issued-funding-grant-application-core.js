@@ -28,8 +28,7 @@ import {
   captureIssuedFundingGrantRequest
 } from './x402-issued-funding-grant-request-binding.js';
 import {
-  captureServiceCreditBoundedHttpsIngressLimits,
-  SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_LIMIT_FIELDS
+  captureServiceCreditBoundedHttpsIngressLimits
 } from './service-credit-bounded-https-ingress-limits.js';
 
 const SERVICE_SELECTION = captureIssuedFundingPostServiceSelection,
@@ -48,7 +47,6 @@ const IS_PROXY = utilTypes.isProxy,
 const THEN = D(PP, 'then'), CTOR = D(PP, 'constructor'), SPECIES = D(NativePromise, Symbol.species);
 const CREDIT = '/service-credit/v1/execute', MAX_ACTIVE = 64;
 const HELD = new Set();
-const LIMITS = SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_LIMIT_FIELDS;
 const BAD = frame(400, 'Bad Request'), UNAVAILABLE = frame(503, 'Service Unavailable');
 const SERVICE_UNAVAILABLE = F({
   statusCode: 503,
@@ -169,7 +167,7 @@ async function createCore(options, ports, restoring) {
 
     // Admit the SAME complete limit contract as the actual native owner before
     // fresh()/FUNDING can enter SQL, issue a challenge or initialize the SDK.
-    const ingressLimits = captureServiceCreditBoundedHttpsIngressLimits(F(exact(t.limits, LIMITS)));
+    const ingressLimits = captureServiceCreditBoundedHttpsIngressLimits(t.limits);
     if (ingressLimits === null) fail('configuration');
     transport = F({
       origin: t.origin,

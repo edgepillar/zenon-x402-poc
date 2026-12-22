@@ -31,9 +31,11 @@ import {
   PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_PROVENANCE,
   PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ACKNOWLEDGEMENT,
   PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
+  PUBLIC_TESTNET_EPOCHS,
   selectPublicTestnetDynamicPlasmaEpochPolicy,
   selectPublicTestnetDynamicPlasmaResetEpochExecutionPolicy,
   selectPublicTestnetDynamicPlasmaResetEpochPolicy,
+  selectPublicTestnetEpochPolicy,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
 
 const PROFILE = Object.freeze({
@@ -467,6 +469,31 @@ function dynamicPlasmaResetEpochOfflinePolicy() {
       PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ACKNOWLEDGEMENT,
   });
 }
+
+// The networks where a payment needs a fresh Dynamic Plasma quote.
+const DYNAMIC_PLASMA_EXECUTION_NETWORKS = Object.freeze([
+  {
+    name: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_PROFILE_NAME,
+    policy: dynamicPlasmaResetEpochExecutionPolicy,
+    profile: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_CHAIN_PROFILE,
+    provenance: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_PROVENANCE,
+    rpcUrl: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
+  },
+  ...PUBLIC_TESTNET_EPOCHS.map(({ profileName, eventId, rpcEndpoint, chainProfile, provenance }) => ({
+    name: profileName,
+    policy: () => selectPublicTestnetEpochPolicy({
+      profileName,
+      eventId,
+      rpcEndpoint,
+      operatorTrustAcknowledgement: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_OPERATOR_TRUST_ACKNOWLEDGEMENT,
+      liveAcknowledgement: ENVIRONMENT.ZENON_LIVE_ACK,
+      wssAcknowledgement: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ACKNOWLEDGEMENT,
+    }),
+    profile: chainProfile,
+    provenance,
+    rpcUrl: rpcEndpoint,
+  })),
+]);
 
 test('active buyer fails closed around SDK 1.0.5 Dynamic Plasma pricing', async t => {
   const fixture = installSyntheticRpc(t);
@@ -1220,14 +1247,12 @@ test('overlapping distinct buyers serialize and queued buyer reads fresh v2 stat
   assert.equal(fixture.state.counters.publish, 0);
 });
 
-test('reset epoch execution policy guards new execution and permits exact recovery', async t => {
+for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.name} policy guards new execution and permits exact recovery`, async t => {
   const fixture = installSyntheticRpc(t);
-  const profile = PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_CHAIN_PROFILE;
-  const policy = dynamicPlasmaResetEpochExecutionPolicy();
+  const profile = network.profile;
+  const policy = network.policy();
   const chainIdentifier = Number(profile.chainIdentifier);
-  const enforcementHeight =
-    PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_PROVENANCE
-      .dynamicPlasmaEnforcementHeight;
+  const enforcementHeight = network.provenance.dynamicPlasmaEnforcementHeight;
   const validHeight = enforcementHeight + 1;
   const validHeightTwo = {
     ...momentum('reset-execution-height-two', {
@@ -1237,8 +1262,7 @@ test('reset epoch execution policy guards new execution and permits exact recove
       nextFusionPrice: 0,
       nextWorkPrice: 0,
     }),
-    hash:
-      PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_PROVENANCE.observationHash,
+    hash: network.provenance.observationHash,
     previousHash: profile.genesisMomentumHash,
   };
   const stable = momentum('reset-execution-stable', {
@@ -1277,7 +1301,7 @@ test('reset epoch execution policy guards new execution and permits exact recove
   const pay = options => createPayment({
     profile,
     operatorTrustedChainPolicy: policy,
-    rpcUrl: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
+    rpcUrl: network.rpcUrl,
     ...options,
   });
   const rejectedWithoutPayload = async (run = pay) => {
@@ -1326,7 +1350,7 @@ test('reset epoch execution policy guards new execution and permits exact recove
         journal,
         environment: ENVIRONMENT,
         operatorTrustedChainPolicy: policy,
-        rpcUrl: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
+        rpcUrl: network.rpcUrl,
         rpcTimeoutMs: 100,
       });
 
@@ -1390,7 +1414,7 @@ test('reset epoch execution policy guards new execution and permits exact recove
     const payer = syntheticPayer(90);
     const environment = {
       ...ENVIRONMENT,
-      ZENON_RPC_URL: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
+      ZENON_RPC_URL: network.rpcUrl,
     };
     reset();
 
@@ -1468,7 +1492,7 @@ test('reset epoch execution policy guards new execution and permits exact recove
       journal,
       environment: ENVIRONMENT,
       operatorTrustedChainPolicy: policy,
-      rpcUrl: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
+      rpcUrl: network.rpcUrl,
       rpcTimeoutMs: 100,
     });
     const verify = async options => {
@@ -1560,7 +1584,7 @@ test('reset epoch execution policy guards new execution and permits exact recove
         journal,
         environment: ENVIRONMENT,
         operatorTrustedChainPolicy: dynamicPlasmaResetEpochOfflinePolicy(),
-        rpcUrl: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
+        rpcUrl: network.rpcUrl,
         rpcTimeoutMs: 100,
       }),
       { code: 'operator_trusted_chain_policy_invalid' },
@@ -1582,7 +1606,7 @@ test('reset epoch execution policy guards new execution and permits exact recove
         journal,
         environment: ENVIRONMENT,
         operatorTrustedChainPolicy: policy,
-        rpcUrl: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
+        rpcUrl: network.rpcUrl,
         rpcTimeoutMs: 100,
         expectedPayer,
       });
@@ -1739,7 +1763,7 @@ test('reset epoch execution policy guards new execution and permits exact recove
       journal,
       environment: ENVIRONMENT,
       operatorTrustedChainPolicy: policy,
-      rpcUrl: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
+      rpcUrl: network.rpcUrl,
       rpcTimeoutMs: 100,
     });
 
@@ -1853,7 +1877,7 @@ test('reset epoch execution policy guards new execution and permits exact recove
           journal,
           environment: ENVIRONMENT,
           operatorTrustedChainPolicy: policy,
-          rpcUrl: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
+          rpcUrl: network.rpcUrl,
           rpcTimeoutMs: 100,
         });
 
@@ -1921,7 +1945,7 @@ test('reset epoch execution policy guards new execution and permits exact recove
           journal,
           environment: ENVIRONMENT,
           operatorTrustedChainPolicy: policy,
-          rpcUrl: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
+          rpcUrl: network.rpcUrl,
           rpcTimeoutMs: 100,
         });
 
@@ -2000,7 +2024,7 @@ test('reset epoch execution policy guards new execution and permits exact recove
       journal,
       environment: ENVIRONMENT,
       operatorTrustedChainPolicy: policy,
-      rpcUrl: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
+      rpcUrl: network.rpcUrl,
       rpcTimeoutMs: 100,
     });
 
@@ -2054,7 +2078,7 @@ test('reset epoch execution policy guards new execution and permits exact recove
       journal,
       environment: ENVIRONMENT,
       operatorTrustedChainPolicy: policy,
-      rpcUrl: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
+      rpcUrl: network.rpcUrl,
       rpcTimeoutMs: 100,
     });
 

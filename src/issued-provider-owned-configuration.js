@@ -9,8 +9,7 @@ import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-
 import { captureOfficialFundingPostHttpsRoute } from './x402-official-funding-post-https-request-binding.js';
 import { captureIssuedFundingGrantRecoveryExpectation } from './x402-issued-funding-grant-recovery.js';
 import {
-  captureServiceCreditBoundedHttpsIngressLimits,
-  SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_LIMIT_FIELDS
+  captureServiceCreditBoundedHttpsIngressLimits
 } from './service-credit-bounded-https-ingress-limits.js';
 
 const F = Object.freeze,
@@ -226,10 +225,7 @@ export function captureIssuedProviderOwnedConfiguration(options) {
   integer(generation.generationVersion, 1, Number.MAX_SAFE_INTEGER);
   if (t.origin !== new URL(route.resourceUrl).origin || route.resourceUrl !== t.origin + '/funding')
     fail();
-  const limits = captureServiceCreditBoundedHttpsIngressLimits(F(fields(
-    t.limits,
-    SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_LIMIT_FIELDS
-  )));
+  const limits = captureServiceCreditBoundedHttpsIngressLimits(t.limits);
   if (limits === null) fail();
   const bind = fields(t.bind, ['host', 'port', 'exclusive']);
   text(bind.host, 255);

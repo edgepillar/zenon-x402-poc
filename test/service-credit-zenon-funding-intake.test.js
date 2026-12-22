@@ -622,6 +622,23 @@ test('a different valid payer cannot bind the selected holder', async t => {
   assertSafeEqual(context.intakeStore.loadBound().length, 0);
 });
 
+test('only a payment signed by the selected payer is reported before it is stored', async t => {
+  const context = fixture(t);
+  const owner = context.owner();
+  const challenge = decodeB64Json(owner.issue({ selection: selectedHolder(), resourceUrl: RESOURCE_URL }).paymentRequiredHeader);
+  const payment = await syntheticSignedPayload(challenge);
+  const forged = structuredClone(payment);
+  forged.payload.transaction.signature = Buffer.alloc(64, 7).toString('base64');
+  const storedWhenReported = [];
+  const report = () => { storedWhenReported.push(context.intakeStore.loadBound().length); };
+  for (const refused of [forged, await syntheticSignedPayload(challenge, 19), { ...payment, payload: {} }]) {
+    await assertRejectsCode(owner.bind(refused, report), 'ZENON_FUNDING_INTAKE_REJECTED');
+  }
+  assertSafeEqual(storedWhenReported.length, 0);
+  await owner.bind(payment, report);
+  assertSafeSame(storedWhenReported, [0]);
+});
+
 test('expiry crossing during offline preflight cannot create BOUND or renew a challenge', async t => {
   const context = fixture(t);
   const challenge = decodeB64Json(context.owner().issue({ selection: selectedHolder(), resourceUrl: RESOURCE_URL }).paymentRequiredHeader);
