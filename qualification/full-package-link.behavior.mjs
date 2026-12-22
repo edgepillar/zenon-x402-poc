@@ -31,7 +31,7 @@ const linked = {
   status: 'SELECTED_PACKAGE_SOURCES_LINKED', applicationsExecuted: 0, packagesEvaluated: 0,
   sourceGuards: {
     buyer: { rows: 587, absentScopes: 69, resolvedEdges: 9 },
-    provider: { rows: 513, absentScopes: 69, resolvedEdges: 4 },
+    provider: { rows: 514, absentScopes: 69, resolvedEdges: 4 },
   },
   buyer: { packageImports: 5, deferredPackageImports: 4 }, provider: { packageImports: 1, deferredPackageImports: 3 },
   rpc: { packageImports: 1 }, probes: { packageImports: 0, deferredPackageImports: 3 },

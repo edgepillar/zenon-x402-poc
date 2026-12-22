@@ -48,8 +48,8 @@ Modules shared by both roles count once per role.
 
 | Role | Source modules | Static relative | Static builtin | Static package | Deferred package | Deferred local |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Buyer | 182 | 487 | 341 | 5 | 4 | 25 |
-| Provider | 108 | 325 | 220 | 1 | 3 | 3 |
+| Buyer | 182 | 487 | 342 | 5 | 4 | 25 |
+| Provider | 109 | 328 | 222 | 1 | 3 | 3 |
 | RPC server | 72 | 178 | 127 | 1 | Out of scope | Out of scope |
 | Clean G1 helper programs (combined) | 135 | 426 | 278 | 0 | 3 | 8 |
 
@@ -287,7 +287,7 @@ receipt keeps its existing format.
 | Entry in `sourceGuards` | Catalog rows | Absent scopes per pass | Resolved caller edges |
 | --- | ---: | ---: | ---: |
 | `buyer` | 587 | 69 | 9 |
-| `provider` | 513 | 69 | 4 |
+| `provider` | 514 | 69 | 4 |
 
 Before each role's preflight and again after linking, the checker inspects
 66 undeclared manifest locations under the selected `node_modules` and

@@ -1129,7 +1129,7 @@ function requireLinkedCatalogs(result, withSuites = false) {
   assert.equal(result.status, 'SELECTED_PACKAGE_SOURCES_LINKED');
   assert.deepEqual(result.sourceGuards, {
     buyer: { rows: 587, absentScopes: 69, resolvedEdges: 9 },
-    provider: { rows: 513, absentScopes: 69, resolvedEdges: 4 },
+    provider: { rows: 514, absentScopes: 69, resolvedEdges: 4 },
   });
   if (withSuites) {
     assert.equal(result.suites.official.packageImports, 10);
