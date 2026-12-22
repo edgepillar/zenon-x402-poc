@@ -366,6 +366,18 @@ All top-level fields are required:
   input waits without polling or a claimed wall-time bound. A timeout
   fences output and retains HELD; it does not cancel a chain transaction.
 
+## Which clients can connect
+
+The provider speaks HTTP/1.1 over TLS 1.3. A client can offer the ALPN protocol
+`http/1.1` or none, and it can send `Connection: keep-alive`. The provider
+answers one request per connection and then closes it. HTTP/2 is not available.
+Both routes take POST requests without a body.
+
+The [native application test](../test/issued-provider-native-application.test.mjs)
+pays with the official `@x402/core` client and `fetch`. The test client only adds
+the Zenon signature. The official client refuses assets that it does not know, so
+a buyer has to allow the token in its spending controls.
+
 ## Fixed receipt API candidate
 
 The source profile explicitly selects service.productId=`execution-receipt-v1`

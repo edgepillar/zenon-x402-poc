@@ -520,11 +520,8 @@ export function attestFunding(observer, transaction) {
   assert.equal(committed.disposition, 'READY');
 }
 
-/** Pays once, attests the inclusion and activates the one grant of a provider. */
-export async function fundProvider(application, profile, port, cert) {
-  const payment = signedPayment(await readChallenge(port, cert));
-  const funding = { [HEADERS.PAYMENT_SIGNATURE]: encodeB64Json(payment) };
-  assert.equal((await post(port, cert, '/funding', funding)).statusCode, 202);
+/** Attests the inclusion of an accepted payment and activates its one grant. */
+export async function activateFunding(application, profile, payment) {
   const [{ binding }] = readIntake(profile, store => store.loadBound());
   const observer = openObserver(profile, binding);
   try {
@@ -534,8 +531,16 @@ export async function fundProvider(application, profile, port, cert) {
     });
     const { status, grantId } = await application.activateOriginalCommittedFunding(observer);
     assert.equal(status, 'ADMITTED');
-    return F({ grantId, funding });
+    return F({ grantId });
   } finally { observer.close(); }
+}
+
+/** Pays once and activates the grant. */
+export async function fundProvider(application, profile, port, cert) {
+  const payment = signedPayment(await readChallenge(port, cert));
+  const funding = { [HEADERS.PAYMENT_SIGNATURE]: encodeB64Json(payment) };
+  assert.equal((await post(port, cert, '/funding', funding)).statusCode, 202);
+  return activateFunding(application, profile, payment);
 }
 
 /** Runs a file next to this one until it ends as expected and returns its JSON output. */

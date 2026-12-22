@@ -2,15 +2,19 @@
 // core and HTTPS listener. The fixture lists what is synthetic.
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
+import { request } from 'node:https';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import test from 'node:test';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+
+import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { canonicalJson } from '../src/canonical.js';
 import { SERVICE_CREDIT_HTTP_PATH } from '../src/service-credit-http.js';
 import { encodeB64Json, HEADERS } from '../src/x402-wire.js';
 import {
-  REQUESTS, PAYEE, assertCleanClose, assertPortReleased, attestFunding, createProvider, createServiceClient,
+  REQUESTS, PAYEE, activateFunding, assertCleanClose, assertPortReleased, attestFunding, createProvider, createServiceClient,
   createWorkspace, forgedPayment, freePort, interruptProvider, openObserver, post, providerProfile, readChallenge,
   readIntake, readLedger, recoveryPins, runSupportProcess, serviceAuthorization, signedPayment,
 } from '../test-support/issued-provider-native-fixture.mjs';
@@ -93,6 +97,54 @@ test('a flood of connections stops only a listener without a start period', asyn
 
 const pay = (port, cert, payment) =>
   post(port, cert, '/funding', { [HEADERS.PAYMENT_SIGNATURE]: encodeB64Json(payment) });
+
+test('the official x402 client pays the provider with fetch', async t => {
+  const { directory, tls } = createWorkspace(t), port = await freePort();
+  const profile = providerProfile(directory, port), { resourceUrl } = profile.funding;
+  const trusted = getCACertificates('default');
+  setDefaultCACertificates([...trusted, tls.cert.toString('ascii')]);
+  t.after(() => setDefaultCACertificates(trusted));
+  const { application } = await startProvider(t, profile, tls);
+
+  // Node's https module offers no ALPN, and fetch asks to keep the connection.
+  const plain = await new Promise((resolve, reject) => {
+    request(resourceUrl, { method: 'POST' }, response => { response.resume(); resolve(response); })
+      .once('error', reject).end();
+  });
+  assert.equal(plain.statusCode, 402);
+  const challenge = await fetch(resourceUrl, { method: 'POST' });
+  assert.equal(challenge.status, 402);
+
+  // Only the signature is ours. The official client decodes the challenge,
+  // checks its spending limit, builds the payload and encodes the header.
+  const scheme = {
+    scheme: 'exact',
+    async createPaymentPayload(x402Version, _requirements) {
+      return { x402Version, payload: signedPayment(required).payload };
+    },
+  };
+  const { network, asset, amount } = profile.funding.terms.requirement;
+  const client = new x402HTTPClient(new x402Client()
+    .setSpendControls({ allowedAssets: [{ network, asset, maxAmountPerPayment: amount }] })
+    .register(network, scheme));
+  const required = client.getPaymentRequiredResponse(name => challenge.headers.get(name), await challenge.text());
+  const payment = await client.createPaymentPayload(required);
+  const paid = await fetch(resourceUrl, { method: 'POST', headers: client.encodePaymentSignatureHeader(payment) });
+  assert.deepEqual([paid.status, await paid.text()], [202, 'BOUND']);
+
+  const { grantId } = await activateFunding(application, profile, payment);
+  const origin = new URL(resourceUrl).origin;
+  const replies = [];
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const reply = await fetch(`${origin}${SERVICE_CREDIT_HTTP_PATH}`, {
+      method: 'POST', headers: { Authorization: serviceAuthorization(grantId, 'request.fetch') },
+    });
+    replies.push([reply.status, await reply.text()]);
+  }
+  assert.equal(replies[0][0], 200);
+  assert.deepEqual(replies[1], replies[0]);
+  await assertCleanClose(application, port);
+});
 
 test('forged payments use none of the funding attempts', async t => {
   const { directory, tls } = createWorkspace(t), port = await freePort();

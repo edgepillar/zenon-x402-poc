@@ -64,6 +64,12 @@ could not be selected at all, because its endpoint has no trailing slash. A
 passes a read-only check at the public endpoint, including a Dynamic Plasma
 quote. No payment has been made on this network.
 
+**The official x402 client can pay the provider with `fetch`.** Before, only the
+buyer of this project could connect. The HTTPS listener dropped clients without
+ALPN, such as Node's `https` module, and answered `fetch` with 503. It now serves
+[ordinary HTTP/1.1 clients](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#which-clients-can-connect).
+The native test covers the challenge, the payment and a metered request.
+
 **All 44 installed runtime tests passed on [6a150d8f](https://github.com/edgepillar/zenon-x402-poc/commit/6a150d8fdefe13e904a1dcfa2ff96adfb00420ee).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50857429600/job/156969990617)
 enabled all eight options. Both roles reported `READY`. All 404 selected
