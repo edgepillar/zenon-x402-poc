@@ -1031,9 +1031,13 @@ function scanRawHeaders(rawHeaders, authority, limits) {
         lowerName === 'expect'
         || lowerName === 'upgrade'
         || lowerName === 'transfer-encoding'
-        || (lowerName === 'connection'
-          && REFLECT_APPLY(STRING_TO_LOWER_CASE, valueDescriptor.value, []) !== 'close')
       ) return null;
+      if (lowerName === 'connection') {
+        // Keep-alive is the default of HTTP/1.1, and clients such as fetch also
+        // ask for it. Every reply still closes the connection.
+        const option = REFLECT_APPLY(STRING_TO_LOWER_CASE, valueDescriptor.value, []);
+        if (option !== 'close' && option !== 'keep-alive') return null;
+      }
     }
     if (hostCount !== 1) return null;
     return OBJECT_FREEZE({
@@ -2563,7 +2567,9 @@ function createBoundedHttpsIngressOwner(options, officialProfile, originalGrantR
 
   function captureTlsPolicySnapshot(socket) {
     const alpn = captureOwnDataProperty(socket, 'alpnProtocol');
-    if (alpn === null || alpn.value !== 'http/1.1') return null;
+    // Node reports false for a client that offered no protocol at all. HTTPS
+    // means HTTP/1.1 then. Any other negotiated protocol is refused.
+    if (alpn === null || (alpn.value !== 'http/1.1' && alpn.value !== false)) return null;
     const servername = captureOwnDataProperty(socket, 'servername');
     if (servername === null || !applicableServernameValid(servername.value)) return null;
     return OBJECT_FREEZE({ alpn, servername });

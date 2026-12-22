@@ -2721,8 +2721,8 @@
     },
     {
       "path": "src/service-credit-bounded-https-ingress-owner.js",
-      "bytes": 144512,
-      "sha256": "7f8bcb5dc95e8c7a84cca26055d7449e37f295e4b06f7308a336d397bf9bb54b",
+      "bytes": 144910,
+      "sha256": "1901a2bbb8618818dc9e30c3a0e17ae71032084c0584a4fe51094ad1593fc93a",
       "format": "module"
     },
     {

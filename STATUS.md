@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `254894554da6c12dd44135ef117993814c19ec11`.
+pins the buyer and provider catalog inputs at `2cfa01a8e367182cc4171229731b9fb18d34ae19`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 c676ded8cb2a7073c70d4c827ab46cec500152c3c56da95426abd3d9afe8cbab
+  --source-only-sha256 43258047e3f623a2400875c35a4e321a4123cd31233ad60e0432e98db7d30b17
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -63,6 +63,12 @@ could not be selected at all, because its endpoint has no trailing slash. A
 [new epoch profile](docs/ISSUED_PROVIDER_FUNDING_ROLES.md#public-testnet-epochs)
 passes a read-only check at the public endpoint, including a Dynamic Plasma
 quote. No payment has been made on this network.
+
+**The official x402 client can pay the provider with `fetch`.** Before, only the
+buyer of this project could connect. The HTTPS listener dropped clients without
+ALPN, such as Node's `https` module, and answered `fetch` with 503. It now serves
+[ordinary HTTP/1.1 clients](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#which-clients-can-connect).
+The native test covers the challenge, the payment and a metered request.
 
 **All 44 installed runtime tests passed on [6a150d8f](https://github.com/edgepillar/zenon-x402-poc/commit/6a150d8fdefe13e904a1dcfa2ff96adfb00420ee).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50857429600/job/156969990617)

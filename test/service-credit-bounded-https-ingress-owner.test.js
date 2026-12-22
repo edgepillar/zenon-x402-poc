@@ -1014,10 +1014,35 @@ test('start cancellation revalidates reentrant listener and phase failures befor
   });
 });
 
+test('ordinary HTTP/1.1 clients are served without ALPN or with keep-alive', async () => {
+  let calls = 0;
+  const limits = Object.freeze({ ...LIMITS, maxConnectionStarts: 16, maxRequestStarts: 16 });
+  const started = await startedOwner({
+    limits,
+    downstream: lifecycle({
+      handle(_request, response) { calls += 1; response.statusCode = 204; response.end(); },
+    }),
+  });
+  let served = 0;
+  // A client may offer no ALPN, and it may ask to keep the connection.
+  for (const alpnProtocol of ['http/1.1', false]) {
+    for (const connection of [null, 'close', 'keep-alive', 'Keep-Alive']) {
+      const socket = connect(started.callbacks, { alpnProtocol });
+      const rawHeaders = ['Host', AUTHORITY, 'Content-Length', '0', ...(connection === null ? [] : ['Connection', connection])];
+      const { response } = dispatch(started.callbacks, socket, { rawHeaders });
+      await settle();
+      assert.deepEqual([response.statusCode, response.headers.connection, calls], [204, 'close', served += 1]);
+      socket.destroy();
+    }
+  }
+  assert.deepEqual(await started.owner.close(), { status: 'CLOSED' });
+});
+
 test('exact Host, applicable SNI and ALPN gates run before downstream authority', async t => {
   for (const [name, socketOptions, requestOptions] of [
-    ['absent ALPN', { alpnProtocol: false }, {}],
     ['wrong ALPN', { alpnProtocol: 'h2' }, {}],
+    ['unknown ALPN', { alpnProtocol: null }, {}],
+    ['empty ALPN', { alpnProtocol: '' }, {}],
     ['absent DNS SNI', { servername: false }, {}],
     ['wrong DNS SNI', { servername: 'other.example' }, {}],
     ['HTTP/1.0', {}, { httpVersion: '1.0' }],
@@ -1029,6 +1054,7 @@ test('exact Host, applicable SNI and ALPN gates run before downstream authority'
     ['CONNECT', {}, { method: 'CONNECT', url: AUTHORITY }],
     ['Expect', {}, { rawHeaders: ['Host', AUTHORITY, 'Expect', '100-continue'] }],
     ['Upgrade', {}, { rawHeaders: ['Host', AUTHORITY, 'Connection', 'Upgrade'] }],
+    ['several connection options', {}, { rawHeaders: ['Host', AUTHORITY, 'Connection', 'keep-alive, Upgrade'] }],
     ['duplicate header', {}, {
       rawHeaders: ['Host', AUTHORITY, 'Content-Length', '0', 'Content-Length', '0'],
     }],
