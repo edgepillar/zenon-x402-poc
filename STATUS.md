@@ -50,6 +50,13 @@ It keeps its one charge, the original request returns its result, and the other
 units work again. Both provider tests kill the process between the fence and the
 result. This applies only to the receipt product.
 
+**An unauthenticated client can no longer stop the provider for good, if the
+operator sets a start period.** 130 bare TCP connections used up the connection
+budget of a test profile in 0.3 seconds, and the listener stayed closed until a
+restart. The optional [`startPeriodMs`](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#explicit-public-profile)
+renews the budgets after each period. `STATUS` now shows whether the listener
+still accepts connections. There is no limit per client yet.
+
 **All 44 installed runtime tests passed on [6a150d8f](https://github.com/edgepillar/zenon-x402-poc/commit/6a150d8fdefe13e904a1dcfa2ff96adfb00420ee).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50857429600/job/156969990617)
 enabled all eight options. Both roles reported `READY`. All 404 selected

@@ -1630,7 +1630,7 @@ test('bounded HTTPS owner is dormant and keeps TLS material and binding in one f
   );
   assert.match(
     rawCallbackSource,
-    /counters\.connectionStarts >= limits\.maxConnectionStarts[\s\S]*?destroyUntrackedSocket\(socket\)[\s\S]*?outstandingAcceptedHandshakes \+= 1;[\s\S]*?if \(!increment\('connectionsAccepted'\)\) \{\s*outstandingAcceptedHandshakes -= 1;/,
+    /startsUsed\('connectionStarts'\) >= limits\.maxConnectionStarts[\s\S]*?destroyUntrackedSocket\(socket\)[\s\S]*?outstandingAcceptedHandshakes \+= 1;[\s\S]*?if \(!increment\('connectionsAccepted'\)\) \{\s*outstandingAcceptedHandshakes -= 1;/,
   );
   const trackSocketSourceStart = source.indexOf('function trackSocket(socket)');
   const trackSocketSourceEnd = source.indexOf(

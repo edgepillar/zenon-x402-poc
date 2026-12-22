@@ -1276,7 +1276,7 @@ function createBoundedHttpsIngressOwner(options, officialProfile, originalGrantR
   let closeSetupOperationsInFlight = 0;
   let outstandingAcceptedHandshakes = 0;
 
-  const timerState = { start: null, close: null };
+  const timerState = { start: null, close: null, startPeriod: null };
   const ownedTimers = new NATIVE_SET();
   const trackedSockets = new NATIVE_SET();
   const connectionReservations = new NATIVE_SET();
@@ -1311,6 +1311,26 @@ function createBoundedHttpsIngressOwner(options, officialProfile, originalGrantR
     closeClean: 0,
     closeUncertain: 0,
   };
+
+  // Without a start period the two start budgets cover the whole generation and
+  // the listener stops once either is used up. With one they renew, so a flood
+  // of connections can delay other clients but cannot stop the listener.
+  const startPeriodMs = OBJECT_HAS_OWN(limits, 'startPeriodMs') ? limits.startPeriodMs : null;
+  const usedBefore = { connectionStarts: 0, requestStarts: 0 };
+
+  function startsUsed(name) {
+    return counters[name] - usedBefore[name];
+  }
+
+  // A period begins with its first connection, so an idle listener has no timer.
+  function beginStartPeriod() {
+    if (startPeriodMs === null || timerState.startPeriod !== null || !admissionOpen || permanentUncertainty) return;
+    const scheduled = scheduleTicket(timerState, 'startPeriod', startPeriodMs, () => {
+      usedBefore.connectionStarts = counters.connectionStarts;
+      usedBefore.requestStarts = counters.requestStarts;
+    });
+    if (!scheduled) markPermanentUncertainty();
+  }
 
   function increment(name) {
     if (closeTerminal) return false;
@@ -2267,6 +2287,7 @@ function createBoundedHttpsIngressOwner(options, officialProfile, originalGrantR
 
     detachTerminalTicket(timerState, 'start', cancellationHandles);
     detachTerminalTicket(timerState, 'close', cancellationHandles);
+    detachTerminalTicket(timerState, 'startPeriod', cancellationHandles);
     values = snapshotSetValues(ownedTimers);
     for (let index = 0; index < values.length; index += 1) {
       const ticket = values[index];
@@ -2501,12 +2522,13 @@ function createBoundedHttpsIngressOwner(options, officialProfile, originalGrantR
       failStart();
       return;
     }
+    beginStartPeriod();
     if (
       permanentUncertainty
       || !admissionOpen
       || !acceptingConnections
       || rawConnectionOperationsInFlight !== 1
-      || counters.connectionStarts >= limits.maxConnectionStarts
+      || startsUsed('connectionStarts') >= limits.maxConnectionStarts
     ) {
       increment('connectionsRejected');
       destroyUntrackedSocket(socket);
@@ -2516,7 +2538,8 @@ function createBoundedHttpsIngressOwner(options, officialProfile, originalGrantR
       destroyUntrackedSocket(socket);
       return;
     }
-    const connectionBudgetSealed = counters.connectionStarts === limits.maxConnectionStarts;
+    const connectionBudgetSealed = startPeriodMs === null
+      && counters.connectionStarts === limits.maxConnectionStarts;
     if (connectionBudgetSealed) {
       acceptingConnections = false;
       if (phase === PHASE.LISTENING) phase = PHASE.EXHAUSTED;
@@ -3270,7 +3293,7 @@ function createBoundedHttpsIngressOwner(options, officialProfile, originalGrantR
       !requestState.requestStartReserved
       && (
         !acceptingRequests
-        || counters.requestStarts >= limits.maxRequestStarts
+        || startsUsed('requestStarts') >= limits.maxRequestStarts
       )
     ) return 'CAPACITY';
     if (requireDeadline && requestState.deadline === null) return 'DEADLINE';
@@ -3511,7 +3534,7 @@ function createBoundedHttpsIngressOwner(options, officialProfile, originalGrantR
     if (
       !admissionOpen
       || !acceptingRequests
-      || counters.requestStarts >= limits.maxRequestStarts
+      || startsUsed('requestStarts') >= limits.maxRequestStarts
     ) {
       cancelTicket(secureState, 'headerDeadline');
       rejectParsed(response, socket);
@@ -3521,7 +3544,8 @@ function createBoundedHttpsIngressOwner(options, officialProfile, originalGrantR
       destroySocket(socket);
       return;
     }
-    const requestBudgetSealed = counters.requestStarts === limits.maxRequestStarts;
+    const requestBudgetSealed = startPeriodMs === null
+      && counters.requestStarts === limits.maxRequestStarts;
     if (requestBudgetSealed) {
       acceptingRequests = false;
       if (phase === PHASE.LISTENING) phase = PHASE.EXHAUSTED;
@@ -4001,6 +4025,7 @@ function createBoundedHttpsIngressOwner(options, officialProfile, originalGrantR
       } else {
         stopAccepting();
       }
+      if (!cancelTicket(timerState, 'startPeriod')) markPermanentUncertainty();
       const secureStates = snapshotMapValues(secureSockets);
       for (let index = 0; index < secureStates.length; index += 1) {
         if (!cancelTicket(secureStates[index], 'headerDeadline')) markPermanentUncertainty();

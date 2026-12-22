@@ -10,9 +10,9 @@ import { canonicalJson } from '../src/canonical.js';
 import { SERVICE_CREDIT_HTTP_PATH } from '../src/service-credit-http.js';
 import { encodeB64Json, HEADERS } from '../src/x402-wire.js';
 import {
-  REQUESTS, PAYEE, assertCleanClose, attestFunding, createProvider, createServiceClient, createWorkspace,
-  forgedPayment, freePort, interruptProvider, openObserver, post, providerProfile, readChallenge, readIntake, readLedger, recoveryPins,
-  runSupportProcess, serviceAuthorization, signedPayment,
+  REQUESTS, PAYEE, assertCleanClose, assertPortReleased, attestFunding, createProvider, createServiceClient,
+  createWorkspace, forgedPayment, freePort, interruptProvider, openObserver, post, providerProfile, readChallenge,
+  readIntake, readLedger, recoveryPins, runSupportProcess, serviceAuthorization, signedPayment,
 } from '../test-support/issued-provider-native-fixture.mjs';
 
 async function startProvider(t, profile, tls, clock) {
@@ -62,6 +62,33 @@ test('a client that never starts TLS cannot delay a clean stop', async t => {
   // A later reply shows that the provider has accepted the silent connection.
   await readChallenge(port, tls.cert);
   await assertCleanClose(application, port);
+});
+
+test('a flood of connections stops only a listener without a start period', async t => {
+  /** Opens and drops bare connections. Nobody has to authenticate for this. */
+  const flood = async (port, count) => {
+    for (let index = 0; index < count; index += 1) {
+      await new Promise(resolve => {
+        const socket = connect({ host: '127.0.0.1', port }, () => { socket.destroy(); resolve(); });
+        socket.once('error', resolve);
+      });
+    }
+  };
+  for (const renewable of [false, true]) {
+    const { directory, tls } = createWorkspace(t), port = await freePort();
+    const profile = providerProfile(directory, port), { limits } = profile.transport;
+    Object.assign(limits, { maxConnectionStarts: 106, maxRequestStarts: 106 });
+    if (renewable) Object.assign(limits, { startPeriodMs: 1_000, metricsCounterLimit: Number.MAX_SAFE_INTEGER });
+    const { application } = await startProvider(t, profile, tls);
+    assert.equal(application.snapshot().listener, 'LISTENING');
+    await flood(port, 300);
+    // The next period starts at the latest one second after the flood.
+    await new Promise(resolve => { setTimeout(resolve, 1_100); });
+    assert.equal(application.snapshot().listener, renewable ? 'LISTENING' : 'EXHAUSTED');
+    if (renewable) assert.equal((await readChallenge(port, tls.cert)).resource.url, profile.funding.resourceUrl);
+    else await assertPortReleased(port);
+    await assertCleanClose(application, port);
+  }
 });
 
 const pay = (port, cert, payment) =>

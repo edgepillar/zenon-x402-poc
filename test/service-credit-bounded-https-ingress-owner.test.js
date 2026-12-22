@@ -31,6 +31,16 @@ const LIMITS = Object.freeze({
   closeGraceMs: 1_000,
   metricsCounterLimit: 10_000,
 });
+const START_PERIOD_MS = 60_000;
+const RENEWABLE_LIMITS = Object.freeze({
+  ...LIMITS,
+  maxConcurrentSockets: 1,
+  maxConnectionStarts: 2,
+  maxConcurrentRequests: 1,
+  maxRequestStarts: 2,
+  metricsCounterLimit: Number.MAX_SAFE_INTEGER,
+  startPeriodMs: START_PERIOD_MS,
+});
 
 const INVALID_CONFIGURATION =
   'SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_OWNER_INVALID_CONFIGURATION';
@@ -562,6 +572,14 @@ test('all operating bounds are explicit and invalid defensive or cross-layer rel
     { ...LIMITS, tlsHandshakeDeadlineMs: LIMITS.idleSocketDeadlineMs + 1 },
     { ...LIMITS, metricsCounterLimit: 1 },
     { ...LIMITS, startDeadlineMs: 1.5 },
+    // Counters that can run out would stop a listener with renewable budgets.
+    { ...LIMITS, startPeriodMs: START_PERIOD_MS },
+    { ...RENEWABLE_LIMITS, metricsCounterLimit: Number.MAX_SAFE_INTEGER - 1 },
+    { ...RENEWABLE_LIMITS, startPeriodMs: 999 },
+    { ...RENEWABLE_LIMITS, startPeriodMs: 86_400_001 },
+    { ...RENEWABLE_LIMITS, startPeriodMs: 1_000.5 },
+    { ...RENEWABLE_LIMITS, startPeriodMs: undefined },
+    { ...RENEWABLE_LIMITS, extra: 1 },
   ]) {
     assert.throws(
       () => createServiceCreditBoundedHttpsIngressOwner({ ...base, limits }),
@@ -4489,6 +4507,104 @@ test('global concurrent and lifetime socket/request budgets reject without a que
     assert.equal(started.owner.snapshotMetrics().connectionStarts, 2);
     assert.equal(started.factoryHarness.observed.calls, 1);
     await started.owner.close();
+  });
+});
+
+test('a start period renews both start budgets without stopping the listener', async t => {
+  await t.test('connections', async () => {
+    const started = await startedOwner({ limits: RENEWABLE_LIMITS });
+    assert.equal(started.deadlines.pending(), 0);
+    for (let period = 0; period < 3; period += 1) {
+      for (const accepted of [true, true, false, false]) {
+        const socket = connect(started.callbacks);
+        assert.equal(socket.destroyed, !accepted);
+        socket.destroy();
+      }
+      assert.deepEqual(started.deadlines.durations(), [START_PERIOD_MS]);
+      started.deadlines.fire(START_PERIOD_MS);
+      assert.equal(started.deadlines.pending(), 0);
+    }
+    const { phase, connectionStarts, connectionsRejected } = started.owner.snapshotMetrics();
+    assert.deepEqual({ phase, connectionStarts, connectionsRejected },
+      { phase: 'LISTENING', connectionStarts: 6, connectionsRejected: 6 });
+    assert.equal(started.factoryHarness.observed.closes, 0);
+    assert.deepEqual(await started.owner.close(), { status: 'CLOSED' });
+  });
+
+  await t.test('requests', async () => {
+    const limits = Object.freeze({ ...RENEWABLE_LIMITS, maxConnectionStarts: 4, maxRequestStarts: 1 });
+    const started = await startedOwner({ limits });
+    const statuses = [];
+    async function send() {
+      const socket = connect(started.callbacks);
+      const { request, response } = dispatch(started.callbacks, socket);
+      assert.equal(request.bodyTouches, 0);
+      statuses.push(response.statusCode);
+      socket.destroy();
+      await settle();
+    }
+    await send();
+    await send();
+    started.deadlines.fire(START_PERIOD_MS);
+    await send();
+    assert.deepEqual(statuses, [204, 503, 204]);
+    const { phase, requestStarts } = started.owner.snapshotMetrics();
+    assert.deepEqual({ phase, requestStarts }, { phase: 'LISTENING', requestStarts: 2 });
+    assert.deepEqual(await started.owner.close(), { status: 'CLOSED' });
+  });
+
+  await t.test('a close during a period releases its timer', async () => {
+    const started = await startedOwner({ limits: RENEWABLE_LIMITS });
+    connect(started.callbacks).destroy();
+    assert.deepEqual(started.deadlines.durations(), [START_PERIOD_MS]);
+    assert.deepEqual(await started.owner.close(), { status: 'CLOSED' });
+    assert.equal(started.deadlines.pending(), 0);
+    assert.equal(started.owner.snapshotMetrics().ownedTimers, 0);
+    for (const late of started.deadlines.retained(START_PERIOD_MS)) late();
+    assert.equal(started.owner.snapshotMetrics().phase, 'CLOSED');
+  });
+
+  await t.test('a close while the period starts refuses the connection', async () => {
+    let owner = null;
+    const deadlines = controlledDeadlineRuntime({
+      onSchedule({ milliseconds }) { if (milliseconds === START_PERIOD_MS) void owner.close(); },
+    });
+    const started = await startedOwner({ limits: RENEWABLE_LIMITS, deadlines });
+    ({ owner } = started);
+    assert.equal(connect(started.callbacks).destroyed, true);
+    assert.equal(owner.snapshotMetrics().connectionStarts, 0);
+    assert.deepEqual(await owner.close(), { status: 'CLOSED' });
+    assert.equal(deadlines.pending(), 0);
+  });
+
+  await t.test('a timer that fires at once only renews', async () => {
+    const deadlines = controlledDeadlineRuntime({ synchronousDuration: START_PERIOD_MS });
+    const started = await startedOwner({ limits: RENEWABLE_LIMITS, deadlines });
+    for (let index = 0; index < 5; index += 1) {
+      const socket = connect(started.callbacks);
+      assert.equal(socket.destroyed, false);
+      socket.destroy();
+    }
+    assert.deepEqual(await started.owner.close(), { status: 'CLOSED' });
+  });
+
+  await t.test('a period without a working timer stops admission', async () => {
+    const deadlines = controlledDeadlineRuntime({
+      onSchedule({ milliseconds }) { if (milliseconds === START_PERIOD_MS) throw new Error('synthetic timer failure'); },
+    });
+    const started = await startedOwner({ limits: RENEWABLE_LIMITS, deadlines });
+    assert.equal(connect(started.callbacks).destroyed, true);
+    assert.equal(started.owner.snapshotMetrics().phase, 'QUARANTINED');
+    await assert.rejects(started.owner.close(), error => exactError(error, CLOSE_UNCERTAIN));
+  });
+
+  await t.test('an unconfirmed cancellation prevents a clean close', async () => {
+    const deadlines = controlledDeadlineRuntime({
+      cancelResultFor: ({ milliseconds }) => milliseconds !== START_PERIOD_MS,
+    });
+    const started = await startedOwner({ limits: RENEWABLE_LIMITS, deadlines });
+    connect(started.callbacks).destroy();
+    await assert.rejects(started.owner.close(), error => exactError(error, CLOSE_UNCERTAIN));
   });
 });
 
