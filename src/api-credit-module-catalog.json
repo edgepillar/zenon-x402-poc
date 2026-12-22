@@ -3045,8 +3045,8 @@
     },
     {
       "path": "src/zenon-payment.js",
-      "bytes": 138727,
-      "sha256": "22b3cc7b48ccdf5e6127ae3b4b6e76c8799ac6c80bd2781f0b8e7941bd5e56d3",
+      "bytes": 139923,
+      "sha256": "d2e12495f8e7d23feb12e1357b45cd58928f94befc1e8da933c5d8937ddf4cc2",
       "format": "module"
     },
     {

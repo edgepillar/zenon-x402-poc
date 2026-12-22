@@ -8,7 +8,6 @@ import { KeyStore } from 'znn-typescript-sdk';
 import { createApiCreditServicePacing } from './api-credit-service-pacing.js';
 import { envInt, loadDotEnv } from './env.js';
 import { PrepaidBuyer, capabilityPublicKey } from './prepaid-buyer.js';
-import { readZenonNode } from './service-credit-zenon-funding-websocket-read-transport-owner.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
 import { ExactZenonClient } from './zenon-payment.js';
 import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-execution-policy-selector.js';
@@ -17,7 +16,6 @@ const USAGE = `usage: node src/prepaid-buyer-cli.js create <new directory>
        node src/prepaid-buyer-cli.js buy <directory> <offer file> <limit in atomic units>
        node src/prepaid-buyer-cli.js use <directory> <number of requests>`;
 const PAUSE_MS = 5_000;
-const RPC_TIMEOUT_MS = 15_000;
 
 const [command, directory, ...values] = process.argv.slice(2);
 const path = name => join(directory, name);
@@ -25,14 +23,16 @@ const read = name => readFileSync(path(name), 'utf8');
 const save = (name, text) => writeFileSync(path(name), text, { mode: 0o600, flag: 'wx' });
 
 /** The wallet, the network and its acknowledgements are those of `npm run buyer`. */
-function openBuyer(offer, limit) {
+function openWallet() {
   const { env } = process, { policy, rpcUrl } = selectOperatorTrustedExecutionPolicy(env);
+  return new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment: env });
+}
+
+function openBuyer(offer, limit) {
   const { network, asset } = offer.requirement;
   const client = new x402Client()
     .setSpendControls({ allowedAssets: [{ network, asset, maxAmountPerPayment: limit }] })
-    .register(network, new ExactZenonScheme(new ExactZenonClient({
-      operatorTrustedChainPolicy: policy, rpcUrl, environment: env,
-    })));
+    .register(network, new ExactZenonScheme(openWallet()));
   return new PrepaidBuyer({
     offer, client: new x402HTTPClient(client), capabilityKey: createPrivateKey(read('capability-key.pem')),
   });
@@ -51,12 +51,10 @@ function create() {
 
 /** A new payment is safe only if the network never got the refused one. */
 async function giveUp(payment, reason) {
-  const { ZENON_RPC_URL } = process.env, { rpcUrl = ZENON_RPC_URL } = selectOperatorTrustedExecutionPolicy(process.env);
-  const { hash } = payment.payload.transaction;
-  if (await readZenonNode({ rpcUrl, timeoutMs: RPC_TIMEOUT_MS }, 'ledger.getAccountBlockByHash', [hash]) !== null) {
+  if (await openWallet().isPublished(payment)) {
     throw new Error(`the provider refused the payment (${reason}), but the network has it. Do not pay again`);
   }
-  renameSync(path('payment.json'), path(`refused-${hash}.json`));
+  renameSync(path('payment.json'), path(`refused-${payment.payload.transaction.hash}.json`));
   throw new Error(`the provider refused the payment: ${reason}. Start again to sign a new one`);
 }
 

@@ -134,9 +134,11 @@ export async function runIssuedProvider({ directory, signal, report = () => {} }
     applicationMode, recovery, funding: { ...funding, pendingObservationMode: 'JOURNAL_ONLY' },
   });
   const observe = () => observeIssuedFunding({
-    profile, signal, waitMs: Infinity, attestationKey: createPrivateKey(read('attestation-key.pem')),
+    // Nobody can pay an expired offer.
+    profile, signal, waitMs: Infinity, acceptMs: expiresAt - Date.now(), attestationKey: createPrivateKey(read('attestation-key.pem')),
     report: ({ status, height }) => report(`${status} at momentum ${height}`),
   });
+  const expired = () => new Error('the offer expired without a payment. Set up a new provider');
   /** The provider settles a payment by itself if it finds enough confirmations at once. */
   async function settle(operate) {
     let { phase } = readPayment(profile);
@@ -161,9 +163,7 @@ export async function runIssuedProvider({ directory, signal, report = () => {} }
     let payment;
     try {
       payment = readPayment(profile);
-      if (payment?.phase === 'UNPAID' && Date.now() >= expiresAt) {
-        throw new Error('the offer expired without a payment. Set up a new provider');
-      }
+      if (payment?.phase === 'UNPAID' && Date.now() >= expiresAt) throw expired();
       if (payment !== null && !['UNPAID', 'SETTLED'].includes(payment.phase)) {
         report('Continuing with the payment that was already accepted');
         await settlePayment(profile, payment.publication, { signal, report });
@@ -173,7 +173,9 @@ export async function runIssuedProvider({ directory, signal, report = () => {} }
     if (payment === null || payment.phase === 'UNPAID') {
       await withProvider({ applicationMode: payment === null ? 'FRESH' : 'UNPAID' }, async operate => {
         report(`Waiting for the payment at ${resourceUrl}`);
-        const selection = await observe();
+        const selection = await observe().catch(error => {
+          throw error.message === 'issued_provider_observer_no_accepted_payment' ? expired() : error;
+        });
         await settle(operate);
         await serve(await operate('ACTIVATE', selection));
       });

@@ -20,10 +20,10 @@ const REASONS = new Map(Object.entries({
   invalid_exact_zenon_amount_mismatch: ['wrong_amount'],
   invalid_exact_zenon_intent_mismatch: ['intent_mismatch'],
   invalid_exact_zenon_signature: ['invalid_signature', 'payer_key_mismatch', 'block_hash_mismatch'],
-  invalid_exact_zenon_plasma: ['invalid_proof_of_work', 'dynamic_plasma_compatibility_guard_failed'],
+  invalid_exact_zenon_plasma: ['invalid_proof_of_work', 'insufficient_plasma'],
   invalid_exact_zenon_chain_state: [
-    'stale_height', 'stale_frontier', 'stale_momentum_acknowledgement', 'invalid_first_frontier',
-    'payer_has_conflicting_unconfirmed_block',
+    'stale_height', 'stale_frontier', 'invalid_first_frontier', 'payer_has_conflicting_unconfirmed_block',
+    'stale_momentum_acknowledgement', 'unknown_momentum_acknowledgement',
   ],
 }).flatMap(([name, reasons]) => reasons.map(reason => [reason, name])));
 

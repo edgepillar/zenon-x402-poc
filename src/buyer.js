@@ -30,6 +30,7 @@ const WEAK_MAP_SET = WeakMap.prototype.set;
 const HASH_HEX = /^[0-9a-f]{64}$/;
 const DEFINITIVE_SETTLEMENT_FAILURE = 'payment_settlement_failed';
 const TERMINAL_RECONCILIATION_FAILURE = 'payment_reconciliation_terminal';
+const OFFICIAL_PENDING_REASON = 'settlement_pending';
 const SETTLEMENT_FIELDS = Object.freeze(['success', 'network', 'transaction', 'payer', 'state']);
 const OPTIONAL_SETTLEMENT_FIELDS = Object.freeze(['errorReason', 'retrySamePayment']);
 const TERMINAL_RECONCILIATION_STATES = new Set([
@@ -457,7 +458,8 @@ async function submitBoundPayment({
     }, recoveryHandle, recoveryState);
   }
   const outcome = shieldPaidFetchOutcome({ response, paymentRequired, paymentPayload, settlement });
-  if (HAS_OWN(settlement, 'retrySamePayment') && settlement.retrySamePayment === true) {
+  if (settlement.errorReason === OFFICIAL_PENDING_REASON ||
+      (HAS_OWN(settlement, 'retrySamePayment') && settlement.retrySamePayment === true)) {
     exposeRecoveryOwner(outcome, recoveryHandle, recoveryState);
   }
   return outcome;
@@ -488,6 +490,10 @@ function validateBuyerPaymentPayload(paymentPayload, paymentRequired, accepted) 
 function validateSettlementResponse(settlement, paymentPayload, httpStatus, paymentRequiredHeader) {
   if (!isUsableFinalHttpStatus(httpStatus)) throw new Error('invalid settlement response');
   if (!isPlainObject(settlement)) throw new Error('invalid settlement response');
+  if (!HAS_OWN(settlement, 'state')) {
+    validateOfficialReceipt(settlement, paymentPayload, httpStatus);
+    return;
+  }
   const allowed = new Set([...SETTLEMENT_FIELDS, ...OPTIONAL_SETTLEMENT_FIELDS]);
   const keys = Object.keys(settlement);
   if (keys.some(key => !allowed.has(key)) || SETTLEMENT_FIELDS.some(key => !HAS_OWN(settlement, key))) {
@@ -543,6 +549,17 @@ function validateSettlementResponse(settlement, paymentPayload, httpStatus, paym
       typeof settlement.errorReason !== 'string' || !RECOVERY_STATES.has(settlement.state)) {
     throw new Error('invalid recovery settlement response');
   }
+}
+
+/** An official x402 server sends no state. It names the transaction only if there may be one. */
+function validateOfficialReceipt({ success, network, transaction, payer, errorReason }, paymentPayload, httpStatus) {
+  const { hash, address } = paymentPayload.payload.transaction;
+  const matches = network === paymentPayload.accepted.network && (payer === undefined || payer === address);
+  const paid = success === true && transaction === hash && errorReason === undefined &&
+    httpStatus >= 200 && httpStatus < 300;
+  const refused = success === false && ['', hash].includes(transaction) &&
+    typeof errorReason === 'string' && errorReason !== '' && httpStatus === 402;
+  if (!matches || (!paid && !refused)) throw new Error('invalid settlement response');
 }
 
 function isPlainObject(value) {

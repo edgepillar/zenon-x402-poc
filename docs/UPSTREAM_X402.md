@@ -2,6 +2,8 @@
 
 This repository intentionally keeps the runnable demo dependency-light and implements the x402 v2 HTTP wire shape directly. An upstream-quality integration should use `@x402/core` instead of maintaining its own HTTP helpers.
 
+The [draft specification](SCHEME_EXACT_ZENON.md) describes the payment itself.
+
 ## Proposed package API
 
 ```ts
@@ -22,6 +24,8 @@ payment.
 - The official client does not compare the resource in the offer with the address
   you asked for. The example does.
 - One challenge is paid once. If the reply is unclear, send the same payment again.
+  [`StoredZenonPayments`](../src/stored-zenon-payments.js) keeps it for a program that
+  may stop in between.
 - Pay one offer at a time with each wallet. Each block of a Zenon account builds on
   the one before it, so the provider refuses the second of two parallel payments.
 

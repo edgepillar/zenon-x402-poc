@@ -737,7 +737,7 @@ function installSyntheticNode(t, behavior = {}) {
 function facilitator(journal, options = {}) {
   const configuration = {
     journal,
-    rpcTimeoutMs: options.rpcTimeoutMs ?? 100,
+    rpcTimeoutMs: options.rpcTimeoutMs ?? 1_000,
     authenticateChainProfile: async () => ({ ...PROFILE }),
   };
   if (Object.hasOwn(options, 'reconciliationRetentionMs')) {

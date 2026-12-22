@@ -9,6 +9,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { loadDotEnv } from '../src/env.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
+import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
 import { ExactZenonClient, resolveZenonAsset } from '../src/zenon-payment.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 
@@ -20,7 +21,11 @@ console.error(warning);
 
 // The official client pays only in the tokens listed here, up to the limit.
 const allowedAssets = [{ network, asset: await resolveZenonAsset('ZNN'), maxAmountPerPayment: limit }];
-const wallet = new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment: env });
+// Until a payment has an outcome, it stays in `.runtime/payments`, and the next start
+// sends the same one again.
+const wallet = new StoredZenonPayments(
+  new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment: env }),
+);
 const client = new x402HTTPClient(
   new x402Client().setSpendControls({ allowedAssets }).register(network, new ExactZenonScheme(wallet)),
 );
@@ -46,3 +51,4 @@ while (settleResponse?.errorReason === 'settlement_pending') {
 console.log('HTTP status:', reply.status);
 console.log('Receipt:', JSON.stringify(settleResponse));
 console.log('Resource:', await reply.text());
+if (wallet.unfinished(payment)) console.log('This payment is not finished. The same command sends it again.');

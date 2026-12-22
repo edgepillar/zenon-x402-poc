@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { paidFetch, reconcilePayment } from '../src/buyer.js';
+import { paymentIntentDigest } from '../src/canonical.js';
+import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
+import { HEADERS, decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
+
+const url = 'https://seller.example/paid', network = 'zenon:testnet', payer = 'z1qpqc8a473rn25e7fn9qs7eswkdl240d4c742ql';
+const offer = amount => ({
+  scheme: 'exact', network, amount, asset: 'zts1znnxxxxxxxxxxxxx9z4ulx', payTo: 'z1qpn8lst2e79eqzmezm3qsqlt0e0vxs0m962w6g',
+  maxTimeoutSeconds: 60,
+  extra: {
+    paymentFlow: 'upfront', poc: true, settlement: 'account-block',
+    zenonChain: { version: 1, chainIdentifier: '73404', genesisMomentumHash: 'e'.repeat(64) },
+  },
+});
+const challengeOf = accepted => ({ x402Version: 2, resource: { url }, accepts: [accepted] });
+
+/** Signs nothing, but every payment is another one. */
+function createWallet() {
+  let signed = 0;
+  return {
+    get signed() { return signed; },
+    async createPaymentPayload({ x402Version, resource }, accepted) {
+      signed += 1;
+      const intentDigest = paymentIntentDigest({ x402Version, resource }, accepted);
+      const hash = String(signed).padStart(64, '0');
+      return { x402Version, resource, accepted, payload: { intentDigest, transaction: { hash, address: payer } } };
+    },
+  };
+}
+
+function createFolder(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'stored-payments-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  return join(directory, 'payments');
+}
+
+test('a resource gets the same payment until it has an outcome', async t => {
+  const folder = createFolder(t), wallet = createWallet();
+  const payments = new StoredZenonPayments(wallet, folder), pay = (store = payments) => store.createPaymentPayload(challengeOf(offer('1')));
+  const first = await pay();
+  assert.deepEqual(await pay(new StoredZenonPayments(wallet, folder)), first);
+  assert.equal(statSync(payments.unfinished(first)).mode & 0o777, 0o600);
+  assert.equal(wallet.signed, 1);
+
+  for (const receipt of [
+    undefined,
+    { success: false, errorReason: 'settlement_pending' },
+    { success: false, errorReason: 'unexpected_settle_error' },
+    { success: false, errorReason: 'momentum_inclusion_timeout', retrySamePayment: true },
+  ]) {
+    await payments.finish(first, receipt);
+    assert.deepEqual(await pay(), first, JSON.stringify(receipt));
+  }
+
+  await payments.finish(first, { success: true });
+  assert.deepEqual(readdirSync(folder), []);
+  const second = await pay();
+  assert.notDeepEqual(second.payload, first.payload);
+  // A late reply to the first payment does not touch the second one.
+  await payments.finish(first, { success: true });
+  assert.deepEqual(await pay(), second);
+});
+
+test('a refused payment, or one for an old offer, stays if the network may have it', async t => {
+  const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, folder);
+  const pay = amount => payments.createPaymentPayload(challengeOf(offer(amount)));
+  const refuse = payment => payments.finish(payment, { success: false, errorReason: 'insufficient_funds' });
+  const first = await pay('1');
+  for (const answer of [async () => true, async () => { throw new Error('the node is away'); }]) {
+    wallet.isPublished = answer;
+    await refuse(first);
+    await assert.rejects(pay('2'), /^Error: The offer has changed since the payment in .*Ask the seller/);
+    assert.deepEqual(await pay('1'), first);
+  }
+  wallet.isPublished = async payment => {
+    assert.deepEqual(payment, first);
+    return false;
+  };
+  const second = await pay('2');
+  assert.equal(second.accepted.amount, '2');
+  assert.equal(payments.unfinished(first), null);
+  wallet.isPublished = async () => false;
+  await refuse(second);
+  assert.deepEqual(readdirSync(folder), []);
+});
+
+test('two programs cannot pay for the same offer at the same time', async t => {
+  const folder = createFolder(t), wallet = createWallet();
+  const pay = () => new StoredZenonPayments(wallet, folder).createPaymentPayload(challengeOf(offer('1')));
+  const outcomes = await Promise.allSettled([pay(), pay()]);
+  assert.deepEqual(outcomes.map(({ status }) => status).sort(), ['fulfilled', 'rejected']);
+  assert.equal(outcomes.find(({ status }) => status === 'rejected').reason.code, 'EEXIST');
+  const { value } = outcomes.find(({ status }) => status === 'fulfilled');
+  assert.deepEqual(await pay(), value);
+});
+
+test('the simple buyer understands the receipts of an official server', async () => {
+  const hash = '1'.padStart(64, '0'), paid = { success: true, network, transaction: hash, payer };
+  const refused = errorReason => ({ success: false, network, transaction: '', errorReason, errorMessage: 'in detail' });
+  /** Answers with the challenge, then with one reply after the other. */
+  const serve = (...replies) => async (_address, { headers } = {}) => {
+    if (headers === undefined) {
+      return new Response(null, { status: 402, headers: { [HEADERS.PAYMENT_REQUIRED]: encodeB64Json(challengeOf(offer('1'))) } });
+    }
+    assert.equal(decodeB64Json(headers[HEADERS.PAYMENT_SIGNATURE]).payload.transaction.hash, hash);
+    const [status, receipt] = replies.shift();
+    return new Response('goods', { status, headers: { [HEADERS.PAYMENT_RESPONSE]: encodeB64Json(receipt) } });
+  };
+  const buy = (...replies) => {
+    const seller = serve(...replies);
+    return { seller, result: paidFetch(url, createWallet(), seller) };
+  };
+
+  const { result } = buy([200, paid]);
+  assert.deepEqual((await result).settlement, paid);
+  assert.equal(await (await result).response.text(), 'goods');
+  const refusal = await buy([402, refused('insufficient_funds')]).result;
+  assert.equal(refusal.settlement.errorReason, 'insufficient_funds');
+  assert.equal(refusal.recoveryHandle, undefined);
+
+  const waiting = buy([402, { ...refused('settlement_pending'), transaction: hash }], [200, paid]);
+  assert.deepEqual((await reconcilePayment(await waiting.result, waiting.seller)).settlement, paid);
+
+  for (const [status, receipt] of [
+    [402, paid], [200, refused('insufficient_funds')], [200, { ...paid, transaction: '2'.padStart(64, '0') }],
+    [200, { ...paid, network: 'zenon:mainnet' }], [200, { ...paid, payer: 'z1other' }], [402, { ...refused(''), payer }],
+    [200, { ...paid, errorReason: 'insufficient_funds' }], [402, { ...refused('insufficient_funds'), transaction: 'other' }],
+  ]) await assert.rejects(buy([status, receipt]).result, { code: 'payment_submission_outcome_unknown' });
+});

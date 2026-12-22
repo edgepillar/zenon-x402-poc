@@ -7,8 +7,9 @@ const PAID = Symbol('paid');
  * also signs the resource. The hook below keeps the whole challenge until then.
  *
  * A challenge is paid once. After an unclear reply, send the same payment again:
- * a second one would spend twice. No token counts as a default asset, so the
- * official client pays only a token that its owner allowed, up to their limit.
+ * a second one would spend twice. `StoredZenonPayments` does this also after a
+ * restart. No token counts as a default asset, so the official client pays only a
+ * token that its owner allowed, up to their limit.
  */
 export class ExactZenonScheme {
   #zenonClient;
@@ -23,9 +24,12 @@ export class ExactZenonScheme {
       }
       this.#challenges.set(selectedRequirements, paymentRequired);
     },
+    onPaymentResponse: async ({ paymentPayload, settleResponse }) => {
+      await this.#zenonClient.finish?.(paymentPayload, settleResponse);
+    },
   };
 
-  /** Takes the `ExactZenonClient` that holds the wallet and the chain policy. */
+  /** Takes the `ExactZenonClient` that holds the wallet and the chain policy, or a `StoredZenonPayments` around it. */
   constructor(zenonClient) {
     this.#zenonClient = zenonClient;
   }

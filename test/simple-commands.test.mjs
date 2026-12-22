@@ -4,10 +4,11 @@
 // it, as on the public testnet. The wallet is a public test key.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cpSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
@@ -63,20 +64,34 @@ async function createLab(t) {
           child.kill('SIGTERM');
           assert.equal(await exit, 0);
         },
+        async kill() {
+          child.kill('SIGKILL');
+          await exit;
+        },
+        /** Everything that it prints until it ends by itself. `onLine` sees each line at once. */
+        async output(onLine = () => {}) {
+          const output = [];
+          for await (const line of lines) {
+            onLine(line);
+            output.push(line);
+          }
+          assert.equal(await exit, 0, output.join('\n'));
+          return output;
+        },
       };
     },
   };
 }
 
-for (const script of ['src/buyer-cli.js', 'examples/official-client.mjs']) test(`${script} pays the simple server over HTTPS`, { timeout: 120_000 }, async t => {
+const BUYERS = ['src/buyer-cli.js', 'examples/official-client.mjs'];
+
+for (const script of BUYERS) test(`${script} pays the simple server over HTTPS`, { timeout: 120_000 }, async t => {
   const { node, certPath, server: settings, start } = await createLab(t), port = await freePort();
   const server = start('src/server-cli.js', [], { PORT: String(port), ...settings });
   await server.ready('Zenon resource server listening.');
 
   const buyer = start(script, [`https://127.0.0.1:${port}/paid`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath });
-  const output = [];
-  for await (const line of buyer.lines) output.push(line);
-  assert.equal(await buyer.exit, 0);
+  const output = await buyer.output();
   assert.equal(output.includes('HTTP status: 200'), true, output.join('\n'));
   const [{ hash }] = node.published;
   assert.deepEqual(node.published.map(({ address, toAddress, amount }) => [address, toAddress, amount]), [[payer, PAYEE, '1']]);
@@ -87,7 +102,35 @@ for (const script of ['src/buyer-cli.js', 'examples/official-client.mjs']) test(
   await server.stop();
 });
 
-test('the example client waits until the official server has enough confirmations', { timeout: 120_000 }, async t => {
+for (const script of BUYERS) test(`${script} never pays twice, also when it is stopped`, { timeout: 120_000 }, async t => {
+  const { node, directory, certPath, server: settings, start } = await createLab(t), port = await freePort();
+  const server = start('src/server-cli.js', [], { PORT: String(port), ...settings });
+  await server.ready('Zenon resource server listening.');
+  const buy = () => start(script, [`https://127.0.0.1:${port}/paid`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath });
+  const unfinished = () => readdirSync(join(directory, '.runtime', 'payments'));
+
+  // Nobody took the first payment, so the next start may sign another one.
+  node.setBalance(0n);
+  const refused = await buy().output();
+  assert.equal(refused.includes('HTTP status: 402'), true, refused.join('\n'));
+  assert.deepEqual([node.published.length, unfinished()], [0, []]);
+  node.setBalance(1n);
+
+  // The network has the payment, but no momentum includes it yet.
+  node.hold(true);
+  const stopped = buy();
+  while (node.published.length === 0) await sleep(50);
+  await stopped.kill();
+  assert.equal(unfinished().length, 1);
+  node.hold(false);
+  const output = await buy().output();
+  assert.equal(output.includes('HTTP status: 200'), true, output.join('\n'));
+  assert.equal(node.published.length, 1);
+  assert.deepEqual(unfinished(), []);
+  await server.stop();
+});
+
+for (const script of BUYERS) test(`${script} waits until the official server has enough confirmations`, { timeout: 120_000 }, async t => {
   const { node, certPath, server: settings, start } = await createLab(t);
   const [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String);
   const facilitator = start('src/facilitator-cli.js', [], { FACILITATOR_PORT });
@@ -96,15 +139,8 @@ test('the example client waits until the official server has enough confirmation
     PORT, FACILITATOR_PORT, ZENON_MINIMUM_MOMENTUM_CONFIRMATIONS: '3', ...settings,
   });
   await seller.ready('Selling ');
-  const buyer = start('examples/official-client.mjs', [`https://127.0.0.1:${PORT}/paid`], {
-    ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath,
-  });
-  const output = [];
-  for await (const line of buyer.lines) {
-    if (line === 'Waiting for the network') node.advance(3);
-    output.push(line);
-  }
-  assert.equal(await buyer.exit, 0);
+  const buyer = start(script, [`https://127.0.0.1:${PORT}/paid`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath });
+  const output = await buyer.output(line => { if (line === 'Waiting for the network') node.advance(3); });
   assert.equal(output.includes('Waiting for the network') && output.includes('HTTP status: 200'), true, output.join('\n'));
   assert.equal(node.published.length, 1);
   await seller.stop();

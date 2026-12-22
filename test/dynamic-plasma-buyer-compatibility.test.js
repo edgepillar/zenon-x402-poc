@@ -7,6 +7,7 @@ import * as sdk from 'znn-typescript-sdk';
 import {
   ExactZenonClient,
   ExactZenonFacilitator,
+  isNodeFailure,
   preflightZenonPayment,
   probeResetEpochPaymentReadiness,
 } from '../src/zenon-payment.js';
@@ -589,7 +590,7 @@ test('active buyer fails closed around SDK 1.0.5 Dynamic Plasma pricing', async 
     assert.deepEqual(fixture.state.prepared, { fusedPlasma: 21000, difficulty: 0 });
     assert.deepEqual(outcome, {
       status: 'rejected',
-      code: 'dynamic_plasma_compatibility_guard_failed',
+      code: 'insufficient_plasma',
     });
     assert.equal(payloadReturned, false);
     assert.equal(fixture.state.counters.frontier, 4);
@@ -772,18 +773,31 @@ test('active buyer fails closed around SDK 1.0.5 Dynamic Plasma pricing', async 
         name: 'the price rose',
         price: surge,
         quote: { availablePlasma: 25200, basePlasma: 21000, requiredDifficulty: 0 },
+        code: 'insufficient_plasma',
       },
       {
         name: 'the payer used the Plasma elsewhere',
         quote: { availablePlasma: 20000, basePlasma: 21000, requiredDifficulty: 1500000 },
+        code: 'insufficient_plasma',
       },
       { name: 'the node knows no such momentum', momentumAt: () => undefined },
-      { name: 'the node knows another momentum there', momentumAt: () => momentum('other-branch') },
-      { name: 'the acknowledged momentum had other rules', momentumAt: signed => ({ ...signed, version: 1, nextFusionPrice: 0, nextWorkPrice: 0 }) },
+      {
+        name: 'the node knows another momentum there',
+        momentumAt: () => momentum('other-branch'),
+        code: 'unknown_momentum_acknowledgement',
+      },
+      {
+        name: 'the acknowledged momentum had other rules',
+        momentumAt: signed => ({ ...signed, version: 1, nextFusionPrice: 0, nextWorkPrice: 0 }),
+        code: 'stale_momentum_acknowledgement',
+      },
       { name: 'the frontier went back', height: 49 },
-      { name: 'another momentum took the same height', height: 50 },
+      { name: 'another momentum took the same height', height: 50, code: 'unknown_momentum_acknowledgement' },
     ];
-    for (const { name, priceBefore, quoteBefore = plain, price, quote = plain, height = 51, momentumAt = signed => signed, kept = false } of cases) {
+    for (const {
+      name, priceBefore, quoteBefore = plain, price, quote = plain, height = 51, momentumAt = signed => signed,
+      kept = false, code = 'dynamic_plasma_compatibility_guard_failed',
+    } of cases) {
       await t.test(name, async () => {
         const signed = momentum('signed', priceBefore), later = momentum('later', { height, ...price });
         fixture.reset({
@@ -794,7 +808,7 @@ test('active buyer fails closed around SDK 1.0.5 Dynamic Plasma pricing', async 
         const outcome = await createPayment().then(
           ({ payload: { transaction } }) => transaction.momentumAcknowledged.height, error => error.code,
         );
-        assert.equal(outcome, kept ? signed.height : 'dynamic_plasma_compatibility_guard_failed');
+        assert.equal(outcome, kept ? signed.height : code);
         assert.equal(fixture.state.counters.sign, 1);
         assert.equal(fixture.state.counters.publish, 0);
       });
@@ -1244,7 +1258,7 @@ test('overlapping distinct buyers serialize and queued buyer reads fresh v2 stat
   assert.deepEqual(countersWhileSecondWaited, countersWhileFirstHeld);
   assert.deepEqual(firstOutcome, {
     status: 'rejected',
-    code: 'dynamic_plasma_compatibility_guard_failed',
+    code: 'insufficient_plasma',
   });
   assert.equal(firstPayloadReturned, false);
   assert.deepEqual(secondOutcome, { status: 'fulfilled' });
@@ -1564,12 +1578,14 @@ for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.nam
       assert.equal(result.isValid, true);
       assert.equal(fixture.state.counters.acknowledged, 1);
     });
-    await t.test('a payment from a momentum that the node has not reached is invalid', async () => {
+    await t.test('a payment from a momentum that the node has not reached can be sent again', async () => {
       reset(ahead);
       const early = await pay();
       const { isValid, invalidReason } = await verify({}, early);
 
-      assert.deepEqual([isValid, invalidReason], [false, 'dynamic_plasma_compatibility_guard_failed']);
+      assert.deepEqual([isValid, invalidReason], [false, 'node_behind_payment']);
+      assert.equal(isNodeFailure(invalidReason), true);
+      assert.equal((await verify(ahead, early)).isValid, true);
     });
     await t.test('a payment must have done the work that it claims', async () => {
       // One unit of Plasma is missing, which the SDK itself can replace quickly.
@@ -1617,7 +1633,7 @@ for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.nam
           frontier: () => ({ ...later, nextFusionPrice: 1001 }),
           plasma: { availablePlasma: 21021, basePlasma: 21000, requiredDifficulty: 0 },
         },
-        invalidReason: 'dynamic_plasma_compatibility_guard_failed',
+        invalidReason: 'insufficient_plasma',
       },
       {
         name: 'a payment from a momentum of another chain is invalid',
@@ -1625,7 +1641,7 @@ for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.nam
           ...ahead,
           momentumAt: height => momentum('reset-verify-other-chain', { height, chainIdentifier }),
         },
-        invalidReason: 'dynamic_plasma_compatibility_guard_failed',
+        invalidReason: 'unknown_momentum_acknowledgement',
       },
       {
         name: 'a wrong height-two tuple is invalid',
@@ -1669,7 +1685,7 @@ for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.nam
             requiredDifficulty: 1500000,
           },
         },
-        invalidReason: 'dynamic_plasma_compatibility_guard_failed',
+        invalidReason: 'insufficient_plasma',
       },
     ];
     for (const entry of invalidCases) {
@@ -1685,6 +1701,8 @@ for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.nam
           invalidReason: entry.invalidReason,
           payer: '',
         });
+        // Only a fault of the payment itself is final.
+        assert.equal(isNodeFailure(entry.invalidReason), !/plasma$|acknowledgement$/.test(entry.invalidReason));
       });
     }
 
@@ -1840,7 +1858,7 @@ for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.nam
 
     const code = await rejectedWithoutPayload();
 
-    assert.equal(code, 'dynamic_plasma_compatibility_guard_failed');
+    assert.equal(code, 'insufficient_plasma');
     assert.equal(fixture.state.counters.wallet, 1);
     assert.equal(fixture.state.counters.sign, 1);
     assert.equal(fixture.state.counters.publish, 0);
@@ -1875,10 +1893,7 @@ for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.nam
     const result = await facilitator.settle(payload, accepted, required);
 
     assert.equal(result.success, false);
-    assert.equal(
-      result.errorReason,
-      'dynamic_plasma_compatibility_guard_failed',
-    );
+    assert.equal(result.errorReason, 'insufficient_plasma');
     assert.equal(result.state, EVIDENCE_STATES.VALIDATED);
     assert.equal(result.authorizationKey, preflight.authorizationKey);
     assert.equal(result.transaction, preflight.transactionHash);

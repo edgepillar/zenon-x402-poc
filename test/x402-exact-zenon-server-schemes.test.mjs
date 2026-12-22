@@ -43,6 +43,8 @@ test('problems get the names that the x402 specification shares', async () => {
   });
   for (const [reason, name] of [
     ['insufficient_payer_balance', 'insufficient_funds'], ['stale_height', 'invalid_exact_zenon_chain_state'],
+    ['insufficient_plasma', 'invalid_exact_zenon_plasma'], ['node_behind_payment', 'unexpected_verify_error'],
+    ['dynamic_plasma_compatibility_guard_failed', 'unexpected_verify_error'],
     ['wrong_block_type', 'invalid_payload'], ['malformed_nonce', 'invalid_payload'],
     ['node_connection_unavailable', 'unexpected_verify_error'], ['malformed_frontier_momentum', 'unexpected_verify_error'],
     ['some_new_problem', 'unexpected_verify_error'],

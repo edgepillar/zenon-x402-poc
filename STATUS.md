@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `50caccefd58a1ab2cdedc02fc8507b1487c3c383`.
+pins the buyer and provider catalog inputs at `a5ec6d0b75ff528b2901ee3e3f63c169ed5e3142`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 9ccd4722faa73764c0c98f10dd5b4ed0ec7b9a41f7e71695884eebbd21c17228
+  --source-only-sha256 b1243b63cb415e3b0c0ea5d438b5c38ac0340efca5b6e276d170edd2e771b571
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -78,7 +78,8 @@ grant lookup of any HTTP/1.1 client, such as `fetch`.
 [server scheme and a facilitator](docs/OFFICIAL_X402_SERVER.md) complete the official
 `@x402/core` roles. The [test](test/simple-commands.test.mjs) pays the official
 server with the official client on a synthetic node. Each payment buys one delivery,
-also after a restart of the facilitator.
+also after a restart of the facilitator. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
+layout of the x402 specifications describes the payment and all checks.
 
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator
@@ -114,6 +115,11 @@ HTTPS, which a live payment needs. [One page](docs/PUBLIC_TESTNET_PAYMENT.md)
 now leads to a real payment. The [test](test/simple-commands.test.mjs) pays once
 on a synthetic node with active Dynamic Plasma. On the real network both commands
 ran with an empty wallet until the server refused it for the missing balance.
+
+**A stopped buyer does not pay twice.** The simple buyers held their payment only in
+memory. If one stopped after it had paid, the next start paid again. They now keep each
+payment in a file until it has an outcome. The test stops both while the network has the
+payment. Their next start gets the resource for it.
 
 **The buyer and the observer can read the public testnet node.** Their HTTPS
 reader accepted only replies with a declared length. The node sends chunked
