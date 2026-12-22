@@ -1,6 +1,7 @@
 import { types as utilTypes } from 'node:util';
 const apply = Reflect.apply, charAt = String.prototype.charCodeAt, sliceString = String.prototype.slice;
 const descriptor = Object.getOwnPropertyDescriptor, hasOwn = Object.hasOwn;
+const FIELDS = Object.freeze(['hostname', 'path', 'ipv4Address']);
 function codeAt(value, index) { return apply(charAt, value, [index]); }
 function slice(value, from, to) { return apply(sliceString, value, [from, to]); }
 function append(array, value) { Object.defineProperty(array, String(array.length), { value, enumerable: true, writable: true, configurable: true }); }
@@ -11,8 +12,13 @@ export function captureNativePublicHttpsReadRoute(value) {
   if (arguments.length !== 1 || value === null || typeof value !== 'object' || utilTypes.isProxy(value)
       || (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)
       || !Object.isFrozen(value) || Reflect.ownKeys(value).length !== 3) invalid();
-  const out = {};
-  for (const name of ['hostname', 'path', 'ipv4Address']) { const d = descriptor(value, name); if (!d?.enumerable || !hasOwn(d, 'value')) invalid(); out[name] = d.value; }
+  // An index loop never looks up the array iterator, which later code can replace.
+  const out = Object.create(null);
+  for (let index = 0; index < FIELDS.length; index += 1) {
+    const name = FIELDS[index], d = descriptor(value, name);
+    if (!d?.enumerable || !hasOwn(d, 'value')) invalid();
+    out[name] = d.value;
+  }
   return Object.freeze({ hostname: hostname(out.hostname), path: path(out.path), ipv4Address: ipv4(out.ipv4Address) });
 }
 function hostname(value) {

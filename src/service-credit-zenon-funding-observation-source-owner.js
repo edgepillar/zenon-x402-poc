@@ -125,15 +125,17 @@ function rejectedError(error) {
   return capability.promise;
 }
 
+// The transport owner pins constructor on the close promise that it reserves,
+// so that Node can still add tracing symbols. No other own name is expected.
 function nativePromise(value) {
   if (value === null || typeof value !== 'object' || IS_PROXY(value) || !IS_PROMISE(value)
-      || PROTOTYPE(value) !== PROMISE_PROTOTYPE || Object.getOwnPropertyNames(value).length !== 0
-      || !invariant()) return false;
+      || PROTOTYPE(value) !== PROMISE_PROTOTYPE || !invariant()) return false;
+  const names = Object.getOwnPropertyNames(value);
   const ownConstructor = DESCRIPTOR(value, 'constructor');
-  return ownConstructor === undefined
-    || (HAS_OWN(ownConstructor, 'value') && ownConstructor.value === PROMISE
+  return ownConstructor === undefined ? names.length === 0
+    : names.length === 1 && HAS_OWN(ownConstructor, 'value') && ownConstructor.value === PROMISE
       && ownConstructor.writable === false && ownConstructor.enumerable === false
-      && ownConstructor.configurable === false);
+      && ownConstructor.configurable === false;
 }
 
 function observePromise(value, accepted, rejected) {

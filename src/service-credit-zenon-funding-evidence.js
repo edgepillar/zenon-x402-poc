@@ -1246,7 +1246,8 @@ export class ZenonFundingEvidenceActivation {
   }
 
   async activate(input) {
-    return this.#activate(input, false);
+    // Returning the promise without await would look up its then method.
+    return await this.#activate(input, false);
   }
 
   /** Explicit composition mode: authenticate the same original once, then
@@ -1254,7 +1255,7 @@ export class ZenonFundingEvidenceActivation {
    * its error contract. No failed/unknown store call becomes known funding. */
   async activateWithExpiredFundingOutcome(input) {
     if (arguments.length !== 1) failInput();
-    return this.#activate(input, true);
+    return await this.#activate(input, true);
   }
 
   async #activate(input, expiredFundingOutcome) {

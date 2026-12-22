@@ -42,6 +42,7 @@ import {
 import {
   parseZenonFundingProviderAttestationAuthorityRecord,
 } from '../src/service-credit-zenon-funding-provider-attestation.js';
+import { EXCHANGE_LOCAL_BINDINGS, EXCHANGE_LOCAL_IMPORTS } from '../test-support/bounded-json-rpc-exchange-locals.js';
 
 const CORE_URL = new URL('../src/zenon/bounded-json-rpc-https-exchange-owner.js', import.meta.url);
 const OWNER_URL = new URL('../src/service-credit-zenon-funding-https-read-transport-owner.js', import.meta.url);
@@ -252,11 +253,11 @@ function evaluate(bindings) {
   const coreName = 'createBoundedJsonRpcHttpsExchangeOwner';
   const core = evaluateSource(
     readSource(CORE_URL),
-    CORE_IMPORTS,
+    [...CORE_IMPORTS, ...EXCHANGE_LOCAL_IMPORTS],
     'export function ' + coreName,
     'function ' + coreName,
-    CORE_BINDINGS,
-    bindings.slice(0, CORE_BINDINGS.length),
+    [...CORE_BINDINGS, ...Object.keys(EXCHANGE_LOCAL_BINDINGS)],
+    [...bindings.slice(0, CORE_BINDINGS.length), ...Object.values(EXCHANGE_LOCAL_BINDINGS)],
   );
   const ownerName = 'createZenonFundingHttpsReadTransportOwner';
   return evaluateSource(

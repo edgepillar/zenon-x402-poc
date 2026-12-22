@@ -164,14 +164,16 @@ function rejectedError(error, result = publicCompletion()) {
   return result.promise;
 }
 
+// The transport owners pin constructor on the close promise that they reserve,
+// so that Node can still add tracing symbols. No other own name is expected.
 function nativePromise(value) {
   if (value === null || typeof value !== 'object' || isProxy(value) || !isPromise(value) ||
-      prototype(value) !== promisePrototype || names(value).length !== 0 || !invariant()) return false;
+      prototype(value) !== promisePrototype || !invariant()) return false;
   const ownConstructor = descriptor(value, 'constructor');
-  return ownConstructor === undefined ||
-    (hasOwn(ownConstructor, 'value') && ownConstructor.value === NativePromise &&
+  return ownConstructor === undefined ? names(value).length === 0 :
+    names(value).length === 1 && hasOwn(ownConstructor, 'value') && ownConstructor.value === NativePromise &&
       ownConstructor.writable === false && ownConstructor.enumerable === false &&
-      ownConstructor.configurable === false);
+      ownConstructor.configurable === false;
 }
 
 function observePromise(value, accepted, rejectedValue) {
