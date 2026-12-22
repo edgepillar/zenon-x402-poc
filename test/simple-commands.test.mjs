@@ -229,7 +229,9 @@ test('the official x402 server sells for ZNN through the facilitator command', {
   assert.equal(node.published.length, 0);
   // Until enough momentums confirm the payment, the buyer sends the same one again.
   node.hold(true);
+  const connections = node.connections();
   assert.deepEqual(await pay(url), pending('momentum_inclusion_timeout'));
+  assert.equal(node.connections() - connections, 1);
   node.hold(false);
   node.advance(1);
   assert.deepEqual(await pay(url), pending('momentum_confirmation_threshold_pending'));
@@ -248,7 +250,7 @@ test('the official x402 server sells for ZNN through the facilitator command', {
   await facilitator.stop();
   rmSync(join(directory, '.runtime'), { recursive: true });
   facilitator = await startFacilitator();
-  assert.deepEqual(await pay(url), refused('invalid_exact_zenon_chain_state', 'stale_height'));
+  assert.deepEqual(await pay(url), refused('invalid_exact_zenon_chain_state', 'payment_already_on_network'));
   assert.deepEqual(node.published.map(({ hash }) => hash), [transaction]);
   await seller.stop();
   await facilitator.stop();

@@ -2896,7 +2896,11 @@ export class ExactZenonFacilitator {
     });
   }
 
-  async settle(paymentPayload, requirements, paymentRequired) {
+  /**
+   * With `requireUnpublished`, a payment that the journal does not know must also be new to
+   * the network. Every check then comes before the journal, so no `verify` is needed first.
+   */
+  async settle(paymentPayload, requirements, paymentRequired, { requireUnpublished = false } = {}) {
     let preflight;
     try {
       const environment = FACILITATOR_RUNTIME_ENVIRONMENTS.get(this);
@@ -2906,11 +2910,11 @@ export class ExactZenonFacilitator {
     }
     return this.payerQueue.run(
       preflight.payer,
-      () => this.#settleSerialized(preflight, preflight.requirements),
+      () => this.#settleSerialized(preflight, preflight.requirements, requireUnpublished),
     );
   }
 
-  async #settleSerialized(preflight, requirements) {
+  async #settleSerialized(preflight, requirements, requireUnpublished) {
     const attempt = {
       evidenceState: EVIDENCE_STATES.VALIDATED,
       deliveryState: DELIVERY_STATES.NONE,
@@ -2953,6 +2957,7 @@ export class ExactZenonFacilitator {
           scope,
           record,
           attempt,
+          requireUnpublished,
         ),
       });
     } catch (error) {
@@ -2991,7 +2996,7 @@ export class ExactZenonFacilitator {
     }
   }
 
-  async #settleWithNode(preflight, requirements, connection, scope, initialRecord, attempt) {
+  async #settleWithNode(preflight, requirements, connection, scope, initialRecord, attempt, requireUnpublished) {
     const terminal = await this.#terminalTombstone(preflight, requirements, attempt);
     if (terminal) return terminal;
     const { sdk, zenon } = connection;
@@ -3089,6 +3094,11 @@ export class ExactZenonFacilitator {
         }
       }
     }
+    const checkedAsNew = requireUnpublished && !initialRecord;
+    if (checkedAsNew) {
+      if (observed) safetyError('payment_already_on_network');
+      await this.#verifyResetEpochExecutionCompatibility(preflight, connection, callRead);
+    }
     if (observed?.confirmationDetail) {
       attempt.evidenceState = EVIDENCE_STATES.MOMENTUM_INCLUDED;
     } else if (observed) {
@@ -3176,11 +3186,9 @@ export class ExactZenonFacilitator {
         // represent a crash immediately before or after submission, so only the
         // exact same signed block may be retried idempotently.
         if (initialRecord.evidenceState === EVIDENCE_STATES.VALIDATED) {
-          await this.#verifyResetEpochExecutionCompatibility(
-            preflight,
-            connection,
-            callRead,
-          );
+          if (!checkedAsNew) {
+            await this.#verifyResetEpochExecutionCompatibility(preflight, connection, callRead);
+          }
           const publication = await ensurePublished({
             lookup,
             publish: () => runPublication(

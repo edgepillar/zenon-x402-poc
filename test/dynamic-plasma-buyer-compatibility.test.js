@@ -1890,6 +1890,12 @@ for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.nam
       rpcTimeoutMs: 100,
     });
 
+    // Nothing is kept of a payment that must be new.
+    const refused = await facilitator.settle(payload, accepted, required, { requireUnpublished: true });
+    assert.deepEqual([refused.success, refused.errorReason], [false, 'insufficient_plasma']);
+    assert.deepEqual((await journal.load()).records, []);
+    reset({ plasma: changedQuote });
+
     const result = await facilitator.settle(payload, accepted, required);
 
     assert.equal(result.success, false);

@@ -155,12 +155,18 @@ export async function startNode(t, { key, cert }, { requirement, dynamicPlasma =
   const sockets = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise((resolve, reject) => { sockets.once('error', reject).once('listening', resolve); });
   t.after(() => sockets.close());
-  let paused = false;
-  sockets.on('connection', socket => socket.on('message', message => {
-    if (paused) socket.terminate();
-    else socket.send(chain.answer(message));
-  }));
+  let paused = false, connections = 0;
+  sockets.on('connection', socket => {
+    connections += 1;
+    socket.on('message', message => {
+      if (paused) socket.terminate();
+      else socket.send(chain.answer(message));
+    });
+  });
   return {
-    ...chain, readPort, rpcUrl: `ws://127.0.0.1:${sockets.address().port}/`, pause(value) { paused = value; },
+    ...chain, readPort, rpcUrl: `ws://127.0.0.1:${sockets.address().port}/`,
+    pause(value) { paused = value; },
+    /** How often a program has connected so far. */
+    connections: () => connections,
   };
 }

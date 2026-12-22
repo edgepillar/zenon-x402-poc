@@ -1,8 +1,6 @@
 import { EVIDENCE_STATES } from './settlement-journal.js';
 import { isNodeFailure } from './zenon-payment.js';
 
-const HASH = /^[0-9a-f]{64}$/;
-
 // The block is on the network, or it may be.
 const SENT = [
   EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED, EVIDENCE_STATES.SUBMISSION_OUTCOME_UNKNOWN, EVIDENCE_STATES.MOMENTUM_INCLUDED,
@@ -23,7 +21,7 @@ const REASONS = new Map(Object.entries({
   invalid_exact_zenon_plasma: ['invalid_proof_of_work', 'insufficient_plasma'],
   invalid_exact_zenon_chain_state: [
     'stale_height', 'stale_frontier', 'invalid_first_frontier', 'payer_has_conflicting_unconfirmed_block',
-    'stale_momentum_acknowledgement', 'unknown_momentum_acknowledgement',
+    'stale_momentum_acknowledgement', 'unknown_momentum_acknowledgement', 'payment_already_on_network',
   ],
 }).flatMap(([name, reasons]) => reasons.map(reason => [reason, name])));
 
@@ -69,23 +67,14 @@ export class ExactZenonFacilitatorScheme {
     return { isValid, invalidReason: nameOf(invalidReason, 'unexpected_verify_error'), invalidMessage: invalidReason };
   }
 
-  /** The journal knows a payment before the network does. */
-  async #isKnown({ payload }) {
-    const hash = payload?.transaction?.hash;
-    return HASH.test(hash) && await this.#facilitator.journal.findByTransactionHash(hash) !== null;
-  }
-
   async settle(payload, requirements) {
-    const { network } = requirements, challenge = challengeOf(payload, requirements);
+    const { network } = requirements;
     const failed = (errorReason, errorMessage, transaction = '') => (
       { success: false, transaction, network, errorReason, errorMessage }
     );
-    const refused = reason => failed(nameOf(reason, 'unexpected_settle_error'), reason);
-    if (!await this.#isKnown(payload)) {
-      const { isValid, invalidReason } = await this.#facilitator.verify(payload, requirements, challenge);
-      if (!isValid) return refused(invalidReason);
-    }
-    const settlement = await this.#facilitator.settle(payload, requirements, challenge);
+    const settlement = await this.#facilitator.settle(
+      payload, requirements, challengeOf(payload, requirements), { requireUnpublished: true },
+    );
     const { success, payer, transaction, errorReason, state } = settlement;
     const used = () => failed('duplicate_settlement', 'the payment was already used', transaction);
     if (success) {
@@ -94,6 +83,7 @@ export class ExactZenonFacilitatorScheme {
     }
     // This outcome means that the journal already has a claim for the payment.
     if (errorReason === 'delivery_outcome_unknown') return used();
-    return SENT.includes(state) ? failed('settlement_pending', errorReason, transaction) : refused(errorReason);
+    if (SENT.includes(state)) return failed('settlement_pending', errorReason, transaction);
+    return failed(nameOf(errorReason, 'unexpected_settle_error'), errorReason);
   }
 }

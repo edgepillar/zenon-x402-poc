@@ -15,8 +15,11 @@ test('two settlements of one payment at the same time deliver once', async () =>
   const scheme = new ExactZenonFacilitatorScheme({
     chainProfile: {},
     facilitator: {
-      journal: { findByTransactionHash: async () => ({}) },
-      settle: async () => ({ ...receipt, state: 'MOMENTUM_INCLUDED' }),
+      async settle(...values) {
+        // Another delivery for a payment that somebody already used would be a gift.
+        assert.deepEqual(values[3], { requireUnpublished: true });
+        return { ...receipt, state: 'MOMENTUM_INCLUDED' };
+      },
       markDeliveryPending: async () => ({ deliveryClaimed: (claims += 1) === 1 }),
     },
   });
@@ -36,7 +39,6 @@ test('problems get the names that the x402 specification shares', async () => {
   const scheme = new ExactZenonFacilitatorScheme({
     chainProfile: {},
     facilitator: {
-      journal: { findByTransactionHash: async () => ({}) },
       verify: async () => ({ isValid: false, invalidReason: outcome.reason }),
       settle: async () => ({ success: false, transaction: 'a'.repeat(64), errorReason: outcome.reason, state: outcome.state }),
     },
