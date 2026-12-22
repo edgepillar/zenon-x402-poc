@@ -27,8 +27,7 @@ This works only on the testnet.
    NODE_EXTRA_CA_CERTS=tls-cert.pem node examples/official-client.mjs https://127.0.0.1:8402/paid
    ```
 
-   `npm run buyer` pays only at `npm run server`. It does not understand the receipt of
-   an official server.
+   `npm run buyer -- https://127.0.0.1:8402/paid` works as well.
 
 ## In your own server
 
@@ -56,7 +55,8 @@ server, without a framework.
   already paid.
 - **Waiting.** If no momentum includes the payment within `maxTimeoutSeconds`, the
   buyer gets 402 with the reason `settlement_pending`. The buyer can send the same
-  payment again. It is not taken twice.
+  payment again. It is not taken twice. Both buyers of this repository
+  [keep their payment](PUBLIC_TESTNET_PAYMENT.md) for this.
 - **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price
   asks for more momentums. The buyer sends the same payment again until they exist,
   as the [example client](../examples/official-client.mjs) does.

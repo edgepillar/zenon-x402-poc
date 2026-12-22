@@ -51,6 +51,12 @@ and the server delivered the document. The payment then also appears in the
 history of the wallet. `HTTP status: 402` means that the server refused or could
 not complete the payment. The usual reason is a wallet without testnet ZNN.
 
+Both commands keep a payment in `.runtime/payments` until it has an outcome. If one of
+them stops early, or says that the payment is not finished, run it again. It then sends
+the same payment, so nothing is paid twice. The file also stays if the network has a
+payment that the server refuses, or whose offer has changed. Ask the seller before you
+delete it to pay anew.
+
 A wallet without fused Plasma first computes a proof of work. That takes about
 half a minute on average on a recent laptop, sometimes a few minutes. With 12 QSR
 fused for the wallet, one payment at a time needs none.

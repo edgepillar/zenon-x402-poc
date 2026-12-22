@@ -116,6 +116,11 @@ now leads to a real payment. The [test](test/simple-commands.test.mjs) pays once
 on a synthetic node with active Dynamic Plasma. On the real network both commands
 ran with an empty wallet until the server refused it for the missing balance.
 
+**A stopped buyer does not pay twice.** The simple buyers held their payment only in
+memory. If one stopped after it had paid, the next start paid again. They now keep each
+payment in a file until it has an outcome. The test stops both while the network has the
+payment. Their next start gets the resource for it.
+
 **The buyer and the observer can read the public testnet node.** Their HTTPS
 reader accepted only replies with a declared length. The node sends chunked
 replies, so every read failed. The reader now accepts both kinds of framing with

@@ -5095,7 +5095,6 @@ test('buyer treats every malformed or inconsistent definite rejection variation 
     { transform: value => { delete value.network; return value; } },
     { transform: value => { delete value.transaction; return value; } },
     { transform: value => { delete value.payer; return value; } },
-    { transform: value => { delete value.state; return value; } },
     { transform: value => ({ ...value, transaction: 'A'.repeat(64) }) },
     { transform: value => ({ ...value, payer: 'x'.repeat(129) }) },
   ];

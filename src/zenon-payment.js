@@ -2055,6 +2055,27 @@ export class ExactZenonClient {
     return snapshotLifecycleObservations(CLIENT_LIFECYCLE_OBSERVATIONS.get(this));
   }
 
+  /** Asks a node of the payment's own chain whether it has the transaction. */
+  async isPublished({ accepted, payload: { transaction } }) {
+    return withOwnedZenonSession({
+      owner: 'buyer.lookup',
+      expectedChainProfile: accepted.extra.zenonChain,
+      authenticateChainProfile: this.authenticateChainProfile,
+      operatorTrustedChainPolicy: this.operatorTrustedChainPolicy,
+      environment: CLIENT_RUNTIME_ENVIRONMENTS.get(this),
+      rpcUrl: this.rpcUrl,
+      runtime: this.runtime,
+      rpcTimeoutMs: this.rpcTimeoutMs,
+      work: async ({ sdk, zenon }, scope) => await runRead(
+        scope,
+        zenon,
+        this.rpcTimeoutMs,
+        'ledger.getAccountBlockByHash',
+        () => zenon.ledger.getAccountBlockByHash(sdk.Hash.parse(transaction.hash)),
+      ) !== null,
+    });
+  }
+
   async createPaymentPayload(paymentRequired, accepted = paymentRequired?.accepts?.[0]) {
     try {
       paymentRequired = structuredClone(paymentRequired);

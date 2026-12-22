@@ -504,7 +504,12 @@ test('successful live buyer output is fixed and withholds settlement and resourc
                 return privateMarkers[2];
               },
             },
+            paymentPayload: {
+              resource: { url: 'https://resource.example/paid' },
+              payload: { transaction: { hash: '0'.repeat(64) } },
+            },
             settlement: {
+              success: true,
               payer: privateMarkers[0],
               transaction: privateMarkers[1],
             },

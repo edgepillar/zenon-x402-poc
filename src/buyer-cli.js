@@ -3,6 +3,9 @@ import {
 } from './zenon/operator-trusted-execution-policy-selector.js';
 
 const FAILURE_LINE = 'Buyer CLI failed.\n';
+const UNFINISHED_LINE = 'This payment is not finished. The same command sends it again.';
+const PAUSE_MS = 5_000;
+const WAIT_MS = 600_000;
 let failureReported = false;
 
 function reportFailure() {
@@ -17,13 +20,13 @@ function reportFailure() {
 }
 
 async function loadBuyerRuntime(mode) {
-  const { paidFetch } = await import('./buyer.js');
+  const { paidFetch, reconcilePayment } = await import('./buyer.js');
   if (mode === 'mock') {
     const { MockExactZenonClient } = await import('./mock-payment.js');
-    return { Client: MockExactZenonClient, paidFetch };
+    return { Client: MockExactZenonClient, paidFetch, reconcilePayment };
   }
   const { ExactZenonClient } = await import('./zenon-payment.js');
-  return { Client: ExactZenonClient, paidFetch };
+  return { Client: ExactZenonClient, paidFetch, reconcilePayment };
 }
 
 export async function prepareBuyerCli({
@@ -33,7 +36,7 @@ export async function prepareBuyerCli({
   const { mode, operatorTrust } = selectOperatorTrustedCliExecution(env);
   const policy = operatorTrust?.policy;
 
-  const { Client, paidFetch } = await loadRuntime(mode);
+  const { Client, paidFetch, reconcilePayment } = await loadRuntime(mode);
   const runtimeOptions = {
     environment: env,
     operatorTrustedChainPolicy: policy,
@@ -42,7 +45,31 @@ export async function prepareBuyerCli({
   const client = mode === 'mock'
     ? new Client()
     : new Client(runtimeOptions);
-  return { client, mode, paidFetch, policy, operatorTrust };
+  return { client, mode, paidFetch, reconcilePayment, policy, operatorTrust };
+}
+
+/** Pays once. The payment stays in a file until it has an outcome, so a restart sends the same one. */
+async function payOnce({ client, paidFetch, reconcilePayment }, url, onOutput) {
+  const { StoredZenonPayments } = await import('./stored-zenon-payments.js');
+  const wallet = new StoredZenonPayments(client);
+  try {
+    let result = await paidFetch(url, wallet);
+    const deadline = performance.now() + WAIT_MS;
+    while (result.recoveryHandle !== undefined && performance.now() < deadline) {
+      onOutput('Waiting for the network');
+      await new Promise(resolve => { setTimeout(resolve, PAUSE_MS); });
+      result = await reconcilePayment(result);
+    }
+    const { paymentPayload, settlement } = result;
+    if (settlement !== null) {
+      await wallet.finish(paymentPayload, settlement);
+      if (wallet.unfinished(paymentPayload) !== null) onOutput(UNFINISHED_LINE);
+    }
+    return result;
+  } catch (error) {
+    if (error.recoveryHandle !== undefined) onOutput(UNFINISHED_LINE);
+    throw error;
+  }
 }
 
 export async function runBuyerCli({
@@ -61,7 +88,7 @@ export async function runBuyerCli({
   });
   const url = argv[2] ?? env.RESOURCE_URL ?? 'http://127.0.0.1:8402/paid';
   const { client, mode, paidFetch, operatorTrust } = prepared;
-  const result = await paidFetch(url, client);
+  const result = mode === 'mock' ? await paidFetch(url, client) : await payOnce(prepared, url, onOutput);
   const body = await result.response.text();
   if (mode === 'mock') {
     onOutput('HTTP:', result.response.status);
