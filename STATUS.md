@@ -86,6 +86,13 @@ could not be selected at all, because its endpoint has no trailing slash. A
 passes a read-only check at the public endpoint, including a Dynamic Plasma
 quote. No payment has been made on this network.
 
+**The simple server and buyer can use the public testnet too.** `npm run server`
+and `npm run buyer` could not select the current network, and the server had no
+HTTPS, which a live payment needs. [One page](docs/PUBLIC_TESTNET_PAYMENT.md)
+now leads to a real payment. The [test](test/simple-commands.test.mjs) pays once
+on a synthetic node with active Dynamic Plasma. On the real network both commands
+ran with an empty wallet until the server refused it for the missing balance.
+
 **The official x402 client can pay the provider with `fetch`.** Before, only the
 buyer of this project could connect. The HTTPS listener dropped clients without
 ALPN, such as Node's `https` module, and answered `fetch` with 503. It now serves

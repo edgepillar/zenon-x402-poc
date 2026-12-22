@@ -8,10 +8,11 @@ import { WebSocketServer } from 'ws';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
 
 const ZERO_HASH = '0'.repeat(64);
+const PRICES_FROM = 10;
 export const SPORKS = { libp2pId: '01'.repeat(32), dynamicPlasmaId: '02'.repeat(32) };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
-function createChain({ zenonChain, payer, payee, asset, amount }) {
+function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma }) {
   const chainIdentifier = Number(zenonChain.chainIdentifier);
   // The provider recognizes its network by the first two momentums.
   const known = [ZERO_HASH, zenonChain.genesisMomentumHash, OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE.observationHash];
@@ -31,6 +32,8 @@ function createChain({ zenonChain, payer, payee, asset, amount }) {
     nextFusionPrice: 0,
     nextWorkPrice: 0,
     producer: payee,
+    // Dynamic Plasma starts with its base price.
+    ...dynamicPlasma && height >= PRICES_FROM ? { version: 2, nextFusionPrice: 1_000, nextWorkPrice: 1_000 } : {},
   });
   const block = fields => ({
     descendantBlocks: [], basePlasma: 21_000, usedPlasma: 21_000, changesHash: ZERO_HASH,
@@ -62,7 +65,10 @@ function createChain({ zenonChain, payer, payee, asset, amount }) {
   };
   const sporks = [
     { id: SPORKS.libp2pId, name: 'libp2p', description: '', activated: true, enforcementHeight: 1 },
-    { id: SPORKS.dynamicPlasmaId, name: 'Dynamic Plasma', description: '', activated: false, enforcementHeight: 0 },
+    {
+      id: SPORKS.dynamicPlasmaId, name: 'Dynamic Plasma', description: '',
+      activated: dynamicPlasma, enforcementHeight: dynamicPlasma ? PRICES_FROM : 0,
+    },
   ];
   const peer = { publicKey: 'a'.repeat(64), ip: '127.0.0.1' }, published = [];
   let frontier = 100, included = 0;
@@ -115,9 +121,9 @@ const listen = server => new Promise((resolve, reject) => {
 });
 
 /** Serves the chain over HTTPS, as the buyer reads it, and over WebSocket for the provider. */
-export async function startNode(t, { key, cert }, { requirement, payer }) {
+export async function startNode(t, { key, cert }, { requirement, payer, dynamicPlasma = false }) {
   const { asset, amount, payTo, extra } = requirement;
-  const chain = createChain({ zenonChain: extra.zenonChain, payer, payee: payTo, asset, amount });
+  const chain = createChain({ zenonChain: extra.zenonChain, payer, payee: payTo, asset, amount, dynamicPlasma });
   const reads = createServer({ key, cert, minVersion: 'TLSv1.3' }, async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);

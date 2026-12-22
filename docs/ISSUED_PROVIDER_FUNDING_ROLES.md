@@ -90,11 +90,11 @@ endpoint. It covered the chain identity, the asset and a Dynamic Plasma quote.
 It used no wallet and published nothing.
 
 A second check on the same day signed one payment with a new, empty key. The
-key had no Plasma, so the SDK computed a proof of work for about a minute. The
-facilitator found the payment valid, and again 25 seconds later. The payment was
-never sent. The proof takes longer than the ten seconds between two momentums,
-so a payment may acknowledge an earlier momentum. It must pay the current price.
-A payer with fused Plasma needs no proof of work.
+key had no Plasma, so the SDK first computed a proof of work, which took about a
+minute. The facilitator found the payment valid, and again 25 seconds later. The
+payment was never sent. A proof of work usually takes longer than the ten seconds
+between two momentums, so a payment may acknowledge an earlier momentum. It must
+pay the current price. A payer with fused Plasma needs no proof of work.
 
 ## Selection and trust
 

@@ -18,7 +18,9 @@ import {
   PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_EVENT_ID,
   PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_PROFILE_NAME,
   PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_WSS_ACKNOWLEDGEMENT,
+  PUBLIC_TESTNET_EPOCHS,
   selectPublicTestnetDynamicPlasmaEpochPolicy,
+  selectPublicTestnetEpochPolicy,
   selectOperatorTrustedTestnetPolicy,
 } from './operator-trusted-testnet-profile.js';
 
@@ -38,6 +40,11 @@ const OPEN_FLAGS = OPEN_FLAGS_AVAILABLE
   ? fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK
   : 0;
 const IS_PROXY = utilTypes.isProxy;
+// One entry for each epoch of the public testnet. Each pins its only endpoint.
+const PUBLIC_TESTNET_SELECTORS = new Map([
+  [PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_PROFILE_NAME, selectPublicTestnetDynamicPlasmaEpochPolicy],
+  ...PUBLIC_TESTNET_EPOCHS.map(({ profileName }) => [profileName, selectPublicTestnetEpochPolicy]),
+]);
 
 export const OPERATOR_TRUSTED_LOCAL_DEVNET_ARTIFACT_FILE_ENV =
   'ZENON_LOCAL_DEVNET_ARTIFACT_FILE';
@@ -199,7 +206,7 @@ function dynamicPlasmaPublicTestnetSelection(env, selector) {
     OPERATOR_TRUSTED_LOCAL_DEVNET_ACK_ENV,
     OPERATOR_TRUSTED_LOCAL_DEVNET_ARTIFACT_FILE_ENV,
   ]);
-  const policy = selectPublicTestnetDynamicPlasmaEpochPolicy({
+  const policy = PUBLIC_TESTNET_SELECTORS.get(selector)({
     eventId: ownDataEnvironmentValue(
       env,
       PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_EVENT_ID_ENV,
@@ -264,7 +271,7 @@ function selectOperatorTrustedExecutionPolicyFromEnvironment(env) {
       fail();
     }
   }
-  if (selector === PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_PROFILE_NAME) {
+  if (PUBLIC_TESTNET_SELECTORS.has(selector)) {
     try {
       return dynamicPlasmaPublicTestnetSelection(env, selector);
     } catch {

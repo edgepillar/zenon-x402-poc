@@ -26,6 +26,9 @@ installation, wallet, listener, or network connection.
 For the separate prepaid credit example, use `npm run --silent demo:service-credit`.
 It demonstrates three unique requests and exact replay against a mock grant.
 
+To see a real transaction, [make one payment on the public testnet](docs/PUBLIC_TESTNET_PAYMENT.md)
+with a disposable test wallet.
+
 ## Develop and test
 
 ### Offline checks
