@@ -29,15 +29,16 @@ const network = 'zenon:testnet', asset = sdk.ZNN_ZTS.toString();
 const { mnemonic } = sdk.KeyStore.fromEntropy('42'.repeat(32));
 const payer = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(0).getAddress().toString();
 
-/** A node, a certificate and a copy of the commands, which keep their journals next to their source files. */
+/** A node, a certificate and a copy of the commands below the folder in which they start, like an installed package. */
 async function createLab(t) {
   const { directory, certPath, keyPath, tls } = createWorkspace(t);
   const node = await startNode(t, tls, {
     requirement: { asset, amount: '1', payTo: PAYEE, extra: { zenonChain: OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } },
     dynamicPlasma: true,
   });
-  for (const name of ['src', 'examples']) cpSync(join(ROOT, name), join(directory, name), { recursive: true });
-  symlinkSync(join(ROOT, 'node_modules'), join(directory, 'node_modules'));
+  const home = join(directory, 'package');
+  for (const name of ['src', 'examples']) cpSync(join(ROOT, name), join(home, name), { recursive: true });
+  symlinkSync(join(ROOT, 'node_modules'), join(home, 'node_modules'));
   const settings = {
     PAYMENT_MODE: 'zenon',
     ZENON_CHAIN_PROFILE_NAME: OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME,
@@ -48,7 +49,7 @@ async function createLab(t) {
   return {
     node, directory, tls, certPath, settings, server: { ZENON_PAY_TO: PAYEE, TLS_CERT_FILE: certPath, TLS_KEY_FILE: keyPath },
     start(file, args, env) {
-      const child = spawn(process.execPath, [file, ...args], {
+      const child = spawn(process.execPath, [join(home, file), ...args], {
         cwd: directory, env: { PATH: process.env.PATH, ...settings, ...env }, stdio: ['ignore', 'pipe', 'inherit'],
       });
       t.after(() => { child.kill('SIGKILL'); });

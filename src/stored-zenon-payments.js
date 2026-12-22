@@ -1,8 +1,7 @@
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 import { paymentIntentDigest, sha256Hex } from './canonical.js';
-import { DEFAULT_JOURNAL_DIRECTORY } from './settlement-journal.js';
 
 // After these answers the same payment can still succeed.
 const UNDECIDED = ['settlement_pending', 'unexpected_verify_error', 'unexpected_settle_error'];
@@ -12,13 +11,14 @@ const UNDECIDED = ['settlement_pending', 'unexpected_verify_error', 'unexpected_
  *
  * Until then a resource gets the same payment, also after a restart. So a program that
  * loses its connection or stops after it has paid never pays twice. Put this around an
- * `ExactZenonClient`.
+ * `ExactZenonClient`. The files belong to the folder in which the program starts, not to
+ * this package, because a new installation would delete them.
  */
 export class StoredZenonPayments {
   #client;
   #folder;
 
-  constructor(client, folder = join(DEFAULT_JOURNAL_DIRECTORY, 'payments')) {
+  constructor(client, folder = resolve('.runtime', 'payments')) {
     this.#client = client;
     this.#folder = folder;
     const capabilities = Object.getOwnPropertyDescriptor(client, 'paymentCapabilities');
