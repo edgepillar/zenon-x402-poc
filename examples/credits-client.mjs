@@ -5,14 +5,14 @@
 //
 // The file keeps the key and the credit. The settings and the wallet are those of
 // `npm run buyer`. See docs/CREDITS.md.
-import { createPrivateKey, generateKeyPairSync, randomUUID } from 'node:crypto';
+import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { loadDotEnv } from '../src/env.js';
 import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
-import { authorizeCreditRequest, creditKey } from '../src/x402-credits.js';
+import { createCreditFetch, creditKey } from '../src/x402-credits.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { ExactZenonClient, resolveZenonAsset } from '../src/zenon-payment.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
@@ -60,11 +60,8 @@ async function buy(address, file, limit = '1') {
 }
 
 async function use(file, url) {
-  const { privateKey, credit } = JSON.parse(readFileSync(file, 'utf8')), request = randomUUID();
-  const headers = { Authorization: authorizeCreditRequest(createPrivateKey(privateKey), { credit, request, url }) };
-  // The same request again costs nothing, so a lost connection is no problem.
-  const ask = () => fetch(url, { headers });
-  const reply = await ask().catch(ask);
+  const { privateKey, credit } = JSON.parse(readFileSync(file, 'utf8'));
+  const reply = await createCreditFetch({ privateKey: createPrivateKey(privateKey), credit })(url);
   console.log(reply.status, await reply.text());
 }
 

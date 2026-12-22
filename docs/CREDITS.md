@@ -51,6 +51,10 @@ remaining requests, but it cannot touch the wallet.
 - **The end.** A used-up credit gets 402 with `no_requests_left`. The buyer then buys a new
   one with a new key.
 
+A program uses a credit with `createCreditFetch({ privateKey, credit })` from
+[the same module](../src/x402-credits.js). The result works like `fetch` and signs every
+request.
+
 ## In your own server
 
 [`X402Credits`](../src/x402-credits.js) does all of this with one SQLite file. The
