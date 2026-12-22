@@ -68,10 +68,14 @@ specification describes. It has no wallet and only sends blocks that buyers have
 signed. It listens on 127.0.0.1 without authentication, so run it on the same
 computer as the servers. `FACILITATOR_PORT` changes its port.
 
+It settles up to 16 payments at the same time, each with its own connection to the
+node. Others wait for their turn. If the node does not answer in time, only that
+payment fails, and the buyer can send it again.
+
 Each payment buys one delivery. A second one ends with `duplicate_settlement`. The
-facilitator remembers used payments in `.runtime/facilitator`, at most 10,000, and
-refuses new ones after that. Keep this folder. Without it, the facilitator refuses
-every payment that is already on the network.
+facilitator remembers used payments in `.runtime/facilitator`, with one small folder for
+each. Their number does not matter. Keep the folders of recent payments. Without its
+folder, the facilitator refuses a payment that is already on the network.
 
 Problems have the names of the x402 specification where it has one, such as
 `insufficient_funds`. The others start with `invalid_exact_zenon_`. The message next
@@ -87,6 +91,6 @@ The [draft specification](SCHEME_EXACT_ZENON.md) lists all rules and names.
 The [test](../test/simple-commands.test.mjs) starts the facilitator and the example
 server and pays with the official client on a synthetic node with active Dynamic
 Plasma. It covers an empty wallet, a payment for another address, a late inclusion,
-three confirmations, and a second use of the same payment, also after a restart and
-without the journal. Only `@x402/core` 2.23.0 was tested, without the framework
+three confirmations, two buyers at the same time, a node that is away, and a second use
+of the same payment, also after a restart and without the journal. Only `@x402/core` 2.23.0 was tested, without the framework
 middlewares and without a real payment.

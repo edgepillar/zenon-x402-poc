@@ -116,6 +116,12 @@ now leads to a real payment. The [test](test/simple-commands.test.mjs) pays once
 on a synthetic node with active Dynamic Plasma. On the real network both commands
 ran with an empty wallet until the server refused it for the missing balance.
 
+**A facilitator serves many buyers.** It could settle only one payment at a time, about
+one in ten seconds, and one late answer of the node stopped it until a restart. The same
+was true for `npm run server`. Now each payment has its own connection. The facilitator
+also keeps a small journal for each payment, because a single one became slower with every
+payment. `npm run server` still has a single one, for at most 256 payments.
+
 **A stopped buyer does not pay twice.** The simple buyers held their payment only in
 memory. If one stopped after it had paid, the next start paid again. They now keep each
 payment in a file until it has an outcome. The test stops both while the network has the

@@ -93,6 +93,10 @@ export class LiveSdkRuntime {
     return this.#poisonCause !== undefined;
   }
 
+  connection(sdk) {
+    return sdk.Zenon.getInstance();
+  }
+
   /**
    * Own the SDK singleton until `work` and its outer cleanup have completed.
    * Queued callers are served FIFO. Ordinary failures release ownership.
@@ -231,6 +235,41 @@ export class LiveSdkRuntime {
       }
     }
     throw error;
+  }
+}
+
+/**
+ * Gives every caller a connection of its own. Many payments can then wait for their
+ * momentum at the same time, and a slow reply ends only the call that waited for it.
+ *
+ * This is not for callers that prepare or sign blocks, because the SDK does that
+ * through its singleton. `maximum` limits the open connections. Others wait for one.
+ */
+export class SeparateSdkConnections {
+  poisoned = false;
+  // A connection of the SDK reconnects forever, even after its owner has left.
+  socketOptions = Object.freeze({ reconnect: false });
+  #free;
+  #waiting = [];
+
+  constructor(maximum = 16) {
+    this.#free = maximum;
+  }
+
+  connection(sdk) {
+    return new sdk.Zenon();
+  }
+
+  async withOwner(owner, work) {
+    if (this.#free > 0) this.#free -= 1;
+    else await new Promise(resolve => { this.#waiting.push(resolve); });
+    try {
+      return await new LiveSdkRuntime().withOwner(owner, work);
+    } finally {
+      const next = this.#waiting.shift();
+      if (next === undefined) this.#free += 1;
+      else next();
+    }
   }
 }
 

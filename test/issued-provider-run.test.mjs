@@ -37,7 +37,7 @@ async function createShop(t) {
   const { directory, certPath, keyPath, tls } = createWorkspace(t), port = await freePort(), origin = `https://127.0.0.1:${port}`;
   const zenonChain = OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE;
   const node = await startNode(t, tls, {
-    requirement: { asset, amount: PRICE, payTo: PAYEE, extra: { zenonChain } }, payer, dynamicPlasma: true,
+    requirement: { asset, amount: PRICE, payTo: PAYEE, extra: { zenonChain } }, dynamicPlasma: true,
   });
   const network = {
     ZENON_CHAIN_PROFILE_NAME: OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME,
