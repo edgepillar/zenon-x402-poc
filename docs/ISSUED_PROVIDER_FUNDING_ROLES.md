@@ -46,6 +46,37 @@ provider closes, fences queued or late work and never grants retry, rebind or
 restart. The owned SDK session remains its own closer. Roles borrow the journal
 and never close it or assert physical release.
 
+## Public testnet epochs
+
+The public testnet is wiped from time to time, and every reset starts a new
+chain. The provider selects one pinned epoch by its exact name, event ID and
+endpoint. It compares the chain identifier and the height-2 momentum of the
+connected node with the profile and refuses any other network.
+
+`PUBLIC_TESTNET_EPOCHS` in the [profile module](../src/zenon/operator-trusted-testnet-profile.js)
+lists the epochs since 24 September 2026:
+
+| Field | Current epoch |
+| --- | --- |
+| `profileName` | `public-testnet-epoch-2026-12-06t15-42-58-810z-v1` |
+| `eventId` | `2026-12-06T15:42:58.810Z` |
+| `rpcEndpoint` | `wss://rpc.testnet.zenon.info/` |
+| Chain identifier | 73404 |
+| Genesis momentum | `e4dbf88a917a8c3c283b854ff5e378a860b5c9949ab495f4ddf8d7fa58dd0a47` |
+
+The selection uses the acknowledgements of the reset-epoch profile. After the
+next reset the provider refuses the network until its epoch is listed. To add
+it, take the event from the [published node plan](https://testnet.zenon.info/node-plan.json),
+read heights 1 and 2 over TLS and run the profile tests.
+
+These values come from the node itself. Nobody recomputed the genesis hash from
+the published genesis, and a match does not authenticate the node. On
+22 December 2026 a read-only check with this profile passed at the public
+endpoint. It covered the chain identity, the asset and a Dynamic Plasma quote.
+It used no wallet and published nothing.
+
+## Selection and trust
+
 Only the repository's explicit historical/current/DP testnet policy selectors
 are admitted, retaining the original acknowledgements and matching chain
 profile. DP selections retain their exact event/endpoint and reset-epoch

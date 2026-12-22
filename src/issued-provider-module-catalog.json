@@ -2517,8 +2517,8 @@
     },
     {
       "path": "src/issued-provider-chain-selection.js",
-      "bytes": 4138,
-      "sha256": "b965165e5e672c1c3025a9a78e863c87863699559d207406bd0b1c529be70b40",
+      "bytes": 4440,
+      "sha256": "a044a160c31d1197b6ac1fbebd1ce90667b17db6bacc065d244afe838db525f0",
       "format": "module"
     },
     {
@@ -2571,8 +2571,8 @@
     },
     {
       "path": "src/issued-provider-native-funding-roles.js",
-      "bytes": 5952,
-      "sha256": "9c3aa50aca51379822c27ec83d16da27f9e43ff8f1f715aa36ab7ecb0fb63ae5",
+      "bytes": 5917,
+      "sha256": "55c05ee1601da562d568f436ff2bbb449746942edb9ac0a4fe46b9c79e119599",
       "format": "module"
     },
     {
@@ -3045,8 +3045,8 @@
     },
     {
       "path": "src/zenon-payment.js",
-      "bytes": 135577,
-      "sha256": "ed62ceb8314c7ac2f70f8970080f515cf5eae26b4f5b60ed4c6dc642d5c912d5",
+      "bytes": 134965,
+      "sha256": "dfce16b424b4d05c0747c568e1fabe3567082c47f776e3dfef7221cb027638ce",
       "format": "module"
     },
     {
@@ -3081,8 +3081,8 @@
     },
     {
       "path": "src/zenon/operator-trusted-testnet-profile.js",
-      "bytes": 43153,
-      "sha256": "ec30bbcfc6b443b7839d1306eaae8d7bd25dbbbf616fafd64afcaefa8af1e526",
+      "bytes": 47946,
+      "sha256": "0fa9424cbf0005493cf40b2a9896119519400299425f709511f84e3285d8812b",
       "format": "module"
     }
   ],

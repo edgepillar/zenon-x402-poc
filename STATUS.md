@@ -57,6 +57,13 @@ restart. The optional [`startPeriodMs`](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#exp
 renews the budgets after each period. `STATUS` now shows whether the listener
 still accepts connections. There is no limit per client yet.
 
+**The provider can select the current public testnet.** The network was reset on
+6 December, and none of the pinned profiles matched it any more. The newest one
+could not be selected at all, because its endpoint has no trailing slash. A
+[new epoch profile](docs/ISSUED_PROVIDER_FUNDING_ROLES.md#public-testnet-epochs)
+passes a read-only check at the public endpoint, including a Dynamic Plasma
+quote. No payment has been made on this network.
+
 **All 44 installed runtime tests passed on [6a150d8f](https://github.com/edgepillar/zenon-x402-poc/commit/6a150d8fdefe13e904a1dcfa2ff96adfb00420ee).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50857429600/job/156969990617)
 enabled all eight options. Both roles reported `READY`. All 404 selected

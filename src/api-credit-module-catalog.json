@@ -3045,8 +3045,8 @@
     },
     {
       "path": "src/zenon-payment.js",
-      "bytes": 135577,
-      "sha256": "ed62ceb8314c7ac2f70f8970080f515cf5eae26b4f5b60ed4c6dc642d5c912d5",
+      "bytes": 134965,
+      "sha256": "dfce16b424b4d05c0747c568e1fabe3567082c47f776e3dfef7221cb027638ce",
       "format": "module"
     },
     {
@@ -3441,8 +3441,8 @@
     },
     {
       "path": "src/zenon/operator-trusted-testnet-profile.js",
-      "bytes": 43153,
-      "sha256": "ec30bbcfc6b443b7839d1306eaae8d7bd25dbbbf616fafd64afcaefa8af1e526",
+      "bytes": 47946,
+      "sha256": "0fa9424cbf0005493cf40b2a9896119519400299425f709511f84e3285d8812b",
       "format": "module"
     },
     {

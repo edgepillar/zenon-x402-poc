@@ -337,6 +337,43 @@ export const PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_NON_CLAIMS = FREEZE({
   productionReadiness: false,
 });
 
+/**
+ * Epochs of the public testnet since 24 September 2026, for the issued
+ * provider. The network is wiped from time to time. Each entry pins one epoch.
+ * To add the next one, take the event from the published node plan and read
+ * heights 1 and 2 over TLS. The profiles above stay as they are, because
+ * completed runs are bound to them.
+ */
+export const PUBLIC_TESTNET_EPOCHS = FREEZE([
+  FREEZE({
+    profileName: 'public-testnet-epoch-2026-12-06t15-42-58-810z-v1',
+    eventId: '2026-12-06T15:42:58.810Z',
+    rpcEndpoint: 'wss://rpc.testnet.zenon.info/',
+    chainProfile: FREEZE({
+      version: 1,
+      chainIdentifier: '73404',
+      genesisMomentumHash: 'e4dbf88a917a8c3c283b854ff5e378a860b5c9949ab495f4ddf8d7fa58dd0a47',
+    }),
+    provenance: FREEZE({
+      nodePlanUrl: 'https://testnet.zenon.info/node-plan.json',
+      genesisUrl: 'https://testnet.zenon.info/genesis.json',
+      nodePlanGenesisStartAt: '2026-12-06T15:45:00.000Z',
+      nodePlanGoZenonRepository: 'https://github.com/0x3639/go-zenon-v1.git',
+      nodePlanGoZenonCommit: 'd1bb6a2a9976bc5ac7fc7466bd3c2b4c16f1805b',
+      genesisTimestampSec: 1796571900,
+      dynamicPlasmaEnforcementHeight: 10,
+      observedAt: '2026-12-22',
+      observationHeight: 2,
+      observationHash: '2513eed2dda80e15dda4010c556bf586b300a774270c64046d5cecd87f2297b7',
+      derivation: 'height-1 hash with height-2 previousHash linkage',
+      // Height 1 carries the published genesis time. The hash itself comes only
+      // from the node; nobody recomputed it from the published genesis.
+      genesisMomentumHashRecomputedFromPinnedSource: false,
+      independentlyVerified: false,
+    }),
+  }),
+]);
+
 function fail(code) {
   throw new Error(code);
 }
@@ -844,6 +881,7 @@ const DYNAMIC_PLASMA_EPOCH_POLICIES = new WEAK_SET_CONSTRUCTOR();
 const DYNAMIC_PLASMA_RESET_EPOCH_POLICIES = new WEAK_SET_CONSTRUCTOR();
 const DYNAMIC_PLASMA_RESET_EPOCH_EXECUTION_POLICIES =
   new WEAK_SET_CONSTRUCTOR();
+const PUBLIC_TESTNET_EPOCH_POLICIES = new WEAK_SET_CONSTRUCTOR();
 const POLICY_SPECIFICATIONS = new WEAK_MAP_CONSTRUCTOR();
 const POLICY = FREEZE({
   profileName: OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME,
@@ -926,6 +964,34 @@ apply(WEAK_MAP_SET, POLICY_SPECIFICATIONS, [
   DYNAMIC_PLASMA_RESET_EPOCH_EXECUTION_SPECIFICATION,
 ]);
 
+function createPublicTestnetEpochPolicy(epoch) {
+  const specification = FREEZE({
+    profileName: epoch.profileName,
+    chainProfile: epoch.chainProfile,
+    provenance: epoch.provenance,
+    observationHash: epoch.provenance.observationHash,
+    trustMode: 'operator-trusted-public-testnet-epoch',
+  });
+  const policy = FREEZE({
+    profileName: epoch.profileName,
+    epochEventId: epoch.eventId,
+    rpcEndpoint: epoch.rpcEndpoint,
+    trustMode: specification.trustMode,
+    remoteChainAuthenticated: false,
+    warning: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WARNING,
+    chainProfile: () => FREEZE(cloneChainProfile(specification)),
+    observeChainTrust: context => checkPinnedHeightTwo(specification, context),
+  });
+  weakSetAdd(OPERATOR_TRUST_POLICIES, policy);
+  weakSetAdd(PUBLIC_TESTNET_EPOCH_POLICIES, policy);
+  apply(WEAK_MAP_SET, POLICY_SPECIFICATIONS, [policy, specification]);
+  return policy;
+}
+
+const PUBLIC_TESTNET_EPOCH_POLICY_LIST = FREEZE(
+  PUBLIC_TESTNET_EPOCHS.map(epoch => createPublicTestnetEpochPolicy(epoch)),
+);
+
 export function isOperatorTrustedTestnetPolicy(value) {
   return (typeof value === 'object' || typeof value === 'function') && value !== null &&
     !isProxy(value) && weakSetHas(OPERATOR_TRUST_POLICIES, value);
@@ -955,6 +1021,24 @@ export function isPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(value) {
   return (typeof value === 'object' || typeof value === 'function') && value !== null &&
     !isProxy(value) &&
     weakSetHas(DYNAMIC_PLASMA_RESET_EPOCH_EXECUTION_POLICIES, value);
+}
+
+/**
+ * True for the networks where Dynamic Plasma is enforced and the policy pins
+ * its only endpoint. A payment there needs a fresh quote and a known payer.
+ */
+export function isPublicTestnetDynamicPlasmaExecutionPolicy(value) {
+  return isPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(value) ||
+    ((typeof value === 'object' || typeof value === 'function') && value !== null &&
+      !isProxy(value) && weakSetHas(PUBLIC_TESTNET_EPOCH_POLICIES, value));
+}
+
+/** The pinned height from which Dynamic Plasma applies, or null without one. */
+export function publicTestnetDynamicPlasmaEnforcementHeight(policy) {
+  if (!isOperatorTrustedTestnetPolicy(policy)) return null;
+  const { provenance } = apply(WEAK_MAP_GET, POLICY_SPECIFICATIONS, [policy]);
+  return apply(HAS_OWN, undefined, [provenance, 'dynamicPlasmaEnforcementHeight'])
+    ? provenance.dynamicPlasmaEnforcementHeight : null;
 }
 
 export async function observeOperatorTrustedTestnetPolicy(policy, context) {
@@ -1082,4 +1166,29 @@ export function selectPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(
     fail('public_testnet_dynamic_plasma_reset_epoch_execution_selection_invalid');
   }
   return DYNAMIC_PLASMA_RESET_EPOCH_EXECUTION_POLICY;
+}
+
+/** Select one entry of `PUBLIC_TESTNET_EPOCHS` by its exact name, event and endpoint. */
+export function selectPublicTestnetEpochPolicy(selection) {
+  let snapshot;
+  try {
+    snapshot = snapshotKnownObject(selection, [{
+      keys: DYNAMIC_PLASMA_RESET_EPOCH_EXECUTION_SELECTION_KEYS,
+      prototype: 'plain',
+    }]);
+  } catch {
+    fail('public_testnet_epoch_selection_invalid');
+  }
+  for (let index = 0; index < PUBLIC_TESTNET_EPOCH_POLICY_LIST.length; index += 1) {
+    const policy = PUBLIC_TESTNET_EPOCH_POLICY_LIST[index];
+    if (snapshot.profileName === policy.profileName &&
+        snapshot.eventId === policy.epochEventId &&
+        snapshot.rpcEndpoint === policy.rpcEndpoint &&
+        snapshot.operatorTrustAcknowledgement ===
+          PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_OPERATOR_TRUST_ACKNOWLEDGEMENT &&
+        snapshot.liveAcknowledgement === TESTNET_LIVE_ACKNOWLEDGEMENT &&
+        snapshot.wssAcknowledgement ===
+          PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ACKNOWLEDGEMENT) return policy;
+  }
+  return fail('public_testnet_epoch_selection_invalid');
 }

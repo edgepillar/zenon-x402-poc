@@ -49,10 +49,14 @@ import {
   isOperatorTrustedTestnetEvidence,
   isOperatorTrustedTestnetPolicy,
   isPublicTestnetDynamicPlasmaEpochPolicy,
+  PUBLIC_TESTNET_EPOCHS,
+  isPublicTestnetDynamicPlasmaExecutionPolicy,
   isPublicTestnetDynamicPlasmaResetEpochExecutionPolicy,
   isPublicTestnetDynamicPlasmaResetEpochPolicy,
   selectPublicTestnetDynamicPlasmaEpochPolicy,
+  publicTestnetDynamicPlasmaEnforcementHeight,
   selectPublicTestnetDynamicPlasmaResetEpochExecutionPolicy,
+  selectPublicTestnetEpochPolicy,
   selectPublicTestnetDynamicPlasmaResetEpochPolicy,
   selectOperatorTrustedTestnetPolicy,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
@@ -1176,6 +1180,130 @@ test('Dynamic Plasma epoch clients and facilitators require the exact explicit W
     assert.equal(runtime.rpcUrl, PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_WSS_ENDPOINT);
     assert.equal(runtime.operatorTrustedChainPolicy, policy);
   }
+});
+
+function publicTestnetEpochSelection(epoch, overrides = {}) {
+  return {
+    profileName: epoch.profileName,
+    eventId: epoch.eventId,
+    rpcEndpoint: epoch.rpcEndpoint,
+    operatorTrustAcknowledgement: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_OPERATOR_TRUST_ACKNOWLEDGEMENT,
+    liveAcknowledgement: TESTNET_LIVE_ACKNOWLEDGEMENT,
+    wssAcknowledgement: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ACKNOWLEDGEMENT,
+    ...overrides,
+  };
+}
+
+function publicTestnetEpochContext({ chainProfile, provenance }, heightTwo = {}) {
+  const chainIdentifier = Number(chainProfile.chainIdentifier);
+  return {
+    expectedChainProfile: { ...chainProfile },
+    frontierMomentum: { chainIdentifier, hash: 'f'.repeat(64), height: 10 },
+    zenon: {
+      ledger: {
+        getMomentumsByHeight: () => ({
+          count: 10,
+          list: [{
+            version: 1,
+            chainIdentifier,
+            hash: provenance.observationHash,
+            previousHash: chainProfile.genesisMomentumHash,
+            height: 2,
+            ...heightTwo,
+          }],
+        }),
+      },
+    },
+  };
+}
+
+test('later public testnet epochs are pinned observations of distinct networks', () => {
+  const genesis = new Set([
+    OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE,
+    PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_CHAIN_PROFILE,
+    PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_CHAIN_PROFILE,
+  ].map(profile => profile.genesisMomentumHash));
+  assert.equal(PUBLIC_TESTNET_EPOCHS.length > 0, true);
+  for (const value of [PUBLIC_TESTNET_EPOCHS, ...PUBLIC_TESTNET_EPOCHS]) assert.equal(Object.isFrozen(value), true);
+  for (const { profileName, eventId, rpcEndpoint, chainProfile, provenance } of PUBLIC_TESTNET_EPOCHS) {
+    assert.equal(profileName, `public-testnet-epoch-${eventId.toLowerCase().replace(/[:.]/g, '-')}-v1`);
+    const url = new URL(rpcEndpoint);
+    assert.deepEqual([url.protocol, url.href], ['wss:', rpcEndpoint]);
+    // The main network uses the chain identifier 1.
+    assert.notEqual(chainProfile.chainIdentifier, '1');
+    assert.equal(genesis.has(chainProfile.genesisMomentumHash), false);
+    genesis.add(chainProfile.genesisMomentumHash);
+    for (const hash of [chainProfile.genesisMomentumHash, provenance.observationHash]) assert.match(hash, /^[0-9a-f]{64}$/);
+    assert.equal(Date.parse(provenance.nodePlanGenesisStartAt) / 1_000, provenance.genesisTimestampSec);
+    assert.equal(provenance.observationHeight, 2);
+    assert.equal(provenance.independentlyVerified, false);
+    for (const value of [chainProfile, provenance]) assert.equal(Object.isFrozen(value), true);
+  }
+});
+
+test('a later epoch is selected only by its exact values', () => {
+  const [epoch] = PUBLIC_TESTNET_EPOCHS;
+  const policy = selectPublicTestnetEpochPolicy(publicTestnetEpochSelection(epoch));
+  assert.equal(selectPublicTestnetEpochPolicy(publicTestnetEpochSelection(epoch)), policy);
+  assert.deepEqual([policy.profileName, policy.epochEventId, policy.rpcEndpoint, policy.remoteChainAuthenticated],
+    [epoch.profileName, epoch.eventId, epoch.rpcEndpoint, false]);
+  assert.deepEqual(policy.chainProfile(), epoch.chainProfile);
+  assert.equal(isOperatorTrustedTestnetPolicy(policy), true);
+  assert.equal(isPublicTestnetDynamicPlasmaExecutionPolicy(policy), true);
+  // The completed one-time runs stay bound to the epoch before.
+  assert.equal(isPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(policy), false);
+  assert.equal(isPublicTestnetDynamicPlasmaExecutionPolicy({ ...policy }), false);
+
+  const refused = { message: 'public_testnet_epoch_selection_invalid' };
+  for (const overrides of [
+    ...Object.keys(publicTestnetEpochSelection(epoch)).flatMap(key => [{ [key]: undefined }, { [key]: `${epoch.eventId} ` }]),
+    { profileName: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_PROFILE_NAME },
+    { rpcEndpoint: epoch.rpcEndpoint.replace('wss:', 'ws:') },
+    { extra: true },
+  ]) {
+    assert.throws(() => selectPublicTestnetEpochPolicy(publicTestnetEpochSelection(epoch, overrides)), refused);
+  }
+  for (const value of [undefined, null, new Proxy(publicTestnetEpochSelection(epoch), {})]) {
+    assert.throws(() => selectPublicTestnetEpochPolicy(value), refused);
+  }
+  assert.throws(() => selectPublicTestnetEpochPolicy(dynamicPlasmaResetEpochExecutionSelection()), refused);
+  assert.throws(() => selectPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(publicTestnetEpochSelection(epoch)));
+});
+
+test('a later epoch accepts only its own height-2 momentum and endpoint', async () => {
+  const [epoch] = PUBLIC_TESTNET_EPOCHS;
+  const policy = selectPublicTestnetEpochPolicy(publicTestnetEpochSelection(epoch));
+  const evidence = await observeOperatorTrustedChainPolicy(policy, publicTestnetEpochContext(epoch));
+  assert.equal(assertOperatorTrustedChainEvidence(policy, evidence), evidence);
+  assert.equal(evidence.remoteChainAuthenticated, false);
+  for (const heightTwo of [
+    { hash: '0'.repeat(64) },
+    { previousHash: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_CHAIN_PROFILE.genesisMomentumHash },
+    { chainIdentifier: 1 },
+  ]) {
+    await assert.rejects(observeOperatorTrustedChainPolicy(policy, publicTestnetEpochContext(epoch, heightTwo)));
+  }
+  for (const Runtime of [ExactZenonClient, ExactZenonFacilitator]) {
+    for (const rpcUrl of [undefined, 'wss://other.invalid/', epoch.rpcEndpoint.slice(0, -1)]) {
+      assert.throws(() => new Runtime({ operatorTrustedChainPolicy: policy, rpcUrl }),
+        { code: 'operator_trusted_dynamic_plasma_reset_epoch_rpc_policy_mismatch' });
+    }
+    assert.equal(new Runtime({ operatorTrustedChainPolicy: policy, rpcUrl: epoch.rpcEndpoint }).rpcUrl, epoch.rpcEndpoint);
+  }
+});
+
+test('the enforcement height comes from the selected policy', () => {
+  const [epoch] = PUBLIC_TESTNET_EPOCHS;
+  for (const [policy, height] of [
+    [selectPublicTestnetEpochPolicy(publicTestnetEpochSelection(epoch)), epoch.provenance.dynamicPlasmaEnforcementHeight],
+    [selectPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(dynamicPlasmaResetEpochExecutionSelection()), 10],
+    [selectPublicTestnetDynamicPlasmaEpochPolicy(dynamicPlasmaEpochSelection()), 10],
+    [selectOperatorTrustedTestnetPolicy(
+      EXPECTED_PROFILE_NAME, EXPECTED_ACKNOWLEDGEMENT, EXPECTED_LIVE_ACKNOWLEDGEMENT,
+    ), null],
+    [undefined, null],
+    [{}, null],
+  ]) assert.equal(publicTestnetDynamicPlasmaEnforcementHeight(policy), height);
 });
 
 test('operator-trusted policy requires the exact historical height-2 self-report and remains non-authenticating', async () => {

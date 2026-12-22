@@ -26,13 +26,11 @@ import {
 import { invokeLegacySdk105SignedComposite } from './zenon/internal/legacy-sdk-1-0-5-signed-composite.js';
 import { classifyDynamicPlasmaCompatibility } from './zenon/dynamic-plasma-compatibility.js';
 import {
-  PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_PROVENANCE,
   PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_WSS_ENDPOINT,
-  PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_PROVENANCE,
-  PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT,
   isPublicTestnetDynamicPlasmaEpochPolicy,
-  isPublicTestnetDynamicPlasmaResetEpochExecutionPolicy,
+  isPublicTestnetDynamicPlasmaExecutionPolicy,
   isOperatorTrustedTestnetPolicy,
+  publicTestnetDynamicPlasmaEnforcementHeight,
 } from './zenon/operator-trusted-testnet-profile.js';
 import {
   isOperatorTrustedLocalDevnetPolicy,
@@ -966,11 +964,8 @@ function configuredLocalBoundRpcUrl(value) {
 function configuredOperatorTrustedRpcUrl(policy, value) {
   const localPolicy = isOperatorTrustedLocalDevnetPolicy(policy);
   const dynamicPlasmaEpochPolicy = isPublicTestnetDynamicPlasmaEpochPolicy(policy);
-  const dynamicPlasmaResetEpochExecutionPolicy =
-    isPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(policy);
-  if (dynamicPlasmaResetEpochExecutionPolicy) {
-    if (typeof value !== 'string' ||
-        value !== PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ENDPOINT) {
+  if (isPublicTestnetDynamicPlasmaExecutionPolicy(policy)) {
+    if (typeof value !== 'string' || value !== policy.rpcEndpoint) {
       safetyError(
         'operator_trusted_dynamic_plasma_reset_epoch_rpc_policy_mismatch',
       );
@@ -1233,7 +1228,7 @@ export async function probeResetEpochPaymentReadiness({
   rpcTimeoutMs,
 } = {}) {
   if (role !== 'buyer' && role !== 'facilitator') safetyError('invalid_readiness_role');
-  if (!isPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(
+  if (!isPublicTestnetDynamicPlasmaExecutionPolicy(
     operatorTrustedChainPolicy,
   )) safetyError('operator_trusted_chain_policy_invalid');
   let required;
@@ -1578,17 +1573,9 @@ async function captureLegacySignedCompositeDynamicPlasmaFrontier({
   );
   const syncCurrentHeight = snapshotReadinessSyncHeight(readinessSyncInfo);
   const requirePostEnforcementDynamicPlasma =
-    isPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(
-      operatorTrustedChainPolicy,
-    );
+    isPublicTestnetDynamicPlasmaExecutionPolicy(operatorTrustedChainPolicy);
   const publicEpochEnforcementHeight =
-    requirePostEnforcementDynamicPlasma
-      ? PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_PROVENANCE
-        .dynamicPlasmaEnforcementHeight
-      : isPublicTestnetDynamicPlasmaEpochPolicy(operatorTrustedChainPolicy)
-        ? PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_PROVENANCE
-          .dynamicPlasmaEnforcementHeight
-        : null;
+    publicTestnetDynamicPlasmaEnforcementHeight(operatorTrustedChainPolicy);
   const beforeFrontier = snapshotRawDynamicPlasmaFrontier(
     await readRawDynamicPlasmaFrontier(
       zenon,
@@ -1641,7 +1628,7 @@ async function captureLegacyPreparedBlockDynamicPlasmaQuote({
 }) {
   if (frontierGuard === null) {
     if (isPublicTestnetDynamicPlasmaEpochPolicy(operatorTrustedChainPolicy) ||
-        isPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(
+        isPublicTestnetDynamicPlasmaExecutionPolicy(
           operatorTrustedChainPolicy,
         ) ||
         observedMomentumVersionDescriptor(readinessFrontier).value !== 1) {
@@ -1930,7 +1917,7 @@ export class ExactZenonClient {
     );
     const configuredObserver = configuredLifecycleObserver(lifecycleObserver);
     if (expectedPayer !== undefined &&
-        (!isPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(
+        (!isPublicTestnetDynamicPlasmaExecutionPolicy(
           operatorTrustedChainPolicy,
         ) || typeof expectedPayer !== 'string')) {
       safetyError('reset_epoch_expected_payer_invalid');
@@ -2092,7 +2079,7 @@ export class ExactZenonClient {
           if (readinessVersion !== 1 && readinessVersion !== 2) dynamicPlasmaGuardFailed();
           const frontierGuard = readinessVersion === 2 ||
               isPublicTestnetDynamicPlasmaEpochPolicy(this.operatorTrustedChainPolicy) ||
-              isPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(
+              isPublicTestnetDynamicPlasmaExecutionPolicy(
                 this.operatorTrustedChainPolicy,
               )
             ? await captureLegacySignedCompositeDynamicPlasmaFrontier({
@@ -2437,7 +2424,7 @@ export class ExactZenonFacilitator {
     const configuredRetention = configuredReconciliationRetention(reconciliationRetentionMs);
     const configuredObserver = configuredLifecycleObserver(lifecycleObserver);
     if (expectedPayer !== undefined &&
-        (!isPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(
+        (!isPublicTestnetDynamicPlasmaExecutionPolicy(
           operatorTrustedChainPolicy,
         ) || typeof expectedPayer !== 'string')) {
       safetyError('reset_epoch_expected_payer_invalid');
@@ -2727,7 +2714,7 @@ export class ExactZenonFacilitator {
     connection,
     callRead,
   ) {
-    if (!isPublicTestnetDynamicPlasmaResetEpochExecutionPolicy(
+    if (!isPublicTestnetDynamicPlasmaExecutionPolicy(
       this.operatorTrustedChainPolicy,
     )) return;
     const {
