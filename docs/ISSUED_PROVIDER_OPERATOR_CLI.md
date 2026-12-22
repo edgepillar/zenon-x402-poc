@@ -8,8 +8,9 @@ This is the single candidate provider entry for the existing one-funding,
 one-grant, metered-call and exact-original-recovery application. The
 [command test](../test/issued-provider-command.test.mjs) runs it on hosted Linux
 from an installation with only the cataloged files. It starts, serves its
-original challenge, reports its status and stops cleanly. No payment has passed
-through the command. It is not Linux support, installation, native integration,
+original challenge, reports its status and stops cleanly. The
+[purchase test](../test/purchase-commands.test.mjs) takes one payment through it
+on a synthetic node. It is not Linux support, installation, native integration,
 economic acceptance, a deployment instruction or a completed G0/G1/G2 gate.
 Existing successful native records retain their original source/runtime scope.
 
@@ -571,6 +572,60 @@ and chain observations are synthetic. The command test covers the FIFOs, an
 initialized journal, a clean stop and a RECORDED start after a crash. Payments
 through the command, its journal setup mode and the JOURNAL and WITNESSED modes
 remain unexecuted.
+
+## Observe the payment
+
+`ACTIVATE` needs a signed observation of the accepted payment. A separate command
+makes it:
+
+```sh
+node src/issued-provider-observer-cli.js provider.json attestation-key.pem
+```
+
+The first file is the provider's profile. The second one holds the Ed25519 private
+key, as PEM, whose public key is in the profile's authority record. The provider
+command never needs this key.
+
+The observer follows the chain from the checkpoint in the authority record until
+the payment has the confirmations that the record demands. It stays three momentums
+behind the newest one, because a short fork can still replace the last ones. Then
+it signs the observation, stores it in the observer record of the payment and
+prints the argument of `ACTIVATE`:
+
+```json
+{"observerFileName":"funding-observer-<hash>.sqlite","recordKey":"sha256:<hash>"}
+```
+
+It waits for ten minutes. A third argument sets another number of seconds. Every
+step is stored, so you can stop the observer and start it again. Two observers at
+the same time do no harm. The command publishes nothing and holds no wallet.
+
+`NO_ANSWER` means that this attempt recorded nothing. A momentum that arrives
+between two reads is the usual reason, and the next attempt follows after five
+seconds. If it goes on for minutes, the node cannot be reached or no longer knows
+the last recorded momentum.
+
+### Create the authority record
+
+The record names the public key, the chain, the confirmations, the first momentum
+to read and the node of the observer. It belongs to the offer that the buyer sees,
+so create it before the first sale and never change it afterwards:
+
+```js
+import { createIssuedProviderAuthorityRecord } from './src/issued-provider-observer.js';
+
+profile.funding.authorityRecord = createIssuedProviderAuthorityRecord({
+  providerId, attestationKey, network, chainProfile, minimumConfirmations,
+  checkpoint: { height, hash }, // a recent momentum
+  rpcUrl: profile.chain.rpcUrl,
+  rpcTimeoutMs: profile.chain.rpcTimeoutMs,
+});
+```
+
+The observer reads one page of momentums per step, `maximumPageEntries` in
+`observerCatchUp`, 64 at most. With 64 it needs about ten minutes for a checkpoint
+that is one day old. It reads the same node as the provider and does not check that
+this node tells the truth.
 
 ## Resolve interrupted requests
 

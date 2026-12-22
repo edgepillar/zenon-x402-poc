@@ -1,23 +1,45 @@
-// Runs both operator commands as their operators would: the buyer signs and sends
-// one payment, the provider publishes it and sells 100 requests for it. Only the
-// Zenon node and the chain attestation are synthetic. See the fixtures.
+// Runs the operator commands as their operators would: the buyer signs and sends
+// one payment, the provider publishes it, its observer attests the inclusion and
+// the provider sells 100 requests. Only the Zenon node is synthetic. See the
+// fixtures.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+import { createIssuedProviderAuthorityRecord } from '../src/issued-provider-observer.js';
 
 import { createBuyer } from '../test-support/api-credit-buyer-fixture.mjs';
 import {
-  REQUESTS, assertPortReleased, attestPayment, createWorkspace, freePort, initializeJournal, providerProfile,
+  REQUESTS, assertPortReleased, createWorkspace, freePort, initializeJournal, providerProfile,
   readChallengeHeader, readLedger, tlsFrame,
 } from '../test-support/issued-provider-native-fixture.mjs';
 import { installCommand, startOperatorCommand } from '../test-support/operator-command.mjs';
 import { startNode } from '../test-support/synthetic-zenon-node.mjs';
 
-test('one payment between the two commands buys 100 results', { timeout: 300_000 }, async t => {
+const OBSERVER = fileURLToPath(new URL('../src/issued-provider-observer-cli.js', import.meta.url));
+
+test('one payment between the operator commands buys 100 results', { timeout: 300_000 }, async t => {
   const workspace = createWorkspace(t), { directory, tls } = workspace, port = await freePort();
-  const profile = providerProfile(directory, port), { funding } = profile;
-  const node = await startNode(t, tls, { requirement: funding.terms.requirement, payer: funding.selection.holderId });
-  profile.chain.rpcUrl = node.rpcUrl;
+  const profile = providerProfile(directory, port), { chain, funding, offer } = profile, { requirement } = funding.terms;
+  const node = await startNode(t, tls, { requirement, payer: funding.selection.holderId });
+  chain.rpcUrl = node.rpcUrl;
+  // The attestation key belongs to the observer. The provider knows its public record.
+  const { privateKey: attestationKey } = generateKeyPairSync('ed25519');
+  funding.authorityRecord = createIssuedProviderAuthorityRecord({
+    providerId: offer.providerId,
+    attestationKey,
+    network: requirement.network,
+    chainProfile: requirement.extra.zenonChain,
+    minimumConfirmations: requirement.extra.minimumMomentumConfirmations,
+    checkpoint: node.checkpoint(),
+    rpcUrl: chain.rpcUrl,
+    rpcTimeoutMs: chain.rpcTimeoutMs,
+  });
   // RESUME asks the node again until the payment has enough confirmations.
   funding.pendingObservationMode = 'ORIGINAL_RPC';
   await initializeJournal(profile);
@@ -53,9 +75,15 @@ test('one payment between the two commands buys 100 results', { timeout: 300_000
   assert.deepEqual(node.published.map(block => block.hash), [prepared.transactionHash]);
 
   // One confirmation is not enough. The provider's operator waits for more.
-  node.advance(funding.terms.requirement.extra.minimumMomentumConfirmations);
+  node.advance(requirement.extra.minimumMomentumConfirmations);
   assert.equal((await operate('RESUME')).phase, 'SETTLED');
-  const { status, grantId } = await operate('ACTIVATE', attestPayment(profile, buyer.payment(prepared)));
+  // The observer stays three momentums behind the newest one.
+  node.advance(3);
+  const observerFiles = ['provider.json', 'attestation-key.pem'].map(name => join(directory, name));
+  writeFileSync(observerFiles[0], JSON.stringify(profile), { mode: 0o600 });
+  writeFileSync(observerFiles[1], attestationKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
+  const { stdout } = await promisify(execFile)(process.execPath, [OBSERVER, ...observerFiles, '60']);
+  const { status, grantId } = await operate('ACTIVATE', JSON.parse(stdout));
   assert.equal(status, 'ADMITTED');
 
   await buy('handoff', 'handoff', buyer.handoff(prepared, grantId));
