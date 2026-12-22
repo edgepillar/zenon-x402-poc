@@ -726,7 +726,6 @@ async function createCore(options, ports, restoring) {
   const selectOriginalActivationObserver = F(function selectOriginalActivationObserver(input) {
     if (
       arguments.length !== 1
-      || restoring
       || !available()
       || fundingBusy
       || opening
@@ -927,7 +926,7 @@ async function createCore(options, ports, restoring) {
   return F({
     start: NATIVE.start,
     close,
-    ...(restoring ? {} : { selectOriginalActivationObserver }),
+    selectOriginalActivationObserver,
     admitCommittedServiceGrant,
     resumeOriginalSettlement,
     snapshot

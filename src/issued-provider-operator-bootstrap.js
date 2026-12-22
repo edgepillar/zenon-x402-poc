@@ -381,17 +381,21 @@ function freshReceiptSpace(model, offer, setup, selectedDurationMs, maxStateByte
   return Math.max(ledger, envelopeLimit + count * extraClockBytes + width - bytes(envelope.revision));
 }
 
-/** Check the original funding terms before TLS input. Only FRESH needs
- * room for new receipts. Recovery does not read the issuance clock. */
+// UNPAID is FRESH again on the stores that it created, while no payment is bound.
+const beforePayment = mode => mode === 'FRESH' || mode === 'UNPAID';
+
+/** Check the original funding terms before TLS input. Only a provider before
+ * its payment needs room for new receipts. Recovery does not read the issuance
+ * clock. */
 export function requireIssuedProviderOperatorFunding(prepared, authorityProfile, now) {
   const state = PREPARED.get(prepared);
   if (arguments.length !== 3 || !state || state.consumed || prepared.providerBootstrapVersion !== 3)
     fail();
   const { applicationMode, offer, funding, serviceStore } = state.configuration;
   const { selection, resourceUrl } = funding;
-  const fresh = applicationMode === 'FRESH';
+  const fresh = beforePayment(applicationMode);
   const { challenge } = captureIssuedProviderFundingResourceAdmission({
-    applicationMode,
+    applicationMode: fresh ? 'FRESH' : applicationMode,
     offer,
     selection,
     resourceUrl,
@@ -478,7 +482,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw) {
   c = fields(c, c.providerBootstrapVersion === 3 ? [...names, 'executionSetup'] : names);
   if (
     ![1, 2, 3].includes(c.providerBootstrapVersion)
-    || !['FRESH', 'RECORDED', 'JOURNAL', 'WITNESSED'].includes(c.applicationMode)
+    || !['FRESH', 'UNPAID', 'RECORDED', 'JOURNAL', 'WITNESSED'].includes(c.applicationMode)
   ) fail();
   const s = fields(c.serviceStore, [
     'databasePath',
@@ -519,7 +523,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw) {
   if (
     c.providerBootstrapVersion >= 2
     && (!['JOURNAL_ONLY', 'ORIGINAL_RPC'].includes(f.pendingObservationMode)
-      || f.pendingObservationMode === 'ORIGINAL_RPC' && c.applicationMode !== 'FRESH')
+      || f.pendingObservationMode === 'ORIGINAL_RPC' && !beforePayment(c.applicationMode))
   ) fail();
   text(f.authorityRecord, 65536);
   path(f.observerRoot);
@@ -554,7 +558,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw) {
   const limits = captureServiceCreditBoundedHttpsIngressLimits(transport.limits);
   if (limits === null) fail();
   if (limits.maxRequestStarts < 106 || limits.maxConnectionStarts < 106) fail();
-  const layout = c.applicationMode === 'FRESH'
+  const layout = beforePayment(c.applicationMode)
     ? fundingLayout(f.terms.requirement, selection.holderId, f.resourceUrl)
     : null;
   const headerMinimums = layout === null ? null : freshHeaderMinimums(u.host, f, selection, limits, layout);
@@ -579,10 +583,10 @@ export function decodeIssuedProviderOperatorBootstrap(raw) {
   integer(j.maxFileBytes, 1024, 16777216);
   if (layout !== null && executionSetup !== null)
     requireFreshJournalSpace(layout, f.terms.requirement.extra.zenonChain, j.maxFileBytes);
-  const recovery = c.applicationMode === 'FRESH'
+  const recovery = beforePayment(c.applicationMode)
     ? null
     : captureIssuedFundingGrantRecoveryExpectation(c.recovery);
-  if (c.applicationMode === 'FRESH' && c.recovery !== null) fail();
+  if (beforePayment(c.applicationMode) && c.recovery !== null) fail();
   let witness = null;
   if (c.applicationMode === 'WITNESSED') {
     witness = fields(c.witness, ['directory', 'expectedDevice', 'mode']);
@@ -614,7 +618,7 @@ export function decodeIssuedProviderOperatorBootstrap(raw) {
     maxOutputBytes: control.maxOutputBytes,
     closeWaitMs: control.closeWaitMs
   }));
-  if (c.applicationMode === 'FRESH') {
+  if (beforePayment(c.applicationMode)) {
     // One shortest ACTIVATE followed by EOF. The input command fits inside
     // the reply line bound. Explicit CLOSE and longer IDs need extra room.
     const { startupBytes, activationBytes } = measureIssuedProviderControlReplies('a');

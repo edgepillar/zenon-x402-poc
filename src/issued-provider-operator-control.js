@@ -25,9 +25,11 @@ const THEN = D(PP, 'then'),
   HELD = new Set();
 const NS_PER_MS = 1_000_000n;
 const GRANT_OPERATIONS = F(['READ_ORIGINAL_GRANT', 'ADMIT_ORIGINAL_RESULTS', 'ADMIT_ORIGINAL']);
+const BEFORE_PAYMENT = F(['STATUS', 'RESUME', 'ACTIVATE', 'CLOSE', 'CLOSE_RECEIPTS']);
 const OPS = F({
-  FRESH: F(['STATUS', 'RESUME', 'ACTIVATE', 'CLOSE', 'CLOSE_RECEIPTS']),
-  RECORDED: F(['STATUS', 'RESOLVE_INTERRUPTED', ...GRANT_OPERATIONS, 'CLOSE']),
+  FRESH: BEFORE_PAYMENT,
+  UNPAID: BEFORE_PAYMENT,
+  RECORDED: F(['STATUS', 'ACTIVATE', 'RESOLVE_INTERRUPTED', ...GRANT_OPERATIONS, 'CLOSE']),
   JOURNAL: F(['STATUS', 'RESOLVE_INTERRUPTED', ...GRANT_OPERATIONS, 'RECONCILE', 'RECOVER_FIRST', 'CLOSE']),
   WITNESSED: F([
     'STATUS', 'RESOLVE_INTERRUPTED', ...GRANT_OPERATIONS, 'RECONCILE', 'RECOVER_FIRST', 'HISTORY', 'CLOSE',
@@ -298,7 +300,7 @@ export function createIssuedProviderOperatorControl(options) {
     ...(observed ? ['receiptObservation'] : [])
   ]);
   const receipts = observed ? observations.get(c.receiptObservation) : null;
-  if (observed && (c.mode !== 'FRESH' || !receipts || receipts.claimed)) fail();
+  if (observed && (OPS[c.mode] !== BEFORE_PAYMENT || !receipts || receipts.claimed)) fail();
   if (
     !Object.hasOwn(OPS, c.mode)
     || !Number.isSafeInteger(c.operationBudgetMs)

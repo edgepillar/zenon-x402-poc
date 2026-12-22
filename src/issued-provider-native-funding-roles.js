@@ -38,6 +38,14 @@ export function projectFacilitatorSettlement({success,payer,transaction,network,
  return outcome(errorReason,'FAILED','NOT_ESTABLISHED');
 }
 
+/** The facilitator that a provider profile selects. Construction loads no SDK,
+ * reads no journal and opens no connection. */
+export function createIssuedProviderFacilitator({selected,serviceSelection,journal}){
+ return new ExactZenonFacilitator({environment:selected.environment,operatorTrustedChainPolicy:selected.operatorTrustedChainPolicy,
+  journal,rpcUrl:selected.boundRpcUrl,rpcTimeoutMs:selected.rpcTimeoutMs,
+  ...(isPublicTestnetDynamicPlasmaExecutionPolicy(selected.operatorTrustedChainPolicy)?{expectedPayer:serviceSelection.holderId}:{})});
+}
+
 /** Fixed facilitator and separate ORIGINAL pending observer for
  * the existing owned provider's funding.official configuration. The operator
  * supplies one existingOnly actual SettlementJournal with its fixed constructor
@@ -58,9 +66,7 @@ export function createIssuedProviderNativeFundingRoles(options){
  const requirement=snapshotActiveUpfrontRequirement(c.requirement),selected=captureIssuedProviderChainSelection(c.chain,requirement);
  // Constructor is inert with respect to SDK/RPC/journal work. Only the real
  // bridge's explicit first verify/settle entry may acquire those capabilities.
- const facilitator=new ExactZenonFacilitator({environment:selected.environment,operatorTrustedChainPolicy:selected.operatorTrustedChainPolicy,
-  journal:c.journal,rpcUrl:selected.boundRpcUrl,rpcTimeoutMs:selected.rpcTimeoutMs,
-  ...(isPublicTestnetDynamicPlasmaExecutionPolicy(selected.operatorTrustedChainPolicy)?{expectedPayer:serviceSelection.holderId}:{})});
+ const facilitator=createIssuedProviderFacilitator({selected,serviceSelection,journal:c.journal});
  const chainObserver=c.pendingObservationMode==='ORIGINAL_RPC'?createZenonOriginalFundingChainObserver({facilitator,chainProfile:selected.chainProfile,
   expectedPayer:serviceSelection.holderId,maximumObservations:c.maximumPendingReconciliations,check:c.currentGuard}):null;
  const reader=F(original=>{brand(c.journal);if(c.currentGuard()!==undefined)fail();return chainObserver===null?A(READ,c.journal,[original.authorizationKey,original.transactionHash]):chainObserver.observe(original);});

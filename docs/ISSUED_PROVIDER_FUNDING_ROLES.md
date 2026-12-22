@@ -33,8 +33,9 @@ RESUME continues the observation.
 JOURNAL_ONLY retains the existing original-journal reader. Bootstrap version 1
 always selects this mode and rejects new mode fields. Bootstrap version 2
 requires JOURNAL_ONLY or ORIGINAL_RPC explicitly. ORIGINAL_RPC is permitted only
-for FRESH; restored RECORDED/JOURNAL/WITNESSED modes cannot regain live pending
-continuation. RUN still refuses missing journals and nonempty FRESH journals.
+for FRESH and UNPAID; restored RECORDED/JOURNAL/WITNESSED modes cannot regain
+live pending continuation. RUN still refuses missing journals, and nonempty ones
+before the payment.
 
 The selected pending observer captures the same payload, requirement and
 challenge, compares all eight original journal fields and applies the original

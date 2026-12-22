@@ -43,7 +43,9 @@ includes the same `PAYMENT-RESPONSE` as before the restart, a pending or
 exhausted one does not. BOUND is still distinct from settlement and delivery.
 The original-grant route retains its existing proof and history-only contract.
 
-No historical result creates or activates a grant. After explicit operator
+No historical result creates or activates a grant. If the provider stopped
+after the settlement and before the activation, the operator activates the grant
+with the same signed observation as before. After explicit operator
 admission, the existing binding checks the actual grant ID, transaction, holder,
 capability, offer, payment digests, chain profile and terms before opening the
 existing scoped service session. Existing ledger state supplies consumed,

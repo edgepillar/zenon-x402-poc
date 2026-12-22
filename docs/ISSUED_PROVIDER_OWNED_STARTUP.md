@@ -21,11 +21,12 @@ There is no default mode, automatic recovery or fallback after opening failure.
 | Application mode | Store acquisition | Existing provider factory |
 | --- | --- | --- |
 | FRESH | Two new exclusive files; register the selected public offer only | `createIssuedFundingGrantNativeApplication` |
+| UNPAID | The two files that FRESH created, without a payment; compare the exact offer | `createIssuedFundingGrantNativeApplication` |
 | RECORDED | Existing official-custody intake and service files; compare the exact offer | `restoreIssuedFundingGrantNativeApplication` |
 | JOURNAL | Same existing files and separately borrowed original journal | `restoreIssuedFundingGrantNativeJournalRecovery` |
 | WITNESSED | Same existing files, borrowed journal and independent witness | `restoreIssuedFundingGrantNativeWitnessedJournalRecovery` |
 
-Fresh mode requires null recovery/observation. Recorded modes require independently
+FRESH and UNPAID require null recovery/observation. Recorded modes require independently
 selected complete BOUND/outcome pins; only journal modes accept the corresponding
 borrowed journal/witness. Existing state is never registered, migrated, adopted,
 reset or replaced. A missing/mismatched offer fails rather than being refreshed.

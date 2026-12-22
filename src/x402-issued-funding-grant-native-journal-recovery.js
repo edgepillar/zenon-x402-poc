@@ -51,7 +51,10 @@ async function open(options,witnessed){
   const anchor=captureIssuedFundingGrantRecoveryExpectation(A(ANCHOR,o.transitionWitness,[]));
   if(anchor.boundRowDigest!==selected.expectation.boundRowDigest||anchor.outcomeRecordDigest!==selected.expectation.outcomeRecordDigest)fail();
   const owner=o.transitionWitness;witness=F({retain:F(raw=>A(RETAIN,owner,[raw])),read:F(raw=>A(WREAD,owner,[raw])),readAll:F(()=>A(ALL,owner,[]))});}
- const root=await restoreIssuedFundingGrantNativeApplication(F({funding:c.funding,service:c.service,transport:c.transport,recovery:c.recovery}));
+ // An activation can also change the recorded outcome, and only this mode's own
+ // observation may do that here. RECORDED offers the activation.
+ const {activateOriginalCommittedFunding,selectOriginalActivationObserver,...root}
+  =await restoreIssuedFundingGrantNativeApplication(F({funding:c.funding,service:c.service,transport:c.transport,recovery:c.recovery}));
  let observation;
  try{observation=(witnessed?createWitnessedOriginalFundingJournalObservation:createOriginalFundingJournalObservation)(F({...selected,
    ...(witnessed?{witness}:{}),port:F({closeProvider:root.close,inspectProvider:root.snapshot,

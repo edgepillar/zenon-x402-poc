@@ -319,7 +319,8 @@ export async function runNativeIssuedProviderOperator(args, readPackageState) {
     const loaded = await startupValue(frame.pendingJournal, c.control.operationBudgetMs);
     frame.pendingJournal = null;
     guard();
-    if (c.applicationMode === 'FRESH') requireInitialIssuedProviderJournal(loaded);
+    const beforePayment = ['FRESH', 'UNPAID'].includes(c.applicationMode);
+    if (beforePayment) requireInitialIssuedProviderJournal(loaded);
     frame.roles = createIssuedProviderNativeFundingRoles({
       chain: c.chain,
       requirement: c.funding.terms.requirement,
@@ -377,7 +378,7 @@ export async function runNativeIssuedProviderOperator(args, readPackageState) {
       now,
       observation
     );
-    if (c.applicationMode === 'FRESH') {
+    if (beforePayment) {
       const measured = observeIssuedProviderReceiptService(configuration.service);
       frame.receiptObservation = measured.observation;
       configuration = F({ ...configuration, service: measured.service });

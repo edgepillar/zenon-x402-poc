@@ -23,7 +23,9 @@ existing local historical source. New chain observation remains separate work.
    Recheck this view around custody and asynchronous journal work.
 3. Read the independently pinned complete BOUND row and original outcome. Match
    the exact publication, frame, service selection, transaction and fixed policy.
-   Only PENDING with remaining persisted observations can proceed.
+   PENDING can proceed with remaining persisted observations. So can
+   OBSERVATION_IN_FLIGHT: an earlier process reserved that observation and
+   stopped before its result, and step 4 does not reserve it again.
 4. Strict CAS reserves OBSERVATION_IN_FLIGHT and increments the count. Exact
    synchronous acknowledgement and same-row readback precede the journal call.
    The existing three-table intake store supplies this transaction. No journal
@@ -77,7 +79,7 @@ No G0-G5 or economic/pilot gate is completed by this source change.
 
 The SAME native journal wrapper also exposes the LOCAL no-argument
 `recoverOriginalFundingFirstResult()` operation. It is selected explicitly;
-normal `reconcileOriginalFunding()` remains PENDING-only. Ordinary HTTP replay,
+normal `reconcileOriginalFunding()` never accepts it. Ordinary HTTP replay,
 startup and grant admission never invoke this operation automatically.
 
 The first-result operation requires a separately pinned, existing

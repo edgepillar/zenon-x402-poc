@@ -723,6 +723,7 @@ export function createOriginalFundingJournalObservation(options) {
       check();
       inspectClosed();
       const binding = current();
+      let reserved = firstResult;
       if (firstResult) {
         if (record.phase !== 'FIRST_IN_FLIGHT') {
           benign = true;
@@ -732,11 +733,15 @@ export function createOriginalFundingJournalObservation(options) {
         // FIRST_IN_FLIGHT already records the original SDK attempt. Do not reserve
         // another observation, enter SDK or turn this read into a fresh attempt.
         if (firstResultEntries !== 0) fail();
+      } else if (record.phase === 'OBSERVATION_IN_FLIGHT') {
+        // An earlier process reserved this observation and stopped before its
+        // result. Only the journal is read, so finish it under the same entry.
+        reserved = true;
       } else if (record.phase !== 'PENDING' || record.observations >= record.maximumPendingReconciliations) {
         benign = true;
         fail();
       }
-      const inflight = firstResult ? raw : createOfficialFundingPostObservationRecord(raw);
+      const inflight = reserved ? raw : createOfficialFundingPostObservationRecord(raw);
       if (
         budget
         && !fitsJournalReply(budget.bytes, inflight, binding, firstResult, expected.boundRowDigest)
@@ -748,7 +753,7 @@ export function createOriginalFundingJournalObservation(options) {
         return;
       }
       if (firstResult) firstResultEntries++;
-      else persist(inflight);
+      else if (!reserved) persist(inflight);
       check();
       inspectClosed();
       journalReads++;

@@ -13,6 +13,7 @@ import { promisify } from 'node:util';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 import * as sdk from 'znn-typescript-sdk';
 
+import { canonicalJson } from '../src/canonical.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { ExactZenonClient } from '../src/zenon-payment.js';
 import {
@@ -20,7 +21,7 @@ import {
   OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, TESTNET_LIVE_ACKNOWLEDGEMENT, selectOperatorTrustedTestnetPolicy,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
 import {
-  CAPABILITY_PUBLIC_KEY, PAYEE, REQUESTS, assertPortReleased, createServiceClient, createWorkspace, freePort, lookUpGrant,
+  CAPABILITY_PUBLIC_KEY, PAYEE, REQUESTS, createServiceClient, createWorkspace, freePort, lookUpGrant,
   post, readLedger, serviceAuthorization,
 } from '../test-support/issued-provider-native-fixture.mjs';
 import { startNode } from '../test-support/synthetic-zenon-node.mjs';
@@ -81,12 +82,8 @@ async function createShop(t) {
   };
 }
 
-test('two commands set up a provider and sell its grant', { timeout: 300_000 }, async t => {
-  const { node, network, origin, port, shop, cert, setUp, run } = await createShop(t);
-  await setUp();
-  let provider = run();
-  await provider.report(`Waiting for the payment at ${origin}/funding`);
-
+/** The official x402 client with the wallet of the buyer. */
+function createBuyer({ network, port, cert }) {
   const client = new x402HTTPClient(new x402Client()
     .setSpendControls({ allowedAssets: [{ network: 'zenon:testnet', asset, maxAmountPerPayment: PRICE }] })
     .register('zenon:testnet', new ExactZenonScheme(new ExactZenonClient({
@@ -96,9 +93,24 @@ test('two commands set up a provider and sell its grant', { timeout: 300_000 }, 
       ),
       environment: network,
     }))));
-  const { headers } = await post(port, cert, '/funding');
-  const payment = await client.createPaymentPayload(client.getPaymentRequiredResponse(name => headers[name.toLowerCase()]));
-  assert.equal((await post(port, cert, '/funding', client.encodePaymentSignatureHeader(payment))).statusCode, 202);
+  return {
+    async challenge() {
+      const { headers } = await post(port, cert, '/funding');
+      return client.getPaymentRequiredResponse(name => headers[name.toLowerCase()]);
+    },
+    prepare: challenge => client.createPaymentPayload(challenge),
+    pay: payment => post(port, cert, '/funding', client.encodePaymentSignatureHeader(payment)),
+  };
+}
+
+test('two commands set up a provider and sell its grant', { timeout: 300_000 }, async t => {
+  const sale = await createShop(t), { node, origin, port, shop, cert, setUp, run } = sale;
+  await setUp();
+  let provider = run();
+  await provider.report(`Waiting for the payment at ${origin}/funding`);
+
+  const buyer = createBuyer(sale), payment = await buyer.prepare(await buyer.challenge());
+  assert.equal((await buyer.pay(payment)).statusCode, 202);
   // The network adds momentums while the provider waits.
   node.advance(10);
   const serving = await provider.report('Serving '), [, grantId] = serving.split(' ');
@@ -120,7 +132,6 @@ test('two commands set up a provider and sell its grant', { timeout: 300_000 }, 
   // start serves the rest of the grant.
   provider.kill('SIGKILL');
   assert.deepEqual(await provider.exit, ['SIGKILL', '']);
-  while (await assertPortReleased(port).then(() => false, () => true)) await sleep(100);
   provider = run();
   assert.equal(await provider.report('Serving '), serving);
   assert.equal((await serve(serviceAuthorization(grantId, 'request.0'))).body, results[0]);
@@ -135,11 +146,118 @@ test('two commands set up a provider and sell its grant', { timeout: 300_000 }, 
   assert.equal(node.published.length, 1);
 });
 
-test('mistakes in the settings and a stop before the sale are explained', { timeout: 120_000 }, async t => {
+test('a payment with enough confirmations at once needs no further check', { timeout: 120_000 }, async t => {
+  const sale = await createShop(t), { node, setUp, run } = sale, buyer = createBuyer(sale);
+  await setUp();
+  const provider = run();
+  await provider.report('Waiting for the payment');
+  const paid = buyer.pay(await buyer.prepare(await buyer.challenge()));
+  while (node.published.length === 0) await sleep(20);
+  node.advance(10);
+  const { statusCode, headers } = await paid;
+  assert.equal(statusCode, 202);
+  assert.notEqual(headers['payment-response'], undefined);
+  await provider.report('Serving ');
+  provider.kill('SIGTERM');
+  assert.deepEqual(await provider.exit, [0, '']);
+});
+
+test('a sale continues when the provider stopped before or during the payment', { timeout: 300_000 }, async t => {
+  const sale = await createShop(t), { node, port, cert, setUp, run } = sale, buyer = createBuyer(sale);
+  await setUp();
+  let provider = run();
+  await provider.report('Waiting for the payment');
+  const challenge = await buyer.challenge();
+  provider.kill('SIGKILL');
+  await provider.exit;
+
+  // Nobody has paid yet. The offer is still the same.
+  provider = run();
+  await provider.report('Waiting for the payment');
+  assert.deepEqual(await buyer.challenge(), challenge);
+  // The provider sends the payment and stops before a momentum includes it.
+  node.hold(true);
+  const paid = assert.rejects(buyer.pay(await buyer.prepare(challenge)));
+  while (node.published.length === 0) await sleep(20);
+  provider.kill('SIGKILL');
+  await paid;
+
+  node.hold(false);
+  provider = run();
+  await provider.report('Continuing with the payment that was already accepted');
+  await provider.report('The payment has too few confirmations');
+  node.advance(10);
+  const [, grantId] = (await provider.report('Serving ')).split(' ');
+  assert.equal((await createServiceClient(port, cert)(serviceAuthorization(grantId, 'request.0'))).statusCode, 200);
+  provider.kill('SIGTERM');
+  assert.deepEqual(await provider.exit, [0, '']);
+  assert.equal(node.published.length, 1);
+});
+
+test('a payment that never left the provider is sent after a restart, but not for an expired offer', { timeout: 300_000 }, async t => {
+  for (const expires of [false, true]) {
+    const sale = await createShop(t), { node, shop, setUp, run } = sale, buyer = createBuyer(sale);
+    await setUp();
+    const file = join(shop, 'provider.json'), profile = JSON.parse(readFileSync(file, 'utf8')), { terms } = profile.funding;
+    if (expires) terms.expiresAt = Date.now() + 8_000;
+    writeFileSync(file, canonicalJson(profile));
+    let provider = run();
+    await provider.report('Waiting for the payment');
+    // The provider accepts the payment. Before it sends it, it cannot look it up.
+    node.refuse('ledger.getAccountBlockByHash');
+    assert.equal((await buyer.pay(await buyer.prepare(await buyer.challenge()))).statusCode, 503);
+    provider.kill('SIGKILL');
+    await provider.exit;
+    assert.equal(node.published.length, 0);
+
+    node.refuse(null);
+    await sleep(expires ? Math.max(0, terms.expiresAt - Date.now()) : 0);
+    provider = run();
+    if (expires) {
+      assert.deepEqual(await provider.exit, [
+        1, 'Provider stopped: the offer expired before the payment was sent. Set up a new provider\n',
+      ]);
+      assert.equal(node.published.length, 0);
+    } else {
+      await provider.report('The payment has too few confirmations');
+      assert.equal(node.published.length, 1);
+      node.advance(10);
+      await provider.report('Serving ');
+      provider.kill('SIGTERM');
+      assert.deepEqual(await provider.exit, [0, '']);
+    }
+  }
+});
+
+test('a sale continues when the node failed during the last check', { timeout: 300_000 }, async t => {
+  const sale = await createShop(t), { node, port, cert, setUp, run } = sale, buyer = createBuyer(sale);
+  await setUp();
+  let provider = run();
+  await provider.report('Waiting for the payment');
+  assert.equal((await buyer.pay(await buyer.prepare(await buyer.challenge()))).statusCode, 202);
+  // The observer finds enough confirmations. Then the provider asks the node for
+  // its state before it looks the payment up, and gets an error.
+  node.refuse('stats.syncInfo');
+  node.advance(10);
+  assert.deepEqual(await provider.exit, [
+    1, 'Provider stopped: the provider command failed at RESUME. Start again to continue\n',
+  ]);
+
+  node.refuse(null);
+  provider = run();
+  const [, grantId] = (await provider.report('Serving ')).split(' ');
+  assert.equal((await createServiceClient(port, cert)(serviceAuthorization(grantId, 'request.0'))).statusCode, 200);
+  provider.kill('SIGTERM');
+  assert.deepEqual(await provider.exit, [0, '']);
+  assert.equal(node.published.length, 1);
+});
+
+test('mistakes in the settings are explained', { timeout: 120_000 }, async t => {
   const { setUp, run } = await createShop(t);
   const refused = stderr => ({ stderr: `Setup stopped: ${stderr}\n` });
   await assert.rejects(setUp({ payTo: `${PAYEE.slice(0, -1)}7` }), refused('The setting "payTo" must be a Zenon address'));
   await assert.rejects(setUp({ requests: 10 }), refused('The setting "requests" must be a number from 100 to 10000'));
+  await assert.rejects(setUp({ confirmations: 1 }), refused('The setting "confirmations" must be a number from 2 to 30'));
   await assert.rejects(setUp({ discount: 1 }), refused('Unknown setting "discount"'));
   await setUp();
   const provider = run();
@@ -147,7 +265,4 @@ test('mistakes in the settings and a stop before the sale are explained', { time
   provider.kill('SIGINT');
   await provider.report('Closed');
   assert.deepEqual(await provider.exit, [0, '']);
-  assert.deepEqual(await run().exit, [
-    1, 'Provider stopped: it stopped before its grant was active and cannot continue. Set up a new provider\n',
-  ]);
 });

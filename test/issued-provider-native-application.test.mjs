@@ -271,6 +271,40 @@ test('payments after the offer expired are refused without holding the provider'
   await assertCleanClose(application, port);
 });
 
+test('a provider can stop before its payment and before the activation', async t => {
+  const { directory, tls } = createWorkspace(t), port = await freePort();
+  const profile = providerProfile(directory, port), unpaid = { ...profile, applicationMode: 'UNPAID' };
+  let { application } = await startProvider(t, profile, tls);
+  const challenge = await readChallenge(port, tls.cert);
+  await assertCleanClose(application, port);
+
+  // Nobody has paid. The same offer continues.
+  ({ application } = await startProvider(t, unpaid, tls));
+  assert.deepEqual(await readChallenge(port, tls.cert), challenge);
+  const payment = signedPayment(challenge);
+  assert.equal((await pay(port, tls.cert, payment)).statusCode, 202);
+  await assertCleanClose(application, port);
+
+  // The payment is settled, but its grant is not active yet.
+  const paid = { ...profile, applicationMode: 'RECORDED', recovery: recoveryPins(profile) };
+  let calls;
+  ({ application, calls } = await startProvider(t, paid, tls));
+  assert.equal(application.admitOriginalCommittedServiceGrant().status, 'NOT_READY');
+  const { grantId } = await activateFunding(application, profile, payment);
+  const use = createServiceClient(port, tls.cert), authorization = serviceAuthorization(grantId, 'request.0');
+  const { statusCode, body } = await use(authorization);
+  assert.equal(statusCode, 200);
+  assert.deepEqual(calls, { verify: 0, settle: 0, observe: 0 });
+  await assertCleanClose(application, port);
+
+  ({ application } = await startProvider(t, paid, tls));
+  assert.equal(application.admitOriginalCommittedServiceGrant().grantId, grantId);
+  assert.equal((await use(authorization)).body, body);
+  await assertCleanClose(application, port);
+  // A provider that expects no payment never opens a store with one.
+  await assert.rejects(createProvider(unpaid, tls).application.start());
+});
+
 test('one funding buys one grant for 100 requests that replay in a new process', { timeout: 300_000 }, async t => {
   const { directory, keyPath, certPath, tls } = createWorkspace(t), port = await freePort();
   const profile = providerProfile(directory, port);
