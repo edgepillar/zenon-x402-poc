@@ -1031,6 +1031,36 @@ test('ExactZenonFacilitator deterministic settlement integration scenarios', asy
     assert.equal(node.counters.publish, 1);
   });
 
+  await t.test('a payment that somebody else sent is refused if it must be new', async t => {
+    const accepted = requirement();
+    const required = challenge(accepted);
+    const payload = signedPayment(required, accepted);
+    const { journal } = await journalFixture(t);
+    const onlyNew = { requireUnpublished: true };
+    let sent = observedBlock(payload.payload.transaction);
+    const node = installSyntheticNode(t, { lookup: () => sent, publish: async () => { sent = included; } });
+    const included = observedBlock(payload.payload.transaction, { included: true });
+
+    for (const block of [sent, included]) {
+      sent = block;
+      const refused = await facilitator(journal).settle(payload, accepted, required, onlyNew);
+      assert.deepEqual(
+        [refused.success, refused.errorReason, refused.state], [false, 'payment_already_on_network', EVIDENCE_STATES.VALIDATED],
+      );
+      assert.equal(Object.hasOwn(refused, 'retrySamePayment') && refused.retrySamePayment, false);
+    }
+    assert.deepEqual((await journal.load()).records, []);
+    assert.equal(node.counters.publish, 0);
+
+    // The journal knows its own payments, so they stay valid after they were sent.
+    sent = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const settled = await facilitator(journal).settle(payload, accepted, required, onlyNew);
+      assert.deepEqual([settled.success, settled.state], [true, EVIDENCE_STATES.MOMENTUM_INCLUDED]);
+    }
+    assert.equal(node.counters.publish, 1);
+  });
+
   await t.test('scenario 5: ambiguous evidence survives reload and reconciles without republishing', async t => {
     const accepted = requirement();
     const required = challenge(accepted);

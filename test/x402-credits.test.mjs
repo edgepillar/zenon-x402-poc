@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { X402Credits, authorizeCreditRequest, creditKey, reopenCredits } from '../src/x402-credits.js';
+import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey, reopenCredits } from '../src/x402-credits.js';
+import { createListener } from '../src/x402-node-http.js';
 
 const transaction = 'a'.repeat(64), url = 'https://seller.example/report?about=zenon';
 const { privateKey } = generateKeyPairSync('ed25519'), key = creditKey(privateKey);
@@ -124,4 +126,34 @@ test('a payment whose reply was lost opens its credit, but buys nothing else twi
 test('a malformed key is noticed before the payment', () => {
   assert.equal(X402Credits.isKey(key), true);
   for (const value of [null, undefined, '', key.slice(1), `${key}=`, `${key}\n`]) assert.equal(X402Credits.isKey(value), false, value);
+});
+
+test('a program uses a credit like fetch, also over a bad connection', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'credits-')), credits = new X402Credits(join(directory, 'credits.sqlite'));
+  credits.open({ transaction, key, requests: 5 });
+  let lost = 1, served = 0;
+  const server = createServer();
+  await new Promise(resolve => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => {
+    server.close();
+    credits.close();
+    rmSync(directory, { recursive: true });
+  });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  server.on('request', createListener(origin, async (request, { href }) => {
+    const { method, headers: { authorization } } = request, body = Buffer.concat(await request.toArray());
+    const reply = await credits.serve({ authorization, method, url: href, body }, async () => ({ body: `${served += 1} ${body}` }));
+    // The first reply never arrives.
+    if ((lost -= 1) === 0) request.socket.destroy();
+    return reply;
+  }));
+
+  const fetchWithCredit = createCreditFetch({ privateKey, credit: transaction }), ask = async (path, options) => {
+    const reply = await fetchWithCredit(origin + path, options);
+    return [reply.status, await reply.text()];
+  };
+  assert.deepEqual(await ask('/report?about=a b', { method: 'POST', body: '5 €' }), [200, '1 5 €']);
+  assert.deepEqual(await ask('/report', { request: 'mine', headers: { Accept: 'text/plain' } }), [200, '2 ']);
+  assert.deepEqual(await ask('/report', { request: 'mine' }), [200, '2 ']);
+  assert.equal(credits.open({ transaction, key, requests: 5 }).left, 3);
 });

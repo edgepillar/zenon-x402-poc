@@ -144,7 +144,7 @@ test('a provider and a buyer trade 100 requests with their commands', { timeout:
   await buy('use', wallet, '3');
   assert.deepEqual(results(), receipts.slice(0, 3));
   writeFileSync(join(wallet, 'results.jsonl'), receipts.map(receipt => `${JSON.stringify(receipt)}\n`).join(''));
-  await assert.rejects(buy('use', wallet, '1'), /did not serve request\.101/);
+  await assert.rejects(buy('use', wallet, '1'), { stderr: 'Buyer stopped: all 100 requests are used. Buy another offer\n' });
 
   provider.kill('SIGTERM');
   await provider.report('Closed');

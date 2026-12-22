@@ -20,10 +20,10 @@ const requests = envInt('CREDIT_REQUESTS', 100);
 
 mkdirSync('.runtime', { recursive: true, mode: 0o700 });
 const credits = new X402Credits('.runtime/credits.sqlite');
+// The facilitator waits this long for a momentum. Its answer needs a little more.
+const maxTimeoutSeconds = envInt('ZENON_MAX_TIMEOUT_SECONDS', 60);
 const facilitator = new HTTPFacilitatorClient({
-  url: `http://127.0.0.1:${envInt('FACILITATOR_PORT', 8403)}`,
-  // The next momentum can be ten seconds away.
-  timeoutMs: 90_000,
+  url: `http://127.0.0.1:${envInt('FACILITATOR_PORT', 8403)}`, timeoutMs: (maxTimeoutSeconds + 30) * 1000,
 });
 const shop = new x402HTTPResourceServer(
   new x402ResourceServer(reopenCredits(facilitator, ({ pathname }) => pathname === '/credits'))
@@ -31,7 +31,7 @@ const shop = new x402HTTPResourceServer(
   {
     'POST /credits': {
       accepts: {
-        scheme: 'exact', network, payTo: env.ZENON_PAY_TO, maxTimeoutSeconds: envInt('ZENON_MAX_TIMEOUT_SECONDS', 60),
+        scheme: 'exact', network, payTo: env.ZENON_PAY_TO, maxTimeoutSeconds,
         price: { amount: env.ZENON_AMOUNT ?? '1', asset: await resolveZenonAsset('ZNN') },
       },
       description: `${requests} requests to /report`,

@@ -1,4 +1,4 @@
-import { createHash, createPublicKey, sign, verify } from 'node:crypto';
+import { createHash, createPublicKey, randomUUID, sign, verify } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
 const SPKI_ED25519_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
@@ -18,6 +18,18 @@ function signedBytes({ credit, request, method, url, body }) {
 export function authorizeCreditRequest(privateKey, { credit, request, method = 'GET', url, body = '' }) {
   const signature = sign(null, signedBytes({ credit, request, method, url, body }), privateKey);
   return `Credits ${credit}.${request}.${signature.toString('base64url')}`;
+}
+
+/**
+ * A `fetch` that pays with a credit. After a lost connection it sends the same request once
+ * more, which costs nothing. Pass your own `request` id to repeat a request later.
+ */
+export function createCreditFetch({ privateKey, credit }) {
+  return async (url, { method = 'GET', body, headers, request = randomUUID(), ...options } = {}) => {
+    const authorization = authorizeCreditRequest(privateKey, { credit, request, method, url, body });
+    const send = () => fetch(url, { ...options, method, body, headers: { ...headers, Authorization: authorization } });
+    return send().catch(send);
+  };
 }
 
 /** The public key as it stands in the address of a credit: `/credits?key=...`. */
