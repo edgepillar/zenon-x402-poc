@@ -2,14 +2,16 @@
 // Node connects its children with sockets, which the commands refuse.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 import { canonicalJson } from '../src/canonical.js';
 
-export const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
 
 // $1 profile file, $2 secret file, the rest is the command. Each "cat" ends one
 // pipe. File descriptor 6 is the reply pipe, so that stdout stays separate.
@@ -28,13 +30,23 @@ cat "$profile" | {
   }
 }`;
 
-/** Copies the cataloged files, the smallest installation that an operator can start. */
-export function installCatalog(catalog, bootstrap, directory) {
+/**
+ * Copies the cataloged files of a command, the smallest installation that can
+ * start. npm also installs optional native addons, which a command must ignore.
+ */
+export function installCommand(directory, name, { addons = false } = {}) {
+  const catalog = `src/${name}-module-catalog.json`;
   const { rows } = JSON.parse(readFileSync(join(ROOT, catalog), 'utf8'));
-  for (const path of [catalog, ...bootstrap, ...rows.map(row => row.path)]) {
+  // The catalog cannot list itself or the two modules that check it.
+  const bootstrap = [catalog, `src/${name}-native-package-admission.js`, 'src/api-credit-module-source-guard.js'];
+  for (const path of [...bootstrap, ...rows.map(row => row.path)]) {
     const target = join(directory, path);
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(join(ROOT, path), target);
+  }
+  for (const addon of addons ? ['bufferutil', 'utf-8-validate', 'node-gyp-build'] : []) {
+    const path = join('node_modules', addon);
+    if (existsSync(join(ROOT, path))) cpSync(join(ROOT, path), join(directory, path), { recursive: true });
   }
   return directory;
 }

@@ -470,6 +470,13 @@ flag, journal history or a supplied grant ID does not mint authority.
 RESUME uses only the original pending continuation and the selected observer
 (`JOURNAL_ONLY` or the explicit FRESH `ORIGINAL_RPC` selection). It never
 starts general settlement maintenance.
+
+A payment that needs more than one confirmation is normally still pending after
+its first settlement, because that settlement ends with the first inclusion. With
+`ORIGINAL_RPC`, RESUME asks the node again. With `JOURNAL_ONLY` it only rereads the
+journal, which nothing else updates while the provider runs. Every RESUME uses one
+of the `maxPendingReconciliations`, so wait for the confirmations first.
+
 Before spending an observation, the controller checks that the longest
 possible reply (`EXHAUSTED`) fits with the actual command ID and all earlier
 output. If it falls short, the controller stops before calling the provider.

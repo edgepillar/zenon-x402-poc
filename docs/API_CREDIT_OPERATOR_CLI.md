@@ -11,11 +11,11 @@ It is not an accepted installation, native launch or Linux product profile.
 Do not use this command with a real key or payment until those gates pass.
 The existing `buyer-cli.js` modes retain their separate admission contracts.
 
-The [native test](../test/api-credit-buyer-command.test.mjs) runs this command in
-its own process against the native provider. It reads a synthetic chain, signs
-and sends one payment, looks up its grant, gets 100 results, repeats one and
-closes. The key, the chain and the provider's settlement are synthetic, so this
-is not an acceptance run. The other modes below have no such test yet.
+The [purchase test](../test/purchase-commands.test.mjs) runs this command against
+the [provider command](ISSUED_PROVIDER_OPERATOR_CLI.md). It reads a synthetic
+chain, signs and sends one payment, looks up its grant, gets 100 results, repeats
+one and closes. The key and the chain are synthetic, so this is not an acceptance
+run. The other modes below have no such test yet.
 
 **This command cannot pay on the public testnet yet.** It supports only networks
 on which Dynamic Plasma is inactive, and the public testnet has activated it.
@@ -108,7 +108,7 @@ their SDK-free graph and do not require this RUN-only package catalog.
 
 The catalog is source policy, not proof of an installed namespace. No installer,
 cache fallback, old qualification resolver, bare-import override, transformation
-or new authority is selected. The native test starts the command from the
+or new authority is selected. The purchase test starts the command from the
 cataloged files plus two optional addons that `npm ci` also installs. `ws` would
 load them, so the command tells it not to. The catalog refuses native code.
 

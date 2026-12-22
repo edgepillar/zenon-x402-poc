@@ -155,6 +155,14 @@ export function readTls({ keyPath, certPath }) {
   return F({ key: readFileSync(keyPath), cert: readFileSync(certPath) });
 }
 
+/** The key and the certificate in the frame that the provider command reads. */
+export function tlsFrame({ key, cert }) {
+  const sizes = Buffer.alloc(8);
+  sizes.writeUInt32BE(key.length, 0);
+  sizes.writeUInt32BE(cert.length, 4);
+  return Buffer.concat([sizes, key, cert]);
+}
+
 export async function freePort() {
   const server = createServer();
   await new Promise((resolve, reject) => { server.once('error', reject).listen(0, '127.0.0.1', resolve); });
@@ -541,6 +549,14 @@ export function attestFunding(observer, transaction) {
     nowEpochSeconds: issuedAt,
   });
   assert.equal(committed.disposition, 'READY');
+}
+
+/** Attests the inclusion of an accepted payment, as the provider's own observer would. */
+export function attestPayment(profile, payment) {
+  const [{ binding }] = readIntake(profile, store => store.loadBound());
+  const observer = openObserver(profile, binding);
+  try { attestFunding(observer, payment.payload.transaction); } finally { observer.close(); }
+  return { observerFileName: binding.observerFileName, recordKey: binding.observerRecordKey };
 }
 
 /** Attests the inclusion of an accepted payment and activates its one grant. */

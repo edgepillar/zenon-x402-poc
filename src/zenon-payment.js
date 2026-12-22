@@ -1080,7 +1080,9 @@ async function withOwnedZenonSession({
       try {
         await runRead(scope, zenon, rpcTimeoutMs, 'zenon.initialize', () => {
           checkEntry();
-          return zenon.initialize(rpcUrl);
+          // The SDK never clears its connection timer, which keeps the process
+          // alive. Let it end soon after our own deadline, not after 30 seconds.
+          return zenon.initialize(rpcUrl, rpcTimeoutMs + 1_000);
         });
         checkEntry();
       } catch (error) {

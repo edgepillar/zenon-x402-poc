@@ -65,6 +65,11 @@ export async function runIssuedProviderCli(argv) {
     return 4;
   }
   if (state !== 'READY' || !stillReady(readState)) return packagesUnknown();
+  // The first settlement loads the Zenon SDK and with it ws, which looks for two
+  // optional native addons. npm installs them, and the catalog refuses native
+  // code, so tell ws not to look.
+  process.env.WS_NO_BUFFER_UTIL = '1';
+  process.env.WS_NO_UTF_8_VALIDATE = '1';
 
   const journal = args.mode === 'INITIALIZE_JOURNAL';
   try {

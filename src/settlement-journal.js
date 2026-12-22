@@ -1476,7 +1476,9 @@ export class SettlementJournal {
     ]);
     if (!snapshot || !Number.isSafeInteger(snapshot.expectedRevision) || snapshot.expectedRevision < 0 ||
         !validateRecord(snapshot.expectedRecord) ||
-        !TOMBSTONE_PRIOR_EVIDENCE_STATES.has(snapshot.expectedRecord.evidenceState) ||
+        // An included payment can still gain confirmations, but nothing else.
+        (!TOMBSTONE_PRIOR_EVIDENCE_STATES.has(snapshot.expectedRecord.evidenceState) &&
+          snapshot.evidenceState !== EVIDENCE_STATES.MOMENTUM_INCLUDED) ||
         snapshot.expectedRecord.deliveryState !== DELIVERY_STATES.NONE ||
         ![EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED, EVIDENCE_STATES.MOMENTUM_INCLUDED]
           .includes(snapshot.evidenceState) ||

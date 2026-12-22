@@ -334,20 +334,17 @@ export async function runNativeIssuedProviderOperator(args, readPackageState) {
 
     // Keep the fixed real facilitator, but guard its original methods around any
     // later lazy package import. A post-entry failure remains original UNKNOWN.
-    const target = frame.roles.official.localFacilitator,
-      proto = Object.getPrototypeOf(target),
-      VERIFY = D(proto, 'verify').value,
-      SETTLE = D(proto, 'settle').value;
+    const { verify: VERIFY, settle: SETTLE } = frame.roles.official.localFacilitator;
     const localFacilitator = F({
       verify: F(async (...a) => {
         guard();
-        const v = await A(VERIFY, target, a);
+        const v = await A(VERIFY, undefined, a);
         guard();
         return v;
       }),
       settle: F(async (...a) => {
         guard();
-        const v = await A(SETTLE, target, a);
+        const v = await A(SETTLE, undefined, a);
         guard();
         return v;
       })

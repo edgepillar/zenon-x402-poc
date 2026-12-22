@@ -2979,8 +2979,8 @@
     },
     {
       "path": "src/settlement-journal.js",
-      "bytes": 74906,
-      "sha256": "72c705e0d638fa3ef41d11239fba92e100302596a803c90709daabfbf1013866",
+      "bytes": 75061,
+      "sha256": "69631490fac3dd7a1e458fd0240d0034df852a3e0b82937dcbb073a3ff45437e",
       "format": "module"
     },
     {
@@ -3045,8 +3045,8 @@
     },
     {
       "path": "src/zenon-payment.js",
-      "bytes": 134965,
-      "sha256": "dfce16b424b4d05c0747c568e1fabe3567082c47f776e3dfef7221cb027638ce",
+      "bytes": 135149,
+      "sha256": "cdac396173e1e69dc6148bae452cf523e9d268805793fe03132d1d62b96e9fe7",
       "format": "module"
     },
     {
