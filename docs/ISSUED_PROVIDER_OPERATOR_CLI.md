@@ -4,6 +4,9 @@
 node src/issued-provider-cli.js --profile-fd 3 --tls-fd 4 --input-fd 5 --output-fd 6 --bootstrap-ms 1000
 ```
 
+To sell something without writing a profile and control requests by hand, see
+[Sell prepaid requests on the public testnet](PREPAID_PROVIDER.md).
+
 This is the single candidate provider entry for the existing one-funding,
 one-grant, metered-call and exact-original-recovery application. The
 [command test](../test/issued-provider-command.test.mjs) runs it on hosted Linux
@@ -288,9 +291,14 @@ All top-level fields are required:
   Its candidate is not persisted or served; actual intake issuance still
   rechecks its own contract.
 - `funding.maxIntakeAttempts` (1 to 16) counts only payments that carry the
-  selected holder's signature. Anyone can read the public challenge, so a forged
-  payment returns 400 and uses no attempt. A payment after the expiry also
-  returns 400 and does not hold the provider.
+  selected holder's signature and that the node accepts. Anyone can read the
+  public challenge, so a forged payment returns 400 and uses no attempt. A
+  payment after the expiry also returns 400 and does not hold the provider.
+- The provider asks its node about a payment before it records it. A payment that
+  the network would refuse, for example because the payer owns too little,
+  returns 402 with the original challenge and the reason in `error`. If the node
+  gives no answer, the reply is 503. Both change nothing: the buyer can send the
+  same payment again or another one.
 - Version 1 keeps the exact original funding fields and selects JOURNAL_ONLY.
   Version 2 requires one additional funding.pendingObservationMode field,
   exactly JOURNAL_ONLY or ORIGINAL_RPC. ORIGINAL_RPC is FRESH-only; recorded,

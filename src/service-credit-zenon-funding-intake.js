@@ -410,7 +410,7 @@ export function createZenonFundingIntake(options) {
   /**
    * Bind one signed payment. `onAuthenticated` runs once the signature, the
    * selected payer and the original terms match, before anything is stored.
-   * A caller with a limited number of attempts can count only such payments.
+   * It can take its time to check the payment, and stops it by throwing.
    */
   async function bind(paymentPayload, onAuthenticated = null) {
     usable();
@@ -449,7 +449,7 @@ export function createZenonFundingIntake(options) {
     } catch {
       fail('ZENON_FUNDING_INTAKE_REJECTED');
     }
-    if (onAuthenticated !== null) onAuthenticated();
+    if (onAuthenticated !== null) await onAuthenticated();
     if (row.status === 'ISSUED' && time(now) >= issued.challenge.activationIntent.expiresAt) {
       fail('ZENON_FUNDING_INTAKE_EXPIRED');
     }

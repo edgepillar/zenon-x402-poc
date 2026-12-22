@@ -121,6 +121,12 @@ async function main() {
       counters.unconfirmed += 1;
       return { count: 0, list: [] };
     },
+    // The payer owns exactly what it pays.
+    getAccountInfoByAddress: async address => {
+      const { height, tokenStandard, amount } = paymentPayload.payload.transaction;
+      const token = new sdk.Token('Synthetic', 'SYN', '', 1n, 8, address, sdk.TokenStandard.parse(tokenStandard), 1n, false, false, false);
+      return new sdk.AccountInfo(address, height - 1, { [tokenStandard]: new sdk.BalanceInfoListItem(token, BigInt(amount)) });
+    },
     publishRawTransaction: tripwire,
   }, { get: (target, name) => Reflect.has(target, name) ? target[name] : tripwire });
   zenon.subscribe = new Proxy({}, { get: tripwire });

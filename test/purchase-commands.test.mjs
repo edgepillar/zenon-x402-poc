@@ -44,7 +44,7 @@ test('one payment between the operator commands buys 100 results', { timeout: 30
   funding.pendingObservationMode = 'ORIGINAL_RPC';
   await initializeJournal(profile);
   const start = (name, options) => startOperatorCommand(t, {
-    directory, cwd: installCommand(join(directory, name), name, { addons: true }), ...options,
+    cwd: installCommand(join(directory, name), name, { addons: true }), ...options,
   });
 
   const provider = start('issued-provider', {

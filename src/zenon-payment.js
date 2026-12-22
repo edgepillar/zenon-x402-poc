@@ -2760,6 +2760,26 @@ export class ExactZenonFacilitator {
       callRead,
     );
     if (checkFrontier) await this.#verifyFrontierState(preflight, connection, callRead);
+    this.#verifyBalance(await this.#readPayerAccount(preflight, connection, callRead), preflight, connection);
+  }
+
+  async #readPayerAccount(preflight, { zenon }, callRead) {
+    try {
+      return await callRead(
+        'ledger.getAccountInfoByAddress',
+        () => zenon.ledger.getAccountInfoByAddress(preflight.block.address),
+      );
+    } catch (error) {
+      if (error?.code === LIVE_RUNTIME_ERROR_CODES.READ_TIMEOUT ||
+          error?.code === LIVE_RUNTIME_ERROR_CODES.POISONED) throw error;
+      return safetyError('payer_balance_lookup_failed');
+    }
+  }
+
+  /** Finds an obvious lack of funds. One node says so, and nothing is reserved. */
+  #verifyBalance(account, preflight, { sdk }) {
+    const balance = validatePayerBalanceObservation(account, preflight, preflight.requirements, sdk);
+    if (balance < preflight.block.amount) safetyError('insufficient_payer_balance');
   }
 
   async #verifyChainAndAsset(preflight, connection, callRead) {
@@ -3021,17 +3041,7 @@ export class ExactZenonFacilitator {
       observed = await lookup();
     }
     if (!initialRecord && observed === null) {
-      let accountObservation;
-      try {
-        accountObservation = await callRead(
-          'ledger.getAccountInfoByAddress',
-          () => zenon.ledger.getAccountInfoByAddress(preflight.block.address),
-        );
-      } catch (error) {
-        if (error?.code === LIVE_RUNTIME_ERROR_CODES.READ_TIMEOUT ||
-            error?.code === LIVE_RUNTIME_ERROR_CODES.POISONED) throw error;
-        safetyError('payer_balance_lookup_failed');
-      }
+      const accountObservation = await this.#readPayerAccount(preflight, connection, callRead);
 
       // The extra account lookup widens the exact-hash race. Recheck the
       // signed transaction before using this node-local balance observation.
@@ -3047,15 +3057,7 @@ export class ExactZenonFacilitator {
           assertJournalRecordMatches(initialRecord, preflight);
           noteRecordEvidence(attempt, initialRecord);
         } else {
-          const observedBalance = validatePayerBalanceObservation(
-            accountObservation,
-            preflight,
-            requirements,
-            sdk,
-          );
-          if (observedBalance < preflight.block.amount) {
-            safetyError('insufficient_payer_balance');
-          }
+          this.#verifyBalance(accountObservation, preflight, connection);
         }
       }
     }
@@ -3584,37 +3586,45 @@ function errorCode(error) {
   return 'verification_failed';
 }
 
+const NODE_FAILURES = new Set([
+  'node_health_unavailable',
+  'node_connection_unavailable',
+  'node_not_synchronized',
+  'node_network_identity_unavailable',
+  'malformed_node_network_info',
+  'malformed_frontier_momentum',
+  'node_chain_identifier_mismatch',
+  'connected_node_chain_profile_mismatch',
+  'asset_lookup_failed',
+  'account_lookup_failed',
+  'payer_balance_lookup_failed',
+  'payer_balance_observation_unavailable',
+  'frontier_lookup_failed',
+  'malformed_frontier_account_block',
+  'malformed_observed_account_block',
+  'observed_transaction_mismatch',
+  'malformed_confirmation_detail',
+  'unconfirmed_lookup_failed',
+  'unconfirmed_snapshot_changed',
+  'incomplete_unconfirmed_snapshot',
+  'too_many_unconfirmed_blocks',
+  'operator_trusted_chain_observation_unavailable',
+  'sdk_connection_cleanup_failed',
+  LIVE_RUNTIME_ERROR_CODES.READ_TIMEOUT,
+  LIVE_RUNTIME_ERROR_CODES.POISONED,
+]);
+
+/** True if the reason is about the node. The same payment can still be good. */
+export function isNodeFailure(reason) {
+  return NODE_FAILURES.has(reason);
+}
+
 function shouldRetrySamePayment(error, evidenceState, runtimePoisoned) {
-  if (runtimePoisoned || [
+  return runtimePoisoned || [
     EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED,
     EVIDENCE_STATES.SUBMISSION_OUTCOME_UNKNOWN,
     EVIDENCE_STATES.MOMENTUM_INCLUDED,
-  ].includes(evidenceState)) return true;
-  return new Set([
-    'node_health_unavailable',
-    'node_connection_unavailable',
-    'node_not_synchronized',
-    'node_network_identity_unavailable',
-    'malformed_node_network_info',
-    'malformed_frontier_momentum',
-    'node_chain_identifier_mismatch',
-    'connected_node_chain_profile_mismatch',
-    'asset_lookup_failed',
-    'account_lookup_failed',
-    'payer_balance_lookup_failed',
-    'payer_balance_observation_unavailable',
-    'frontier_lookup_failed',
-    'malformed_frontier_account_block',
-    'malformed_observed_account_block',
-    'observed_transaction_mismatch',
-    'malformed_confirmation_detail',
-    'unconfirmed_lookup_failed',
-    'unconfirmed_snapshot_changed',
-    'incomplete_unconfirmed_snapshot',
-    'too_many_unconfirmed_blocks',
-    LIVE_RUNTIME_ERROR_CODES.READ_TIMEOUT,
-    LIVE_RUNTIME_ERROR_CODES.POISONED,
-  ]).has(errorCode(error));
+  ].includes(evidenceState) || isNodeFailure(errorCode(error));
 }
 
 function shieldExactFacilitatorResult(result) {

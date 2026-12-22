@@ -3,7 +3,7 @@ import { types } from 'node:util';
 import { canonicalJson } from './canonical.js';
 import { validatePaymentRequired,snapshotActiveUpfrontRequirement } from './x402-wire.js';
 import { EVIDENCE_STATES,SettlementJournal } from './settlement-journal.js';
-import { ExactZenonFacilitator,createZenonOriginalFundingChainObserver } from './zenon-payment.js';
+import { ExactZenonFacilitator,createZenonOriginalFundingChainObserver,isNodeFailure } from './zenon-payment.js';
 import { captureIssuedProviderChainSelection } from './issued-provider-chain-selection.js';
 import { createIssuedProviderSelectedJournalObserver } from './issued-provider-selected-journal-observer.js';
 import { captureIssuedFundingPostServiceSelection } from './x402-issued-funding-post-application-binding.js';
@@ -19,9 +19,12 @@ function brand(journal){if(journal===null||typeof journal!=='object'||types.isPr
  const mode=D(journal,'existingOnly');if(!mode||!Object.hasOwn(mode,'value')||mode.value!==true||mode.configurable||mode.writable||mode.enumerable)fail();}
 
 /** The official core takes plain x402 results. The facilitator's own results
- * also carry journal fields and a hidden "then", and the core refuses both. */
+ * also carry journal fields and a hidden "then", and the core refuses both.
+ * A failure of the node or an unknown error says nothing about the payment. */
 export function projectFacilitatorVerification({isValid,payer,invalidReason}){
- return isValid===true?{isValid,payer}:{isValid:false,invalidReason};
+ if(isValid===true)return {isValid,payer};
+ if(isNodeFailure(invalidReason)||!/^[a-z][a-z0-9_]{0,127}$/.test(invalidReason))fail();
+ return {isValid:false,invalidReason};
 }
 /** A published payment stays pending until its observer has enough confirmations.
  * Without a certain publication outcome nobody may assume that it failed. */

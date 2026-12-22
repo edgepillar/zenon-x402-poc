@@ -20,11 +20,10 @@ import {
   bindIssuedProviderOperatorBootstrap,
   decodeIssuedProviderOperatorBootstrap,
 } from '../src/issued-provider-operator-bootstrap.js';
-import { officialFundingPostCustodyRecordDigest } from '../src/official-funding-post-custody-record.js';
-import { deriveServiceCreditResourceBinding } from '../src/service-credit-activation.js';
+import { issuedProviderRecoveryPins as recoveryPins, tlsFrame } from '../src/issued-provider-run.js';
+import { createIssuedProviderProfile } from '../src/issued-provider-setup.js';
 import {
   createServiceCreditCapabilitySigningBytes,
-  deriveServiceCreditCapabilityCommitment,
 } from '../src/service-credit-capability.js';
 import { SERVICE_CREDIT_HTTP_PATH, SERVICE_CREDIT_HTTP_ROUTE_ID } from '../src/service-credit-http.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from '../src/service-credit-original-funding-grant.js';
@@ -46,7 +45,6 @@ import {
   createZenonFundingProviderAttestationSigningBytes,
   parseZenonFundingProviderAttestationAuthorityRecord,
 } from '../src/service-credit-zenon-funding-provider-attestation.js';
-import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-grant-recovery.js';
 import {
   createOwnedIssuedFundingGrantNativeApplication,
 } from '../src/x402-issued-funding-grant-owned-native-application.js';
@@ -58,6 +56,8 @@ import {
   TESTNET_LIVE_ACKNOWLEDGEMENT,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { computeBlockHash } from '../src/zenon-payment.js';
+
+export { recoveryPins, tlsFrame };
 
 /** One grant pays for exactly this many requests. */
 export const REQUESTS = 100;
@@ -90,6 +90,7 @@ function deepFreeze(value) {
 
 const ATTESTOR = ed25519();
 const CAPABILITY = ed25519();
+export const CAPABILITY_PUBLIC_KEY = CAPABILITY.publicKey;
 const PAYER = withKey(17, key => key.getAddress().toString());
 export const PAYEE = withKey(18, key => key.getAddress().toString());
 export const PAYER_KEY = F({
@@ -155,14 +156,6 @@ export function readTls({ keyPath, certPath }) {
   return F({ key: readFileSync(keyPath), cert: readFileSync(certPath) });
 }
 
-/** The key and the certificate in the frame that the provider command reads. */
-export function tlsFrame({ key, cert }) {
-  const sizes = Buffer.alloc(8);
-  sizes.writeUInt32BE(key.length, 0);
-  sizes.writeUInt32BE(cert.length, 4);
-  return Buffer.concat([sizes, key, cert]);
-}
-
 export async function freePort() {
   const server = createServer();
   await new Promise((resolve, reject) => { server.once('error', reject).listen(0, '127.0.0.1', resolve); });
@@ -171,105 +164,23 @@ export async function freePort() {
   return port;
 }
 
-/** A complete FRESH profile for the operator decoder, with room for slow disks. */
+/**
+ * The profile that the setup command writes, with synthetic terms. A test must
+ * notice every retry, so there is one attempt of each kind, and no budget renews.
+ */
 export function providerProfile(directory, port, expiresAt = now() + 3_600_000) {
-  const origin = `https://127.0.0.1:${port}`, resourceUrl = `${origin}/funding`;
-  const resourceId = 'resource.synthetic', fundingPolicyId = 'funding.synthetic', offerId = 'offer.synthetic';
-  return {
-    providerBootstrapVersion: 3,
-    applicationMode: 'FRESH',
-    serviceStore: {
-      databasePath: join(directory, 'service.sqlite'),
-      allowedRoot: directory,
-      busyTimeoutMs: 1_000,
-      maxStateBytes: 4_194_304,
-      maxOffers: 1,
-      maxGrants: 1,
-      maxRequests: REQUESTS,
-    },
-    intakeStore: {
-      databasePath: join(directory, 'intake.sqlite'),
-      allowedRoot: directory,
-      ledgerDomain: 'provider.synthetic',
-      maxChallenges: 1,
-    },
-    offer: {
-      modelVersion: 1,
-      providerId: 'provider.synthetic',
-      serviceId: 'service.synthetic',
-      resourceId,
-      resourceBinding: deriveServiceCreditResourceBinding({ resourceId, resourceUrl }),
-      offerId,
-      offerVersion: 1,
-      costPolicyId: 'execution-receipt-unit-v1',
-      fundingPolicyId,
-      fundingPolicyVersion: 1,
-    },
-    funding: {
-      authorityRecord: AUTHORITY_RECORD,
-      terms: {
-        fundingPolicyId,
-        fundingPolicyVersion: 1,
-        totalUnits: REQUESTS,
-        expiresAt,
-        requirement: {
-          scheme: 'exact',
-          network: 'zenon:testnet',
-          asset: sdk.ZNN_ZTS.toString(),
-          amount: '1',
-          payTo: PAYEE,
-          maxTimeoutSeconds: 60,
-          extra: {
-            paymentFlow: 'upfront',
-            poc: true,
-            settlement: 'account-block',
-            zenonChain: CHAIN,
-            minimumMomentumConfirmations: CONFIRMATIONS,
-          },
-        },
-      },
-      selection: {
-        offerId,
-        offerVersion: 1,
-        holderId: PAYER,
-        capabilityCommitment: deriveServiceCreditCapabilityCommitment({ publicKey: CAPABILITY.publicKey }),
-      },
-      resourceUrl,
-      pendingObservationMode: 'JOURNAL_ONLY',
-      observerRoot: join(directory, 'observers'),
-      observerCatchUp: { maximumPageEntries: 2, maximumBackfillSpan: 8, maximumMembersPerMomentum: 4 },
-      maxPendingReconciliations: 1,
-      maxIntakeAttempts: 1,
-      closeBudgetMs: 1_000,
-    },
-    service: { productId: 'execution-receipt-v1', selectedDurationMs: 30_000 },
-    transport: {
-      origin,
-      generation: { generationId: 'provider.synthetic', generationVersion: 1 },
-      bind: { host: '127.0.0.1', port, exclusive: true },
-      limits: {
-        maxHeaderBytes: 16_384,
-        maxHeaderCount: 64,
-        maxConcurrentSockets: 8,
-        maxConnectionStarts: 1_000,
-        maxConcurrentRequests: 8,
-        maxRequestStarts: 1_000,
-        tlsHandshakeDeadlineMs: 10_000,
-        headerDeadlineMs: 10_000,
-        requestResponseDeadlineMs: 30_000,
-        idleSocketDeadlineMs: 30_000,
-        startDeadlineMs: 20_000,
-        closeGraceMs: 30_000,
-        metricsCounterLimit: 100_000,
-      },
-    },
-    journal: {
-      directory: join(directory, 'journal'),
-      allowedRoot: directory,
-      maxRecords: 1,
-      maxFileBytes: 4_194_304,
-    },
+  const profile = createIssuedProviderProfile({
+    directory,
+    name: 'synthetic',
+    origin: `https://127.0.0.1:${port}`,
+    payTo: PAYEE,
+    amount: '1',
+    requests: REQUESTS,
+    expiresAt,
+    confirmations: CONFIRMATIONS,
+    buyer: { address: PAYER, capabilityPublicKey: CAPABILITY.publicKey },
     chain: {
+      chainProfile: CHAIN,
       selection: {
         profileName: OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME,
         operatorTrustAcknowledgement: OPERATOR_TRUST_ACKNOWLEDGEMENT,
@@ -278,32 +189,34 @@ export function providerProfile(directory, port, expiresAt = now() + 3_600_000) 
       rpcUrl: 'ws://127.0.0.1:35997/',
       rpcTimeoutMs: 1_000,
     },
-    recovery: null,
-    witness: null,
-    executionSetup: {
-      ledgerId: 'ledger.synthetic',
-      policy: { policyId: 'execution.synthetic', policyVersion: 1, maxDurationMs: 30_000 },
-      capacity: REQUESTS,
-    },
-    control: {
-      maxCommands: 8,
-      maxLineBytes: 65_536,
-      maxInputBytes: 1_048_576,
-      maxOutputBytes: 1_048_576,
-      closeWaitMs: 1_000,
-      operationBudgetMs: 20_000,
-    },
-  };
+    authorityRecord: AUTHORITY_RECORD,
+  });
+  Object.assign(profile.funding, {
+    pendingObservationMode: 'JOURNAL_ONLY',
+    observerCatchUp: { maximumPageEntries: 2, maximumBackfillSpan: 8, maximumMembersPerMomentum: 4 },
+    maxPendingReconciliations: 1,
+    maxIntakeAttempts: 1,
+  });
+  const { limits } = profile.transport;
+  delete limits.startPeriodMs;
+  Object.assign(limits, {
+    maxConcurrentSockets: 8,
+    requestResponseDeadlineMs: 30_000,
+    idleSocketDeadlineMs: 30_000,
+    closeGraceMs: 30_000,
+    metricsCounterLimit: 100_000,
+  });
+  return profile;
 }
 
 /**
  * Builds the provider with the same decoder, binder and owned application as
  * its CLI. Only the facilitator is replaced. It accepts the synthetic payment
  * once and reports it as settled, or as pending until the first observation. A
- * test can also supply the clock.
+ * test can also supply the clock, and other answers for the next verifications.
  */
 export function createProvider(profile, tls, clock = now, pending = false) {
-  const calls = { verify: 0, settle: 0, observe: 0 };
+  const calls = { verify: 0, settle: 0, observe: 0 }, answers = [];
   const settled = payment => ({
     success: true, payer: PAYER, transaction: payment.payload.transaction.hash, network: 'zenon:testnet',
   });
@@ -311,7 +224,9 @@ export function createProvider(profile, tls, clock = now, pending = false) {
     localFacilitator: F({
       verify: F(async () => {
         calls.verify += 1;
-        return { isValid: true, payer: PAYER };
+        const answer = answers.shift() ?? { isValid: true, payer: PAYER };
+        if (answer instanceof Error) throw answer;
+        return answer;
       }),
       settle: F(async payment => {
         calls.settle += 1;
@@ -333,7 +248,7 @@ export function createProvider(profile, tls, clock = now, pending = false) {
   const application = createOwnedIssuedFundingGrantNativeApplication(
     bindIssuedProviderOperatorBootstrap(prepared, official, tls, F(clock), null),
   );
-  return F({ application, calls });
+  return F({ application, calls, answers });
 }
 
 /** An empty request with the framing that the provider accepts. */
@@ -454,18 +369,6 @@ export function readLedger(profile) {
 export function readIntake(profile, read) {
   const store = openZenonFundingIntakeOfficialCustodySqliteStore(profile.intakeStore);
   try { return read(store); } finally { store.close(); }
-}
-
-/** The independent pins that an operator records before a restart. */
-export function recoveryPins(profile) {
-  return readIntake(profile, store => {
-    const { rows, outcome } = store.readBoundOfficialSnapshot();
-    assert.equal(rows.length, 1);
-    return {
-      boundRowDigest: issuedFundingGrantBoundRowDigest(rows[0]),
-      outcomeRecordDigest: officialFundingPostCustodyRecordDigest(outcome),
-    };
-  });
 }
 
 export function openObserver(profile, binding) {

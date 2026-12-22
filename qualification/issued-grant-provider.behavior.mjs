@@ -94,6 +94,35 @@ async function admitted(options={}){const f=await funded(options),grant=f.m.acti
 check('issued-provider-three-fixed-routes-share-one-origin-and-one-listener-capability',async()=>{const f=await fixture();assert.equal(f.s.ingressCreates,1);assert.deepEqual(f.s.transport.requestTargets,['/funding',SERVICE,'/service-credit/v1/original-funding-grant']);assert.equal(f.s.transport.origin,new globalThis.URL(URL).origin);await f.s.root.close();});
 check('issued-provider-unpaid-funding-retains-original-402-post-contract',async()=>{const f=await fixture(),x=f.send(fundingRequest());assert.equal(x.response.statusCode,402);assert.equal(x.response.body,'Payment Required');assert.equal(x.response.headers.Vary,'PAYMENT-SIGNATURE');assert.equal(f.s.paid,0);await f.s.root.close();});
 check('issued-provider-paid-bound-retains-202-without-activation',async()=>{const f=await funded();assert.equal(f.s.root.snapshot().binding.officialPhase,'SETTLED');assert.equal(f.s.serviceCreates,0);assert.equal(f.s.model.exportState().grants.length,0);await f.s.root.close();});
+check('issued-provider-unbound-payment-changes-nothing-and-a-refusal-names-its-reason', async () => {
+  const reason = 'insufficient_payer_balance';
+  const outcomes = [F({ phase: 'PAYMENT_REFUSED', reason }), F({ phase: 'PAYMENT_NOT_VERIFIED', reason: null })];
+  const f = await fixture({ payment(s) {
+    const unbound = outcomes.shift();
+    if (unbound === undefined) s.bound = true;
+    return Promise.resolve(unbound ?? outcome());
+  } });
+  const replies = [];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const sent = f.send(fundingRequest(true));
+    await flush();
+    assert.deepEqual(sent.done.counts, { success: 1, failure: 0 });
+    replies.push(sent.response);
+  }
+  assert.deepEqual(replies.map(reply => reply.statusCode), [402, 503, 202]);
+  assert.deepEqual(JSON.parse(Buffer.from(replies[0].headers['PAYMENT-REQUIRED'], 'base64')), { ...required(), error: reason });
+  await f.s.root.close();
+});
+check('issued-provider-refusal-without-a-valid-reason-holds-the-provider', async () => {
+  for (const reason of [null, 'Not a code', 'x'.repeat(129)]) {
+    const f = await fixture({ payment: () => Promise.resolve(F({ phase: 'PAYMENT_REFUSED', reason })) });
+    const sent = f.send(fundingRequest(true));
+    await flush();
+    assert.equal(sent.response.statusCode, 503);
+    assert.deepEqual(sent.done.counts, { success: 0, failure: 1 });
+    await assert.rejects(f.s.root.close());
+  }
+});
 check('issued-provider-query-before-grant-is-not-recorded-with-no-authority',async()=>{const f=await fixture(),x=f.send(queryRequest());assert.equal(x.done.counts.success,1);const r=decoded(x.response);assert.equal(r.status,'NOT_RECORDED');assert.equal(r.mayStartPayment,false);assert.equal(r.spendingReservation,'UNCHANGED');assert.equal(f.s.paid,0);await f.s.root.close();});
 check('issued-provider-committed-original-is-found-without-service-admission',async()=>{const f=await funded(),g=f.m.activate(),before=canonicalJson(f.m.model.exportState()),x=f.send(queryRequest()),r=decoded(x.response);assert.equal(r.record.grantId,g.grantId);assert.equal(r.mayDispatchService,false);assert.equal(f.s.serviceCreates,0);assert.equal(canonicalJson(f.m.model.exportState()),before);await f.s.root.close();});
 check('issued-provider-query-never-refreshes-price-time-or-debits',async()=>{const f=await fixture();f.m.activate();const before={...f.m.stats};f.send(queryRequest());assert.deepEqual(f.m.stats,before);await f.s.root.close();});

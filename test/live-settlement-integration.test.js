@@ -1420,7 +1420,7 @@ test('ExactZenonFacilitator deterministic settlement integration scenarios', asy
       }
     }
 
-    await t.test('exact sufficient balance proceeds and verify performs no balance observation', async t => {
+    await t.test('exact sufficient balance proceeds and both steps observe it', async t => {
       const accepted = requirement();
       const required = challenge(accepted);
       const payload = signedPayment(required, accepted, 81);
@@ -1436,12 +1436,12 @@ test('ExactZenonFacilitator deterministic settlement integration scenarios', asy
 
       const verification = await exact.verify(payload, accepted, required);
       assert.equal(verification.isValid, true);
-      assert.equal(node.counters.balanceLookup, 0);
+      assert.equal(node.counters.balanceLookup, 1);
 
       const settlement = await exact.settle(payload, accepted, required);
       assert.equal(settlement.success, true);
       assert.equal(settlement.state, EVIDENCE_STATES.MOMENTUM_INCLUDED);
-      assert.equal(node.counters.balanceLookup, 1);
+      assert.equal(node.counters.balanceLookup, 2);
       assert.equal(node.counters.publish, 1);
     });
 
@@ -1464,6 +1464,11 @@ test('ExactZenonFacilitator deterministic settlement integration scenarios', asy
           accountInfo: variant.observe,
           lookup: () => null,
         });
+        const { isValid, invalidReason } = await facilitator(journal).verify(payload, accepted, required);
+        assert.deepEqual([isValid, invalidReason], [false, 'insufficient_payer_balance']);
+        node.counters.balanceLookup = 0;
+        node.counters.frontier = 0;
+        node.counters.unconfirmed = 0;
         const response = await submitSettlement(facilitator(journal), accepted, payload);
 
         assert.equal(response.status, 402);

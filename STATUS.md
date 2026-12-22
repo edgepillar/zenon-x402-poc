@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `d2d04f8ffa4fc24285723b778b854839de1203d8`.
+pins the buyer and provider catalog inputs at `ac71f6841dd339785bb3ef678c96507c578f87de`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 97daa64529f0fc62c86ba7502c57a355ff7d335de078a88589d8242f720f4250
+  --source-only-sha256 e0af7802110c07b96f32dfc175f75293ea86d7dd688755db334e10047f123181
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -57,6 +57,14 @@ The observer is new. The parts existed, but no command ran them, so an operator
 had no way to activate a grant. On 22 December 2026 it followed the public testnet
 for one minute, from 300 momentums back to the current one, for a payment that does
 not exist there.
+
+**Two commands set up a provider and run a whole sale.** A provider needed a
+profile that only the tests could write. The [setup command](docs/PREPAID_PROVIDER.md)
+makes it from eight settings, and the run command waits for the payment, observes
+it, activates the grant and serves the requests. The
+[test](test/issued-provider-run.test.mjs) kills it after 60 of 100 requests and
+continues. A provider that stops between the payment and the activation still
+cannot activate the grant afterwards.
 
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator
