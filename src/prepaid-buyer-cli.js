@@ -85,6 +85,12 @@ async function buy(offerPath, limit) {
   console.log(`Bought ${grant.totalUnits} requests. ${grant.availableUnits} are left`);
 }
 
+/** The provider gives no reason for a refused request. Usually none is left. */
+async function explain(buyer, error) {
+  const grant = await buyer.findGrant(JSON.parse(read('payment.json'))).catch(() => null);
+  throw grant?.availableUnits === 0 ? new Error(`all ${grant.totalUnits} requests are used. Buy another offer`) : error;
+}
+
 /** Uses the next requests and keeps every result. */
 async function use(count) {
   if (!existsSync(path('grant.json'))) throw new Error('buy the offer first');
@@ -94,7 +100,7 @@ async function use(count) {
   for (let number = results + 1; number <= results + count; number += 1) {
     const requestId = `request.${number}`;
     await pacing.beforeDispatch();
-    const result = await buyer.request(grantId, requestId);
+    const result = await buyer.request(grantId, requestId).catch(error => explain(buyer, error));
     pacing.completed();
     appendFileSync(path('results.jsonl'), `${JSON.stringify({ requestId, result })}\n`, { mode: 0o600 });
     console.log(requestId, JSON.stringify(result));

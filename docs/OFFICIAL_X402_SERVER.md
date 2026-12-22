@@ -55,7 +55,8 @@ server, without a framework.
 - **Order.** The server settles before your handler runs. That takes about ten
   seconds, until the next momentum. If your handler fails afterwards, the buyer has
   already paid.
-- **Waiting.** If no momentum includes the payment within `maxTimeoutSeconds`, the
+- **Waiting.** Let `timeoutMs` be about 30 seconds longer than the `maxTimeoutSeconds`
+  of your offers. If no momentum includes the payment within `maxTimeoutSeconds`, the
   buyer gets 402 with the reason `settlement_pending`. The buyer can send the same
   payment again. It is not taken twice. Both buyers of this repository
   [keep their payment](PUBLIC_TESTNET_PAYMENT.md) for this.
