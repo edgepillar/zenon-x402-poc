@@ -92,5 +92,7 @@ The [test](../test/simple-commands.test.mjs) starts the facilitator and the exam
 server and pays with the official client on a synthetic node with active Dynamic
 Plasma. It covers an empty wallet, a payment for another address, a late inclusion,
 three confirmations, two buyers at the same time, a node that is away, and a second use
-of the same payment, also after a restart and without the journal. Only `@x402/core` 2.23.0 was tested, without the framework
-middlewares and without a real payment.
+of the same payment, also after a restart and without the journal.
+
+It uses `@x402/core` 2.23.0. On 23 December 2026 it also passed with 2.35.0. The
+framework middlewares and a real payment are not part of it.
