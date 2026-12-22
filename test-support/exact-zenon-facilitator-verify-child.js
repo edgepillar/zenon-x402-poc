@@ -113,7 +113,9 @@ async function main() {
       if (counters.frontier !== 1) tripwire();
       process.stdout.write('AT_FRONTIER\n');
       await waitForRelease();
-      return scenario.inputs.frontierAccountBlock;
+      // The recorded inputs keep only what the buyer reads from this block.
+      const block = scenario.inputs.frontierAccountBlock;
+      return block === null ? null : { momentumAcknowledged: { height: 1 }, ...block };
     },
     getUnconfirmedBlocksByAddress: async () => {
       counters.unconfirmed += 1;

@@ -229,6 +229,7 @@ function installSyntheticRpc(t) {
     state.counters = {
       frontier: 0,
       heightTwo: 0,
+      acknowledged: 0,
       wallet: 0,
       plasma: 0,
       prepare: 0,
@@ -247,7 +248,7 @@ function installSyntheticRpc(t) {
   };
 
   const client = Object.freeze({
-    async sendRequest(method) {
+    async sendRequest(method, params) {
       state.rpcOperations.push(method);
       if (method === 'stats.networkInfo') {
         return {
@@ -267,13 +268,18 @@ function installSyntheticRpc(t) {
         state.counters.frontier += 1;
         return state.scenario.frontier(state.counters.frontier);
       }
-      if (method === 'ledger.getFrontierAccountBlock') return null;
+      if (method === 'ledger.getFrontierAccountBlock') return state.scenario.accountBlock ?? null;
       if (method === 'embedded.plasma.getRequiredPoWForAccountBlock') {
         state.counters.plasma += 1;
         const observation = typeof state.scenario.plasma === 'function'
           ? state.scenario.plasma(state.counters.plasma)
           : state.scenario.plasma;
         return { ...observation };
+      }
+      if (method === 'ledger.getMomentumsByHeight' && params[0] !== 2) {
+        state.counters.acknowledged += 1;
+        const known = state.scenario.momentumAt?.(params[0]);
+        return { count: state.scenario.momentumCount, list: known === undefined ? [] : [{ ...known }] };
       }
       if (method === 'ledger.getMomentumsByHeight') {
         state.counters.heightTwo += 1;
@@ -356,10 +362,12 @@ function installSyntheticRpc(t) {
     state.counters.sign += 1;
     return original.sign.apply(this, args);
   };
-  sdk.Zenon.setPowProvider(async () => {
+  // A real proof of work takes too long at the usual difficulty.
+  const pow = async () => {
     state.counters.pow += 1;
     return '0000000000000001';
-  });
+  };
+  sdk.Zenon.setPowProvider(pow);
 
   t.after(() => {
     zenon.initialize = original.initialize;
@@ -384,7 +392,7 @@ function installSyntheticRpc(t) {
     }
   });
 
-  return { reset, state };
+  return { reset, state, pow };
 }
 
 async function createPayment({
@@ -748,33 +756,57 @@ test('active buyer fails closed around SDK 1.0.5 Dynamic Plasma pricing', async 
     assert.equal(fixture.state.counters.publish, 0);
   });
 
-  await t.test('frontier drift after signing returns no buyer payload', async () => {
-    const before = momentum('stable-before');
-    const after = momentum('drifted-after', { height: 51 });
-    fixture.reset({
-      frontier: call => call < 4 ? before : after,
-      plasma: { availablePlasma: 21000, basePlasma: 21000, requiredDifficulty: 0 },
-    });
-
-    let payloadReturned = false;
-    const outcome = await createPayment().then(
-      () => {
-        payloadReturned = true;
-        return { status: 'fulfilled' };
+  await t.test('a new momentum after signing keeps a payment that still pays the price', async t => {
+    const plain = { availablePlasma: 21000, basePlasma: 21000, requiredDifficulty: 0 };
+    const surge = { nextFusionPrice: 1200, nextWorkPrice: 1100 };
+    const cases = [
+      { name: 'the price is the same', kept: true },
+      {
+        name: 'the price fell',
+        priceBefore: surge,
+        quoteBefore: { availablePlasma: 10000, basePlasma: 21000, requiredDifficulty: 20901000 },
+        quote: { availablePlasma: 10000, basePlasma: 21000, requiredDifficulty: 16500000 },
+        kept: true,
       },
-      error => ({ status: 'rejected', code: error?.code }),
-    );
+      {
+        name: 'the price rose',
+        price: surge,
+        quote: { availablePlasma: 25200, basePlasma: 21000, requiredDifficulty: 0 },
+      },
+      {
+        name: 'the payer used the Plasma elsewhere',
+        quote: { availablePlasma: 20000, basePlasma: 21000, requiredDifficulty: 1500000 },
+      },
+      { name: 'the node knows no such momentum', momentumAt: () => undefined },
+      { name: 'the node knows another momentum there', momentumAt: () => momentum('other-branch') },
+      { name: 'the acknowledged momentum had other rules', momentumAt: signed => ({ ...signed, version: 1, nextFusionPrice: 0, nextWorkPrice: 0 }) },
+      { name: 'the frontier went back', height: 49 },
+      { name: 'another momentum took the same height', height: 50 },
+    ];
+    for (const { name, priceBefore, quoteBefore = plain, price, quote = plain, height = 51, momentumAt = signed => signed, kept = false } of cases) {
+      await t.test(name, async () => {
+        const signed = momentum('signed', priceBefore), later = momentum('later', { height, ...price });
+        fixture.reset({
+          frontier: call => call < 4 ? signed : later,
+          plasma: call => call < 3 ? quoteBefore : quote,
+          momentumAt: () => momentumAt(signed),
+        });
+        const outcome = await createPayment().then(
+          ({ payload: { transaction } }) => transaction.momentumAcknowledged.height, error => error.code,
+        );
+        assert.equal(outcome, kept ? signed.height : 'dynamic_plasma_compatibility_guard_failed');
+        assert.equal(fixture.state.counters.sign, 1);
+        assert.equal(fixture.state.counters.publish, 0);
+      });
+    }
 
-    assert.deepEqual(outcome, {
-      status: 'rejected',
-      code: 'dynamic_plasma_compatibility_guard_failed',
+    await t.test('the frontier never stands still', async () => {
+      fixture.reset({ frontier: call => momentum(`moving-${call}`, { height: 50 + call }), plasma: plain });
+      await guardRejection();
+      // One quote inside the SDK, then three attempts.
+      assert.equal(fixture.state.counters.plasma, 4);
+      assert.equal(fixture.state.counters.publish, 0);
     });
-    assert.equal(payloadReturned, false);
-    assert.equal(fixture.state.counters.frontier, 4);
-    assert.equal(fixture.state.counters.plasma, 2);
-    assert.equal(fixture.state.counters.prepare, 1);
-    assert.equal(fixture.state.counters.sign, 1);
-    assert.equal(fixture.state.counters.publish, 0);
   });
 
   await t.test('v1 raw prices must be absent together or present as paired zeroes', async t => {
@@ -1098,6 +1130,7 @@ test('overlapping distinct buyers serialize and queued buyer reads fresh v2 stat
       return activeFrontier;
     },
     plasma: () => activeQuote,
+    momentumAt: () => initialFrontier,
   };
   fixture.reset(scenario);
 
@@ -1194,6 +1227,7 @@ test('overlapping distinct buyers serialize and queued buyer reads fresh v2 stat
   assert.deepEqual(countersWhileFirstHeld, {
     frontier: 4,
     heightTwo: 0,
+    acknowledged: 0,
     wallet: 1,
     plasma: 2,
     prepare: 1,
@@ -1238,8 +1272,9 @@ test('overlapping distinct buyers serialize and queued buyer reads fresh v2 stat
     'prepare_block_finished',
     'buyer_owner_released',
   ]);
-  assert.equal(fixture.state.counters.frontier, 8);
-  assert.equal(fixture.state.counters.plasma, 4);
+  // The first buyer asked for the price again at the new momentum.
+  assert.equal(fixture.state.counters.frontier, 9);
+  assert.equal(fixture.state.counters.plasma, 5);
   assert.equal(fixture.state.counters.wallet, 2);
   assert.equal(fixture.state.counters.prepare, 2);
   assert.equal(fixture.state.counters.sign, 2);
@@ -1283,8 +1318,12 @@ for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.nam
     syncCurrentHeight = validHeight,
     observed = null,
     account = undefined,
+    accountBlock = null,
+    momentumAt = undefined,
     publish = undefined,
   } = {}) => fixture.reset({
+    accountBlock,
+    momentumAt,
     frontier,
     heightTwo,
     momentumCount: syncCurrentHeight,
@@ -1495,9 +1534,9 @@ for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.nam
       rpcUrl: network.rpcUrl,
       rpcTimeoutMs: 100,
     });
-    const verify = async options => {
+    const verify = async (options, paid = payload) => {
       reset(options);
-      const result = await facilitator.verify(payload, accepted, required);
+      const result = await facilitator.verify(paid, accepted, required);
       assert.equal(fixture.state.counters.wallet, 0);
       assert.equal(fixture.state.counters.sign, 0);
       assert.equal(fixture.state.counters.publish, 0);
@@ -1516,7 +1555,76 @@ for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.nam
       });
     });
 
+    // The node is nine momentums, about ninety seconds, ahead of the payment.
+    const later = momentum('reset-verify-later', { height: validHeight + 9, chainIdentifier });
+    const ahead = { frontier: () => later, syncCurrentHeight: later.height, momentumAt: () => stable };
+    await t.test('a payment from an earlier momentum is valid at the same price', async () => {
+      const result = await verify(ahead);
+
+      assert.equal(result.isValid, true);
+      assert.equal(fixture.state.counters.acknowledged, 1);
+    });
+    await t.test('a payment from a momentum that the node has not reached is invalid', async () => {
+      reset(ahead);
+      const early = await pay();
+      const { isValid, invalidReason } = await verify({}, early);
+
+      assert.deepEqual([isValid, invalidReason], [false, 'dynamic_plasma_compatibility_guard_failed']);
+    });
+    await t.test('a payment must have done the work that it claims', async () => {
+      // One unit of Plasma is missing, which the SDK itself can replace quickly.
+      const plasma = { availablePlasma: 20999, basePlasma: 21000, requiredDifficulty: 1500 };
+      const paid = {};
+      for (const [name, provider] of [['worked', undefined], ['claimed', fixture.pow]]) {
+        if (provider === undefined) sdk.Zenon.clearPowProvider();
+        else sdk.Zenon.setPowProvider(provider);
+        reset({ plasma });
+        paid[name] = await pay();
+        assert.equal(paid[name].payload.transaction.difficulty, 1500);
+      }
+      assert.equal((await verify({ plasma }, paid.worked)).isValid, true);
+      assert.equal((await verify({ plasma }, paid.claimed)).invalidReason, 'invalid_proof_of_work');
+      const settled = await facilitator.settle(paid.claimed, accepted, required);
+      assert.deepEqual([settled.success, settled.errorReason], [false, 'invalid_proof_of_work']);
+      assert.deepEqual((await journal.load()).records, []);
+      assert.equal(fixture.state.counters.publish, 0);
+    });
+    await t.test('a payment must not acknowledge an older momentum than the block before it', async () => {
+      const zeroHash = '0'.repeat(64);
+      const previous = {
+        ...payload.payload.transaction,
+        descendantBlocks: [], basePlasma: 21000, usedPlasma: 21000, changesHash: zeroHash,
+        token: null, confirmationDetail: null, pairedAccountBlock: null,
+      };
+      reset({ accountBlock: previous });
+      const next = await pay();
+      assert.equal(next.payload.transaction.height, previous.height + 1);
+
+      const verifyAfter = ({ height, hash }) => verify({
+        ...ahead, accountBlock: { ...previous, momentumAcknowledged: { height, hash } },
+      }, next);
+      assert.equal((await verifyAfter(stable)).isValid, true);
+      assert.equal((await verifyAfter(later)).invalidReason, 'stale_momentum_acknowledgement');
+    });
+
     const invalidCases = [
+      {
+        name: 'a payment from an earlier momentum is invalid at a higher price',
+        options: {
+          ...ahead,
+          frontier: () => ({ ...later, nextFusionPrice: 1001 }),
+          plasma: { availablePlasma: 21021, basePlasma: 21000, requiredDifficulty: 0 },
+        },
+        invalidReason: 'dynamic_plasma_compatibility_guard_failed',
+      },
+      {
+        name: 'a payment from a momentum of another chain is invalid',
+        options: {
+          ...ahead,
+          momentumAt: height => momentum('reset-verify-other-chain', { height, chainIdentifier }),
+        },
+        invalidReason: 'dynamic_plasma_compatibility_guard_failed',
+      },
       {
         name: 'a wrong height-two tuple is invalid',
         options: {
@@ -1704,22 +1812,17 @@ for (const network of DYNAMIC_PLASMA_EXECUTION_NETWORKS) test(`the ${network.nam
     assert.equal(fixture.state.counters.publish, 0);
   });
 
-  await t.test('frontier drift after signing returns no payload', async () => {
-    const drifted = momentum('reset-execution-drifted', {
-      height: validHeight + 1,
-      version: 2,
-      chainIdentifier,
-      nextFusionPrice: 1000,
-      nextWorkPrice: 1000,
-    });
-    reset({ frontier: call => call < 4 ? stable : drifted });
+  await t.test('a new momentum at any moment keeps the payment at the same price', async () => {
+    const later = momentum('reset-execution-later', { height: validHeight + 1, chainIdentifier });
+    for (const arrival of [2, 3, 4, 5]) {
+      reset({ frontier: call => call < arrival ? stable : later, momentumAt: () => stable });
 
-    const code = await rejectedWithoutPayload();
+      const { payload: { transaction } } = await pay();
 
-    assert.equal(code, 'dynamic_plasma_compatibility_guard_failed');
-    assert.equal(fixture.state.counters.wallet, 1);
-    assert.equal(fixture.state.counters.sign, 1);
-    assert.equal(fixture.state.counters.publish, 0);
+      assert.equal(transaction.momentumAcknowledged.height, arrival > 3 ? validHeight : validHeight + 1);
+      assert.equal(fixture.state.counters.sign, 1);
+      assert.equal(fixture.state.counters.publish, 0);
+    }
   });
 
   await t.test('a changed coherent quote after signing returns no payload', async () => {
