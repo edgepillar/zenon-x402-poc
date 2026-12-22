@@ -694,7 +694,8 @@ function installSyntheticNode(t, behavior = {}) {
     },
     getFrontierAccountBlock: async () => {
       counters.frontier += 1;
-      return behavior.frontier?.(counters.frontier) ?? null;
+      const block = behavior.frontier?.(counters.frontier) ?? null;
+      return block === null ? null : { momentumAcknowledged: { height: 1 }, ...block };
     },
     getUnconfirmedBlocksByAddress: async (_address, page, pageSize) => {
       counters.unconfirmed += 1;

@@ -24,7 +24,10 @@ import {
   SettlementJournal,
 } from './settlement-journal.js';
 import { invokeLegacySdk105SignedComposite } from './zenon/internal/legacy-sdk-1-0-5-signed-composite.js';
-import { classifyDynamicPlasmaCompatibility } from './zenon/dynamic-plasma-compatibility.js';
+import {
+  classifyDynamicPlasmaCompatibility,
+  DYNAMIC_PLASMA_COMPATIBILITY,
+} from './zenon/dynamic-plasma-compatibility.js';
 import {
   PUBLIC_TESTNET_DYNAMIC_PLASMA_EPOCH_WSS_ENDPOINT,
   isPublicTestnetDynamicPlasmaEpochPolicy,
@@ -58,6 +61,7 @@ const RECONCILIATION_OUTCOME_KEYS = Object.freeze([
   'included', 'acknowledged', 'terminalized', 'lateInclusionRecorded',
   'unavailable', 'capacityBlocked', 'conflicted', 'unchanged',
 ]);
+const DYNAMIC_PLASMA_QUOTE_ATTEMPTS = 3;
 const HASH_HEX = /^[0-9a-f]{64}$/;
 const NONCE_HEX = /^[0-9a-f]{16}$/;
 const CANONICAL_DECIMAL = /^(0|[1-9]\d*)$/;
@@ -494,6 +498,15 @@ export function computeBlockHash(block, sdk) {
     uintBE(block.difficulty, 8),
     Buffer.from(block.nonce, 'hex'),
   ]));
+}
+
+/** The network refuses a block whose nonce does not prove the work it claims. */
+function provesWork(block, sdk) {
+  if (block.difficulty === 0) return true;
+  const digest = (...parts) => Buffer.from(sdk.Hash.digest(Buffer.concat(parts)).getBytes());
+  const account = digest(Buffer.from(block.address.getBytes()), Buffer.from(block.previousHash.getBytes()));
+  const work = digest(Buffer.from(block.nonce, 'hex'), account).readBigUInt64LE(0);
+  return work >= 2n ** 64n - 2n ** 64n / BigInt(block.difficulty);
 }
 
 /**
@@ -1496,9 +1509,9 @@ function assertRawDynamicPlasmaFrontierBound({
   publicEpochEnforcementHeight,
   requirePostEnforcementDynamicPlasma,
 }) {
+  // A new momentum arrives about every ten seconds, so the frontier may move on.
+  // It must stay on this chain and under the same rules.
   if (frontier.chainIdentifier !== readinessFrontier.chainIdentifier ||
-      frontier.height !== readinessFrontier.height ||
-      frontier.hash !== readinessFrontier.hash ||
       frontier.version !== readinessFrontier.version ||
       frontier.height < syncCurrentHeight) {
     dynamicPlasmaGuardFailed();
@@ -1540,7 +1553,7 @@ async function dynamicPlasmaGuardRead(callRead, operation, execute) {
   }
 }
 
-async function readRawDynamicPlasmaFrontier(zenon, callRead, operation) {
+async function readRawLedger(zenon, callRead, operation, method, params) {
   let client;
   let sendRequest;
   try {
@@ -1557,8 +1570,12 @@ async function readRawDynamicPlasmaFrontier(zenon, callRead, operation) {
   return dynamicPlasmaGuardRead(
     callRead,
     operation,
-    () => REFLECT_APPLY(sendRequest, client, ['ledger.getFrontierMomentum', []]),
+    () => REFLECT_APPLY(sendRequest, client, [method, params]),
   );
+}
+
+function readRawDynamicPlasmaFrontier(zenon, callRead, operation) {
+  return readRawLedger(zenon, callRead, operation, 'ledger.getFrontierMomentum', []);
 }
 
 async function captureLegacySignedCompositeDynamicPlasmaFrontier({
@@ -1602,7 +1619,8 @@ async function captureLegacySignedCompositeDynamicPlasmaFrontier({
   });
 }
 
-function assertPreparedMomentumAcknowledgementBound(prepared, frontier) {
+/** The network takes only a block that acknowledges one of its own momentums. */
+async function assertPreparedMomentumAcknowledged({ zenon, prepared, frontier, callRead }) {
   let acknowledgedHash;
   let acknowledgedHeight;
   let preparedChainIdentifier;
@@ -1614,11 +1632,31 @@ function assertPreparedMomentumAcknowledgementBound(prepared, frontier) {
     dynamicPlasmaGuardFailed();
   }
   if (preparedChainIdentifier !== frontier.chainIdentifier ||
-      acknowledgedHash !== frontier.hash || acknowledgedHeight !== frontier.height) {
-    dynamicPlasmaGuardFailed();
+      !validSafeInteger(acknowledgedHeight, { min: 1 })) dynamicPlasmaGuardFailed();
+  let known = frontier;
+  if (acknowledgedHeight < frontier.height) {
+    const observed = await readRawLedger(
+      zenon,
+      callRead,
+      'dynamicPlasma.ledger.getMomentumsByHeight',
+      'ledger.getMomentumsByHeight',
+      [acknowledgedHeight, 1],
+    );
+    const list = ownEnumerableDataDescriptor(observed, 'list').value;
+    known = snapshotRawDynamicPlasmaFrontier(
+      ownEnumerableDataDescriptor(list, '0').value,
+      frontier.chainIdentifier,
+    );
   }
+  if (known.height !== acknowledgedHeight || known.hash !== acknowledgedHash ||
+      known.version !== frontier.version) dynamicPlasmaGuardFailed();
 }
 
+/**
+ * Asks the node what the block costs now. The answer belongs to one momentum
+ * only if the frontier is the same before and after it, so ask again when a
+ * momentum arrives in between.
+ */
 async function captureLegacyPreparedBlockDynamicPlasmaQuote({
   zenon,
   sdk,
@@ -1638,48 +1676,54 @@ async function captureLegacyPreparedBlockDynamicPlasmaQuote({
     }
     return null;
   }
-  const beforeFrontier = frontierGuard.beforeFrontier;
-  let rpcRaw;
-  if (beforeFrontier.version === 2) {
-    let powParam;
-    try {
-      powParam = new sdk.GetRequiredPowParam(
-        prepared.address,
-        prepared.blockType,
-        prepared.toAddress,
-        prepared.data,
+  let frontier = frontierGuard.beforeFrontier;
+  for (let attempt = 1; attempt <= DYNAMIC_PLASMA_QUOTE_ATTEMPTS; attempt += 1) {
+    let rpcRaw;
+    if (frontier.version === 2) {
+      let powParam;
+      try {
+        powParam = new sdk.GetRequiredPowParam(
+          prepared.address,
+          prepared.blockType,
+          prepared.toAddress,
+          prepared.data,
+        );
+      } catch {
+        dynamicPlasmaGuardFailed();
+      }
+      rpcRaw = await dynamicPlasmaGuardRead(
+        callRead,
+        'dynamicPlasma.embedded.plasma.getRequiredPoWForAccountBlock',
+        () => zenon.embedded.plasma.getRequiredPoWForAccountBlock(powParam),
       );
-    } catch {
-      dynamicPlasmaGuardFailed();
     }
-    rpcRaw = await dynamicPlasmaGuardRead(
-      callRead,
-      'dynamicPlasma.embedded.plasma.getRequiredPoWForAccountBlock',
-      () => zenon.embedded.plasma.getRequiredPoWForAccountBlock(powParam),
+    const afterFrontier = snapshotRawDynamicPlasmaFrontier(
+      await readRawDynamicPlasmaFrontier(
+        zenon,
+        callRead,
+        'dynamicPlasma.ledger.getFrontierMomentum.after',
+      ),
+      frontier.chainIdentifier,
     );
+    assertRawDynamicPlasmaFrontierBound({
+      frontier: afterFrontier,
+      readinessFrontier: frontierGuard.readinessFrontier,
+      syncCurrentHeight: frontierGuard.syncCurrentHeight,
+      publicEpochEnforcementHeight: frontierGuard.publicEpochEnforcementHeight,
+      requirePostEnforcementDynamicPlasma:
+        frontierGuard.requirePostEnforcementDynamicPlasma,
+    });
+    if (frontier.version === 1 || sameRawDynamicPlasmaFrontier(frontier, afterFrontier)) {
+      await assertPreparedMomentumAcknowledged({ zenon, prepared, frontier: afterFrontier, callRead });
+      return frontier.version === 1
+        ? null : classifiedDynamicPlasmaQuote(frontier, rpcRaw, afterFrontier);
+    }
+    frontier = afterFrontier;
   }
-  const afterFrontier = snapshotRawDynamicPlasmaFrontier(
-    await readRawDynamicPlasmaFrontier(
-      zenon,
-      callRead,
-      'dynamicPlasma.ledger.getFrontierMomentum.after',
-    ),
-    beforeFrontier.chainIdentifier,
-  );
-  assertRawDynamicPlasmaFrontierBound({
-    frontier: afterFrontier,
-    readinessFrontier: frontierGuard.readinessFrontier,
-    syncCurrentHeight: frontierGuard.syncCurrentHeight,
-    publicEpochEnforcementHeight: frontierGuard.publicEpochEnforcementHeight,
-    requirePostEnforcementDynamicPlasma:
-      frontierGuard.requirePostEnforcementDynamicPlasma,
-  });
-  if (!sameRawDynamicPlasmaFrontier(beforeFrontier, afterFrontier)) {
-    dynamicPlasmaGuardFailed();
-  }
-  assertPreparedMomentumAcknowledgementBound(prepared, beforeFrontier);
-  if (beforeFrontier.version === 1) return null;
+  return dynamicPlasmaGuardFailed();
+}
 
+function classifiedDynamicPlasmaQuote(beforeFrontier, rpcRaw, afterFrontier) {
   let compatibility;
   try {
     compatibility = classifyDynamicPlasmaCompatibility({
@@ -1698,14 +1742,20 @@ async function captureLegacyPreparedBlockDynamicPlasmaQuote({
   return compatibility.quote;
 }
 
+/** The node's own price rule: Plasma and work together must pay for the block. */
+function paysDynamicPlasmaQuote({ fusedPlasma, difficulty }, { frontier, rpcObservation }) {
+  if (fusedPlasma > rpcObservation.availablePlasma) return false;
+  const fusionPrice = BigInt(frontier.nextFusionPrice);
+  const workPrice = BigInt(frontier.nextWorkPrice);
+  const work = BigInt(difficulty) / BigInt(DYNAMIC_PLASMA_COMPATIBILITY.difficultyPerPlasma);
+  return (BigInt(fusedPlasma) * workPrice + work * fusionPrice) *
+    BigInt(DYNAMIC_PLASMA_COMPATIBILITY.priceScale) >=
+    fusionPrice * workPrice * BigInt(rpcObservation.basePlasma);
+}
+
 async function assertLegacyPreparedBlockDynamicPlasmaCompatible(options) {
   const quote = await captureLegacyPreparedBlockDynamicPlasmaQuote(options);
-  if (quote === null) return;
-  if (quote.sdk105BasePlasmaUnderpricingDetected === true ||
-      options.prepared.fusedPlasma !== quote.selectedFusedPlasma ||
-      options.prepared.difficulty !== quote.requiredDifficulty) {
-    dynamicPlasmaGuardFailed();
-  }
+  if (quote !== null && !paysDynamicPlasmaQuote(options.prepared, quote)) dynamicPlasmaGuardFailed();
 }
 
 /** Complete the node's paginated unconfirmed-block snapshot or fail closed. */
@@ -2664,15 +2714,23 @@ export class ExactZenonFacilitator {
     return late.changed ? 'lateInclusionRecorded' : 'unchanged';
   }
 
+  /** Every check of a payment that needs no node. */
+  async #preflight(environment, paymentPayload, requirements, paymentRequired) {
+    requireLiveAck(environment);
+    configuredTestnetNetworkId(environment);
+    const preflight = await preflightZenonPayment(paymentPayload, requirements, paymentRequired);
+    if (this.expectedPayer !== undefined && preflight.payer !== this.expectedPayer) {
+      safetyError('reset_epoch_payment_payer_mismatch');
+    }
+    const { sdk } = await loadZenonDeps();
+    if (!provesWork(preflight.block, sdk)) safetyError('invalid_proof_of_work');
+    return preflight;
+  }
+
   async verify(paymentPayload, requirements, paymentRequired) {
     try {
       const environment = FACILITATOR_RUNTIME_ENVIRONMENTS.get(this);
-      requireLiveAck(environment);
-      configuredTestnetNetworkId(environment);
-      const preflight = await preflightZenonPayment(paymentPayload, requirements, paymentRequired);
-      if (this.expectedPayer !== undefined && preflight.payer !== this.expectedPayer) {
-        safetyError('reset_epoch_payment_payer_mismatch');
-      }
+      const preflight = await this.#preflight(environment, paymentPayload, requirements, paymentRequired);
       return await withOwnedZenonSession({
         owner: 'facilitator.verify',
         expectedChainProfile: preflight.chainProfile,
@@ -2760,16 +2818,24 @@ export class ExactZenonFacilitator {
     }
     if (frontier) {
       let frontierHash;
+      let acknowledgedHeight;
       try {
         frontierHash = frontier.hash?.toString();
+        acknowledgedHeight = frontier.momentumAcknowledged?.height;
       } catch (error) {
         safetyError('malformed_frontier_account_block', error);
       }
-      if (!validSafeInteger(frontier.height, { min: 1 }) || !HASH_HEX.test(frontierHash ?? '')) {
+      if (!validSafeInteger(frontier.height, { min: 1 }) || !HASH_HEX.test(frontierHash ?? '') ||
+          !validSafeInteger(acknowledgedHeight)) {
         safetyError('malformed_frontier_account_block');
       }
       if (preflight.block.height !== frontier.height + 1) safetyError('stale_height');
       if (preflight.block.previousHash.toString() !== frontierHash) safetyError('stale_frontier');
+      // The network refuses a block that acknowledges an older momentum than
+      // the block before it.
+      if (preflight.block.momentumAcknowledged.height < acknowledgedHeight) {
+        safetyError('stale_momentum_acknowledgement');
+      }
     } else if (preflight.block.height !== 1 ||
         preflight.block.previousHash.toString() !== sdk.EMPTY_HASH.toString()) {
       safetyError('invalid_first_frontier');
@@ -2786,12 +2852,7 @@ export class ExactZenonFacilitator {
     let preflight;
     try {
       const environment = FACILITATOR_RUNTIME_ENVIRONMENTS.get(this);
-      requireLiveAck(environment);
-      configuredTestnetNetworkId(environment);
-      preflight = await preflightZenonPayment(paymentPayload, requirements, paymentRequired);
-      if (this.expectedPayer !== undefined && preflight.payer !== this.expectedPayer) {
-        safetyError('reset_epoch_payment_payer_mismatch');
-      }
+      preflight = await this.#preflight(environment, paymentPayload, requirements, paymentRequired);
     } catch (error) {
       return failed(requirements, '', '', errorCode(error), 'VALIDATION_FAILED');
     }
