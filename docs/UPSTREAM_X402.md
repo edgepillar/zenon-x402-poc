@@ -2,6 +2,8 @@
 
 This repository intentionally keeps the runnable demo dependency-light and implements the x402 v2 HTTP wire shape directly. An upstream-quality integration should use `@x402/core` instead of maintaining its own HTTP helpers.
 
+The [draft specification](SCHEME_EXACT_ZENON.md) describes the payment itself.
+
 ## Proposed package API
 
 ```ts

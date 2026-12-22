@@ -27,11 +27,17 @@ This works only on the testnet.
    NODE_EXTRA_CA_CERTS=tls-cert.pem node examples/official-client.mjs https://127.0.0.1:8402/paid
    ```
 
+   `npm run buyer` pays only at `npm run server`. It does not understand the receipt of
+   an official server.
+
 ## In your own server
+
+Add this repository to your project, for example with
+`npm install github:edgepillar/zenon-x402-poc`.
 
 ```js
 import { HTTPFacilitatorClient, x402ResourceServer } from '@x402/core/server';
-import { ExactZenonServerScheme } from './src/x402-exact-zenon-server-scheme.js';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
 
 const facilitator = new HTTPFacilitatorClient({ url: 'http://127.0.0.1:8403', timeoutMs: 90_000 });
 const server = new x402ResourceServer(facilitator)
@@ -73,6 +79,8 @@ to the name says what exactly was wrong.
 
 A payment is also bound to the address of the resource. Let all servers that sell
 the same resource use the same facilitator.
+
+The [draft specification](SCHEME_EXACT_ZENON.md) lists all rules and names.
 
 ## What the test shows
 
