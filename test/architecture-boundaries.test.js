@@ -1063,7 +1063,7 @@ test('bounded Node HTTPS factory is inert and used by explicit owners', () => {
 
   const importedModules = [...source.matchAll(/from '([^']+)';/g)]
     .map(match => match[1]);
-  assert.deepEqual(importedModules, ['node:events', 'node:https', 'node:util']);
+  assert.deepEqual(importedModules, ['node:events', 'node:https', 'node:net', 'node:util']);
   assert.doesNotMatch(
     source,
     /node:(?:async_hooks|v8|fs|child_process)|['"]async_hooks['"]|promiseHooks|createHook|AsyncLocalStorage/,

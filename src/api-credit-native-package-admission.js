@@ -17,6 +17,15 @@ const rootUrl = new URL('../', import.meta.url).href, root = fileURLToPath(rootU
 let phase = 'INITIAL', guard = null, hookOwner = null, reads = 0, allocated = 0, readCalls = 0;
 function identity(s) { return [s.dev, s.ino, s.mode, s.uid, s.gid, s.size, s.mtimeNs, s.ctimeNs, s.nlink].join(':'); }
 function same(a, b) { return identity(a) === identity(b); }
+function pinned(s) { return [s.dev, s.ino, s.mode, s.uid, s.gid].join(':'); }
+// Other programs create files in shared parents such as /tmp or a home
+// directory at any time. Above the installation only the directory itself,
+// its permissions and its owner must stay the same. Inside it, any observed
+// change is refused. The catalog hash decides the content in both cases.
+function unchanged(path, before) {
+  const now = lstatSync(path, { bigint: true });
+  return (path + '/').startsWith(root) ? same(before, now) : pinned(before) === pinned(now);
+}
 function missing(error) { return error !== null && typeof error === 'object' && error.code === 'ENOENT'; }
 function directories(file) {
   const paths = []; let p = dirname(file);
@@ -25,11 +34,10 @@ function directories(file) {
   for (const path of paths.reverse()) {
     const s = lstatSync(path, { bigint: true });
     if (!s.isDirectory() || s.isSymbolicLink()) return null;
-    // Pin identities, permissions and owners across all reads. Per-read full
-    // snapshots also detect observed namespace mutations around a file read.
-    const fixed = [s.dev, s.ino, s.mode, s.uid, s.gid].join(':');
-    if (DIRECTORIES.has(path) && DIRECTORIES.get(path) !== fixed) return null;
-    DIRECTORIES.set(path, fixed); rows.push([path, s]);
+    // Pin identities, permissions and owners across all reads. Full snapshots
+    // inside the installation also detect changes around a single file read.
+    if (DIRECTORIES.has(path) && DIRECTORIES.get(path) !== pinned(s)) return null;
+    DIRECTORIES.set(path, pinned(s)); rows.push([path, s]);
   }
   return rows;
 }
@@ -54,7 +62,7 @@ function flatRead(path, expected) {
       }
       const after = fstatSync(fd, { bigint: true }), named = lstatSync(file, { bigint: true });
       if (!eof || size !== expected || !same(opened, after) || !same(after, named)
-          || dirs.some(([name, stat]) => !same(stat, lstatSync(name, { bigint: true })))) result = REFUSED;
+          || !dirs.every(([name, stat]) => unchanged(name, stat))) result = REFUSED;
       else result = F({ mode: 'SOURCE', source: bytes.subarray(0, size) });
     }
   } catch (error) { result = missing(error) && fd === null ? REFUSED : UNKNOWN; }

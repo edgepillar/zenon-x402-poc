@@ -5,8 +5,11 @@ node src/issued-provider-cli.js --profile-fd 3 --tls-fd 4 --input-fd 5 --output-
 ```
 
 This is the single candidate provider entry for the existing one-funding,
-one-grant, metered-call and exact-original-recovery application. The command has
-not been executed. It is not Linux support, installation, native integration,
+one-grant, metered-call and exact-original-recovery application. The
+[command test](../test/issued-provider-command.test.mjs) runs it on hosted Linux
+from an installation with only the cataloged files. It starts, serves its
+original challenge, reports its status and stops cleanly. No payment has passed
+through the command. It is not Linux support, installation, native integration,
 economic acceptance, a deployment instruction or a completed G0/G1/G2 gate.
 Existing successful native records retain their original source/runtime scope.
 
@@ -53,6 +56,10 @@ Supply four distinct, exclusive POSIX FIFO ends, owned by the operator and
 distinct from stdin/stdout/stderr. The program creates no FIFO, discovers no
 credential source and takes no secret-file path. All descriptor values are
 canonical integers 3..1023. `bootstrap-ms` is explicit, 1..60000.
+
+On macOS, supply anonymous pipes, for example from process substitution. Node
+does not report the end of a named FIFO there, so the command would wait for
+the rest of the profile until `bootstrap-ms` runs out.
 
 The profile channel supplies canonical UTF-8 public JSON, at most 262144 bytes,
 terminated by EOF. It is admitted before reading the separate TLS channel. The
@@ -512,8 +519,9 @@ command is pure DATA with declared ports and parser-only native sources. The
 [native application test](../test/issued-provider-native-application.test.mjs)
 runs the owned provider below the command with the actual SQLite stores, x402
 core and HTTPS listener, including recovery in a new process. Its facilitator
-and chain observations are synthetic. The command itself, its FIFOs and its
-journal remain unexecuted.
+and chain observations are synthetic. The command test covers the FIFOs, an
+initialized journal and a clean stop. Payments through the command, its journal
+setup mode and its recovery modes remain unexecuted.
 
 ## Recorded results for inactive grants
 
@@ -728,7 +736,7 @@ The actual operator controller now reads the same provider and auxiliary owners 
 
 The fixed native launcher uses the same small pure contract after its final pipe and signal cleanup before preserving exit 0 or 1. It cannot upgrade an existing unknown result. The helper receives current observations and returns no authority or owner; it calls no stop, release, store, retry, funding, signing, activation or dispatch capability. Stop ordering and the same cached stop promises are preserved. A CLOSE reply already written is a historical observation; a later failure does not rewrite or resend that reply or turn it into final release proof.
 
-These cooperative observations are not atomic owner fencing, an OS deadline or proof of physical release. The actual native launcher and its final cleanup path remain unexecuted. Current ownership can still require HELD; this change provides no takeover, reset or force-close protocol.
+These cooperative observations are not atomic owner fencing, an OS deadline or proof of physical release. The command test runs the native launcher through a clean stop. Its failure paths remain unexecuted. Current ownership can still require HELD; this change provides no takeover, reset or force-close protocol.
 
 The provider catalog adds the one shared observation module and updates the controller/launcher rows. Its existing shared recorded-service-result row is also rebound to the already-current source: that row had retained a prior hash after the shared result change. The result implementation itself is unchanged here. All 504 catalog rows, 404 retained package rows, four bare edges and the 101-file provider source graph are checked as source policy; the buyer catalog and 167-file buyer graph are unchanged. Installed namespace, package hooks and native startup have not been qualified.
 

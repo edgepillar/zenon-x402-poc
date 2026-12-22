@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { createServer as createNativeHttpsServer, Server as NativeHttpsServer } from 'node:https';
+import { Socket as NativeSocket } from 'node:net';
 import { types as utilTypes } from 'node:util';
 
 const NATIVE_ARRAY = Array;
@@ -32,6 +33,11 @@ const REFLECT_GET_PROTOTYPE_OF = NATIVE_REFLECT.getPrototypeOf;
 const REFLECT_OWN_KEYS = NATIVE_REFLECT.ownKeys;
 const REFLECT_SET = NATIVE_REFLECT.set;
 const NATIVE_REGEXP = RegExp;
+const NATIVE_SET = Set;
+const SET_ADD = NATIVE_SET.prototype.add;
+const SET_CLEAR = NATIVE_SET.prototype.clear;
+const SET_DELETE = NATIVE_SET.prototype.delete;
+const SET_FOR_EACH = NATIVE_SET.prototype.forEach;
 const REGEXP_EXEC = NATIVE_REGEXP.prototype.exec;
 const NATIVE_TYPE_ERROR = TypeError;
 const IS_PROXY = utilTypes.isProxy;
@@ -161,6 +167,7 @@ const SERVER_SET_TIMEOUT = capturePrototypeFunction(
   NATIVE_HTTPS_SERVER_PROTOTYPE,
   'setTimeout',
 );
+const SOCKET_DESTROY = capturePrototypeFunction(NativeSocket.prototype, 'destroy');
 const TYPED_ARRAY_BUFFER_GETTER = capturePrototypeGetter(
   TYPED_ARRAY_PROTOTYPE,
   'buffer',
@@ -505,12 +512,37 @@ export function createServiceCreditBoundedNodeHttpsServerFactory(...args) {
     capturedCallbacks = null;
     const serverCell = { server: null };
     const installed = [];
+    const openConnections = new NATIVE_SET();
     let closeRequested = false;
 
     function forward(name, forwardedArgs) {
       const callbacks = dispatchCell.callbacks;
       if (callbacks === null) return;
       REFLECT_APPLY(callbacks[name], undefined, forwardedArgs);
+    }
+
+    // Node closes only connections that already speak HTTP. It leaves a client
+    // that has not finished TLS open until the handshake timeout, so keep each
+    // accepted connection until it closes.
+    function trackConnection(socket) {
+      if (dispatchCell.callbacks === null) return;
+      REFLECT_APPLY(SET_ADD, openConnections, [socket]);
+      REFLECT_APPLY(EVENT_EMITTER_ON, socket, [
+        'close',
+        OBJECT_FREEZE(function boundedNodeHttpsConnectionClosed() {
+          REFLECT_APPLY(SET_DELETE, openConnections, [socket]);
+        }),
+      ]);
+    }
+
+    function destroyOpenConnections() {
+      const sockets = [];
+      REFLECT_APPLY(SET_FOR_EACH, openConnections, [
+        socket => { REFLECT_APPLY(ARRAY_PUSH, sockets, [socket]); },
+      ]);
+      for (let index = 0; index < sockets.length; index += 1) {
+        REFLECT_APPLY(SOCKET_DESTROY, sockets[index], []);
+      }
     }
 
     function detachTerminal() {
@@ -522,6 +554,7 @@ export function createServiceCreditBoundedNodeHttpsServerFactory(...args) {
       serverCell.server = null;
       server = null;
       installed.length = 0;
+      REFLECT_APPLY(SET_CLEAR, openConnections, []);
       state = 'TERMINAL';
       clearCapturedMaterial();
       return callbacks;
@@ -529,6 +562,7 @@ export function createServiceCreditBoundedNodeHttpsServerFactory(...args) {
 
     const forwarders = OBJECT_FREEZE({
       connection: OBJECT_FREEZE(function boundedNodeHttpsConnection(socket) {
+        trackConnection(socket);
         forward('connection', [socket]);
       }),
       secureConnection: OBJECT_FREEZE(function boundedNodeHttpsSecureConnection(socket) {
@@ -759,6 +793,7 @@ export function createServiceCreditBoundedNodeHttpsServerFactory(...args) {
         if (activeServer === null) throw failure(CODE.closeAllFailed);
         try {
           REFLECT_APPLY(SERVER_CLOSE_ALL_CONNECTIONS, activeServer, []);
+          destroyOpenConnections();
         } catch {
           throw failure(CODE.closeAllFailed);
         }

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -61,6 +62,24 @@ test('the provider starts, serves its original challenge and releases both store
 test('the provider stops cleanly before its first request', async t => {
   const { directory, tls } = createWorkspace(t), port = await freePort();
   const { application } = await startProvider(t, providerProfile(directory, port), tls);
+  await assertCleanClose(application, port);
+});
+
+test('a client that never starts TLS cannot delay a clean stop', async t => {
+  const { directory, tls } = createWorkspace(t), port = await freePort();
+  const profile = providerProfile(directory, port);
+  // Waiting for the handshake to expire would outlast the close grace period.
+  Object.assign(profile.transport.limits, {
+    tlsHandshakeDeadlineMs: 60_000, idleSocketDeadlineMs: 60_000,
+    headerDeadlineMs: 5_000, requestResponseDeadlineMs: 5_000, closeGraceMs: 5_000,
+  });
+  const { application } = await startProvider(t, profile, tls);
+  const silent = connect({ host: '127.0.0.1', port });
+  silent.on('error', () => {});
+  t.after(() => silent.destroy());
+  await new Promise(resolve => { silent.once('connect', resolve); });
+  // A later reply shows that the provider has accepted the silent connection.
+  await readChallenge(port, tls.cert);
   await assertCleanClose(application, port);
 });
 

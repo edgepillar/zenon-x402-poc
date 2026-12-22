@@ -39,3 +39,6 @@ jobs:
       # The stores, x402 core, HTTPS listener and recovery process are real.
       - name: Run the provider from its first challenge to recovery
         run: node --no-addons --test test/issued-provider-native-application.test.mjs
+
+      - name: Start and stop the provider command over four FIFOs
+        run: node --no-addons --test test/issued-provider-command.test.mjs
