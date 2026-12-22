@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `a5ec6d0b75ff528b2901ee3e3f63c169ed5e3142`.
+pins the buyer and provider catalog inputs at `cdd5f03512237bf20913c115730f20349ce257c6`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 b1243b63cb415e3b0c0ea5d438b5c38ac0340efca5b6e276d170edd2e771b571
+  --source-only-sha256 19af10c579b6d039383c0e0fb6b9c2a721e2d13e003f7d23b04c0304019abf48
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -115,6 +115,12 @@ HTTPS, which a live payment needs. [One page](docs/PUBLIC_TESTNET_PAYMENT.md)
 now leads to a real payment. The [test](test/simple-commands.test.mjs) pays once
 on a synthetic node with active Dynamic Plasma. On the real network both commands
 ran with an empty wallet until the server refused it for the missing balance.
+
+**A facilitator serves many buyers.** It could settle only one payment at a time, about
+one in ten seconds, and one late answer of the node stopped it until a restart. The same
+was true for `npm run server`. Now each payment has its own connection. The facilitator
+also keeps a small journal for each payment, because a single one became slower with every
+payment. `npm run server` still has a single one, for at most 256 payments.
 
 **A stopped buyer does not pay twice.** The simple buyers held their payment only in
 memory. If one stopped after it had paid, the next start paid again. They now keep each

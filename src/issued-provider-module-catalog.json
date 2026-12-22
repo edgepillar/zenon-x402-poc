@@ -2655,8 +2655,8 @@
     },
     {
       "path": "src/live-runtime.js",
-      "bytes": 8126,
-      "sha256": "354b70662ff501ccc173ab20742f5efcd0e581f784245a1bf2ba51786f2dae7a",
+      "bytes": 9229,
+      "sha256": "90c4e0b19c9f9c612b6fef1ece3b86dadeaa1c0511e0ee3d333951bceceec872",
       "format": "module"
     },
     {
@@ -3045,8 +3045,8 @@
     },
     {
       "path": "src/zenon-payment.js",
-      "bytes": 139923,
-      "sha256": "d2e12495f8e7d23feb12e1357b45cd58928f94befc1e8da933c5d8937ddf4cc2",
+      "bytes": 140058,
+      "sha256": "185575a451e4dac3633afec27855ece7e40d24a4118f058449300f4a0dc04dab",
       "format": "module"
     },
     {

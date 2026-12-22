@@ -5,11 +5,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { cpSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { get } from 'node:https';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { HTTPFacilitatorClient } from '@x402/core/server';
@@ -34,7 +34,6 @@ async function createLab(t) {
   const { directory, certPath, keyPath, tls } = createWorkspace(t);
   const node = await startNode(t, tls, {
     requirement: { asset, amount: '1', payTo: PAYEE, extra: { zenonChain: OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } },
-    payer,
     dynamicPlasma: true,
   });
   for (const name of ['src', 'examples']) cpSync(join(ROOT, name), join(directory, name), { recursive: true });
@@ -130,6 +129,59 @@ for (const script of BUYERS) test(`${script} never pays twice, also when it is s
   await server.stop();
 });
 
+/** The official client in this process. Each account is another buyer. */
+async function preparePayment({ tls, settings }, url, accountIndex = 0) {
+  const ask = (address, headers = {}) => new Promise((resolve, reject) => {
+    get(address, { ca: tls.cert, agent: false, headers }, reply => {
+      reply.resume().once('end', () => resolve({ status: reply.statusCode, header: name => reply.headers[name.toLowerCase()] }));
+    }).once('error', reject);
+  });
+  const client = new x402HTTPClient(new x402Client()
+    .setSpendControls({ allowedAssets: [{ network, asset, maxAmountPerPayment: '1' }] })
+    .register(network, new ExactZenonScheme(new ExactZenonClient({
+      mnemonic,
+      accountIndex,
+      environment: settings,
+      operatorTrustedChainPolicy: selectOperatorTrustedTestnetPolicy(
+        OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, OPERATOR_TRUST_ACKNOWLEDGEMENT, TESTNET_LIVE_ACKNOWLEDGEMENT,
+      ),
+    }))));
+  const unpaid = await ask(url);
+  assert.equal(unpaid.status, 402);
+  const payment = await client.createPaymentPayload(client.getPaymentRequiredResponse(unpaid.header));
+  /** Sends the same payment to an address of the seller. */
+  async function pay(address = url) {
+    const { status, header } = await ask(address, client.encodePaymentSignatureHeader(payment));
+    const { success, transaction, errorReason, errorMessage } = client.getPaymentSettleResponse(header);
+    return { status, success, transaction, reason: errorReason, message: errorMessage };
+  }
+  return { payment, pay };
+}
+
+test('payments do not wait for each other, and a node that is away stops none for good', { timeout: 120_000 }, async t => {
+  const lab = await createLab(t), { node, start } = lab;
+  const [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), url = `https://127.0.0.1:${PORT}/paid`;
+  const facilitator = start('src/facilitator-cli.js', [], { FACILITATOR_PORT, ZENON_RPC_TIMEOUT_MS: '1000' });
+  await facilitator.ready('x402 facilitator listening');
+  const seller = start('examples/official-server.mjs', [], { PORT, FACILITATOR_PORT, ...lab.server });
+  await seller.ready('Selling ');
+  const buyers = [];
+  for (const account of [0, 1]) buyers.push(await preparePayment(lab, url, account));
+
+  node.pause(true);
+  for (const { pay } of buyers) assert.equal((await pay()).reason, 'unexpected_settle_error');
+  node.pause(false);
+  // The network has both payments before a momentum includes one of them.
+  node.hold(true);
+  const replies = buyers.map(({ pay }) => pay());
+  while (node.published.length < 2) await sleep(50);
+  node.hold(false);
+  for (const { status, success } of await Promise.all(replies)) assert.deepEqual([status, success], [200, true]);
+  assert.equal(new Set(node.published.map(({ address }) => address)).size, 2);
+  await seller.stop();
+  await facilitator.stop();
+});
+
 for (const script of BUYERS) test(`${script} waits until the official server has enough confirmations`, { timeout: 120_000 }, async t => {
   const { node, certPath, server: settings, start } = await createLab(t);
   const [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String);
@@ -148,7 +200,7 @@ for (const script of BUYERS) test(`${script} waits until the official server has
 });
 
 test('the official x402 server sells for ZNN through the facilitator command', { timeout: 120_000 }, async t => {
-  const { node, directory, tls, settings, server: sellerSettings, start } = await createLab(t);
+  const lab = await createLab(t), { node, directory, start } = lab;
   const [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), url = `https://127.0.0.1:${PORT}/paid`;
   const startFacilitator = async () => {
     const started = start('src/facilitator-cli.js', [], { FACILITATOR_PORT });
@@ -157,39 +209,18 @@ test('the official x402 server sells for ZNN through the facilitator command', {
   };
   let facilitator = await startFacilitator();
   const seller = start('examples/official-server.mjs', [], {
-    PORT, FACILITATOR_PORT, ZENON_MAX_TIMEOUT_SECONDS: '2', ZENON_MINIMUM_MOMENTUM_CONFIRMATIONS: '3', ...sellerSettings,
+    PORT, FACILITATOR_PORT, ZENON_MAX_TIMEOUT_SECONDS: '2', ZENON_MINIMUM_MOMENTUM_CONFIRMATIONS: '3', ...lab.server,
   });
   await seller.ready('Selling ');
-
-  const trusted = getCACertificates('default');
-  setDefaultCACertificates([...trusted, tls.cert.toString('ascii')]);
-  t.after(() => setDefaultCACertificates(trusted));
-  const client = new x402HTTPClient(new x402Client()
-    .setSpendControls({ allowedAssets: [{ network, asset, maxAmountPerPayment: '1' }] })
-    .register(network, new ExactZenonScheme(new ExactZenonClient({
-      mnemonic,
-      environment: settings,
-      operatorTrustedChainPolicy: selectOperatorTrustedTestnetPolicy(
-        OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, OPERATOR_TRUST_ACKNOWLEDGEMENT, TESTNET_LIVE_ACKNOWLEDGEMENT,
-      ),
-    }))));
-  const unpaid = await fetch(url);
-  assert.equal(unpaid.status, 402);
-  const payment = await client.createPaymentPayload(client.getPaymentRequiredResponse(name => unpaid.headers.get(name)));
-  /** Sends the same payment to an address of the seller. */
-  async function pay(address) {
-    const reply = await fetch(address, { headers: client.encodePaymentSignatureHeader(payment) });
-    const { success, transaction, errorReason, errorMessage } = client.getPaymentSettleResponse(name => reply.headers.get(name));
-    return { status: reply.status, success, transaction, reason: errorReason, message: errorMessage };
-  }
+  const { payment, pay } = await preparePayment(lab, url);
 
   const service = new HTTPFacilitatorClient({ url: `http://127.0.0.1:${FACILITATOR_PORT}` });
   node.setBalance(0n);
-  assert.deepEqual(await service.verify(payment, payment.accepted), {
-    isValid: false, invalidReason: 'insufficient_funds', invalidMessage: 'insufficient_payer_balance',
-  });
+  const { isValid, invalidReason, invalidMessage } = await service.verify(payment, payment.accepted);
+  assert.deepEqual([isValid, invalidReason, invalidMessage], [false, 'insufficient_funds', 'insufficient_payer_balance']);
   node.setBalance(1n);
-  assert.deepEqual(await service.verify(payment, payment.accepted), { isValid: true, payer });
+  const verified = await service.verify(payment, payment.accepted);
+  assert.deepEqual([verified.isValid, verified.payer], [true, payer]);
 
   const { hash: transaction } = payment.payload.transaction;
   const refused = (reason, message = reason) => ({ status: 402, success: false, transaction: '', reason, message });

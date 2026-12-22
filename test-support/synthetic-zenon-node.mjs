@@ -1,5 +1,5 @@
-// A synthetic Zenon node for the native tests. It knows one payer with one
-// deposit, takes one transaction and includes it in the next momentum. It
+// A synthetic Zenon node for the native tests. Every payer has one deposit. The
+// node takes one transaction of each and includes it in the next momentum. It
 // checks no signature, and nothing leaves this computer.
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:https';
@@ -12,12 +12,12 @@ const PRICES_FROM = 10;
 export const SPORKS = { libp2pId: '01'.repeat(32), dynamicPlasmaId: '02'.repeat(32) };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
-function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma }) {
+function createChain({ zenonChain, payee, asset, amount, dynamicPlasma }) {
   const chainIdentifier = Number(zenonChain.chainIdentifier);
   // The provider recognizes its network by the first two momentums.
   const known = [ZERO_HASH, zenonChain.genesisMomentumHash, OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE.observationHash];
-  const published = [];
-  let frontier = 100, included = Infinity, forkedAfter = Infinity, balance = 2n * BigInt(amount), held = false, refused = null;
+  const published = [], included = new Map();
+  let frontier = 100, forkedAfter = Infinity, balance = 2n * BigInt(amount), held = false, refused = null;
   const hashOf = height => known[height] ?? sha256(`synthetic ${height > forkedAfter ? 'fork ' : ''}momentum ${height}`);
   const momentum = height => ({
     version: 1,
@@ -27,7 +27,8 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
     height,
     timestamp: height,
     data: '',
-    content: height === included ? published.map(({ address, hash, height: of }) => ({ address, hash, height: of })) : [],
+    content: published.filter(({ hash }) => included.get(hash) === height)
+      .map(({ address, hash, height: of }) => ({ address, hash, height: of })),
     changesHash: ZERO_HASH,
     publicKey: Buffer.alloc(32).toString('base64'),
     signature: Buffer.alloc(64).toString('base64'),
@@ -41,11 +42,11 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
     descendantBlocks: [], basePlasma: 21_000, usedPlasma: 21_000, changesHash: ZERO_HASH,
     token: null, confirmationDetail: null, pairedAccountBlock: null, ...fields,
   });
-  const deposit = block({
+  const deposit = payer => block({
     version: 1,
     chainIdentifier,
     blockType: 3,
-    hash: sha256('synthetic deposit'),
+    hash: sha256(`synthetic deposit of ${payer}`),
     previousHash: ZERO_HASH,
     height: 1,
     momentumAcknowledged: { height: 50, hash: hashOf(50) },
@@ -87,16 +88,16 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
     'embedded.plasma.getRequiredPoWForAccountBlock': () => (
       { availablePlasma: 84_000, basePlasma: 21_000, requiredDifficulty: 0 }
     ),
-    'ledger.getFrontierAccountBlock': () => published[0] ?? deposit,
-    'ledger.getAccountInfoByAddress': () => ({
+    'ledger.getFrontierAccountBlock': ([payer]) => published.findLast(({ address }) => address === payer) ?? deposit(payer),
+    'ledger.getAccountInfoByAddress': ([payer]) => ({
       address: payer,
-      accountHeight: 1 + published.length,
+      accountHeight: 1 + published.filter(({ address }) => address === payer).length,
       balanceInfoMap: { [asset]: { token, balance: String(balance) } },
     }),
     'ledger.getUnconfirmedBlocksByAddress': () => ({ count: 0, list: [], more: false }),
     'ledger.publishRawTransaction': ([transaction]) => {
       published.push(block(transaction));
-      if (!held) included = frontier + 1;
+      if (!held) included.set(transaction.hash, frontier + 1);
       return null;
     },
     // The first lookup finds the payment published but not yet included. The
@@ -104,10 +105,10 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
     'ledger.getAccountBlockByHash': ([hash]) => {
       const found = published.find(transaction => transaction.hash === hash);
       if (found === undefined) return null;
-      const numConfirmations = frontier - included + 1;
-      if (numConfirmations < 1 && !held) frontier = included;
+      const height = included.get(hash) ?? Infinity, numConfirmations = frontier - height + 1;
+      if (numConfirmations < 1 && !held) frontier = height;
       return { ...found, confirmationDetail: numConfirmations < 1 ? null : {
-        numConfirmations, momentumHeight: included, momentumHash: hashOf(included), momentumTimestamp: included,
+        numConfirmations, momentumHeight: height, momentumHash: hashOf(height), momentumTimestamp: height,
       } };
     },
   };
@@ -118,7 +119,7 @@ function createChain({ zenonChain, payer, payee, asset, amount, dynamicPlasma })
     /** While it holds payments, no momentum includes them. */
     hold(value) {
       held = value;
-      if (!held && published.length > 0) included = frontier + 1;
+      if (!held) for (const { hash } of published) if (!included.has(hash)) included.set(hash, frontier + 1);
     },
     /** From now on the node answers this method with an error. */
     refuse(method) { refused = method; },
@@ -139,9 +140,9 @@ const listen = server => new Promise((resolve, reject) => {
 });
 
 /** Serves the chain over HTTPS, as the buyer reads it, and over WebSocket for the provider. */
-export async function startNode(t, { key, cert }, { requirement, payer, dynamicPlasma = false }) {
+export async function startNode(t, { key, cert }, { requirement, dynamicPlasma = false }) {
   const { asset, amount, payTo, extra } = requirement;
-  const chain = createChain({ zenonChain: extra.zenonChain, payer, payee: payTo, asset, amount, dynamicPlasma });
+  const chain = createChain({ zenonChain: extra.zenonChain, payee: payTo, asset, amount, dynamicPlasma });
   const reads = createServer({ key, cert, minVersion: 'TLSv1.3' }, async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);

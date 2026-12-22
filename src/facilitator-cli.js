@@ -2,7 +2,8 @@ import { join } from 'node:path';
 import { x402Facilitator } from '@x402/core/facilitator';
 
 import { envInt, loadDotEnv } from './env.js';
-import { DEFAULT_JOURNAL_DIRECTORY, SettlementJournal } from './settlement-journal.js';
+import { PaymentJournals } from './payment-journals.js';
+import { DEFAULT_JOURNAL_DIRECTORY } from './settlement-journal.js';
 import { ExactZenonFacilitatorScheme } from './x402-exact-zenon-facilitator-scheme.js';
 import { createFacilitatorServer } from './x402-facilitator-server.js';
 import { ExactZenonFacilitator } from './zenon-payment.js';
@@ -20,7 +21,8 @@ const facilitator = new x402Facilitator().register('zenon:testnet', new ExactZen
     operatorTrustedChainPolicy: policy,
     rpcUrl,
     environment: env,
-    journal: new SettlementJournal({ directory: join(DEFAULT_JOURNAL_DIRECTORY, 'facilitator'), maxRecords: 10_000 }),
+    separateConnections: true,
+    journal: new PaymentJournals({ directory: join(DEFAULT_JOURNAL_DIRECTORY, 'facilitator') }),
   }),
 }));
 

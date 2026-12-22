@@ -78,7 +78,7 @@ test('the official client pays the provider command', { timeout: 300_000 }, asyn
   const { mnemonic } = sdk.KeyStore.fromEntropy('42'.repeat(32));
   const payer = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(0).getAddress().toString();
   const profile = providerProfile(directory, port), { chain, funding } = profile;
-  const node = await startNode(t, tls, { requirement, payer, dynamicPlasma: true });
+  const node = await startNode(t, tls, { requirement, dynamicPlasma: true });
   chain.rpcUrl = node.rpcUrl;
   funding.selection.holderId = payer;
   funding.pendingObservationMode = 'ORIGINAL_RPC';

@@ -17,6 +17,7 @@ import {
   LIVE_RPC_OUTCOMES,
   LIVE_RUNTIME_ERROR_CODES,
   liveSdkRuntime,
+  SeparateSdkConnections,
 } from './live-runtime.js';
 import {
   DELIVERY_STATES,
@@ -1081,7 +1082,7 @@ async function withOwnedZenonSession({
         ? parseRpcUrl(environment)
         : operatorBoundRpcUrl;
       sdk.Zenon.setNetworkID(networkId);
-      zenon = sdk.Zenon.getInstance();
+      zenon = runtime.connection(sdk);
       if (zenon.client) {
         try {
           clearConnection(zenon);
@@ -1095,7 +1096,7 @@ async function withOwnedZenonSession({
           checkEntry();
           // The SDK never clears its connection timer, which keeps the process
           // alive. Let it end soon after our own deadline, not after 30 seconds.
-          return zenon.initialize(rpcUrl, rpcTimeoutMs + 1_000);
+          return zenon.initialize(rpcUrl, rpcTimeoutMs + 1_000, runtime.socketOptions);
         });
         checkEntry();
       } catch (error) {
@@ -2485,6 +2486,7 @@ export class ExactZenonFacilitator {
     reconciliationRetentionMs = null,
     lifecycleObserver,
     expectedPayer,
+    separateConnections = false,
   } = {}) {
     const selectedEnvironment = runtimeEnvironment(environment);
     const chainAuthenticator = authenticateChainProfile ?? authenticateNodeNetwork;
@@ -2511,7 +2513,7 @@ export class ExactZenonFacilitator {
     this.#reconciliationMaintenance = { running: false, worklist: null };
     Object.defineProperties(this, {
       runtime: {
-        value: liveSdkRuntime,
+        value: separateConnections ? new SeparateSdkConnections() : liveSdkRuntime,
         writable: false,
         configurable: false,
         enumerable: false,

@@ -141,7 +141,7 @@ export async function prepareServerCli({
   if (operatorTrust?.rpcUrl !== undefined) runtimeOptions.rpcUrl = operatorTrust.rpcUrl;
   const facilitator = mode === 'mock'
     ? new Facilitator()
-    : new Facilitator(runtimeOptions);
+    : new Facilitator({ ...runtimeOptions, separateConnections: true });
   const port = envInt('PORT', 8402, env);
   const app = createResourceServer({
     facilitator,

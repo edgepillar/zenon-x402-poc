@@ -26,7 +26,7 @@ const OBSERVER = fileURLToPath(new URL('../src/issued-provider-observer-cli.js',
 test('one payment between the operator commands buys 100 results', { timeout: 300_000 }, async t => {
   const workspace = createWorkspace(t), { directory, tls } = workspace, port = await freePort();
   const profile = providerProfile(directory, port), { chain, funding, offer } = profile, { requirement } = funding.terms;
-  const node = await startNode(t, tls, { requirement, payer: funding.selection.holderId });
+  const node = await startNode(t, tls, { requirement });
   chain.rpcUrl = node.rpcUrl;
   // The attestation key belongs to the observer. The provider knows its public record.
   const { privateKey: attestationKey } = generateKeyPairSync('ed25519');
