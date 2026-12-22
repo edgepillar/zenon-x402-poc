@@ -127,9 +127,10 @@ function attest(observer, authority, attestationKey) {
  * confirmations that the authority record demands, and signs that observation.
  * The result is the argument of ACTIVATE. Every step is stored, so a stopped
  * observer can be started again. It never publishes anything and holds no wallet.
+ * `acceptMs` limits only the wait for the payment, and `waitMs` everything.
  */
 export async function observeIssuedFunding({
-  profile: { chain, funding, intakeStore }, attestationKey, waitMs, pauseMs = 5_000, report = () => {}, signal,
+  profile: { chain, funding, intakeStore }, attestationKey, waitMs, acceptMs = waitMs, pauseMs = 5_000, report = () => {}, signal,
 }) {
   const { authorityRecord, observerRoot } = funding;
   const authority = parseZenonFundingProviderAttestationAuthorityRecord(authorityRecord);
@@ -148,10 +149,10 @@ export async function observeIssuedFunding({
       bootstrapCheckpoint: structuredClone(authority.bootstrapCheckpoint),
     }),
   };
-  const deadline = performance.now() + waitMs, pause = () => sleep(pauseMs, undefined, { signal });
+  const started = performance.now(), deadline = started + waitMs, pause = () => sleep(pauseMs, undefined, { signal });
   let opened;
   while ((opened = openFundingObserver({ intakeStore, authorityRecord, observerRoot })) === null) {
-    if (performance.now() >= deadline) throw new Error('issued_provider_observer_no_accepted_payment');
+    if (performance.now() >= started + acceptMs) throw new Error('issued_provider_observer_no_accepted_payment');
     await pause();
   }
   const { observer, selection } = opened;

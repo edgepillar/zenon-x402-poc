@@ -83,7 +83,8 @@ Stop the provider with Ctrl-C whenever you like. Started again with the same
 command, it continues where it stopped: it waits for the payment, completes a
 payment that it had accepted, or serves the rest of the grant. The payment is
 never taken twice. If the command ends by itself, for example because the node
-did not answer, start it again.
+did not answer, start it again. It also ends when the offer expires before anybody
+paid.
 
 ## What runs behind it
 

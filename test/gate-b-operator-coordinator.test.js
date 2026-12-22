@@ -5346,7 +5346,7 @@ test('actual OS PTY suppresses canonical input echo and restores terminal state'
     const second = canonicalJson(review());
     const third = canonicalJson(runAuthorization());
     const expectProgram = [
-      `spawn ${process.execPath} ${fixture}`,
+      `spawn {${process.execPath}} {${fixture}}`,
       `expect ${JSON.stringify(GATE_B_OPERATOR_FRONT_END_PHASE_1_REQUIRED.trim())}`,
       'after 100',
       `send -- ${JSON.stringify(`${first}\r`)}`,
