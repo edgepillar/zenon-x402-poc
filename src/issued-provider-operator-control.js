@@ -27,9 +27,11 @@ const NS_PER_MS = 1_000_000n;
 const GRANT_OPERATIONS = F(['READ_ORIGINAL_GRANT', 'ADMIT_ORIGINAL_RESULTS', 'ADMIT_ORIGINAL']);
 const OPS = F({
   FRESH: F(['STATUS', 'RESUME', 'ACTIVATE', 'CLOSE', 'CLOSE_RECEIPTS']),
-  RECORDED: F(['STATUS', ...GRANT_OPERATIONS, 'CLOSE']),
-  JOURNAL: F(['STATUS', ...GRANT_OPERATIONS, 'RECONCILE', 'RECOVER_FIRST', 'CLOSE']),
-  WITNESSED: F(['STATUS', ...GRANT_OPERATIONS, 'RECONCILE', 'RECOVER_FIRST', 'HISTORY', 'CLOSE']),
+  RECORDED: F(['STATUS', 'RESOLVE_INTERRUPTED', ...GRANT_OPERATIONS, 'CLOSE']),
+  JOURNAL: F(['STATUS', 'RESOLVE_INTERRUPTED', ...GRANT_OPERATIONS, 'RECONCILE', 'RECOVER_FIRST', 'CLOSE']),
+  WITNESSED: F([
+    'STATUS', 'RESOLVE_INTERRUPTED', ...GRANT_OPERATIONS, 'RECONCILE', 'RECOVER_FIRST', 'HISTORY', 'CLOSE',
+  ]),
 });
 const PORTS = F([
   'startProvider',
@@ -40,6 +42,7 @@ const PORTS = F([
   'admitOriginalCommittedServiceGrant',
   'admitOriginalCommittedServiceGrantResults',
   'inspectOriginalCommittedServiceGrant',
+  'resolveInterruptedExecutions',
   'reconcileOriginalFunding',
   'recoverOriginalFundingFirstResult',
   'inspectOriginalFundingHistory',
@@ -644,6 +647,17 @@ export function createIssuedProviderOperatorControl(options) {
               refused = true;
               break;
             }
+          } else if (command.operation === 'RESOLVE_INTERRUPTED') {
+            // The resolution commits before its reply. Refuse it while it still
+            // has no effect if even the longest counts would not fit.
+            const count = Number.MAX_SAFE_INTEGER;
+            const longest = replyLine(command.id, command.operation, {
+              status: 'RESOLVED', completed: count, released: count, authority: 'NONE',
+            });
+            if (!fitsOutput(Buffer.byteLength(longest))) {
+              refused = true;
+              break;
+            }
           } else if (command.operation === 'ACTIVATE') {
             // A prior STATUS or RESUME may have used the remaining output budget.
             const { activationBytes } = measureIssuedProviderControlReplies(command.id);
@@ -680,6 +694,7 @@ export function createIssuedProviderOperatorControl(options) {
               READ_ORIGINAL_GRANT: 'inspectOriginalCommittedServiceGrant',
               ADMIT_ORIGINAL_RESULTS: 'admitOriginalCommittedServiceGrantResults',
               ADMIT_ORIGINAL: 'admitOriginalCommittedServiceGrant',
+              RESOLVE_INTERRUPTED: 'resolveInterruptedExecutions',
               RECONCILE: 'reconcileOriginalFunding',
               RECOVER_FIRST: 'recoverOriginalFundingFirstResult',
               HISTORY: 'inspectOriginalFundingHistory'
@@ -693,6 +708,7 @@ export function createIssuedProviderOperatorControl(options) {
               c.operationBudgetMs,
               GRANT_OPERATIONS.includes(command.operation)
                 || command.operation === 'HISTORY'
+                || command.operation === 'RESOLVE_INTERRUPTED'
             );
           }
           if (closed || held) fail();

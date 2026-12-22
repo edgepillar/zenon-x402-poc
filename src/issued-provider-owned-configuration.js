@@ -36,7 +36,8 @@ const METHODS = F({
     'resumeOriginalSettlement',
     'inspectOriginalCommittedServiceGrant',
     'admitOriginalCommittedServiceGrant',
-    'admitOriginalCommittedServiceGrantResults'
+    'admitOriginalCommittedServiceGrantResults',
+    'resolveInterruptedExecutions'
   ]),
   JOURNAL: F([
     'admitCommittedServiceGrant',
@@ -44,6 +45,7 @@ const METHODS = F({
     'inspectOriginalCommittedServiceGrant',
     'admitOriginalCommittedServiceGrant',
     'admitOriginalCommittedServiceGrantResults',
+    'resolveInterruptedExecutions',
     'reconcileOriginalFunding',
     'recoverOriginalFundingFirstResult'
   ]),
@@ -53,6 +55,7 @@ const METHODS = F({
     'inspectOriginalCommittedServiceGrant',
     'admitOriginalCommittedServiceGrant',
     'admitOriginalCommittedServiceGrantResults',
+    'resolveInterruptedExecutions',
     'reconcileOriginalFunding',
     'recoverOriginalFundingFirstResult',
     'inspectOriginalFundingHistory'

@@ -31,7 +31,8 @@ const ARITY = F({
   admitOriginalCommittedServiceGrantResults: 0,
   reconcileOriginalFunding: 0,
   recoverOriginalFundingFirstResult: 0,
-  inspectOriginalFundingHistory: 0
+  inspectOriginalFundingHistory: 0,
+  resolveInterruptedExecutions: 0
 });
 const ASYNC = new Set([
   'resumeOriginalSettlement',
@@ -148,7 +149,7 @@ function selectedMethods(v) {
     || !Object.isFrozen(v)
   ) fail();
   const n = D(v, 'length')?.value;
-  if (!Number.isSafeInteger(n) || n < 1 || n > 8 || K(v).length !== n + 1) fail();
+  if (!Number.isSafeInteger(n) || n < 1 || n > 9 || K(v).length !== n + 1) fail();
   const names = [];
   for (let i = 0; i < n; i++) {
     const d = D(v, String(i));
@@ -287,13 +288,14 @@ export function createIssuedProviderStoreOwner(options) {
       'openServiceStore',
       'openIntakeStore',
       'openProvider',
+      'inspectExecutions',
       'closeIntakeStore',
       'closeServiceStore',
       'release'
     ]);
   for (const fn of Object.values(p))
     if (typeof fn !== 'function' || types.isProxy(fn) || !Object.isFrozen(fn)) fail();
-  if (new Set(Object.values(p)).size !== 7) fail();
+  if (new Set(Object.values(p)).size !== 8) fail();
   let phase = 'NEW',
     closed = false,
     held = false,
@@ -582,6 +584,22 @@ export function createIssuedProviderStoreOwner(options) {
     else finish();
     return closing.promise;
   });
+  // A request can seal the ledger while the provider itself stays open. Read
+  // the ledger for each status, but never let that read stop the provider.
+  function executions() {
+    if (phase !== 'OPEN') return null;
+    try {
+      const { generation, unresolved } = fields(A(p.inspectExecutions, undefined, [service]), [
+        'generation',
+        'unresolved'
+      ]);
+      if (!['OPEN', 'SEALED'].includes(generation) || !Number.isSafeInteger(unresolved) || unresolved < 0)
+        fail();
+      return F({ generation, unresolved });
+    } catch {
+      return 'UNAVAILABLE';
+    }
+  }
   const out = { start, close };
   for (const name of names)
     out[name] = F(function(...args) {
@@ -654,6 +672,7 @@ export function createIssuedProviderStoreOwner(options) {
       opening,
       started,
       activeOperations: active,
+      executions: executions(),
       claimed,
       released,
       claimCalls,

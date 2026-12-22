@@ -422,7 +422,7 @@ class ReceiptTests(unittest.TestCase):
 
     def test_execution_history_requires_the_standalone_cases_without_child_access(self):
         suite = "qualification/service-credit-execution-contract.cases.mjs"
-        self.assertEqual(CHECKS["RECOVERY"][suite], 38)
+        self.assertEqual(CHECKS["RECOVERY"][suite], 39)
         self.assertNotIn("test/service-credit-execution-contract.test.js", CHECKS["RECOVERY"])
         run = Mock(side_effect=recovery_receipts())
         group = CHECKS["run_group"]

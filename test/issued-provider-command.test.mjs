@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 
 import { canonicalJson } from '../src/canonical.js';
 import {
-  assertPortReleased, createWorkspace, freePort, initializeJournal, providerProfile, readChallenge,
+  assertPortReleased, createServiceClient, createWorkspace, freePort, initializeJournal, interruptProvider,
+  providerProfile, readChallenge,
 } from '../test-support/issued-provider-native-fixture.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -122,4 +123,28 @@ test('the provider command refuses an installation that changes while it starts'
   assert.deepEqual(await startCommand(t, installation, workspace, profile).exit, {
     code: 4, stderr: 'ISSUED_PROVIDER_PACKAGES_REFUSED\n',
   });
+});
+
+test('the provider command resolves a request that a crash interrupted', options, async t => {
+  const workspace = createWorkspace(t), { directory, tls } = workspace, port = await freePort();
+  const { profile, grantId, interrupted, next } = await interruptProvider(workspace, port);
+  await initializeJournal(profile);
+  const command = startCommand(t, install(join(directory, 'installation')), workspace, profile);
+  const ask = async (id, operation) => {
+    command.send(id, operation);
+    const { id: answered, result } = await command.reply();
+    assert.equal(answered, id);
+    return result;
+  };
+  assert.equal((await command.reply()).id, 'startup');
+  assert.deepEqual((await ask('before', 'STATUS')).executions, { generation: 'OPEN', unresolved: 1 });
+  assert.deepEqual(await ask('resolve', 'RESOLVE_INTERRUPTED'), {
+    status: 'RESOLVED', completed: 1, released: 0, authority: 'NONE',
+  });
+  assert.deepEqual((await ask('after', 'STATUS')).executions, { generation: 'OPEN', unresolved: 0 });
+  assert.equal((await ask('admit', 'ADMIT_ORIGINAL')).grantId, grantId);
+  const send = createServiceClient(port, tls.cert);
+  for (const authorization of [interrupted, next]) assert.equal((await send(authorization)).statusCode, 200);
+  assert.deepEqual(await ask('last', 'CLOSE'), { status: 'CLOSED' });
+  assert.deepEqual(await command.exit, { code: 0, stderr: 'ISSUED_PROVIDER_CLOSED\n' });
 });

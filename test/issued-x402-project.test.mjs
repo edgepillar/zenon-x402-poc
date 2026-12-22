@@ -126,7 +126,7 @@ test('the full install plan checks both catalogs without touching installed pack
   }
   assert.deepEqual([plan.status, plan.installedFilesChecked, plan.applicationsExecuted], ['SOURCE_PLAN_ONLY', 0, 0]);
   assert.deepEqual([plan.sdkVersion, plan.coreVersion, plan.packageRows, plan.manifests], ['1.0.5', '2.23.0', 404, 77]);
-  assert.deepEqual([plan.buyerSources, plan.providerSources], [183, 109]);
+  assert.deepEqual([plan.buyerSources, plan.providerSources], [183, 110]);
   assert.deepEqual([plan.buyerImports, plan.providerImports], [9, 4]);
 });
 

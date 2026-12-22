@@ -14,6 +14,7 @@ import {
   markServiceCreditExecutionUnknown,
   prepareServiceCreditExecution,
   recoverServiceCreditExecutions,
+  resolveInterruptedServiceCreditExecutions,
 } from '../src/service-credit-execution-contract.js';
 
 const SOURCE_PATH = fileURLToPath(new URL('../src/service-credit-execution-contract.js', import.meta.url));
@@ -100,6 +101,7 @@ test('module has only the bounded pure contract surface', () => {
     'markServiceCreditExecutionUnknown',
     'prepareServiceCreditExecution',
     'recoverServiceCreditExecutions',
+    'resolveInterruptedServiceCreditExecutions',
   ]);
   for (const name of Object.keys(contractModule)) assert.equal(typeof contractModule[name], 'function');
   for (const forbidden of ['reconcile', 'successor', 'clearGeneration', 'migrate', 'downgrade']) {
@@ -1049,6 +1051,59 @@ test('hydration requires a seal matching the same unknown execution and reason',
   }
 });
 
+test('a resolution needs one result for every fenced execution and reopens the same generation', () => {
+  const initial = create({ capacity: 5 });
+  const done = fenced(initial, request('request.contract.succeeded')).fence;
+  let { state } = completeServiceCreditExecution({
+    state: done.state, executionId: done.execution.executionId, resultCommitment: SHA_C, wallClockNowMs: 10_002,
+  });
+  state = prepare(state, request('request.contract.prepared')).state;
+  state = fenced(state, request('request.contract.fenced')).fence.state;
+  const unknown = fenced(state, request('request.contract.unknown')).fence;
+  state = markServiceCreditExecutionUnknown({
+    state: unknown.state, executionId: unknown.execution.executionId, reason: 'DISCONNECTED',
+  }).state;
+  const completions = state.executions
+    .filter(value => value.fencePhase === 'MAY_HAVE_STARTED' && value.resultCommitment === null)
+    .map(({ executionId }, index) => ({ executionId, resultCommitment: [SHA_A, SHA_B][index] }));
+  assert.equal(completions.length, 2);
+
+  const before = JSON.stringify(state);
+  for (const invalid of [
+    [], completions.slice(0, 1), [...completions].reverse(), [...completions, completions[0]],
+    [completions[0], { ...completions[1], resultCommitment: 'result' }],
+    [completions[0], { ...completions[1], reason: null }],
+  ]) {
+    errorCode(
+      () => resolveInterruptedServiceCreditExecutions({ state, completions: invalid }),
+      'SERVICE_CREDIT_EXECUTION_CONTRACT_INVALID_INPUT',
+    );
+  }
+  const resolved = resolveInterruptedServiceCreditExecutions({ state, completions });
+  assert.equal(JSON.stringify(state), before);
+  assert.deepEqual([resolved.transitioned, resolved.noInvocationCount, resolved.completedCount], [true, 1, 2]);
+  assert.deepEqual(resolved.state.generation, initial.generation);
+  assert.deepEqual(
+    Object.fromEntries(resolved.state.executions.map(value => [
+      value.request.requestId, [value.terminalClassification, value.terminalReason, value.uncertaintyReason],
+    ])),
+    {
+      'request.contract.succeeded': ['SUCCEEDED', null, null],
+      'request.contract.prepared': ['NOT_INVOKED', 'RECOVERY_PREPARED', null],
+      'request.contract.fenced': ['SUCCEEDED', null, null],
+      'request.contract.unknown': ['SUCCEEDED', null, null],
+    },
+  );
+  for (const { executionId, resultCommitment } of completions) {
+    assert.equal(resolved.state.executions.find(value => value.executionId === executionId).resultCommitment, resultCommitment);
+  }
+  assertDeepFrozen(resolved);
+  assert.deepEqual(hydrateServiceCreditExecutionContract(resolved.state), resolved.state);
+  const repeated = resolveInterruptedServiceCreditExecutions({ state: resolved.state, completions: [] });
+  assert.deepEqual([repeated.transitioned, repeated.state], [false, resolved.state]);
+  assert.equal(prepare(resolved.state, request('request.contract.next')).execution.terminalClassification, 'NONE');
+});
+
 test('capacity saturation fails closed without mutation or compaction', () => {
   const initial = create({ capacity: 1 });
   const first = prepare(initial);
@@ -1075,6 +1130,9 @@ test('malformed transitions and arbitrary values produce fixed private failures'
     }),
     () => markServiceCreditExecutionUnknown({ state, executionId: protectedText, reason: 'UNKNOWN_REASON' }),
     () => recoverServiceCreditExecutions({ state, wallClockNowMs: -1 }),
+    () => resolveInterruptedServiceCreditExecutions({
+      state, completions: [{ executionId: protectedText, resultCommitment: SHA_C }],
+    }),
   ]) {
     assert.throws(operation, error => {
       assert.equal(JSON.stringify(error).includes(protectedText), false);

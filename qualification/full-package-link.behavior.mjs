@@ -31,7 +31,7 @@ const linked = {
   status: 'SELECTED_PACKAGE_SOURCES_LINKED', applicationsExecuted: 0, packagesEvaluated: 0,
   sourceGuards: {
     buyer: { rows: 587, absentScopes: 69, resolvedEdges: 9 },
-    provider: { rows: 513, absentScopes: 69, resolvedEdges: 4 },
+    provider: { rows: 514, absentScopes: 69, resolvedEdges: 4 },
   },
   buyer: { packageImports: 5, deferredPackageImports: 4 }, provider: { packageImports: 1, deferredPackageImports: 3 },
   rpc: { packageImports: 1 }, probes: { packageImports: 0, deferredPackageImports: 3 },
@@ -306,7 +306,7 @@ test('link both full role catalogs once from the selected bytes without installe
     status: 'APPLICATION_SOURCES_LINKED',
     buyer: { modules: 182, relativeImports: 487, builtinImports: 342, packageImports: 5,
       deferredPackageImports: 4, deferredLocalImports: 25 },
-    provider: { modules: 108, relativeImports: 325, builtinImports: 221, packageImports: 1,
+    provider: { modules: 109, relativeImports: 328, builtinImports: 222, packageImports: 1,
       deferredPackageImports: 3, deferredLocalImports: 3 },
     rpc: { modules: 72, relativeImports: 178, builtinImports: 127, packageImports: 1 },
     probes: { modules: 135, relativeImports: 426, builtinImports: 278, packageImports: 0,

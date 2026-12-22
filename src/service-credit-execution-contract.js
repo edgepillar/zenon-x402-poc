@@ -112,6 +112,8 @@ const COMPLETE_KEYS = OBJECT_FREEZE([
 ]);
 const UNKNOWN_KEYS = OBJECT_FREEZE(['state', 'executionId', 'reason']);
 const RECOVER_KEYS = OBJECT_FREEZE(['state', 'wallClockNowMs']);
+const RESOLVE_KEYS = OBJECT_FREEZE(['state', 'completions']);
+const COMPLETION_KEYS = OBJECT_FREEZE(['executionId', 'resultCommitment']);
 const FENCE_PHASES = OBJECT_FREEZE(['PREPARED', 'MAY_HAVE_STARTED']);
 const TERMINAL_CLASSIFICATIONS = OBJECT_FREEZE([
   'NONE',
@@ -971,4 +973,61 @@ export function recoverServiceCreditExecutions(options) {
     noInvocationCount,
     outcomeUnknownCount,
   });
+}
+
+/**
+ * Close every interrupted execution at once and reopen the generation.
+ *
+ * The caller must establish two facts that this pure function cannot check. No
+ * earlier callback can still start or record a result, and a repeated call with
+ * the same execution identity can only return the supplied result. A prepared
+ * execution was never invoked, so it needs no result. Every fenced or unknown
+ * execution needs exactly one, in state order. A partial resolution is refused.
+ */
+export function resolveInterruptedServiceCreditExecutions(options) {
+  if (arguments.length !== 1) fail(CODE.invalidInput);
+  const input = exactDataObject(options, RESOLVE_KEYS, CODE.invalidInput);
+  const state = checkedState(input.state);
+  const completions = exactDataArray(input.completions, state.capacity, CODE.invalidInput);
+
+  let noInvocationCount = 0;
+  let completedCount = 0;
+  let executions = null;
+  for (let index = 0; index < state.executions.length; index += 1) {
+    const execution = state.executions[index];
+    if (
+      execution.terminalClassification !== 'NONE'
+      && execution.terminalClassification !== 'OUTCOME_UNKNOWN'
+    ) continue;
+    executions ??= REFLECT_APPLY(ARRAY_TO_SPLICED, state.executions, []);
+    if (execution.fencePhase === 'PREPARED') {
+      noInvocationCount += 1;
+      executions[index] = {
+        ...execution,
+        terminalClassification: 'NOT_INVOKED',
+        terminalReason: 'RECOVERY_PREPARED',
+      };
+      continue;
+    }
+    if (completedCount >= completions.length) fail(CODE.invalidInput);
+    const completion = exactDataObject(completions[completedCount], COMPLETION_KEYS, CODE.invalidInput);
+    if (
+      completion.executionId !== execution.executionId
+      || typeof completion.resultCommitment !== 'string'
+      || !regexpMatches(SHA256_COMMITMENT, completion.resultCommitment)
+    ) fail(CODE.invalidInput);
+    completedCount += 1;
+    executions[index] = {
+      ...execution,
+      terminalClassification: 'SUCCEEDED',
+      resultCommitment: completion.resultCommitment,
+      uncertaintyReason: null,
+    };
+  }
+  if (completedCount !== completions.length) fail(CODE.invalidInput);
+  if (executions === null) {
+    return OBJECT_FREEZE({ state, transitioned: false, noInvocationCount, completedCount });
+  }
+  const next = makeState(state, executions, { ...state.generation, state: 'OPEN', seal: null });
+  return OBJECT_FREEZE({ state: next, transitioned: true, noInvocationCount, completedCount });
 }

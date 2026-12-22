@@ -30,7 +30,7 @@ function fixture(hooks={},eof=false){
     resumeOriginalSettlement:unused,activateOriginalCommittedFunding:unused,
     admitOriginalCommittedServiceGrant:unused,admitOriginalCommittedServiceGrantResults:unused,
     inspectOriginalCommittedServiceGrant:unused,reconcileOriginalFunding:unused,
-    recoverOriginalFundingFirstResult:unused,inspectOriginalFundingHistory:unused,
+    recoverOriginalFundingFirstResult:unused,inspectOriginalFundingHistory:unused,resolveInterruptedExecutions:unused,
     readCommand:F(async()=>commands.length?commands.shift():null),
     writeResult:F(async line=>{
       const value=JSON.parse(line);r.writes.push(value);r.trace.push('write-'+value.operation);

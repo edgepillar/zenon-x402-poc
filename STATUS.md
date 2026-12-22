@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `5be89a3bc67b3ce4b35fbe134c1aa81c58bbf489`.
+pins the buyer and provider catalog inputs at `20af2087edf933504ad926c3a323f4391655d9d6`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 8683cebe9fa5ed7ea6c61844d30b64840518a7056f768d1f0cfb196030c73c07
+  --source-only-sha256 b5978e0942459aab4185ad14309cfc656c0154598273535544c1205c66539f5b
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -42,6 +42,13 @@ starts from an installation with only the cataloged files, serves its challenge
 and stops. The buyer application takes no part and no payment has passed through
 the command, so G1 remains open. A [separate workflow](.github/workflows/installed-tests.yml)
 runs both tests on pull requests and `main`.
+
+**A crash during a request no longer blocks the grant.** The ledger used to keep
+one unit held and refuse every later request, even after a restart. The operator
+can now [resolve the interrupted request](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#resolve-interrupted-requests).
+It keeps its one charge, the original request returns its result, and the other
+units work again. Both provider tests kill the process between the fence and the
+result. This applies only to the receipt product.
 
 **All 44 installed runtime tests passed on [6a150d8f](https://github.com/edgepillar/zenon-x402-poc/commit/6a150d8fdefe13e904a1dcfa2ff96adfb00420ee).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50857429600/job/156969990617)

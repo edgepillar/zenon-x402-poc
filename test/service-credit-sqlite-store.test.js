@@ -2971,6 +2971,7 @@ test('every durable mutation rolls back before commit and quarantines after ambi
     'completeDurableExecution',
     'markDurableExecutionUnknown',
     'recoverDurableExecutionsAfterRestart',
+    'resolveInterruptedDurableExecutions',
   ];
 
   function scenario(directory, target, testHooks) {
@@ -2994,7 +2995,9 @@ test('every durable mutation rolls back before commit and quarantines after ambi
         selectedDurationMs: 1_000,
       });
     }
-    if (['completeDurableExecution', 'markDurableExecutionUnknown'].includes(target)) {
+    if ([
+      'completeDurableExecution', 'markDurableExecutionUnknown', 'resolveInterruptedDurableExecutions',
+    ].includes(target)) {
       fenced = store.persistDurableExecutionFence({
         expectedRevision: prepared.revision,
         executionId: prepared.execution.executionId,
@@ -3028,6 +3031,10 @@ test('every durable mutation rolls back before commit and quarantines after ambi
       }),
       recoverDurableExecutionsAfterRestart: () => store.recoverDurableExecutionsAfterRestart({
         expectedRevision: prepared.revision,
+      }),
+      resolveInterruptedDurableExecutions: () => store.resolveInterruptedDurableExecutions({
+        expectedRevision: fenced.revision,
+        completions: [{ executionId: fenced.execution.executionId, cachedResult: result() }],
       }),
     }[target];
     return { configuration, invoke, store };
@@ -3707,6 +3714,7 @@ test('durable SQLite integration exposes only the reviewed inert store boundary'
     'prepareDurableExecution',
     'readDurableExecutionPreparation',
     'recoverDurableExecutionsAfterRestart',
+    'resolveInterruptedDurableExecutions',
   ]);
 
   const source = readFileSync(

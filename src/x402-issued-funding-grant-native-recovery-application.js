@@ -13,12 +13,14 @@ import { createOriginalFundingGrantNativeHttpDownstream } from './service-credit
 import { ZenonFundingIntakeSqliteStore } from './service-credit-zenon-funding-intake-sqlite-store.js';
 import { ServiceCreditSqliteStore } from './service-credit-sqlite-store.js';
 import { createServiceCreditBoundedNodeHttpsServerFactory } from './service-credit-bounded-node-https-server-factory.js';
+import { resolveInterruptedIssuedReceipts } from './issued-provider-interrupted-executions.js';
 
 const F=Object.freeze,D=Object.getOwnPropertyDescriptor,A=Reflect.apply;
 const INTAKE=ZenonFundingIntakeSqliteStore.prototype,SERVICE=ServiceCreditSqliteStore.prototype;
 const GET=D(SERVICE,'getGrant').value;
 const BOUND_SNAPSHOT=D(INTAKE,'readBoundOfficialSnapshot').value;
 const ORIGINAL=D(SERVICE,'readOriginalFundingGrant').value;
+const OFFER=D(SERVICE,'getOffer').value,EXECUTIONS=D(SERVICE,'getDurableExecutionSnapshot').value,RESOLVE=D(SERVICE,'resolveInterruptedDurableExecutions').value;
 const CLOCK=hrtime.bigint,SCHEDULE=setTimeout,CANCEL=clearTimeout;
 function exact(value,keys){
   if(value===null||typeof value!=='object'||types.isProxy(value)||Object.getPrototypeOf(value)!==Object.prototype||Reflect.ownKeys(value).length!==keys.length)
@@ -79,6 +81,19 @@ export async function restoreIssuedFundingGrantNativeApplication(options){
         admitCommittedServiceGrant:root.admitCommittedServiceGrant,
         admitCommittedServiceGrantResults:F(id=>root.admitCommittedServiceGrant(id,'RECORDED_RESULT_ONLY'))})}));}
   catch{try{await root.close();}catch{throw new TypeError('ISSUED_ORIGINAL_GRANT_ADMISSION_CLOSE_HELD');}throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_RECOVERY_CONFIGURATION');}
-  return F({...root,close:admission.close,admitCommittedServiceGrant:admission.admitCommittedServiceGrant,inspectOriginalCommittedServiceGrant:admission.inspectOriginalCommittedServiceGrant,admitOriginalCommittedServiceGrant:admission.admitOriginalCommittedServiceGrant,admitOriginalCommittedServiceGrantResults:admission.admitOriginalCommittedServiceGrantResults,
+  // An earlier process may have stopped between the fence and the completion of
+  // a request. Resolve it before admission, when no request of this process can
+  // be active. An uncertain write holds the provider like any other operation.
+  const resolveInterruptedExecutions=F(function resolveInterruptedExecutions(){
+    if(arguments.length!==0)throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_RECOVERY_CONFIGURATION');
+    const view=root.snapshot();
+    if(view.phase!=='OPEN'||view.uncertain||view.activeOperations!==0||view.serviceOpening||view.serviceAdmissionOpen)
+      return F({status:'NOT_READY',authority:'NONE'});
+    for(const [name,method] of [['getOffer',OFFER],['getDurableExecutionSnapshot',EXECUTIONS],['resolveInterruptedDurableExecutions',RESOLVE]])brand(s.store,SERVICE,name,method);
+    return resolveInterruptedIssuedReceipts(F({
+      costPolicyId:A(OFFER,s.store,[{offerId:selection.offerId,offerVersion:selection.offerVersion}]).costPolicyId,
+      readExecutions:F(()=>A(EXECUTIONS,s.store,[])),resolveExecutions:F(input=>A(RESOLVE,s.store,[input]))}));
+  });
+  return F({...root,close:admission.close,resolveInterruptedExecutions,admitCommittedServiceGrant:admission.admitCommittedServiceGrant,inspectOriginalCommittedServiceGrant:admission.inspectOriginalCommittedServiceGrant,admitOriginalCommittedServiceGrant:admission.admitOriginalCommittedServiceGrant,admitOriginalCommittedServiceGrantResults:admission.admitOriginalCommittedServiceGrantResults,
     snapshot:F(function snapshot(){if(arguments.length!==0)throw new TypeError('ISSUED_FUNDING_GRANT_NATIVE_RECOVERY_CONFIGURATION');return F({...root.snapshot(),originalGrantAdmission:admission.snapshot()});})});
 }

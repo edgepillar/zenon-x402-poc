@@ -472,6 +472,7 @@ async function providerOnMemoryPorts() {
           }`);
         }
         if (!['./issued-provider-store-owner.js', './issued-provider-database-paths.js', './issued-provider-execution-setup.js',
+          './issued-provider-interrupted-executions.js',
           './service-credit-sqlite-store.js', './service-credit-zenon-funding-intake-sqlite-store.js',
           './service-credit-zenon-funding-intake.js', 'node:util', './canonical.js'].includes(name)) {
           throw Error('unexpected owner dependency');

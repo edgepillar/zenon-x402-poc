@@ -2,7 +2,7 @@
 // chain observation here is disposable test data, and the facilitator never
 // publishes a transaction. No node, wallet or live payment is involved.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import {
   chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
@@ -11,6 +11,7 @@ import { request } from 'node:https';
 import { connect, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as sdk from 'znn-typescript-sdk';
 
 import { createApiCreditServicePacing } from '../src/api-credit-service-pacing.js';
@@ -45,7 +46,7 @@ import { issuedFundingGrantBoundRowDigest } from '../src/x402-issued-funding-gra
 import {
   createOwnedIssuedFundingGrantNativeApplication,
 } from '../src/x402-issued-funding-grant-owned-native-application.js';
-import { decodeB64Json, HEADERS } from '../src/x402-wire.js';
+import { decodeB64Json, encodeB64Json, HEADERS } from '../src/x402-wire.js';
 import {
   OPERATOR_TRUST_ACKNOWLEDGEMENT,
   OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE,
@@ -510,6 +511,50 @@ export function attestFunding(observer, transaction) {
     nowEpochSeconds: issuedAt,
   });
   assert.equal(committed.disposition, 'READY');
+}
+
+/** Pays once, attests the inclusion and activates the one grant of a provider. */
+export async function fundProvider(application, profile, port, cert) {
+  const payment = signedPayment(await readChallenge(port, cert));
+  const funding = { [HEADERS.PAYMENT_SIGNATURE]: encodeB64Json(payment) };
+  assert.equal((await post(port, cert, '/funding', funding)).statusCode, 202);
+  const [{ binding }] = readIntake(profile, store => store.loadBound());
+  const observer = openObserver(profile, binding);
+  try {
+    attestFunding(observer, payment.payload.transaction);
+    application.selectOriginalActivationObserver({
+      observerFileName: binding.observerFileName, recordKey: binding.observerRecordKey,
+    });
+    const { status, grantId } = await application.activateOriginalCommittedFunding(observer);
+    assert.equal(status, 'ADMITTED');
+    return F({ grantId, funding });
+  } finally { observer.close(); }
+}
+
+/** Runs a file next to this one until it ends as expected and returns its JSON output. */
+export function runSupportProcess(name, input, expected) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--no-addons', fileURLToPath(new URL(name, import.meta.url)), ...input], {
+      env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'], timeout: 240_000,
+    });
+    const output = { stdout: '', stderr: '' };
+    for (const stream of ['stdout', 'stderr']) {
+      child[stream].setEncoding('utf8').on('data', text => { output[stream] += text; });
+    }
+    child.once('error', reject);
+    child.once('close', (code, signal) => {
+      if ((signal ?? code) === expected) resolve(JSON.parse(output.stdout));
+      else reject(new Error(`${name} ended with ${signal ?? code}\n${output.stderr}`));
+    });
+  });
+}
+
+/** Kills a funded provider during a request. Returns its headers and the profile for a restart. */
+export async function interruptProvider({ directory, keyPath, certPath }, port) {
+  const left = await runSupportProcess(
+    'issued-provider-crash-child.mjs', [directory, String(port), keyPath, certPath], 'SIGKILL',
+  );
+  return F({ ...left, profile: { ...left.profile, applicationMode: 'RECORDED', recovery: recoveryPins(left.profile) } });
 }
 
 /** The holder's signed Authorization header for one metered request. */
