@@ -47,6 +47,13 @@ The official middlewares take such a server object. The
 [example](../examples/official-server.mjs) shows the complete code for a plain Node
 server, without a framework.
 
+Start the facilitator in the folder of your project. It reads the `.env` file there and
+keeps its journal in `.runtime/facilitator`.
+
+```sh
+node node_modules/zenon-x402-poc/src/facilitator-cli.js
+```
+
 - **Price.** Name the token and its atomic units, for example
   `{ amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' }` for 0.001 ZNN. A price
   in dollars is refused, because ZNN has no fixed value in dollars.

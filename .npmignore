@@ -1,0 +1,8 @@
+# What another project gets: the source, the examples, the guides and the settings.
+/*
+!/src
+!/examples
+!/docs
+!/.env.example
+/docs/evidence
+/docs/linux-acceptance
