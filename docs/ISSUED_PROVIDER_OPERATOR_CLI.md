@@ -286,6 +286,10 @@ All top-level fields are required:
   exact resource/offer/terms/authority before TLS; FRESH also checks absolute expiry, while restored modes require the pinned original resource without a new issuance clock decision.
   Its candidate is not persisted or served; actual intake issuance still
   rechecks its own contract.
+- `funding.maxIntakeAttempts` (1 to 16) counts only payments that carry the
+  selected holder's signature. Anyone can read the public challenge, so a forged
+  payment returns 400 and uses no attempt. A payment after the expiry also
+  returns 400 and does not hold the provider.
 - Version 1 keeps the exact original funding fields and selects JOURNAL_ONLY.
   Version 2 requires one additional funding.pendingObservationMode field,
   exactly JOURNAL_ONLY or ORIGINAL_RPC. ORIGINAL_RPC is FRESH-only; recorded,

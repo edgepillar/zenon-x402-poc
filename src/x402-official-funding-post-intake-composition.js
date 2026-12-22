@@ -146,13 +146,14 @@ async function createComposition(options, durable) {
     validatePaymentPayloadEnvelope(payload);
     if (!sameResource(payload.resource,FIXED.resource) || !sameRequirements(payload.accepted,FIXED.requirement))
       fail('original_unavailable');
-    attempts++;
     let actualBound;
-    try { actualBound = await IN.bind(payload); }
+    // Anyone can copy the public challenge. Count only a payment that carries
+    // the selected payer's signature, or forged ones would use every attempt.
+    try { actualBound = await IN.bind(payload, () => { attempts++; }); }
     catch (caught) {
-      // Only the actual intake's known REJECTED refusal precedes SDK entry.
-      // No SDK context/hash claim was made, so this is not an authority reset.
-      if (!knownRejected(caught)) hold();
+      // Only the actual intake's known refusals precede SDK entry. They store
+      // nothing and made no SDK context/hash claim, so the original can follow.
+      if (!knownRefusal(caught)) hold();
       fail('intake_unavailable');
     }
     try {
@@ -248,10 +249,11 @@ async function createComposition(options, durable) {
       if(arguments.length!==0||!live())fail('input_rejected');return CUSTODY.exportRecordedState();
     })}) });
 }
-function knownRejected(value) {
+function knownRefusal(value) {
   if (value === null || typeof value !== 'object' || IS_PROXY(value)
       || PROTO(value)!==ZenonFundingIntakeError.prototype) return false;
-  const d=DESC(value,'code');return d&&OWN(d,'value')&&d.value==='ZENON_FUNDING_INTAKE_REJECTED';
+  const d=DESC(value,'code');
+  return d&&OWN(d,'value')&&(d.value==='ZENON_FUNDING_INTAKE_REJECTED'||d.value==='ZENON_FUNDING_INTAKE_EXPIRED');
 }
 function exact(value,fields) {
   if(value===null||typeof value!=='object'||IS_PROXY(value)||PROTO(value)!==Object.prototype||KEYS(value).length!==fields.length)fail('input_rejected');

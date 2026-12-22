@@ -10,13 +10,13 @@ import { canonicalJson } from '../src/canonical.js';
 import { SERVICE_CREDIT_HTTP_PATH } from '../src/service-credit-http.js';
 import { encodeB64Json, HEADERS } from '../src/x402-wire.js';
 import {
-  REQUESTS, PAYEE, assertCleanClose, attestFunding, createProvider, createServiceClient, createWorkspace, freePort,
-  interruptProvider, openObserver, post, providerProfile, readChallenge, readIntake, readLedger, recoveryPins,
+  REQUESTS, PAYEE, assertCleanClose, attestFunding, createProvider, createServiceClient, createWorkspace,
+  forgedPayment, freePort, interruptProvider, openObserver, post, providerProfile, readChallenge, readIntake, readLedger, recoveryPins,
   runSupportProcess, serviceAuthorization, signedPayment,
 } from '../test-support/issued-provider-native-fixture.mjs';
 
-async function startProvider(t, profile, tls) {
-  const provider = createProvider(profile, tls);
+async function startProvider(t, profile, tls, clock) {
+  const provider = createProvider(profile, tls, clock);
   // A failed assertion must not leave a listener that keeps this process alive.
   t.after(() => provider.application.close().catch(() => {}));
   assert.deepEqual(await provider.application.start(), { status: 'LISTENING' });
@@ -61,6 +61,38 @@ test('a client that never starts TLS cannot delay a clean stop', async t => {
   await new Promise(resolve => { silent.once('connect', resolve); });
   // A later reply shows that the provider has accepted the silent connection.
   await readChallenge(port, tls.cert);
+  await assertCleanClose(application, port);
+});
+
+const pay = (port, cert, payment) =>
+  post(port, cert, '/funding', { [HEADERS.PAYMENT_SIGNATURE]: encodeB64Json(payment) });
+
+test('forged payments use none of the funding attempts', async t => {
+  const { directory, tls } = createWorkspace(t), port = await freePort();
+  const profile = providerProfile(directory, port);
+  assert.equal(profile.funding.maxIntakeAttempts, 1);
+  const { application, calls } = await startProvider(t, profile, tls);
+  const payment = signedPayment(await readChallenge(port, tls.cert));
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    assert.equal((await pay(port, tls.cert, forgedPayment(payment))).statusCode, 400);
+  }
+  assert.deepEqual(calls, { verify: 0, settle: 0, observe: 0 });
+  assert.equal((await pay(port, tls.cert, payment)).statusCode, 202);
+  assert.deepEqual(calls, { verify: 1, settle: 1, observe: 0 });
+  await assertCleanClose(application, port);
+});
+
+test('payments after the offer expired are refused without holding the provider', async t => {
+  const { directory, tls } = createWorkspace(t), port = await freePort();
+  const profile = providerProfile(directory, port);
+  let elapsed = 0;
+  const { application, calls } = await startProvider(t, profile, tls, () => Date.now() + elapsed);
+  const payment = signedPayment(await readChallenge(port, tls.cert));
+  elapsed = 2 * 3_600_000;
+  for (const late of [forgedPayment(payment), payment]) {
+    assert.equal((await pay(port, tls.cert, late)).statusCode, 400);
+  }
+  assert.deepEqual(calls, { verify: 0, settle: 0, observe: 0 });
   await assertCleanClose(application, port);
 });
 

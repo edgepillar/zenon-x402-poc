@@ -2883,8 +2883,8 @@
     },
     {
       "path": "src/service-credit-zenon-funding-intake.js",
-      "bytes": 19817,
-      "sha256": "86982dad3a3d4dfcab885d311f53e0d8bd454d94d1a1cfd17b76b295cbbf1235",
+      "bytes": 20138,
+      "sha256": "00212a99711f3e554e0f92031394f94aabce79dac0316e3f706e35f2edc062e2",
       "format": "module"
     },
     {
@@ -3003,8 +3003,8 @@
     },
     {
       "path": "src/x402-official-funding-post-intake-composition.js",
-      "bytes": 19224,
-      "sha256": "320fa7a4d6c31151f6365a6a281116777eff4153d0a91682c638af7b2cf1fb97",
+      "bytes": 19437,
+      "sha256": "cd68e55b8e0f6f0265197f4e472df2b9c25cd0007d0a37782b210aa16c153fc2",
       "format": "module"
     },
     {
