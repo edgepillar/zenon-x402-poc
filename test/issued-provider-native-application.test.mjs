@@ -17,7 +17,7 @@ import { createServiceCreditZenonFundingPostV1Client } from '../src/service-cred
 import { decodeB64Json, encodeB64Json, HEADERS } from '../src/x402-wire.js';
 import {
   REQUESTS, PAYEE, activateFunding, assertCleanClose, assertPortReleased, attestFunding, createProvider, createServiceClient,
-  createWorkspace, forgedPayment, freePort, interruptProvider, openObserver, post, providerProfile, readChallenge,
+  createWorkspace, forgedPayment, freePort, interruptProvider, lookUpGrant, openObserver, post, providerProfile, readChallenge,
   readIntake, readLedger, recoveryPins, runSupportProcess, serviceAuthorization, signedPayment,
 } from '../test-support/issued-provider-native-fixture.mjs';
 
@@ -212,6 +212,23 @@ test('a payment gets its receipt only after a pending settlement succeeded', asy
     success: true, payer, transaction, network: payment.accepted.network,
   });
   assert.deepEqual(calls, { verify: 1, settle: 1, observe: 1 });
+  await assertCleanClose(application, port);
+});
+
+test('only the holder can look up the grant, and a made-up proof does not stop the provider', async t => {
+  const { directory, tls } = createWorkspace(t), port = await freePort();
+  const profile = providerProfile(directory, port);
+  const { application } = await startProvider(t, profile, tls);
+  const payment = signedPayment(await readChallenge(port, tls.cert));
+  const signature = Buffer.alloc(64, 1).toString('base64url');
+  assert.equal((await lookUpGrant(profile, port, tls.cert, payment, { signature })).statusCode, 401);
+  assert.equal(JSON.parse((await lookUpGrant(profile, port, tls.cert, payment)).body).record, null);
+
+  // Neither lookup changed the provider. It still takes the payment.
+  assert.equal((await pay(port, tls.cert, payment)).statusCode, 202);
+  const { grantId } = await activateFunding(application, profile, payment);
+  const { statusCode, body } = await lookUpGrant(profile, port, tls.cert, payment);
+  assert.deepEqual([statusCode, JSON.parse(body).record.grantId], [200, grantId]);
   await assertCleanClose(application, port);
 });
 

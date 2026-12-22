@@ -57,6 +57,13 @@ restart. The optional [`startPeriodMs`](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#exp
 renews the budgets after each period. `STATUS` now shows whether the listener
 still accepts connections. There is no limit per client yet.
 
+**One grant lookup from a stranger no longer stops the provider.** The HTTPS
+listener and the [lookup route](docs/ORIGINAL_FUNDING_GRANT_HTTP.md) disagreed
+about the type of a connection token. Any well-formed lookup, even with a made-up
+proof, made the provider refuse all later requests until a restart. No holder
+could look up a grant either. A made-up proof now gets 401, and the holder gets
+the recorded grant.
+
 **The provider can select the current public testnet.** The network was reset on
 6 December, and none of the pinned profiles matched it any more. The newest one
 could not be selected at all, because its endpoint has no trailing slash. A

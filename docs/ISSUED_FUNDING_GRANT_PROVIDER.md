@@ -60,8 +60,10 @@ The controller uses the actual ingress's four arguments: request, response,
 opaque transport context and completion capability. The query bridge claims
 completion before any reader/writer call. This corrects the earlier
 three-argument native query adapter, which had received parser checks without
-native execution. The opaque context is not a wire flag, TLS authentication or
-a replacement for the capability proof. One completion is consumed once.
+native execution. The context identifies the connection with a symbol. It is not
+a wire flag, TLS authentication or a replacement for the capability proof. One
+completion is consumed once. The [native application test](../test/issued-provider-native-application.test.mjs)
+sends lookups with a valid and with a made-up proof through the real listener.
 Query callback success is not forwarded until its call returns void; malformed
 returns or duplicate/failed completions keep the application uncertain.
 
