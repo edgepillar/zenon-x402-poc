@@ -1374,6 +1374,7 @@ export async function assertAssetExists(zenon, sdk, tokenStandard, callRead = (_
   if (!token || token.tokenStandard?.toString() !== tokenStandard.toString()) safetyError('asset_not_found');
 }
 
+/** The node gave no usable answer. This says nothing about the payment. */
 function dynamicPlasmaGuardFailed() {
   safetyError('dynamic_plasma_compatibility_guard_failed');
 }
@@ -1633,6 +1634,8 @@ async function assertPreparedMomentumAcknowledged({ zenon, prepared, frontier, c
   }
   if (preparedChainIdentifier !== frontier.chainIdentifier ||
       !validSafeInteger(acknowledgedHeight, { min: 1 })) dynamicPlasmaGuardFailed();
+  // The payer's node can receive a momentum earlier than this one.
+  if (acknowledgedHeight > frontier.height) safetyError('node_behind_payment');
   let known = frontier;
   if (acknowledgedHeight < frontier.height) {
     const observed = await readRawLedger(
@@ -1648,8 +1651,10 @@ async function assertPreparedMomentumAcknowledged({ zenon, prepared, frontier, c
       frontier.chainIdentifier,
     );
   }
-  if (known.height !== acknowledgedHeight || known.hash !== acknowledgedHash ||
-      known.version !== frontier.version) dynamicPlasmaGuardFailed();
+  if (known.height !== acknowledgedHeight || known.hash !== acknowledgedHash) {
+    safetyError('unknown_momentum_acknowledgement');
+  }
+  if (known.version !== frontier.version) safetyError('stale_momentum_acknowledgement');
 }
 
 /**
@@ -1755,7 +1760,7 @@ function paysDynamicPlasmaQuote({ fusedPlasma, difficulty }, { frontier, rpcObse
 
 async function assertLegacyPreparedBlockDynamicPlasmaCompatible(options) {
   const quote = await captureLegacyPreparedBlockDynamicPlasmaQuote(options);
-  if (quote !== null && !paysDynamicPlasmaQuote(options.prepared, quote)) dynamicPlasmaGuardFailed();
+  if (quote !== null && !paysDynamicPlasmaQuote(options.prepared, quote)) safetyError('insufficient_plasma');
 }
 
 /** Complete the node's paginated unconfirmed-block snapshot or fail closed. */
@@ -3587,6 +3592,8 @@ function errorCode(error) {
 }
 
 const NODE_FAILURES = new Set([
+  'dynamic_plasma_compatibility_guard_failed',
+  'node_behind_payment',
   'node_health_unavailable',
   'node_connection_unavailable',
   'node_not_synchronized',

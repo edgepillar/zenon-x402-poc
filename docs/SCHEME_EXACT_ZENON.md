@@ -213,11 +213,11 @@ in the payment with its own resource.
 | `invalid_exact_zenon_recipient_mismatch`, `invalid_exact_zenon_asset_mismatch`, `invalid_exact_zenon_amount_mismatch` | Rule 3 |
 | `invalid_exact_zenon_intent_mismatch` | Rule 4 |
 | `invalid_exact_zenon_signature` | Rule 5 |
-| `invalid_exact_zenon_plasma` | Rules 6, 9 and 10 |
+| `invalid_exact_zenon_plasma` | Rules 6 and 10 |
 | `invalid_exact_zenon_chain_state` | Rules 8 and 9 |
 | `insufficient_funds` | Rule 11 |
 | `invalid_exact_zenon_resource_mismatch` | The server sells another resource |
-| `unexpected_verify_error`, `unexpected_settle_error` | The node gave no usable answer |
+| `unexpected_verify_error`, `unexpected_settle_error` | The node gave no usable answer, or it does not know the acknowledged momentum yet. The same payment can still be good |
 | `settlement_pending` | The network may have the block, but too few momentums confirm it |
 | `duplicate_settlement` | The payment was already used |
 
@@ -270,6 +270,7 @@ SHOULD refuse a payment that is already on the network if its record does not kn
 The [client](../src/x402-exact-zenon-client-scheme.js),
 [server](../src/x402-exact-zenon-server-scheme.js) and
 [facilitator](../src/x402-exact-zenon-facilitator-scheme.js) schemes follow this draft
-with the official packages. On a chain without Dynamic Plasma they leave rule 10 to the
-network. A [test](../test/scheme-exact-zenon-draft.test.mjs) recomputes the example
-from the rules above, without the code of this repository.
+with the official packages. On a chain without Dynamic Plasma they leave two checks to
+the network: rule 10, and whether the chain has the acknowledged momentum. A
+[test](../test/scheme-exact-zenon-draft.test.mjs) recomputes the example from the rules
+above, without the code of this repository.
