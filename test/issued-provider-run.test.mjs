@@ -295,6 +295,17 @@ test('a sale continues when the node failed during the last check', { timeout: 3
   assert.equal(node.published.length, 1);
 });
 
+test('a provider stops when its offer expires without a payment', { timeout: 120_000 }, async t => {
+  const { shop, setUp, run } = await createShop(t), file = join(shop, 'provider.json');
+  await setUp();
+  const profile = JSON.parse(readFileSync(file, 'utf8'));
+  profile.funding.terms.expiresAt = Date.now() + 4_000;
+  writeFileSync(file, canonicalJson(profile));
+  const expired = [1, 'Provider stopped: the offer expired without a payment. Set up a new provider\n'];
+  assert.deepEqual(await run().exit, expired);
+  assert.deepEqual(await run().exit, expired);
+});
+
 test('mistakes in the settings are explained', { timeout: 120_000 }, async t => {
   const { setUp, run } = await createShop(t);
   const refused = stderr => ({ stderr: `Setup stopped: ${stderr}\n` });

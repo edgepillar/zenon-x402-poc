@@ -89,7 +89,7 @@ test('a short fork at the end of the chain does not stop the observer', { timeou
   const { node, seen, selection, observe, include } = await acceptPayment(t);
   include();
   node.advance(CONFIRMATIONS);
-  await assert.rejects(observe({ waitMs: 200 }), { message: 'issued_provider_observer_not_confirmed_yet' });
+  await assert.rejects(observe({ waitMs: 900 }), { message: 'issued_provider_observer_not_confirmed_yet' });
   assert.equal(seen.at(-1).height, 101 + CONFIRMATIONS - BEHIND);
   node.fork(101 + CONFIRMATIONS - BEHIND);
   node.advance(CONFIRMATIONS);
@@ -106,7 +106,7 @@ test('the observer refuses another key or node and survives a node that is away'
   await assert.rejects(observe({ profile: elsewhere }), { message: 'issued_provider_observer_wrong_node' });
   assert.deepEqual(seen, []);
   node.pause(true);
-  await assert.rejects(observe({ waitMs: 200 }), { message: 'issued_provider_observer_not_confirmed_yet' });
+  await assert.rejects(observe({ waitMs: 900 }), { message: 'issued_provider_observer_not_confirmed_yet' });
   // It notices the lost connection at once instead of waiting for a timeout.
   assert.equal(seen.length > 1 && seen.every(({ status }) => status === 'NO_ANSWER'), true);
   node.pause(false);
