@@ -38,12 +38,17 @@ const paymentRequired = makePaymentRequired({
   },
 });
 const paymentRequiredHeader = encodeB64Json(paymentRequired);
+const receipt = {
+  success: true, payer: 'z1fixture', transaction: '3'.repeat(64), network: 'zenon:testnet',
+};
 function submission(digit, fixture = true) {
   return {
     challenge: { status: 'PAYMENT_REQUIRED', resourceUrl, paymentRequiredHeader, paymentRequired },
     paymentSignatureHeader: encodeB64Json({
       x402Version: 2, resource: paymentRequired.resource, accepted: paymentRequired.accepts[0],
-      payload: { transaction: { fixture }, intentDigest: digit.repeat(64) },
+      payload: {
+        transaction: { fixture, hash: receipt.transaction, address: receipt.payer }, intentDigest: digit.repeat(64),
+      },
     }),
   };
 }
@@ -116,6 +121,33 @@ for (const [status, text] of [[402, 'Payment Required'], [202, 'BOUND'], [400, '
   });
 }
 
+test('BOUND may carry only the official receipt of the submitted payment', async () => {
+  function receive(response, value) {
+    response.headers.set('Payment-Response', value);
+    return createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () => response });
+  }
+  const { payer: _, ...anonymous } = receipt;
+  for (const value of [receipt, anonymous]) {
+    const client = receive(reply(202, 'BOUND'), encodeB64Json(value));
+    assert.deepEqual({ ...await client.submitAuthorizedPayment(input) }, { status: 'BOUND' });
+  }
+  for (const value of [
+    ...[{ success: false }, { success: 'true' }, { payer: 'z1other' }, { transaction: '4'.repeat(64) },
+      { network: 'zenon:other' }].map(change => encodeB64Json({ ...receipt, ...change })),
+    '', 'unexpected', encodeB64Json({ ...receipt, padding: 'x'.repeat(8192) }),
+  ]) {
+    const client = receive(reply(202, 'BOUND'), value);
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown }, value.slice(0, 200));
+  }
+  // No other reply may claim a settlement, even with a matching receipt.
+  for (const [status, text] of [[202, 'Bound'], [400, 'Bad Request'], [409, 'Conflict']]) {
+    const client = receive(reply(status, text), encodeB64Json(receipt));
+    await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown }, text);
+  }
+  const client = receive(reply(402, 'Payment Required'), encodeB64Json(receipt));
+  await assert.rejects(client.requestChallenge(), { code: codes.challengeUnavailable });
+});
+
 test('unambiguous rejection frames retain their distinct payment outcomes', async () => {
   for (const [status, text, code] of [[400, 'Bad Request', codes.paymentRejected], [409, 'Conflict', codes.paymentConflict]]) {
     const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () => reply(status, text) });
@@ -124,13 +156,14 @@ test('unambiguous rejection frames retain their distinct payment outcomes', asyn
 });
 
 test('payment classification requires the same status and framing through the last body read', async () => {
-  for (const change of ['status', 'framing', 'protocol']) {
+  for (const change of ['status', 'framing', 'protocol', 'receipt']) {
     let reads = 0;
     const response = streamedReply(async () => {
       if (++reads === 1) return { done: false, value: Buffer.from('BOUND') };
       if (change === 'status') response.status = 202;
       if (change === 'framing') response.headers.set('Content-Length', '6');
       if (change === 'protocol') response.headers.delete('Payment-Required');
+      if (change === 'receipt') response.headers.delete('Payment-Response');
       return { done: true };
     }, async () => {});
     if (change === 'status') response.status = 409;
@@ -138,6 +171,7 @@ test('payment classification requires the same status and framing through the la
       response.headers.set('Payment-Required', paymentRequiredHeader);
       response.body.cancel = async () => {};
     }
+    if (change === 'receipt') response.headers.set('Payment-Response', encodeB64Json(receipt));
     const client = createClient({ resourceUrl, deadlineMs: 2000, fetchImpl: async () => response });
     await assert.rejects(client.submitAuthorizedPayment(input), { code: codes.outcomeUnknown }, change);
   }

@@ -38,8 +38,9 @@ committed-grant admission.
 
 An unpaid funding request returns 503 in this mode; it cannot solicit a new
 payment through a reissued challenge. A paid replay must carry the exact retained
-header. HTTP history carries the original 202 BOUND contract without an x402
-payment-response header. BOUND is still distinct from settlement and delivery.
+header. HTTP history carries the original 202 BOUND contract. A settled original
+includes the same `PAYMENT-RESPONSE` as before the restart, a pending or
+exhausted one does not. BOUND is still distinct from settlement and delivery.
 The original-grant route retains its existing proof and history-only contract.
 
 No historical result creates or activates a grant. After explicit operator

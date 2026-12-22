@@ -1474,10 +1474,14 @@ check('linux-provider-intake-matches-the-upfront-result-and-response-header-to-t
   assert.notEqual(foreign.transaction, receipt.transaction);
   const duplicate = '{"success":false,' + JSON.stringify(receipt).slice(1);
   assert.deepEqual(JSON.parse(duplicate), receipt);
+  const settled = replacement => settle(entered, { official: { type: 'settled', settlement: { ...settlement, ...replacement } } });
   for (const replacement of [
     { ...foreign, headers: headersFor(foreign) },
     { network: 'zenon:other' },
     { payer: 'other-holder' },
+  ]) assert.throws(() => settled(replacement), { code: 'issued_funding_post_application_binding_rejected' });
+  for (const replacement of [
+    { amount: '0' },
     { requirements: { ...settlement.requirements, amount: '0' } },
     { headers: headersFor(foreign) },
     { headers: headersFor({ ...receipt, success: false }) },
@@ -1485,7 +1489,7 @@ check('linux-provider-intake-matches-the-upfront-result-and-response-header-to-t
     { headers: {} },
     { headers: { 'PAYMENT-RESPONSE': 'invalid' } },
   ]) {
-    const outcome = settle(entered, { official: { type: 'settled', settlement: { ...settlement, ...replacement } } });
+    const outcome = settled(replacement);
     assert.equal(inspectOfficialFundingPostCustodyRecord(outcome).phase, 'SETTLED');
     assert.throws(() => read({ rows: [row], outcome }), { stage: 'INTAKE' });
   }

@@ -7,7 +7,9 @@ import {
   assertCleanClose, createProvider, createServiceClient, post, readTls,
 } from './issued-provider-native-fixture.mjs';
 
-const { profile, port, material, funding, originals, unknown } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+const {
+  profile, port, material, funding, receipt, originals, unknown,
+} = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const tls = readTls(material);
 const { application, calls } = createProvider(profile, tls);
 const send = createServiceClient(port, tls.cert);
@@ -20,6 +22,7 @@ try {
   assert.equal((await post(port, tls.cert, '/funding')).statusCode, 503);
   const replayedFunding = await post(port, tls.cert, '/funding', funding);
   assert.deepEqual([replayedFunding.statusCode, replayedFunding.body], [202, 'BOUND']);
+  assert.equal(replayedFunding.headers['payment-response'], receipt);
 
   // No request is served until the operator admits the original grant.
   assert.equal((await send(originals[0].authorization)).statusCode, 503);

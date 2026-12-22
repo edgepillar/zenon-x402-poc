@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `2cfa01a8e367182cc4171229731b9fb18d34ae19`.
+pins the buyer and provider catalog inputs at `281ab179501131c47ed51cd11dca07172515dc0c`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 43258047e3f623a2400875c35a4e321a4123cd31233ad60e0432e98db7d30b17
+  --source-only-sha256 3f39fc22fbf65ca38cc7e483cb16f27fc8068c9d1e4f9dea2a0675c8afb62bf5
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -68,7 +68,9 @@ quote. No payment has been made on this network.
 buyer of this project could connect. The HTTPS listener dropped clients without
 ALPN, such as Node's `https` module, and answered `fetch` with 503. It now serves
 [ordinary HTTP/1.1 clients](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#which-clients-can-connect).
-The native test covers the challenge, the payment and a metered request.
+The reply to a settled payment now carries the official `PAYMENT-RESPONSE`, which
+the client expects and the provider used to keep for itself. The native test
+covers the challenge, the payment, its receipt and a metered request.
 
 **All 44 installed runtime tests passed on [ee747dc7](https://github.com/edgepillar/zenon-x402-poc/commit/ee747dc7ca40c8694c75c93b9ec717501123951e).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51071263454/job/157692157207)
