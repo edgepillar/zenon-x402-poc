@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `416cbbc21b46b7a435799a95b0eb4e6e1391b0cf`.
+pins the buyer and provider catalog inputs at `fe0036e3375bb282ca7c7e4389d84b6aec705130`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 e580a292947542df0317760b738828b5383b2a0d5d58b84a3e048fb06f2a1665
+  --source-only-sha256 92c45b6468aa047f0629e109078da65fcb18e278a7452ade979591a366afec83
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -30,6 +30,16 @@ The source observation carries zero DATA controls. Its runtime selections are
 Node 24.19.0, SDK 1.0.5 and x402 core 2.23.0. The [retained source profile](qualification/acceptance/api-credit-current.source-profile.json)
 continues to select the [V98 application candidate](qualification/profiles/api-credit-application-source-v98.json)
 and its historical evidence.
+
+**The issued provider runs natively from its first challenge to recovery.**
+The [native application test](test/issued-provider-native-application.test.mjs)
+uses the actual profile decoder, SQLite stores, x402 core and HTTPS listener.
+One synthetic funding buys one grant. The provider serves 100 distinct requests
+and stops. A new process then replays all 100 results without another
+settlement, debit or execution. The facilitator, chain observations and keys
+are synthetic. The buyer application and both operator commands take no part,
+so G1 remains open. A [separate workflow](.github/workflows/installed-tests.yml)
+runs the test on pull requests and `main`.
 
 **All 44 installed runtime tests passed on [6a150d8f](https://github.com/edgepillar/zenon-x402-poc/commit/6a150d8fdefe13e904a1dcfa2ff96adfb00420ee).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50857429600/job/156969990617)
@@ -72,7 +82,7 @@ passed the package and role checks but failed at the final checkout check.
 | Current offline checks | The [offline commands](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md#run-the-offline-checks) run the Linux DATA suites and simulated exchange or the separate recovery contracts. Both check the V3 plan without running its 108 tests. See [recorded result interpretation](docs/API_CREDIT_RECORDED_SERVICE_RESULTS.md#reading-an-inspection-result) for the distinction between a provider cache and an observed response. |
 | Required hosted CI | [Current capacity profile V3](docs/CURRENT_CAPACITY_QUALIFICATION_PROFILE_V3.md) selects 108 controls over 22 inputs. Its workflow does not install dependencies or execute SDK/x402 packages, SQL, sockets, signing, nonce search or the native application. Each hosted result requires its own exact-head check. |
 | Service credit integration | The [workflow](.github/workflows/integration.yml) runs on pull requests targeting `main` and pushes to `main`. [All seven jobs passed on PR 917](docs/linux-acceptance/hosted.md#service-credit-integration-on-pr-917). SQLite recovery, loopback HTTP and installed x402 ran in separate tests. The 100-request example ran in memory. G1 remains open. |
-| Native Linux product | The [acceptance harness](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md) and [operator command contract](docs/API_CREDIT_OPERATOR_CLI.md) describe the candidate flow. Current native execution, installed-namespace qualification and Linux product acceptance remain unestablished. |
+| Native Linux product | The [acceptance harness](docs/API_CREDIT_LINUX_ACCEPTANCE_HARNESS.md) and [operator command contract](docs/API_CREDIT_OPERATOR_CLI.md) describe the candidate flow. Native execution of the operator commands, installed-namespace qualification and Linux product acceptance remain unestablished. |
 | Retained qualification | Historical clean, bounded-pending, response-loss and recovery records keep their original source/runtime scopes. Reuse requires unchanged inputs and valid provenance; failures and UNKNOWN outcomes stay recorded. |
 
 The funding recovery application retains the original operation and child
