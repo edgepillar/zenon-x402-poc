@@ -42,16 +42,23 @@ actual SQL work when explicitly executed; this turn did not invoke them.
 The existing funding client requires exact text responses:
 
 - Unpaid: HTTP 402, body `Payment Required`, original `PAYMENT-REQUIRED`.
-- Intake accepted: HTTP 202, body `BOUND`, **no** payment-required,
-  payment-response or payment-signature header.
+- Intake accepted: HTTP 202, body `BOUND`. Once the official settlement has
+  succeeded, the reply also carries `PAYMENT-RESPONSE`. A pending or failed
+  settlement gets **no** x402 header.
 
-Both use `text/plain; charset=utf-8`. A JSON rendering of the intake record,
-an official settlement receipt or a forwarded SDK pending header would violate
-this contract. The new
+Both use `text/plain; charset=utf-8`. A JSON rendering of the intake record or
+a forwarded SDK pending header would violate this contract. The new
 [pure application binding](../src/x402-issued-funding-post-application-binding.js)
 retains the exact issued challenge and forms the exact five-byte BOUND body.
-Observer filenames, record keys and transaction identifiers never enter this
-wire frame.
+Observer filenames and record keys never enter this wire frame.
+
+The receipt in `PAYMENT-RESPONSE` has the four fields of the official core:
+`success`, `payer`, `transaction` and `network`. The binding first checks that
+the official result is about this payer, transaction and network. Only a request
+with the exact original payment header gets the receipt, and that header already
+names all three. An official x402 client reads it with
+`getPaymentSettleResponse`. The buyer of this project refuses a receipt that
+does not match its own payment. It still concludes nothing more than BOUND.
 
 The actual source root supplies the genuine intake result before this mapping.
 The pure component can only check DATA affinity and shape; it authenticates
@@ -59,7 +66,8 @@ neither issuance, BOUND nor a grant. Its inspection explicitly reports no such
 authentication and no activation authority.
 
 BOUND remains intake acknowledgement, not settlement, publication, inclusion,
-finality, grant activation or service delivery. The private actual root keeps
+finality, grant activation or service delivery. The receipt repeats what the
+provider recorded and is not chain evidence. The private actual root keeps
 official pending separate. An exact original-header replay is cache-only; a
 separate local pending observation uses the same existing continuation. No HTTP
 replay creates another verifier, first settlement, funding send or new quote.

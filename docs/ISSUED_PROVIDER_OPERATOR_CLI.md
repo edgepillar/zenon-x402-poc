@@ -378,6 +378,15 @@ pays with the official `@x402/core` client and `fetch`. The test client only add
 the Zenon signature. The official client refuses assets that it does not know, so
 a buyer has to allow the token in its spending controls.
 
+The reply to a settled payment is 202 `BOUND` with the official receipt in
+`PAYMENT-RESPONSE`. While the settlement is pending, the same reply has no
+receipt. After `RESUME` reports `SETTLED`, the client gets the receipt by sending
+the same payment header again. Neither reply activates a grant.
+
+Update the buyer of this project before the provider. Its earlier versions refuse
+a reply with a receipt and report the payment as `OUTCOME_UNKNOWN`. The current
+buyer also works with an earlier provider.
+
 ## Fixed receipt API candidate
 
 The source profile explicitly selects service.productId=`execution-receipt-v1`

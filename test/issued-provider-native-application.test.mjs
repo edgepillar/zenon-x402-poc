@@ -11,16 +11,18 @@ import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { canonicalJson } from '../src/canonical.js';
+import { createFundingPostNativeHttpsTransport } from '../src/service-credit-funding-post-native-https-transport.js';
 import { SERVICE_CREDIT_HTTP_PATH } from '../src/service-credit-http.js';
-import { encodeB64Json, HEADERS } from '../src/x402-wire.js';
+import { createServiceCreditZenonFundingPostV1Client } from '../src/service-credit-zenon-funding-post-v1-client.js';
+import { decodeB64Json, encodeB64Json, HEADERS } from '../src/x402-wire.js';
 import {
   REQUESTS, PAYEE, activateFunding, assertCleanClose, assertPortReleased, attestFunding, createProvider, createServiceClient,
   createWorkspace, forgedPayment, freePort, interruptProvider, openObserver, post, providerProfile, readChallenge,
   readIntake, readLedger, recoveryPins, runSupportProcess, serviceAuthorization, signedPayment,
 } from '../test-support/issued-provider-native-fixture.mjs';
 
-async function startProvider(t, profile, tls, clock) {
-  const provider = createProvider(profile, tls, clock);
+async function startProvider(t, profile, tls, clock, pending) {
+  const provider = createProvider(profile, tls, clock, pending);
   // A failed assertion must not leave a listener that keeps this process alive.
   t.after(() => provider.application.close().catch(() => {}));
   assert.deepEqual(await provider.application.start(), { status: 'LISTENING' });
@@ -131,6 +133,10 @@ test('the official x402 client pays the provider with fetch', async t => {
   const payment = await client.createPaymentPayload(required);
   const paid = await fetch(resourceUrl, { method: 'POST', headers: client.encodePaymentSignatureHeader(payment) });
   assert.deepEqual([paid.status, await paid.text()], [202, 'BOUND']);
+  const { address: payer, hash: transaction } = payment.payload.transaction;
+  assert.deepEqual(client.getPaymentSettleResponse(name => paid.headers.get(name)), {
+    success: true, payer, transaction, network,
+  });
 
   const { grantId } = await activateFunding(application, profile, payment);
   const origin = new URL(resourceUrl).origin;
@@ -146,6 +152,35 @@ test('the official x402 client pays the provider with fetch', async t => {
   await assertCleanClose(application, port);
 });
 
+test('the buyer of this project pays the provider and can repeat the payment from its retained bytes', async t => {
+  const { directory, tls } = createWorkspace(t), port = await freePort();
+  const profile = providerProfile(directory, port), { resourceUrl } = profile.funding;
+  const { application, calls } = await startProvider(t, profile, tls);
+  async function withBuyer(use) {
+    const transport = createFundingPostNativeHttpsTransport({
+      resourceUrl, ca: tls.cert, maxRequestStarts: 2,
+      requestDeadlineMs: 30_000, handshakeDeadlineMs: 10_000, closeGraceMs: 10_000,
+    });
+    try {
+      return await use(createServiceCreditZenonFundingPostV1Client({
+        resourceUrl, deadlineMs: 30_000, fetchImpl: transport.fetchImpl,
+      }));
+    } finally { await transport.close(); }
+  }
+
+  const original = await withBuyer(async buyer => {
+    const challenge = await buyer.requestChallenge();
+    const paymentSignatureHeader = encodeB64Json(signedPayment(challenge.paymentRequired));
+    const submission = { challenge, paymentSignatureHeader };
+    assert.equal((await buyer.submitAuthorizedPayment(submission)).status, 'BOUND');
+    return submission;
+  });
+  // After a lost reply, a buyer has only the retained challenge and payment header.
+  assert.equal((await withBuyer(buyer => buyer.submitAuthorizedPayment(original))).status, 'BOUND');
+  assert.deepEqual(calls, { verify: 1, settle: 1, observe: 0 });
+  await assertCleanClose(application, port);
+});
+
 test('forged payments use none of the funding attempts', async t => {
   const { directory, tls } = createWorkspace(t), port = await freePort();
   const profile = providerProfile(directory, port);
@@ -158,6 +193,25 @@ test('forged payments use none of the funding attempts', async t => {
   assert.deepEqual(calls, { verify: 0, settle: 0, observe: 0 });
   assert.equal((await pay(port, tls.cert, payment)).statusCode, 202);
   assert.deepEqual(calls, { verify: 1, settle: 1, observe: 0 });
+  await assertCleanClose(application, port);
+});
+
+test('a payment gets its receipt only after a pending settlement succeeded', async t => {
+  const { directory, tls } = createWorkspace(t), port = await freePort();
+  const { application, calls } = await startProvider(t, providerProfile(directory, port), tls, undefined, true);
+  const payment = signedPayment(await readChallenge(port, tls.cert));
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { statusCode, body, headers } = await pay(port, tls.cert, payment);
+    assert.deepEqual([statusCode, body, headers['payment-response']], [202, 'BOUND', undefined]);
+  }
+  assert.equal((await application.resumeOriginalSettlement()).phase, 'SETTLED');
+  const { statusCode, body, headers } = await pay(port, tls.cert, payment);
+  assert.deepEqual([statusCode, body], [202, 'BOUND']);
+  const { address: payer, hash: transaction } = payment.payload.transaction;
+  assert.deepEqual(decodeB64Json(headers['payment-response']), {
+    success: true, payer, transaction, network: payment.accepted.network,
+  });
+  assert.deepEqual(calls, { verify: 1, settle: 1, observe: 1 });
   await assertCleanClose(application, port);
 });
 
@@ -184,9 +238,11 @@ test('one funding buys one grant for 100 requests that replay in a new process',
   const payment = signedPayment(await readChallenge(port, tls.cert));
   const funding = { [HEADERS.PAYMENT_SIGNATURE]: encodeB64Json(payment) };
   // The second identical POST returns the recorded reply without settling again.
+  const receipts = [];
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const reply = await post(port, tls.cert, '/funding', funding);
     assert.deepEqual([reply.statusCode, reply.body], [202, 'BOUND']);
+    receipts.push(reply.headers['payment-response']);
   }
   assert.deepEqual(calls, { verify: 1, settle: 1, observe: 0 });
 
@@ -195,6 +251,10 @@ test('one funding buys one grant for 100 requests that replay in a new process',
   assert.equal((await post(port, tls.cert, SERVICE_CREDIT_HTTP_PATH)).statusCode, 503);
   const [{ binding }] = readIntake(profile, store => store.loadBound());
   assert.equal(binding.transactionHash, payment.payload.transaction.hash);
+  // The provider sends the receipt that the official core made for its records.
+  const { outcome } = readIntake(profile, store => store.readBoundOfficialSnapshot());
+  const { official } = JSON.parse(JSON.parse(outcome).outcomeJson);
+  assert.deepEqual(receipts, Array(2).fill(official.settlement.headers['PAYMENT-RESPONSE']));
   const observer = openObserver(profile, binding);
   t.after(() => observer.close());
   application.selectOriginalActivationObserver({
@@ -227,7 +287,7 @@ test('one funding buys one grant for 100 requests that replay in a new process',
   const input = join(directory, 'recovery.json');
   writeFileSync(input, JSON.stringify({
     profile: { ...profile, applicationMode: 'RECORDED', recovery: recoveryPins(profile) },
-    port, material: { keyPath, certPath }, funding, originals, unknown,
+    port, material: { keyPath, certPath }, funding, receipt: receipts[0], originals, unknown,
   }), { mode: 0o600 });
   assert.deepEqual(await runSupportProcess('issued-provider-recovery-child.mjs', [input], 0), {
     grantId, replayed: REQUESTS, calls: { verify: 0, settle: 0, observe: 0 },

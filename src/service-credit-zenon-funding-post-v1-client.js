@@ -371,13 +371,13 @@ function responseMetadata(response, resourceUrl, challenge) {
         || fields['x-content-type-options'] !== 'nosniff'
         || fields['content-encoding'] !== undefined || fields['transfer-encoding'] !== undefined
         || fields.trailer !== undefined || fields['payment-signature'] !== undefined
-        || fields['payment-response'] !== undefined
+        || (status !== 202 && fields['payment-response'] !== undefined)
         || !/^(?:0|[1-9]\d*)$/.test(fields['content-length'] ?? '')) return null;
     const expectedLength = Number(fields['content-length']);
     if (!Number.isSafeInteger(expectedLength) || expectedLength > MAX_RESPONSE_BODY_BYTES) return null;
     const paymentRequired = fields['payment-required'];
     if (challenge ? !paymentRequired : paymentRequired !== undefined) return null;
-    return { status, expectedLength, paymentRequired };
+    return { status, expectedLength, paymentRequired, paymentResponse: fields['payment-response'] };
   } catch { return null; }
 }
 
@@ -470,7 +470,8 @@ async function readResponse(response, resourceUrl, challenge) {
     // challenge from one observation with a body framed by another.
     const after = responseMetadata(response, resourceUrl, challenge);
     if (!after || after.status !== before.status || after.expectedLength !== before.expectedLength
-        || after.paymentRequired !== before.paymentRequired) fail(code);
+        || after.paymentRequired !== before.paymentRequired
+        || after.paymentResponse !== before.paymentResponse) fail(code);
     return { ...before, body };
   } finally {
     // EOF or cancellation applies only to the stream we acquired. If the
@@ -618,9 +619,22 @@ async function classifyChallengeResponse(response, resourceUrl) {
   ]);
 }
 
-async function classifyPaymentResponse(response, resourceUrl, ambiguityWasLatched) {
-  const { status, body } = await readResponse(response, resourceUrl, false);
-  if (status === 202 && body.equals(BOUND_BODY)) {
+// A provider adds the official receipt to BOUND once the payment is settled.
+// It has to describe this payment. BOUND stays the only conclusion drawn here.
+function receiptMatches(encoded, { payment, requirement }) {
+  if (encoded === undefined) return true;
+  try {
+    const receipt = decodeB64Json(encoded, { maxEncodedBytes: MAX_X402_HEADER_ENCODED_BYTES });
+    const { hash, address } = payment.payload.transaction;
+    return receipt.success === true && receipt.transaction === hash
+      && receipt.network === requirement.network
+      && (receipt.payer === undefined || receipt.payer === address);
+  } catch { return false; }
+}
+
+async function classifyPaymentResponse(response, resourceUrl, ambiguityWasLatched, submitted) {
+  const { status, body, paymentResponse } = await readResponse(response, resourceUrl, false);
+  if (status === 202 && body.equals(BOUND_BODY) && receiptMatches(paymentResponse, submitted)) {
     return exactRecord([['status', 'BOUND']]);
   }
   if (!ambiguityWasLatched && status === 400 && body.equals(REJECTED_BODY)) {
@@ -733,6 +747,7 @@ export function createServiceCreditZenonFundingPostV1Client(options) {
         response,
         configuration.resourceUrl,
         ambiguityBeforeAttempt,
+        captured,
       ),
     );
     return retainUntilDrain(attempt);

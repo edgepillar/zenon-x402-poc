@@ -281,10 +281,14 @@ export function providerProfile(directory, port, expiresAt = now() + 3_600_000) 
 /**
  * Builds the provider with the same decoder, binder and owned application as
  * its CLI. Only the facilitator is replaced. It accepts the synthetic payment
- * once and reports it as settled. A test can also supply the clock.
+ * once and reports it as settled, or as pending until the first observation. A
+ * test can also supply the clock.
  */
-export function createProvider(profile, tls, clock = now) {
+export function createProvider(profile, tls, clock = now, pending = false) {
   const calls = { verify: 0, settle: 0, observe: 0 };
+  const settled = payment => ({
+    success: true, payer: PAYER, transaction: payment.payload.transaction.hash, network: 'zenon:testnet',
+  });
   const official = F({
     localFacilitator: F({
       verify: F(async () => {
@@ -293,14 +297,17 @@ export function createProvider(profile, tls, clock = now) {
       }),
       settle: F(async payment => {
         calls.settle += 1;
-        const transaction = payment.payload.transaction.hash;
-        return { success: true, payer: PAYER, transaction, network: 'zenon:testnet' };
+        const { transaction, network } = settled(payment);
+        return pending
+          ? { success: false, errorReason: 'settlement_pending', transaction, network }
+          : settled(payment);
       }),
     }),
     validateChallenge: F(() => {}),
-    reconcilePendingSettlement: F(async () => {
+    reconcilePendingSettlement: F(async payment => {
       calls.observe += 1;
-      throw new Error('The synthetic settlement is never pending');
+      if (!pending) throw new Error('This synthetic settlement is never pending');
+      return settled(payment);
     }),
     maxPendingReconciliations: profile.funding.maxPendingReconciliations,
   });

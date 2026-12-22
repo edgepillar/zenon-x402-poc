@@ -2985,8 +2985,8 @@
     },
     {
       "path": "src/x402-issued-funding-post-application-binding.js",
-      "bytes": 10645,
-      "sha256": "51899cd30ed055d24d25bae5243d26514209312e13daaf7fcab521c0b0bb3f37",
+      "bytes": 11392,
+      "sha256": "3aaac91cb127fb267cc7f6cec9f4df37b0fde7264be2ea4f85b43cdd38e85304",
       "format": "module"
     },
     {

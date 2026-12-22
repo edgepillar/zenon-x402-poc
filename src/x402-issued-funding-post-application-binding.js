@@ -17,8 +17,9 @@ const REQUIREMENT_DOMAIN='zenon-x402-service-credit-payment-requirement-v1';
  * Actual pure application binding. DATA is NOT authenticated issuance, intake,
  * a grant, SQL/TLS evidence or authority to activate, execute, retry or sign.
  * The native application must hardwire its actual intake/root and store read.
- * Preserve the existing funding POST-v1 wire contract, including NO x402
- * protocol headers on 202 BOUND. Observer filenames/keys never leave in frames.
+ * Preserve the funding POST-v1 wire contract. A 202 BOUND carries the official
+ * PAYMENT-RESPONSE only after the settlement succeeded. A pending or failed one
+ * gets no x402 header. Observer filenames/keys never leave in frames.
  * A scoped service session is eligible only after a separate actual committed
  * grant matches the same original transaction, issued resource and selection.
  */
@@ -41,6 +42,7 @@ export function createIssuedFundingPostApplicationBinding(options) {
     funding:'sha256:'+selected.resource.tags[1]+selected.resource.tags[2]});
   const challenge=frame(402,'Payment Required',F({'PAYMENT-REQUIRED':selected.frame.paymentRequiredHeader}));
   const accepted=frame(202,'BOUND',F({}));
+  let settled=null;
   let held=false,boundHash=null,boundRecord=null,boundObserver=null,phase=null,serviceGrantPinned=false;
   function live(){if(held)fail();}
   const getChallenge=F(function getChallenge(){if(arguments.length!==0)fail();live();return challenge;});
@@ -62,7 +64,11 @@ export function createIssuedFundingPostApplicationBinding(options) {
         next='PENDING';
       }else if(r.phase==='INTAKE_BOUND_OFFICIAL_SETTLED'){
         if(type!=='settled'&&type!=='observed-settlement')fail();
-        if(own(record(own(official,'settlement'),true),'success')!==true)fail();next='SETTLED';
+        const settlement=record(own(official,'settlement'),true);
+        if(own(settlement,'success')!==true||own(settlement,'transaction')!==b.transactionHash
+            ||own(settlement,'network')!==requirement.network
+            ||(O(settlement,'payer')&&own(settlement,'payer')!==service.holderId))fail();
+        next='SETTLED';
       }else if(r.phase==='INTAKE_BOUND_OFFICIAL_EXHAUSTED'){
         if(type!=='observed-settlement'||own(record(own(official,'settlement'),true),'success')!==false)fail();next='EXHAUSTED';
       }else fail();
@@ -71,7 +77,13 @@ export function createIssuedFundingPostApplicationBinding(options) {
       if(phase!==null&&phase!=='PENDING'&&next!==phase)fail();
       boundHash=b.transactionHash;boundRecord=fingerprint;phase=next;
       boundObserver=F({observerFileName:b.observerFileName,recordKey:b.observerRecordKey});
-      return accepted;
+      if(phase!=='SETTLED')return accepted;
+      // Same four fields, in the same order, as the receipt of the official
+      // core. The intake accepted no payer other than the selected holder.
+      settled??=frame(202,'BOUND',F({'PAYMENT-RESPONSE':Buffer.from(JSON.stringify({
+        success:true,payer:service.holderId,transaction:boundHash,network:requirement.network,
+      })).toString('base64')}));
+      return settled;
     }catch{held=true;fail();}
   });
   // Fixed local-operator pre-opening selection. This only compares the exact

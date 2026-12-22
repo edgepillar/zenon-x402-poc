@@ -41,7 +41,7 @@ function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve
 async function flush(){for(let i=0;i<16;i++)await Promise.resolve();}
 function outcome(phase='SETTLED',hash=HASH){return F({phase:'INTAKE_BOUND_OFFICIAL_'+phase,
   intake:F(Object.assign(Object.create(null),{status:'BOUND',transactionHash:hash,observerRecordKey:'sha256:'+'7'.repeat(64),observerFileName:'funding-observer-'+hash+'.sqlite'})),
-  official:deep(phase==='SETTLED'?{type:'settled',settlement:{success:true}}:{type:'payment-error',response:{status:402,headers:{},body:'pending'}}),
+  official:deep(phase==='SETTLED'?{type:'settled',settlement:{success:true,transaction:hash,network:'zenon:testnet'}}:{type:'payment-error',response:{status:402,headers:{},body:'pending'}}),
   transactionHash:hash,acknowledgementDomainsIndependent:true,authority:'NONE',grantActivation:'NOT_ESTABLISHED',serviceDelivery:'NOT_ESTABLISHED'});}
 function writer(response,frame){response.statusCode=frame.statusCode;response.setHeader('Content-Type',frame.contentType);for(const [k,v]of Object.entries(frame.headers))response.setHeader(k,v);
   response.setHeader('Content-Length',String(Buffer.byteLength(frame.body)));response.end(frame.body);return true;}

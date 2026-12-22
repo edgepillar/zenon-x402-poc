@@ -68,7 +68,9 @@ quote. No payment has been made on this network.
 buyer of this project could connect. The HTTPS listener dropped clients without
 ALPN, such as Node's `https` module, and answered `fetch` with 503. It now serves
 [ordinary HTTP/1.1 clients](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#which-clients-can-connect).
-The native test covers the challenge, the payment and a metered request.
+The reply to a settled payment now carries the official `PAYMENT-RESPONSE`, which
+the client expects and the provider used to keep for itself. The native test
+covers the challenge, the payment, its receipt and a metered request.
 
 **All 44 installed runtime tests passed on [ee747dc7](https://github.com/edgepillar/zenon-x402-poc/commit/ee747dc7ca40c8694c75c93b9ec717501123951e).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51071263454/job/157692157207)
