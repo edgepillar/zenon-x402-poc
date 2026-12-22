@@ -66,7 +66,7 @@ async function fixture(options={}){
     observerCatchUp:F({maximumPageEntries:1,maximumBackfillSpan:1,maximumMembersPerMomentum:1}),selection:selection(),resourceUrl:URL},
     official:{localFacilitator:F({declared:true}),validateChallenge:noop,reconcilePendingSettlement:noop,maxPendingReconciliations:1},maxIntakeAttempts:16,closeBudgetMs:1000},
     service:{store:serviceStore,execute:noop,deadlineRuntime:runtime,selectedDurationMs:10},transport:{origin:new globalThis.URL(URL).origin,generation:F({generationId:'generation.fixed',generationVersion:1}),limits,
-      deadlineRuntime:F({schedule:runtime.schedule,cancel:noop}),httpsServerFactory:F(()=>{throw Error('DATA must not construct native server');})}};
+      deadlineRuntime:F({schedule:runtime.schedule,cancel:F(()=>true)}),httpsServerFactory:F(()=>{throw Error('DATA must not construct native server');})}};
   if(options.configure)options.configure(configuration);
   const ports=F({createFunding:F(c=>{s.fundingCreates++;return options.fundingCreate?options.fundingCreate(s,c):Promise.resolve(funding);}),
     validateStores:F((i,c)=>{assert.equal(i,intakeStore);assert.equal(c,serviceStore);}),loadBound:F(()=>options.nonempty?[F({status:'BOUND'})]:[]),
@@ -79,8 +79,8 @@ async function fixture(options={}){
       const bridge=downstream(httpReader(selected,r),F((res,frame)=>{s.queries++;if(options.writer)return options.writer(s,res,frame);return writer(res,frame);}));s.bridge=bridge;
       if(options.query)return options.query(s,bridge);return bridge;}),
     createIngress:F((c,selected)=>{s.ingressCreates++;s.transport=c;s.selected=selected;let receipt=null;
-      return F({start:F(()=>Promise.resolve(undefined)),snapshotMetrics:F(()=>F({phase:s.closed?'CLOSED':'OPEN',trackedSockets:0,trackedRequests:0,trackedHandlers:0,ownedTimers:0})),
-        close:F(()=>{if(receipt)return receipt;const d=deferred();receipt=d.promise;s.closed=true;c.downstream.close(F({success:F(()=>d.resolve(undefined)),failure:F(()=>d.reject(Error('declared uncertain close')))}));return receipt;})});}),
+      return F({start:F(()=>Promise.resolve(F({status:'LISTENING'}))),snapshotMetrics:F(()=>F({phase:s.closed?'CLOSED':'OPEN',trackedSockets:0,trackedRequests:0,trackedHandlers:0,ownedTimers:0})),
+        close:F(()=>{if(receipt)return receipt;const d=deferred();receipt=d.promise;s.closed=true;c.downstream.close(F({success:F(()=>d.resolve(Object.hasOwn(options,'closeReceipt')?options.closeReceipt:F({status:'CLOSED'}))),failure:F(()=>d.reject(Error('declared uncertain close')))}));return receipt;})});}),
   });
   s.root=await application(configuration,ports);
   function send(request,ctx=context(),done=completion()){const res=response();s.transport.downstream.handle(request,res,ctx,done.cap);return {response:res,done};}
@@ -152,6 +152,14 @@ check('issued-provider-bad-proof-does-not-read-store-or-hold-healthy-root',async
 check('issued-provider-funding-response-write-loss-cannot-admit-new-authority',async()=>{const f=await fixture(),res=response();res.end=F(()=>{throw Error('declared lost write');});const d=completion();f.s.transport.downstream.handle(fundingRequest(true),res,context(),d.cap);await flush();assert.equal(d.counts.failure,1);const x=f.send(queryRequest());assert.equal(x.response.statusCode,503);assert.equal(f.s.reads,0);await assert.rejects(f.s.root.close());});
 check('issued-provider-close-retires-query-service-and-funding-without-closing-stores',async()=>{const f=await admitted();await f.s.root.close();assert.equal(f.s.fundingCloses,1);assert.equal(f.s.serviceCloses,1);assert.equal(f.s.bridge.inspect().closed,true);assert.equal(f.s.storeCloses,0);assert.equal(f.s.root.snapshot().phase,'CLOSED');});
 check('issued-provider-close-reuses-the-same-native-close-receipt',async()=>{const f=await fixture(),a=f.s.root.close(),b=f.s.root.close();assert.equal(a,b);await a;assert.equal(f.s.fundingCloses,1);});
+check('issued-provider-close-accepts-only-the-closed-receipt-of-the-ingress',async()=>{
+  const f=await fixture();assert.equal(await f.s.root.close(),undefined);assert.equal(f.s.root.snapshot().phase,'CLOSED');
+  for(const closeReceipt of [undefined,null,true,{status:'CLOSED'},F({status:'CLOSING'}),F({status:'CLOSED',extra:true}),F(Object.assign(Object.create(null),{status:'CLOSED'}))]){
+    const g=await fixture({closeReceipt}),receipt=g.s.root.close();
+    await assert.rejects(receipt);assert.equal(g.s.root.close(),receipt);
+    assert.equal(g.s.root.snapshot().uncertain,true);assert.equal(g.s.root.snapshot().phase,'CLOSE_UNCERTAIN');assert.equal(g.s.fundingCloses,1);
+  }
+});
 check('issued-provider-rejects-nonempty-startup-without-sdk-or-listener-entry',async()=>{await assert.rejects(fixture({nonempty:true}));});
 check('issued-provider-rejects-invalid-limits-before-funding-construction',async()=>{let creates=0;await assert.rejects(fixture({configure(c){c.transport.limits={...c.transport.limits,maxConcurrentRequests:100};},fundingCreate(){creates++;return Promise.reject(Error());}}));assert.equal(creates,0);});
 check('issued-provider-query-callback-success-with-nonvoid-return-stays-held',async()=>{const f=await fixture({query(s,b){return F({...b,downstream:F({close:b.downstream.close,handle:F((r,p,c,d)=>{d.success();return true;})})});}}),x=f.send(queryRequest());assert.equal(x.done.counts.success,0);assert.equal(x.done.counts.failure,1);assert.equal(f.s.root.snapshot().uncertain,true);await assert.rejects(f.s.root.close());});

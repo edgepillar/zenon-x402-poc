@@ -1,4 +1,6 @@
-// SOURCE/PARSER ONLY. One shared listener; actual SQL/core/TLS is unexecuted.
+// One shared listener over the actual SQLite stores, x402 core and TLS.
+// test/issued-provider-native-application.test.mjs runs this binding with a
+// synthetic facilitator. Live settlement and deployment remain unqualified.
 import { types } from 'node:util';
 import { hrtime } from 'node:process';
 import { setTimeout, clearTimeout } from 'node:timers';
@@ -39,12 +41,15 @@ export async function createIssuedFundingGrantNativeApplication(options){
     official:F(exact(f.official,['localFacilitator','validateChallenge','reconcilePendingSettlement','maxPendingReconciliations']))});
   const t=exact(c.transport,['origin','generation','limits','bind','tlsMaterial']),s=exact(c.service,['store','execute','selectedDurationMs']);
   const bind=F(exact(t.bind,['host','port','exclusive'])),tlsMaterial=F(exact(t.tlsMaterial,['key','cert']));
-  const schedule=F((callback,delay)=>SCHEDULE(callback,delay)),cancel=F(token=>{CANCEL(token);});
+  // The two owners read a cancellation result differently. The HTTPS ingress
+  // accepts only true. The durable execution owner accepts only undefined.
+  const schedule=F((callback,delay)=>SCHEDULE(callback,delay));
+  const cancelIngress=F(token=>{CANCEL(token);return true;}),cancelExecution=F(token=>{CANCEL(token);});
   // Material is copied by the real factory only when the owned start enters
   // server construction. A refused core constructor acquires no TLS copy.
   const nativeServerFactory=F((settings,callbacks)=>createServiceCreditBoundedNodeHttpsServerFactory(F({bind,tlsMaterial}))(settings,callbacks));
-  const transport=F({origin:t.origin,generation:t.generation,limits:t.limits,deadlineRuntime:F({schedule,cancel}),httpsServerFactory:nativeServerFactory});
-  const service=F({...s,deadlineRuntime:F({monotonicNowNs:F(()=>A(CLOCK,hrtime,[])),schedule,cancel})});
+  const transport=F({origin:t.origin,generation:t.generation,limits:t.limits,deadlineRuntime:F({schedule,cancel:cancelIngress}),httpsServerFactory:nativeServerFactory});
+  const service=F({...s,deadlineRuntime:F({monotonicNowNs:F(()=>A(CLOCK,hrtime,[])),schedule,cancel:cancelExecution})});
   const activationPorts=createIssuedFundingGrantNativeActivationPreparation(F({intakeStore:i.store,serviceStore:s.store,
     authorityRecord:i.authorityRecord,deriveFundingTerms:i.deriveFundingTerms,now:i.now}));
   const root=await createIssuedFundingGrantApplicationCore(F({funding,service,transport}),F({

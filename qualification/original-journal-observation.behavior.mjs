@@ -66,13 +66,13 @@ async function coreRoot(f,expectation=f.d.expected){
    official:{localFacilitator:F({notEntered:true}),validateChallenge:noop,reconcilePendingSettlement:noop,maxPendingReconciliations:f.d.config.maximumPendingReconciliations},maxIntakeAttempts:1,closeBudgetMs:1000},
    service:{store,execute:noop,deadlineRuntime:runtime,selectedDurationMs:1},transport:{origin:new URL(f.d.config.resourceUrl).origin,generation:F({generationId:'generation.fixture',generationVersion:1}),
      limits:F({maxHeaderBytes:16384,maxHeaderCount:64,maxConcurrentSockets:8,maxConnectionStarts:128,maxConcurrentRequests:8,maxRequestStarts:128,tlsHandshakeDeadlineMs:50,headerDeadlineMs:50,
-       requestResponseDeadlineMs:100,idleSocketDeadlineMs:100,startDeadlineMs:100,closeGraceMs:200,metricsCounterLimit:1000}),deadlineRuntime:F({schedule:runtime.schedule,cancel:noop}),httpsServerFactory:noop}},
+       requestResponseDeadlineMs:100,idleSocketDeadlineMs:100,startDeadlineMs:100,closeGraceMs:200,metricsCounterLimit:1000}),deadlineRuntime:F({schedule:runtime.schedule,cancel:F(()=>true)}),httpsServerFactory:noop}},
   F({validateStores:noop,loadBound:F(()=>f.s.rows),readCommittedGrant:F(()=>null),createServiceSession:F(()=>{throw Error('no grant activation');}),
    createFunding:F(async()=>backend({expectation,serviceSelection:f.d.config.serviceSelection,resourceUrl:f.d.config.resourceUrl,maximumPendingReconciliations:f.d.config.maximumPendingReconciliations,
      port:F({loadBound:F(()=>f.s.rows),readOfficialOutcome:F(()=>f.s.raw)})})),
    createQueryDownstream:F(()=>F({inspect:F(()=>F({authority:'NONE'})),reject:F((req,res,ctx,done)=>{done.success();}),downstream:F({handle:F((req,res,ctx,done)=>{done.success();}),close:F(done=>{done.success();})})})),
-   createIngress:F(c=>{transport=c;return F({start:F(()=>Promise.resolve(undefined)),snapshotMetrics:F(()=>cleanView({providerClosed:closed}).ingress),close:F(()=>{
-     closed=true;const p=deferred();transport.downstream.close(F({success:F(()=>p.resolve(undefined)),failure:F(()=>p.reject(Error('declared close unknown')))}));return p.promise;})});})}));return root;
+   createIngress:F(c=>{transport=c;return F({start:F(()=>Promise.resolve(F({status:'LISTENING'}))),snapshotMetrics:F(()=>cleanView({providerClosed:closed}).ingress),close:F(()=>{
+     closed=true;const p=deferred();transport.downstream.close(F({success:F(()=>p.resolve(F({status:'CLOSED'}))),failure:F(()=>p.reject(Error('declared close unknown')))}));return p.promise;})});})}));return root;
 }
 
 check('journal-observation-construction-captures-no-io-and-rejects-foreign-capability-shapes',()=>{const f=fixture();assert.equal(f.s.closeCalls+f.s.loads+f.s.journalReads,0);assert.throws(()=>create({...f.configuration,extra:true}));assert.throws(()=>create({...f.configuration,port:{...f.port,readJournal:f.port.closeProvider}}));});

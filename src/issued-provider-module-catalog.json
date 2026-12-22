@@ -2931,20 +2931,20 @@
     },
     {
       "path": "src/x402-issued-funding-grant-application-core.js",
-      "bytes": 33615,
-      "sha256": "190b342dc1e00d7ebedf3b6ad5f7aaf02919985e4d43898dd82857d1f20ab1e0",
+      "bytes": 34105,
+      "sha256": "4097bb7abbe806fab2f6b71282c225763faff84d7b1075fa7f5cb09636db5243",
       "format": "module"
     },
     {
       "path": "src/x402-issued-funding-grant-native-activation.js",
-      "bytes": 8147,
-      "sha256": "287ee3688be391f414dc0bab36c6b1ce694284eba0f99ef856d0af56450c0e9e",
+      "bytes": 8146,
+      "sha256": "03ff5403776e15795cf37655ec487e8ba1ee6809b0d5600d9bf7afa5874bf8fe",
       "format": "module"
     },
     {
       "path": "src/x402-issued-funding-grant-native-application.js",
-      "bytes": 6359,
-      "sha256": "bbc28584fe2bf78e36e3518714db2616fafb7a72ebe010b2fa041524c56d6d11",
+      "bytes": 6762,
+      "sha256": "9eb68ddfc6ab42e216570f1ded0cc8db5749765738feb84701083db2a5c07a05",
       "format": "module"
     },
     {
@@ -2955,14 +2955,14 @@
     },
     {
       "path": "src/x402-issued-funding-grant-native-recovery-application.js",
-      "bytes": 7430,
-      "sha256": "b63ebe8e9baae37027ba5c2cd76d3e80767b032114ceae13a773522e00e7a0f4",
+      "bytes": 7746,
+      "sha256": "4e8a46e6bc4c8ee1fb577068af9dc6befd5ab0384b21150107eb7655a966c3ed",
       "format": "module"
     },
     {
       "path": "src/x402-issued-funding-grant-owned-native-application.js",
-      "bytes": 9634,
-      "sha256": "67871e9bebefd71a287042ebc3775fbd6e9714faee0a4a1e2f1ab047ec0512f6",
+      "bytes": 9707,
+      "sha256": "68b49cd6a432d213bdd51891aafba5ad9b1285aa0aace31c6b3fc95769b8c489",
       "format": "module"
     },
     {
@@ -2997,8 +2997,8 @@
     },
     {
       "path": "src/x402-official-funding-post-intake-composition.js",
-      "bytes": 19200,
-      "sha256": "0576f5f723b0e6ddbb09fc9916e4f1d9101c1bfe7dd0a0fe4a2a39edbe0aa0f0",
+      "bytes": 19224,
+      "sha256": "320fa7a4d6c31151f6365a6a281116777eff4153d0a91682c638af7b2cf1fb97",
       "format": "module"
     },
     {

@@ -233,7 +233,7 @@ async function createComposition(options, durable) {
   });
   const snapshot = F(function snapshot() {
     if (arguments.length !== 0 || !invariant()) fail('input_rejected');
-    return F({ officialFundingPostIntakeVersion:1,phase,held,active:active!==null,intakeAttempts:attempts,
+    return F({ officialFundingPostIntakeVersion:1,phase,closed:phase==='CLOSED',held,active:active!==null,intakeAttempts:attempts,
       maxIntakeAttempts:maxAttempts,sdkEntered,originalRetained:originalHeader!==null,transactionHash:originalHash,
       intakeBound:bound!==null,officialOutcome:cached===null?null:cached.phase,closeOutcome,intakeClosed,
       pendingRetained:pending!==null,pendingCloseRequested,pendingCloseDone,official:SDK.getSnapshot(),stores:'BORROWED_NOT_CLOSED',

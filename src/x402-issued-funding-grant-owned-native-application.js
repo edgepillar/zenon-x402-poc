@@ -1,4 +1,5 @@
-// SOURCE/PARSER ONLY. Actual store/core/SDK/TLS acquisition is unexecuted.
+// Opens the actual stores and provider. The native application test runs the
+// FRESH and RECORDED modes. JOURNAL and WITNESSED have no native run.
 import { issuedProviderDatabasePaths, issuedProviderDatabasePathsOverlap } from './issued-provider-database-paths.js';
 import { createIssuedProviderExecutionSetupOwner } from './issued-provider-execution-setup.js';
 import { admitRetainedIssuedProviderFundingResource } from './issued-provider-funding-resource-admission.js';

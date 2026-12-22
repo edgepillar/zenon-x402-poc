@@ -1,5 +1,5 @@
-// SOURCE/PARSER ONLY. The actual composition authenticates committed observer
-// evidence before the privileged grant-store method. No native run is claimed.
+// The actual composition authenticates committed observer evidence before the
+// privileged grant-store method. The native test uses synthetic observations.
 import { types } from 'node:util';
 import { canonicalJson } from './canonical.js';
 import { ZenonFundingIntakeSqliteStore } from './service-credit-zenon-funding-intake-sqlite-store.js';
