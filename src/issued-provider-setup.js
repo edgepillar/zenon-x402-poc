@@ -64,7 +64,7 @@ export function createIssuedProviderProfile({
             poc: true,
             settlement: 'account-block',
             zenonChain: chainProfile,
-            ...confirmations > 1 ? { minimumMomentumConfirmations: confirmations } : {},
+            minimumMomentumConfirmations: confirmations,
           },
         },
       },
@@ -134,7 +134,7 @@ const RULES = {
   amount: [value => /^[1-9][0-9]{0,76}$/.test(value), 'the price as a string of atomic units'],
   requests: [integer(100, 10_000), 'a number from 100 to 10000'],
   hours: [integer(1, 24 * 365), 'a number of hours'],
-  confirmations: [integer(1, 30), 'a number from 1 to 30'],
+  confirmations: [integer(2, 30), 'a number from 2 to 30'],
   buyer: [value => address(value?.address) && /^[\w-]{43}$/.test(value?.capabilityPublicKey), 'the "address" and "capabilityPublicKey" of the buyer'],
 };
 const DEFAULTS = { confirmations: 3 };

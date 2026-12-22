@@ -146,6 +146,22 @@ test('two commands set up a provider and sell its grant', { timeout: 300_000 }, 
   assert.equal(node.published.length, 1);
 });
 
+test('a payment with enough confirmations at once needs no further check', { timeout: 120_000 }, async t => {
+  const sale = await createShop(t), { node, setUp, run } = sale, buyer = createBuyer(sale);
+  await setUp();
+  const provider = run();
+  await provider.report('Waiting for the payment');
+  const paid = buyer.pay(await buyer.prepare(await buyer.challenge()));
+  while (node.published.length === 0) await sleep(20);
+  node.advance(10);
+  const { statusCode, headers } = await paid;
+  assert.equal(statusCode, 202);
+  assert.notEqual(headers['payment-response'], undefined);
+  await provider.report('Serving ');
+  provider.kill('SIGTERM');
+  assert.deepEqual(await provider.exit, [0, '']);
+});
+
 test('a sale continues when the provider stopped before or during the payment', { timeout: 300_000 }, async t => {
   const sale = await createShop(t), { node, port, cert, setUp, run } = sale, buyer = createBuyer(sale);
   await setUp();
@@ -241,6 +257,7 @@ test('mistakes in the settings are explained', { timeout: 120_000 }, async t => 
   const refused = stderr => ({ stderr: `Setup stopped: ${stderr}\n` });
   await assert.rejects(setUp({ payTo: `${PAYEE.slice(0, -1)}7` }), refused('The setting "payTo" must be a Zenon address'));
   await assert.rejects(setUp({ requests: 10 }), refused('The setting "requests" must be a number from 100 to 10000'));
+  await assert.rejects(setUp({ confirmations: 1 }), refused('The setting "confirmations" must be a number from 2 to 30'));
   await assert.rejects(setUp({ discount: 1 }), refused('Unknown setting "discount"'));
   await setUp();
   const provider = run();

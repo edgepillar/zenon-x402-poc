@@ -37,7 +37,7 @@ You need Node.js 24, `openssl` and the network lines in `.env`. Steps 1 and 3 of
    | `requests` | how many requests the payment buys, 100 to 10000 |
    | `hours` | how long the offer and the requests are valid |
    | `buyer` | the only buyer who can pay |
-   | `confirmations` | optional, 3 by default |
+   | `confirmations` | optional, 2 to 30, 3 by default |
 
 2. Create the provider. The command reads the newest momentum of the network and
    writes everything into a new private directory.

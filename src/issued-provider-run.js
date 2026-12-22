@@ -137,6 +137,16 @@ export async function runIssuedProvider({ directory, signal, report = () => {} }
     profile, signal, waitMs: Infinity, attestationKey: createPrivateKey(read('attestation-key.pem')),
     report: ({ status, height }) => report(`${status} at momentum ${height}`),
   });
+  /** The provider settles a payment by itself if it finds enough confirmations at once. */
+  async function settle(operate) {
+    let { phase } = readPayment(profile);
+    for (let attempt = 1; phase === 'FIRST_IN_FLIGHT' && attempt <= 12; attempt += 1) {
+      await sleep(PAUSE_MS, undefined, { signal });
+      ({ phase } = readPayment(profile));
+    }
+    if (phase === 'PENDING') ({ phase } = await operate('RESUME'));
+    if (phase !== 'SETTLED') throw new Error(`the payment is not settled yet. ${TRY_AGAIN}`);
+  }
   async function serve({ status, grantId }) {
     if (status !== 'ADMITTED') throw new Error(`the grant is not active: ${status}`);
     if (!existsSync(join(directory, RECOVERY))) {
@@ -163,8 +173,8 @@ export async function runIssuedProvider({ directory, signal, report = () => {} }
     if (payment === null || payment.phase === 'UNPAID') {
       await withProvider({ applicationMode: payment === null ? 'FRESH' : 'UNPAID' }, async operate => {
         report(`Waiting for the payment at ${resourceUrl}`);
-        const selection = await observe(), { phase } = await operate('RESUME');
-        if (phase !== 'SETTLED') throw new Error(`the payment is not settled yet. ${TRY_AGAIN}`);
+        const selection = await observe();
+        await settle(operate);
         await serve(await operate('ACTIVATE', selection));
       });
     } else {
