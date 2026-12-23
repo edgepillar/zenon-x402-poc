@@ -1,44 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-import { sha256Hex } from '../src/canonical.js';
 import { PaymentJournals } from '../src/payment-journals.js';
 import { readSales } from '../src/sales.js';
-
-const requirement = {
-  scheme: 'exact', network: 'zenon:testnet', amount: '1', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx',
-  payTo: 'z1qpn8lst2e79eqzmezm3qsqlt0e0vxs0m962w6g', maxTimeoutSeconds: 60,
-  extra: {
-    paymentFlow: 'upfront', poc: true, settlement: 'account-block',
-    zenonChain: { version: 1, chainIdentifier: '73404', genesisMomentumHash: 'e'.repeat(64) },
-  },
-};
-
-/** The validated input for one payment. Only its transaction hash differs from the others. */
-function validated(transactionHash, resourceIdentity = { url: 'https://seller.example/paid' }) {
-  const payer = 'z1qpqc8a473rn25e7fn9qs7eswkdl240d4c742ql';
-  const { zenonChain: chainProfile } = requirement.extra;
-  const intentDigest = sha256Hex({ x402Version: 2, resource: resourceIdentity, accepted: requirement });
-  const resourceDigest = sha256Hex(resourceIdentity);
-  return {
-    authorizationKey: sha256Hex({
-      domain: 'zenon-x402-authorization-v1', chainProfile, intentDigest, resourceDigest, transactionHash,
-    }),
-    transactionHash, chainProfile, intentDigest, resourceIdentity, resourceDigest, payer,
-    signedAccountBlock: {
-      version: 1, chainIdentifier: 73404, blockType: 2, hash: transactionHash, previousHash: 'b'.repeat(64), height: 2,
-      momentumAcknowledged: { hash: 'c'.repeat(64), height: 9 }, address: payer, toAddress: requirement.payTo,
-      amount: '1', tokenStandard: requirement.asset, fromBlockHash: '0'.repeat(64),
-      data: Buffer.from(intentDigest, 'hex').toString('base64'), fusedPlasma: 0, difficulty: 1, nonce: '0'.repeat(16),
-      publicKey: Buffer.alloc(32).toString('base64'), signature: Buffer.alloc(64).toString('base64'),
-    },
-  };
-}
+import { included, requirement, validated } from '../test-support/validated-payment.mjs';
 
 test('each payment has its own journal and is used once, also after a restart', async t => {
   const root = mkdtempSync(join(tmpdir(), 'payment-journals-')), directory = join(root, 'facilitator');
@@ -53,13 +24,10 @@ test('each payment has its own journal and is used once, also after a restart', 
   assert.deepEqual(readdirSync(root), []);
 
   for (const input of [first, second]) await journals.putValidated(input);
-  assert.deepEqual(readdirSync(directory).map(prefix => readdirSync(join(directory, prefix))), [[first.transactionHash], [second.transactionHash]]);
-  const evidence = {
-    observedAt: '2026-12-22T00:00:00.000Z',
-    confirmationDetail: { numConfirmations: 1, momentumHeight: 10, momentumHash: 'd'.repeat(64), momentumTimestamp: 10 },
-  };
+  const journalsIn = prefix => readdirSync(join(directory, prefix));
+  assert.deepEqual([readdirSync(directory), journalsIn('a1'), journalsIn('a2')], [['a1', 'a2', 'locks'], [first.transactionHash], [second.transactionHash]]);
   const { authorizationKey: key, transactionHash: hash } = first;
-  await journals.updateEvidence(key, hash, 'MOMENTUM_INCLUDED', evidence);
+  await journals.updateEvidence(key, hash, 'MOMENTUM_INCLUDED', included());
   assert.equal((await journals.markDeliveryPending(key, hash, requirement)).deliveryClaimed, true);
 
   const later = open();
@@ -70,6 +38,40 @@ test('each payment has its own journal and is used once, also after a restart', 
   // The journal of one payment says nothing about the others.
   const text = readFileSync(join(directory, 'a1', hash, 'settlement-journal.json'), 'utf8');
   assert.equal(text.includes(second.transactionHash), false);
+});
+
+test('one process at a time changes a journal, and a stopped one holds nobody up for long', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'payment-journals-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const journals = new PaymentJournals({ directory, allowedRoot: directory }), input = validated('a1'.repeat(32));
+  const { authorizationKey: key, transactionHash: hash } = input, lock = join(directory, 'locks', hash);
+  await journals.putValidated(input);
+
+  // Another process changes this journal. Other payments do not wait for it.
+  writeFileSync(lock, '');
+  let changed = false;
+  const change = journals.updateEvidence(key, hash, 'SUBMISSION_ACKNOWLEDGED').then(() => { changed = true; });
+  await journals.putValidated(validated('a2'.repeat(32)));
+  await sleep(50);
+  assert.equal(changed, false);
+  rmSync(lock);
+  await change;
+
+  // A process that was stopped in the middle has left its lock.
+  writeFileSync(lock, '');
+  const longAgo = new Date(Date.now() - 11_000);
+  utimesSync(lock, longAgo, longAgo);
+  const { evidenceState } = await journals.updateEvidence(key, hash, 'MOMENTUM_INCLUDED', included(2));
+  assert.equal(evidenceState, 'MOMENTUM_INCLUDED');
+  assert.deepEqual(readdirSync(join(directory, 'locks')), []);
+
+  // Older news about the same momentum changes nothing, but another momentum is a contradiction.
+  const { momentumEvidence } = await journals.updateEvidence(key, hash, 'MOMENTUM_INCLUDED', included(1));
+  assert.equal(momentumEvidence.confirmationDetail.numConfirmations, 2);
+  const other = included(1);
+  other.confirmationDetail.momentumHash = 'f'.repeat(64);
+  await assert.rejects(journals.updateEvidence(key, hash, 'MOMENTUM_INCLUDED', other), { code: 'journal_momentum_evidence_invalid' });
+  assert.deepEqual(readdirSync(join(directory, 'locks')), []);
 });
 
 test('only a transaction hash selects a journal', async () => {
@@ -93,9 +95,7 @@ test('a shop sees what it has sold', async t => {
     const input = validated(letter.repeat(64), resource), { authorizationKey: key, transactionHash: hash } = input;
     await journals.putValidated(input);
     if (hours === null) return;
-    const momentumTimestamp = noon + hours * 3_600, observedAt = new Date(momentumTimestamp * 1_000).toISOString();
-    const confirmationDetail = { numConfirmations: 1, momentumHeight: 10, momentumHash: 'd'.repeat(64), momentumTimestamp };
-    await journals.updateEvidence(key, hash, 'MOMENTUM_INCLUDED', { observedAt, confirmationDetail });
+    await journals.updateEvidence(key, hash, 'MOMENTUM_INCLUDED', included(1, noon + hours * 3_600));
     if (delivered) await journals.markDeliveryPending(key, hash, requirement);
   }
   await pay('b', 24, true, { url: 'https://seller.example/\u001b[2J', description: 'A report' });

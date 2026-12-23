@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -43,6 +43,22 @@ test('a payment that reaches several facilitators at the same moment succeeds on
     await wallet.finish(payment, { success: true });
   }
   assert.equal(node.published.length, 4);
+});
+
+test('facilitators that share a folder write one after the other', { timeout: 60_000 }, async t => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'several-copies-')));
+  const children = COPIES.map(() => fork(join(ROOT, 'test-support/journal-copy.mjs'), [folder]));
+  t.after(() => {
+    for (const child of children) child.kill('SIGKILL');
+    removeFolder(folder);
+  });
+  const answer = child => new Promise(resolve => { child.once('message', resolve); });
+  await Promise.all(children.map(answer));
+  for (let index = 0; index < 40; index += 1) {
+    const answers = Promise.all(children.map(answer));
+    for (const child of children) child.send(index.toString(16).padStart(64, '0'));
+    assert.deepEqual((await answers).sort(), ['duplicate', 'duplicate', 'success']);
+  }
 });
 
 test('copies of a shop give one reply for each payment, and charge each request once', { timeout: 60_000 }, async t => {

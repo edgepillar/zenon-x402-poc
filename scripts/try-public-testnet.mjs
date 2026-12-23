@@ -101,7 +101,7 @@ async function findBlock(hash) {
 /** The line that says why a program has stopped. The other lines can name folders of this computer. */
 function reasonOf(error) {
   const text = explainFailure(error) ?? error.message;
-  const [, reason] = /^(?:[A-Z]\w*Error|[\w ]*[Ss]topped)(?: \[\w+\])?: (.+)$/m.exec(text) ?? [null, text.split('\n', 1)[0]];
+  const [, reason] = /^(?:\w*Error|[\w ]*[Ss]topped)(?: \[\w+\])?: (.+)$/m.exec(text) ?? [null, text.split('\n', 1)[0]];
   return (explainFailure({ message: reason }) ?? reason).replaceAll(process.cwd(), '.');
 }
 

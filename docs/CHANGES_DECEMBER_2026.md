@@ -110,6 +110,11 @@ macOS after every change.
 wallet waited about ten seconds for each. The network takes many blocks of one account at once, so
 the wallet now sends them one after the other and waits only for the last.
 
+**Several facilitators no longer write over each other.** Copies of a shop on one computer share the
+records of its payments. If the same payment reached two of them at the same moment, one could write
+back what it had read before the other one changed it, and answered with an error. A payment still
+counted only once. Now they take turns for each payment.
+
 **An AI agent can have a wallet.** Agents could pay for the tools of an MCP server, but not for a
 website or an API. [A small MCP server](AGENT_WALLET.md) now lets any agent buy from every shop that
 takes ZNN, within the limits of its owner.
