@@ -110,6 +110,10 @@ macOS after every change.
 wallet waited about ten seconds for each. The network takes many blocks of one account at once, so
 the wallet now sends them one after the other and waits only for the last.
 
+**A prepaid buyer waits for a busy provider.** The provider starts at most 64 requests in a second.
+Two quick commands of the buyer could exceed that, and the second one stopped with the wrong reason
+that all requests are used. It now sends the same request again, which counts only once.
+
 **A store no longer refuses its own journal.** SQLite removes a small journal file at the end of
 each write. A second process that checked the files of the store at this moment could see the journal
 without its name, took it for unsafe and refused the store. In a prepaid sale, the provider and its

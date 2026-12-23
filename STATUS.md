@@ -41,14 +41,20 @@ The [record](docs/evidence/first-payment-2026-12-23.json) has its block and rece
 - **Payments with the official x402 packages.** [This list](docs/X402_SUPPORT.md) names each part
   of x402 and says whether it works with ZNN.
 - **Credits.** [One payment buys many requests](docs/CREDITS.md) from an official x402 server.
+- **AI agents.** An agent can have [a wallet with limits](docs/AGENT_WALLET.md) and buy from any
+  shop. It can also pay for [tools](docs/PAID_MCP_TOOLS.md) and for the
+  [work of another agent](docs/PAID_AGENTS.md).
 - **A prepaid provider.** The [provider](docs/PREPAID_PROVIDER.md) sells one offer to one
   [buyer](docs/PREPAID_BUYER.md): one payment, one grant and 100 requests. Both sides can stop at
   any time and continue without a second payment. The
   [purchase test](test/purchase-commands.test.mjs) and the
   [native application test](test/issued-provider-native-application.test.mjs) use synthetic keys
   and observations, so G1 remains open.
-- **The public testnet.** One payment went through. The other commands read the current network, and
-  with an empty wallet they stopped at the missing balance.
+- **The public testnet.** One payment went through. For the other ways to pay,
+  [one command](docs/PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) is ready. Nobody has run it
+  with coins yet.
+- **Systems.** Buyers and shops run on Linux, macOS and Windows. The prepaid provider needs Linux or
+  macOS.
 
 The [changes of December 2026](docs/CHANGES_DECEMBER_2026.md) explain how each part came to work
 and which faults were found on the way.

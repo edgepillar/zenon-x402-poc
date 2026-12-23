@@ -3,7 +3,9 @@
 // Zenon node is synthetic, with Dynamic Plasma active as on the public testnet.
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { copyFileSync, existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { request } from 'node:https';
 import { connect } from 'node:net';
 import { join } from 'node:path';
@@ -17,6 +19,7 @@ import * as sdk from 'znn-typescript-sdk';
 
 import { canonicalJson } from '../src/canonical.js';
 import { startOperatorProcess } from '../src/operator-process.js';
+import { PrepaidBuyer } from '../src/prepaid-buyer.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { ExactZenonClient } from '../src/zenon-payment.js';
 import {
@@ -345,6 +348,25 @@ test('without a proxy, one visitor gets only a few connections', { timeout: 120_
   provider.kill('SIGTERM');
   await provider.report('Closed');
   assert.deepEqual(await provider.exit, [0, '']);
+});
+
+test('a buyer waits for a busy provider, but not after a refusal', { timeout: 60_000 }, async t => {
+  const answers = [503, 503, 200, 403], seen = [];
+  const server = createHttpServer((incoming, response) => {
+    seen.push(incoming.headers.authorization);
+    response.statusCode = answers.shift();
+    response.end('{"code":"1"}');
+  });
+  await new Promise(resolve => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => server.close());
+  const { privateKey: capabilityKey } = generateKeyPairSync('ed25519');
+  const offer = { resourceUrl: `http://127.0.0.1:${server.address().port}/funding` };
+  const buyer = new PrepaidBuyer({ offer, client: null, capabilityKey });
+  assert.deepEqual(await buyer.request('grant.1', 'request.1'), { code: '1' });
+  // It was the same request each time, so it counts once.
+  assert.deepEqual([seen.length, new Set(seen).size], [3, 1]);
+  await assert.rejects(buyer.request('grant.1', 'request.2'), { message: 'the provider did not serve request.2 (403)', status: 403 });
+  assert.equal(answers.length, 0);
 });
 
 test('mistakes in the settings are explained', { timeout: 120_000 }, async t => {
