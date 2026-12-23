@@ -29,7 +29,8 @@ of work, or with both.
 This **facilitator-submitted** method uses the `upfront` flow: settle, run the handler,
 respond.
 
-- **Fee payer:** nobody. The client provides the Plasma of the block.
+- **Fee payer:** nobody, so there is no fee to sponsor. The client provides the Plasma of
+  the block.
 - **Replay primitive:** the next position in the account chain of the client, which is
   its address, `height` and `previousHash`. All transactions of the account share it.
   Only one payment built on the same block can settle, and other activity of the
@@ -177,6 +178,38 @@ The hash is SHA3-256 over these fields. Integers are big endian.
 The signature is Ed25519 over the 32 bytes of the hash. The address is a zero byte and
 the first 19 bytes of the SHA3-256 hash of the public key.
 
+## `/supported`
+
+The facilitator names its chain in `extra`:
+
+```json
+{
+  "x402Version": 2,
+  "scheme": "exact",
+  "network": "zenon:testnet",
+  "extra": {
+    "paymentFlow": "upfront",
+    "poc": true,
+    "settlement": "account-block",
+    "zenonChain": {
+      "version": 1,
+      "chainIdentifier": "73404",
+      "genesisMomentumHash": "e4dbf88a917a8c3c283b854ff5e378a860b5c9949ab495f4ddf8d7fa58dd0a47"
+    }
+  }
+}
+```
+
+The server MUST copy these fields into its offers without a change. It MAY add
+`minimumMomentumConfirmations`.
+
+## Account requirements
+
+- **Client.** The account owns the amount, so it has received at least one transfer before.
+  It also needs Plasma for the block: fused QSR, a proof of work, or both.
+- **Recipient.** The account may be new. A transfer waits until its recipient receives it.
+- **Facilitator.** It needs no account.
+
 ## Facilitator verification rules
 
 A facilitator MUST enforce these rules on `/verify`, and again on `/settle` before it
@@ -239,22 +272,50 @@ in the payment with its own resource.
 4. If that takes longer than `maxTimeoutSeconds`, it reports `settlement_pending` with
    the block hash. The client sends the same payment again later.
 
-### Duplicate settlement (required)
+```json
+{
+  "success": true,
+  "payer": "z1qqa36d95fmm7zngnwmqey9xkjjlk4u9e9qjtjy",
+  "transaction": "0d4b0696b4b24c712dac14447b93f91d9824e77ced5ccaff315802185c599502",
+  "network": "zenon:testnet"
+}
+```
 
-A server delivers for every success. Each payment MUST therefore succeed only once,
-also for two requests at the same time and after a restart of the facilitator. All
-facilitator processes that serve one resource MUST share this record. A facilitator
-SHOULD refuse a payment that is already on the network if its record does not know it.
+```json
+{
+  "success": false,
+  "errorReason": "settlement_pending",
+  "transaction": "0d4b0696b4b24c712dac14447b93f91d9824e77ced5ccaff315802185c599502",
+  "network": "zenon:testnet"
+}
+```
+
+### Duplicate settlement and state (required)
+
+A server delivers for every success. Each payment MUST therefore succeed only once, also for
+two requests at the same time and after a restart of the facilitator.
+
+A Zenon node takes the same block twice without an error, so the network cannot say who sent
+it first. The facilitator MUST record a payment before it sends the block. It MUST refuse a
+payment that is already on the network and not in its record. This keeps the state small:
+
+- The record matters only until the payment has an outcome. After that, every facilitator
+  finds the block on the network and refuses it. A server can change its facilitator at any
+  time, and old records can be deleted.
+- A lost record never leads to a second delivery. But a payment without an outcome is then
+  refused although the client has paid, so the record SHOULD survive a restart.
+- Facilitators that serve the same resource at the same time MUST share the record, because
+  two of them could send the block at the same moment.
 
 ### Lost replies
 
 A client cannot tell a lost reply from a lost request. It sends the same payment again,
-never a new one. If the payment was used, the facilitator reports `duplicate_settlement`.
-A server SHOULD keep its reply to each payment and then send the same reply again. Nobody
-else can ask for it, because only the client knows the salt.
+never a new one. If the payment was used, the facilitator reports `duplicate_settlement`, and
+the client has paid without a reply. A server that wants to repeat its reply uses the extension
+[`payment-identifier`](https://github.com/x402-foundation/x402/blob/main/specs/extensions/payment_identifier.md).
 
 A payment names the resource, but not the method or the body of a request. The server SHOULD
-compare them with those of the first request and refuse another one.
+bind its reply to both.
 
 ## Security considerations
 
@@ -268,8 +329,9 @@ compare them with those of the first request and refuse another one.
   public. Without a secret, a stranger could rebuild the payment and collect the goods
   while the client still waits for the momentum. The salt is this secret. It also hides
   what the client bought.
-- **Parallel payments.** Each payment builds on the block before it. An account pays
-  one offer at a time.
+- **Parallel payments.** Each payment builds on the block before it, so an account pays one
+  offer at a time. With the `upfront` flow it is free again after the next momentum, however
+  long the handler takes.
 - **Refused payments.** A server that refuses a payment still has it, and the block stays
   valid until the account makes another one. A client that limits its spending counts it.
 - **No refund.** Nobody can take back a block. If the handler fails after the
@@ -285,11 +347,13 @@ compare them with those of the first request and refuse another one.
   the start of the genesis hash, as Bitcoin has it, would also separate a testnet from
   the one before its reset. `extra.zenonChain` could go then.
 - **Payment flow.** x402 prefers `authorization`: verify, run the handler, settle. The
-  client then pays nothing if the handler fails. On Zenon the risk moves to the
-  seller, because another block of the client can invalidate the payment meanwhile.
+  client then pays nothing if the handler fails. On Zenon the account of the client would be
+  locked until the handler is done, and the risk moves to the seller, because another block of
+  the client can invalidate the payment meanwhile.
 - **Validity window.** A maximum age of the acknowledged momentum could give payments
   an expiry that the facilitator enforces.
-- **Experimental markers.** A final version drops `extra.poc` and `extra.settlement`.
+- **Fields without a use.** Every field of an x402 payment should be necessary. A final version
+  drops `extra.poc`, `extra.settlement` and `payload.intentDigest`, which repeats `data`.
 
 ## In this repository
 
@@ -300,3 +364,6 @@ with the official packages. On a chain without Dynamic Plasma they leave two che
 the network: rule 10, and whether the chain has the acknowledged momentum. A
 [test](../test/scheme-exact-zenon-draft.test.mjs) recomputes the example from the rules
 above, without the code of this repository.
+
+Our servers can also [repeat a reply](OFFICIAL_X402_SERVER.md) without an identifier. The same
+payment is enough, because only the client knows its salt.
