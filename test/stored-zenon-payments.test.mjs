@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -172,14 +172,46 @@ test('tools of two MCP servers can have the same name', async t => {
   assert.deepEqual(await pay('z1first'), first);
 });
 
-test('two programs cannot pay for the same offer at the same time', async t => {
+test('programs that share the folder take turns', async t => {
   const folder = createFolder(t), wallet = createWallet();
-  const pay = () => new StoredZenonPayments(wallet, { folder }).createPaymentPayload(challengeOf(offer('1')));
-  const outcomes = await Promise.allSettled([pay(), pay()]);
-  assert.deepEqual(outcomes.map(({ status }) => status).sort(), ['fulfilled', 'rejected']);
-  assert.equal(outcomes.find(({ status }) => status === 'rejected').reason.code, 'EEXIST');
-  const { value } = outcomes.find(({ status }) => status === 'fulfilled');
-  assert.deepEqual(await pay(), value);
+  const programs = Array.from({ length: 3 }, () => new StoredZenonPayments(wallet, { folder })), paid = [];
+  // The last one asks for the same thing as the first one.
+  await Promise.all(['a', 'b', 'a'].map(async (name, index) => {
+    const payment = await programs[index].createPaymentPayload({ ...challengeOf(offer('1')), resource: { url: `${url}/${name}` } });
+    assert.equal(wallet.signed, paid.length + 1);
+    await sleep(700);
+    assert.equal(wallet.signed, paid.length + 1);
+    paid.push(name);
+    await programs[index].finish(payment, { success: true });
+  }));
+  assert.deepEqual(paid.sort(), ['a', 'a', 'b']);
+  // A program has stopped while it was signing. The others wait for it only for a while.
+  const turn = join(folder, 'turn'), longAgo = new Date(Date.now() - 100_000);
+  writeFileSync(turn, '');
+  utimesSync(turn, longAgo, longAgo);
+  await programs[0].createPaymentPayload(challengeOf(offer('1')));
+  assert.equal(existsSync(turn), false);
+});
+
+test('the wallet waits for a momentum when something else has used the account', async t => {
+  const wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder: createFolder(t) }), { createPaymentPayload } = wallet;
+  let unconfirmed = 2;
+  wallet.createPaymentPayload = async (...offered) => {
+    unconfirmed -= 1;
+    if (unconfirmed >= 0) throw Object.assign(new Error('waiting'), { code: 'payer_block_unconfirmed' });
+    return createPaymentPayload(...offered);
+  };
+  const payment = await payments.createPaymentPayload(challengeOf(offer('1')));
+  assert.equal(unconfirmed, -1);
+
+  // The server says that the account has moved on. The block in the place of the payment has no momentum yet.
+  const places = ['open', 'open', 'replaced'];
+  wallet.placeOf = async () => places.shift();
+  assert.equal(payments.isReplaced(payment), false);
+  await payments.finish(payment, { success: false, errorReason: 'invalid_exact_zenon_chain_state' });
+  assert.deepEqual([payments.isReplaced(payment), payments.unfinished(payment), places.length], [true, null, 0]);
+  assert.deepEqual((await payments.createPaymentPayload(challengeOf(offer('1')))).resource, payment.resource);
+  assert.equal(wallet.signed, 2);
 });
 
 test('the simple buyer understands the receipts of an official server', async () => {

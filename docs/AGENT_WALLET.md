@@ -90,6 +90,8 @@ such a shop.
   most 100000, and nothing is paid.
 - **Time.** A payment takes ten seconds or more. If the agent gives up earlier, its next request to
   the same address uses the same payment.
+- **Several sessions.** Each session of an agent starts its own copy of the program. In the same
+  folder, the copies take turns with the wallet and share its limits.
 - **What it bought.** Ask the agent, or run
   `node node_modules/zenon-x402-poc/examples/wallet.mjs purchases` in the same folder.
 
