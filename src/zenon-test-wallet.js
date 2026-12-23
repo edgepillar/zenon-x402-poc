@@ -86,16 +86,23 @@ export class ZenonTestWallet {
     });
   }
 
-  /** Receives one transfer. */
-  receive(transfer) { return this.#send(() => sdk.AccountBlockTemplate.receive(sdk.Hash.parse(transfer))); }
+  /**
+   * Receives transfers, by their hashes. Each needs a block of its own, which builds on the one
+   * before it. The network takes them all at once, so only the last one waits for its momentum.
+   */
+  async receive(...transfers) {
+    let last = null;
+    for (const transfer of transfers) last = await this.#publish(() => sdk.AccountBlockTemplate.receive(sdk.Hash.parse(transfer)));
+    if (last !== null) await this.#untilIncluded(last);
+  }
 
   /** Locks QSR for this wallet. Its blocks then need less proof of work, or none. */
   async fuse(amount) {
     const { fused } = await this.status();
-    const hash = await this.#send(({ embedded }) => embedded.plasma.fuse(this.#keyPair.getAddress(), amount));
+    const hash = await this.#publish(({ embedded }) => embedded.plasma.fuse(this.#keyPair.getAddress(), amount));
+    await this.#untilIncluded(hash);
     // A contract of the network takes the QSR one or two momentums later.
     await this.#until(async () => (await this.status()).fused > fused, 'the network has not fused the QSR yet');
-    return hash;
   }
 
   async #until(condition, message) {
@@ -106,18 +113,19 @@ export class ZenonTestWallet {
     }
   }
 
-  /** Sends a block. Returns when a momentum includes it, usually after a proof of work. */
-  async #send(create) {
+  /** Sends a block, usually after a proof of work, and returns its hash. */
+  async #publish(create) {
     // The SDK prepares blocks only with its shared connection.
     const block = await this.#connect(
       (zenon, ask) => ask('prepareBlock', () => zenon.prepareBlock(create(zenon), this.#keyPair), PREPARE_MS), liveSdkRuntime,
     );
     // The proof of work can take minutes. The node may have closed the connection meanwhile.
     await this.#connect(({ ledger }, ask) => ask('publishRawTransaction', () => ledger.publishRawTransaction(block)));
-    const find = () => this.#connect(
-      ({ ledger }, ask) => ask('getAccountBlockByHash', () => ledger.getAccountBlockByHash(block.hash)),
-    );
+    return block.hash;
+  }
+
+  async #untilIncluded(hash) {
+    const find = () => this.#connect(({ ledger }, ask) => ask('getAccountBlockByHash', () => ledger.getAccountBlockByHash(hash)));
     await this.#until(async () => (await find())?.confirmationDetail != null, 'no momentum has included the block yet');
-    return block.hash.toString();
   }
 }

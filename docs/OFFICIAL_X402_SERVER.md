@@ -136,10 +136,14 @@ payments. Let the route use [a facilitator that runs on its own](#several-server
 
 ### Settings
 
-The environment of your program needs the lines for the current public testnet from
-[.env.example](../.env.example), for example with `node --env-file=.env`. Next reads `.env`
-itself. The [example](../examples/official-server.mjs) shows a plain Node server without a
-framework.
+Your program needs the settings of the public testnet. This writes them into a file for
+`node --env-file=.env`, which Next also reads by itself:
+
+```sh
+node node_modules/zenon-x402-poc/examples/settings.mjs .env
+```
+
+The [example](../examples/official-server.mjs) shows a plain Node server without a framework.
 
 - **Price.** Name the token and its atomic units, for example
   `{ amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' }` for 0.001 ZNN. A price
@@ -198,6 +202,28 @@ their servers need.
 
 The proxy should wait about 30 seconds longer than `maxTimeoutSeconds` for a reply. nginx gives
 up after 60 seconds, unless you change `proxy_read_timeout`.
+
+## What you have sold
+
+This shows the sales of each day. Start it in the folder of your shop:
+
+```sh
+node node_modules/zenon-x402-poc/examples/sales.mjs
+```
+
+```text
+2026-12-22  0.012 ZNN from 12 payments of 3 buyers
+2026-12-23  0.003 ZNN from 3 payments of 2 buyers
+Sum: 0.015 ZNN from 15 payments of 4 buyers
+```
+
+With a day behind it, such as `2026-12-23`, it lists every payment of this day with its buyer, the
+address that was paid for and the transaction. A program gets the same list from `readSales()` of
+`zenon-x402-poc/src/sales.js`. Both read what the facilitator has kept in `.runtime/facilitator`.
+
+On Zenon, money waits until its recipient receives it. `examples/wallet.mjs` does that with
+the words of the wallet that your shop is paid to, and shows its balance. The shop itself never
+needs these words.
 
 ## The facilitator
 

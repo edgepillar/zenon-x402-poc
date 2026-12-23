@@ -1,0 +1,100 @@
+# Give an AI agent a wallet
+
+With this program, an AI agent such as Claude can buy from any shop that takes ZNN over x402. It
+gets two tools: one asks for a web address and pays if the shop wants a payment, the other one
+lists what the wallet has bought. You set the limits. This works only on the testnet.
+
+The program needs these packages, in a folder of its own:
+
+```sh
+npm install @modelcontextprotocol/sdk zod@3 github:edgepillar/zenon-x402-poc
+```
+
+Save it there as `agent-wallet.mjs`:
+
+```js
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { readPurchases } from 'zenon-x402-poc/src/purchases.js';
+import { createZenonFetch } from 'zenon-x402-poc/src/zenon-fetch.js';
+import { z } from 'zod';
+
+// The standard output belongs to the protocol.
+console.log = console.error;
+
+// At most 0.001 ZNN for one payment, and 0.01 ZNN in 24 hours.
+const limits = { zts1znnxxxxxxxxxxxxx9z4ulx: { payment: '100000', day: '1000000' } };
+const fetchWithPayment = createZenonFetch({ limits });
+const show = text => ({ content: [{ type: 'text', text }] });
+
+const server = new McpServer({ name: 'zenon-wallet', version: '1.0.0' });
+server.tool('fetch_and_pay', 'Asks for a web address. If it costs something, this pays up to 0.001 ZNN.', {
+  url: z.string().startsWith('https://'),
+  method: z.enum(['GET', 'POST']).default('GET'),
+  body: z.string().optional(),
+}, async ({ url, method, body }) => {
+  const reply = await fetchWithPayment(url, { method, body });
+  const receipt = JSON.parse(atob(reply.headers.get('PAYMENT-RESPONSE') ?? 'e30='));
+  const payment = receipt.success ? `Paid with the transaction ${receipt.transaction}\n` : '';
+  // A long page would fill the memory of the agent.
+  return show(`Status ${reply.status}\n${payment}\n${(await reply.text()).slice(0, 50_000)}`);
+});
+server.tool('list_purchases', 'Lists what this wallet has paid for, the oldest first.', {}, () => (
+  show(JSON.stringify(readPurchases(), null, 2))
+));
+await server.connect(new StdioServerTransport());
+```
+
+## Connect it to the agent
+
+1. Write the settings of the public testnet into a file.
+
+   ```sh
+   node node_modules/zenon-x402-poc/examples/settings.mjs network.env
+   ```
+
+2. Make a wallet for the agent. This writes its words into another file and prints its address.
+
+   ```sh
+   node node_modules/zenon-x402-poc/examples/wallet.mjs create wallet.env
+   ```
+
+   Ask the [faucet](https://faucet.zenonhub.io/) for free test coins for this address. On Zenon, the
+   wallet has to receive them:
+
+   ```sh
+   node --env-file=wallet.env node_modules/zenon-x402-poc/examples/wallet.mjs
+   ```
+
+3. Add the program to the agent. With Claude Code:
+
+   ```sh
+   claude mcp add zenon-wallet -- node --env-file=network.env --env-file=wallet.env agent-wallet.mjs
+   ```
+
+   Other programs that speak MCP take the same command in their settings.
+
+Now ask the agent for something that costs money, for example "What does
+https://seller.example/report say?" The [page for sellers](OFFICIAL_X402_SERVER.md) shows how to make
+such a shop.
+
+## What to know
+
+- **The model decides what it buys.** A web page or a message can talk it into a purchase. The
+  limits in the program are what protects you. Start with small ones.
+- **The wallet stays yours.** The model sees the replies of the shops and the list of purchases. It
+  never sees the words of the wallet.
+- **Your own network.** The tool reaches every https address that this computer reaches, also in
+  your own network. Do not run it where that matters.
+- **Prices above the limit.** The agent gets the reason, for example that one payment may cost at
+  most 100000, and nothing is paid.
+- **Time.** A payment takes ten seconds or more. If the agent gives up earlier, its next request to
+  the same address uses the same payment.
+- **What it bought.** Ask the agent, or run
+  `node node_modules/zenon-x402-poc/examples/wallet.mjs purchases` in the same folder.
+
+Tools that cost money themselves are another matter. [This page](PAID_MCP_TOOLS.md) shows how to
+sell and buy them.
+
+The [test](../test/official-packages.test.mjs) runs the program as it stands, with the official MCP
+client and an Express shop on a synthetic node.

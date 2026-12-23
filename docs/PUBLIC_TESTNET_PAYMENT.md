@@ -39,7 +39,15 @@ node examples/wallet.mjs
 
 It also receives the coins that wait for the wallet. On Zenon, a transfer counts only after
 its recipient has received it. Run it after the faucet has sent more coins, or to collect
-what a shop has earned.
+what a shop has earned. Each transfer needs a proof of work, so a hundred sales take a few
+minutes.
+
+This makes another wallet, for example for an AI agent. It writes the words into a new file for
+`node --env-file=other.env` and prints the address:
+
+```sh
+node examples/wallet.mjs create other.env
+```
 
 The faucet also gives QSR. If you lock some of it for the wallet, its payments need no proof
 of work and leave at once. 12 QSR are enough for one payment at a time:
@@ -84,9 +92,16 @@ wallet with a little ZNN, for example the one from above.
    node examples/certificate.mjs
    ```
 
-3. Create a `.env` file with the lines for the current public testnet from
-   [.env.example](../.env.example). Remove the `#` at the start of each line. Set
-   `ZENON_PAY_TO` to the testnet address that receives the payment.
+3. Write the settings into `.env`, with the testnet address that receives the payment. It can
+   be the second account of your wallet. `ZENON_ACCOUNT_INDEX=1 node examples/wallet.mjs` shows
+   it.
+
+   ```sh
+   node examples/settings.mjs .env z1...
+   ```
+
+   Shops and buyers never choose a network by themselves. The lines with `ACK` say in your name that
+   this is only a testnet, and that nothing proves which network its node is on.
 
 4. Start the server.
 
@@ -133,9 +148,9 @@ every payment has an outcome.
 ## Pay in every other way
 
 One more command pays in every way that this repository offers, with the wallet from above. It
-buys from shops with Express, Hono, Fastify, Flask, FastAPI and Go. It pays for MCP tools, for the
-work of another agent, for credits and for a prepaid grant with 100 requests. The programs are
-the ones of the pages, as they stand there.
+buys from shops with Express, Hono, Fastify, Flask, FastAPI and Go, also as an AI agent. It pays
+for MCP tools, for the work of another agent, for credits and for a prepaid grant with 100
+requests. The programs are the ones of the pages, as they stand there.
 
 ```sh
 npm ci --ignore-scripts --prefix test-support/official-packages

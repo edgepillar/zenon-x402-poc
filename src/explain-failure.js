@@ -1,4 +1,4 @@
-const SETTINGS = 'The network settings are missing or do not match. Copy the lines for the current public testnet from .env.example into .env';
+const SETTINGS = 'The network settings are missing or do not match. The command examples/settings.mjs writes those of the public testnet into a file';
 const NETWORK = 'The node is on another network than the one that this version knows. The public testnet is reset from time to time. '
   + 'See "When the network was reset" in docs/PUBLIC_TESTNET_PAYMENT.md';
 const NODE = 'The Zenon node did not answer as expected. Try again in a minute';
@@ -30,6 +30,7 @@ const SENTENCES = new Map([
   [({ address, port }) => `Nothing answers at ${address}:${port}. Start that program first`, ['ECONNREFUSED']],
   [({ port }) => `Another program uses the port ${port}. Stop it, or choose another port`, ['EADDRINUSE']],
   [({ path }) => `The file ${path} is missing`, ['ENOENT']],
+  [({ path }) => `The file ${path} exists already`, ['EEXIST']],
   [({ message }) => message, ['spending_limit']],
 ].flatMap(([sentence, codes]) => codes.map(code => [code, sentence])));
 

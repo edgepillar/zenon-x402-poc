@@ -13,8 +13,12 @@ Both programs need these packages:
 npm install @a2a-js/sdk@1.3.0 @x402/core@2.23.0 express github:edgepillar/zenon-x402-poc
 ```
 
-They also need the lines for the current public testnet from [.env.example](../.env.example), for
-example with `node --env-file=network.env`.
+They also need the settings of the public testnet. This writes them into a file for
+`node --env-file=network.env`:
+
+```sh
+node node_modules/zenon-x402-poc/examples/settings.mjs network.env
+```
 
 ## The agent that sells
 

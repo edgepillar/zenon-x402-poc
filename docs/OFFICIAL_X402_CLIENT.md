@@ -22,10 +22,13 @@ It works like `fetch`. If the seller asks for a payment, it pays and returns the
 paid request. After a lost connection, and while the network needs more time, it sends the same
 payment again, for up to ten minutes. All modules on these pages have types for TypeScript.
 
-The environment needs the lines for the current public testnet from
-[.env.example](../.env.example), for example with `node --env-file=.env`, and the words of a
-test wallet in `ZENON_MNEMONIC`. [One command](PUBLIC_TESTNET_PAYMENT.md) makes such a wallet
-and shows how to get free test coins.
+The program needs the settings of the public testnet, and the words of a test wallet in
+`ZENON_MNEMONIC`. [One command](PUBLIC_TESTNET_PAYMENT.md) makes such a wallet and shows how to
+get free test coins. This one writes the settings into a file for `node --env-file=.env`:
+
+```sh
+node node_modules/zenon-x402-poc/examples/settings.mjs .env
+```
 
 - **Limits.** The wallet never spends more than `limits` allows, in atomic units: here
   0.001 ZNN for one payment and 0.01 ZNN in 24 hours. It refuses every token without an
@@ -58,7 +61,8 @@ and shows how to get free test coins.
 - **Next.js.** The build of Next.js has to [leave this repository
   out](OFFICIAL_X402_SERVER.md#with-nextjs). It has no wallet, so call `createZenonFetch` only
   inside of a route.
-- **MCP.** An agent pays for [the tools of an MCP server](PAID_MCP_TOOLS.md) in the same way.
+- **AI agents.** They can buy with [a wallet of their own](AGENT_WALLET.md), and pay for [the tools
+  of an MCP server](PAID_MCP_TOOLS.md) in the same way.
 
 ## What your program has bought
 

@@ -1,8 +1,8 @@
 // Runs the programs of the pages about x402 as they stand there: the Express shop of
 // docs/OFFICIAL_X402_SERVER.md with the buyer of docs/OFFICIAL_X402_CLIENT.md, the paid tool of
-// docs/PAID_MCP_TOOLS.md with its agent, and both agents of docs/PAID_AGENTS.md. It also checks
-// our types with theirs. The official packages have a folder of their own, because this
-// repository does not depend on them:
+// docs/PAID_MCP_TOOLS.md with its agent, the wallet of docs/AGENT_WALLET.md, and both agents of
+// docs/PAID_AGENTS.md. It also checks our types with theirs. The official packages have a folder
+// of their own, because this repository does not depend on them:
 //
 //   npm ci --ignore-scripts --prefix test-support/official-packages
 import assert from 'node:assert/strict';
@@ -231,6 +231,48 @@ test('the agent buys a call of the paid tool', options, async t => {
 
   project.write('tools.mjs', tools, CHECK);
   assert.equal((await project.purchase('agent.mjs')).includes('All about Zenon'), true);
+});
+
+test('an agent with a wallet buys from a shop', options, async t => {
+  const { Client, StdioClientTransport } = await officialMcp();
+  const project = await openProject(t), PORT = String(await freePort()), [server, app] = serverPrograms();
+  const [program] = officialProgramsOf('AGENT_WALLET.md', []);
+  project.write('shop.mjs', server, app, LISTEN);
+  await project.start('shop.mjs', { PORT, ...project.server }).ready('Selling');
+  project.write('agent-wallet.mjs', program);
+  const client = new Client({ name: 'agent', version: '1.0.0' }), disturbances = [];
+  client.onerror = error => { disturbances.push(error.message); };
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: ['--env-file=network.env', 'agent-wallet.mjs'], cwd: project.folder,
+    env: { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }, stderr: 'ignore',
+  }));
+  const call = async (name, input) => {
+    const { content: [{ text }], isError = false } = await client.callTool({ name, arguments: input });
+    return [text, isError];
+  };
+  const url = `https://127.0.0.1:${PORT}/report`;
+  assert.deepEqual(JSON.parse((await call('list_purchases'))[0]), []);
+  assert.match((await call('fetch_and_pay', { url: `https://127.0.0.1:${PORT}/nothing` }))[0], /^Status 404\n\n/);
+  assert.equal(project.node.published.length, 0);
+
+  const [bought] = await call('fetch_and_pay', { url }), [{ hash }] = project.node.published;
+  assert.equal(bought, `Status 200\nPaid with the transaction ${hash}\n\n{"report":"..."}`);
+  const [purchase, ...others] = JSON.parse((await call('list_purchases'))[0]);
+  assert.deepEqual([purchase.url, purchase.outcome, purchase.transaction, others.length], [url, 'paid', hash, 0]);
+
+  // The wallet allows ten of these purchases a day. The agent learns why the next one fails.
+  for (let index = 0; index < 9; index += 1) assert.match((await call('fetch_and_pay', { url }))[0], /^Status 200\nPaid /);
+  assert.deepEqual(await call('fetch_and_pay', { url }), [
+    'The price is 100000, and 1000000 of the 1000000 for 24 hours are already spent or reserved', true,
+  ]);
+  assert.equal((await call('fetch_and_pay', { url: url.replace('https', 'http') }))[1], true);
+  assert.equal(project.node.published.length, 10);
+  assert.deepEqual(disturbances, []);
+
+  // It ends with its client.
+  const orphan = project.start('agent-wallet.mjs', { ZENON_MNEMONIC: mnemonic });
+  assert.equal(await Promise.race([orphan.exit, sleep(20_000, 'still running', { ref: false })]), 0);
 });
 
 test('an agent pays another one for a task', options, async t => {

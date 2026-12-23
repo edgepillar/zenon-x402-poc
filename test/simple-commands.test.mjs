@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { get } from 'node:https';
 import { join } from 'node:path';
 import test from 'node:test';
+import { parseEnv } from 'node:util';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { HTTPFacilitatorClient } from '@x402/core/server';
 import * as sdk from 'znn-typescript-sdk';
@@ -20,7 +21,7 @@ import {
   selectOperatorTrustedTestnetPolicy,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { asset, createLab, mnemonic, network } from '../test-support/command-lab.mjs';
-import { PAYEE, freePort } from '../test-support/workspace.mjs';
+import { PAYEE, freePort, isPrivate } from '../test-support/workspace.mjs';
 
 const payer = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(0).getAddress().toString();
 
@@ -312,27 +313,35 @@ test('the wallet command receives coins, and fused QSR replaces the proof of wor
   const wallet = (...args) => start('examples/wallet.mjs', args, { ZENON_MNEMONIC: mnemonic });
   const wait = 'This can take a minute', advice = 'With 12 fused QSR, one payment at a time needs no proof of work';
   assert.match(await wallet('fuse', '9').failure(), /^Stopped: Usage: /m);
+
+  // A new wallet needs no network. Its words are in a file that only its owner can read.
+  const [made] = await wallet('create', 'new.env').output(), file = join(directory, 'new.env');
+  const { ZENON_MNEMONIC: words } = parseEnv(readFileSync(file, 'utf8'));
+  assert.equal(made, `The new wallet is in new.env. Its address: ${sdk.KeyStore.fromMnemonic(words).getKeyPair(0).getAddress()}`);
+  assert.equal(isPrivate(file), true);
+  assert.match(await wallet('create', 'new.env').failure(), /^Stopped: The file .*new\.env exists already$/m);
+  assert.equal(parseEnv(readFileSync(file, 'utf8')).ZENON_MNEMONIC, words);
   assert.deepEqual(await wallet().output(), [`Address: ${payer}`, 'Balance: 0 ZNN and 0 QSR', 'Fused: 0 QSR', advice]);
 
-  node.give(payer, '150000000');
+  for (const amount of ['100000000', '50000000']) node.give(payer, amount);
   node.give(payer, '2000000000', sdk.QSR_ZTS.toString());
   assert.deepEqual((await wallet('fuse', '12').output()).slice(1), [
-    `Receiving 1.5 ZNN. ${wait}`, `Receiving 20 QSR. ${wait}`, `Fusing 12 QSR. ${wait}`, 'Balance: 1.5 ZNN and 8 QSR', 'Fused: 12 QSR',
+    `Receiving 1.5 ZNN and 20 QSR in 3 transfers. ${wait}`, `Fusing 12 QSR. ${wait}`, 'Balance: 1.5 ZNN and 8 QSR', 'Fused: 12 QSR',
   ]);
   // The Plasma is for this wallet, not for another one.
-  assert.deepEqual(Buffer.from(node.published[2].data, 'base64').subarray(-20), sdk.Address.parse(payer).getBytes());
+  assert.deepEqual(Buffer.from(node.published[3].data, 'base64').subarray(-20), sdk.Address.parse(payer).getBytes());
   assert.match(await wallet('fuse', '10').failure(), /^Stopped: The wallet has only 8 QSR$/m);
 
   const shop = start('examples/official-server.mjs', [], { PORT, ...server });
   await shop.ready('Selling ');
   await start('src/buyer-cli.js', [`https://127.0.0.1:${PORT}/paid`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath }).output();
   await shop.stop();
-  assert.deepEqual(node.published.map(({ difficulty }) => difficulty > 0), [true, true, true, false]);
+  assert.deepEqual(node.published.map(({ difficulty }) => difficulty > 0), [true, true, true, true, false]);
 
   const [first, ...rest] = await wallet('purchases').output();
   assert.match(first, new RegExp(`^20\\d\\d-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d  paid 0.00000001 ZNN for https://127.0.0.1:${PORT}/paid$`));
   assert.deepEqual(rest, [
-    '  One JSON document', `  https://explorer.testnet.zenon.info/transaction/${node.published[3].hash}`, 'Paid: 0.00000001 ZNN',
+    '  One JSON document', `  https://explorer.testnet.zenon.info/transaction/${node.published[4].hash}`, 'Paid: 0.00000001 ZNN',
   ]);
   // A seller chooses the texts of an offer. They do not control the terminal.
   const other = join(directory, 'other'), accepted = { amount: '7', asset: 'zts1other', payTo: PAYEE };

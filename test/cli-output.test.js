@@ -152,7 +152,7 @@ function dynamicPlasmaEnv(overrides = {}) {
 }
 
 const MISSING_SETTINGS = 'The network settings are missing or do not match. '
-  + 'Copy the lines for the current public testnet from .env.example into .env';
+  + 'The command examples/settings.mjs writes those of the public testnet into a file';
 
 test('buyer CLI emits one fixed failure line without diagnostics',
   { timeout: 10_000 }, async () => {

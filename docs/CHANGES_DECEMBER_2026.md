@@ -106,6 +106,23 @@ Windows does not let a program sync a folder, and the proof of work of the SDK d
 work now, and the [tests of these parts](../.github/workflows/installed-tests.yml) run on Windows and
 macOS after every change.
 
+**A shop collects its money faster.** On Zenon, each payment needs a block of its recipient, and the
+wallet waited about ten seconds for each. The network takes many blocks of one account at once, so
+the wallet now sends them one after the other and waits only for the last.
+
+**Several facilitators no longer write over each other.** Copies of a shop on one computer share the
+records of its payments. If the same payment reached two of them at the same moment, one could write
+back what it had read before the other one changed it, and answered with an error. A payment still
+counted only once. Now they take turns for each payment.
+
+**An AI agent can have a wallet.** Agents could pay for the tools of an MCP server, but not for a
+website or an API. [A small MCP server](AGENT_WALLET.md) now lets any agent buy from every shop that
+takes ZNN, within the limits of its owner.
+
+**One command writes the settings.** Every guide asked its reader to copy seven lines out of a file
+and to remove a sign in front of each. [The command](../examples/settings.mjs) writes them. Shops and
+buyers still never choose a network by themselves.
+
 **A certificate needs no `openssl`.** Small Linux systems and Windows often do not have it, and its
 command line was the longest one of the guides. The one of macOS also made keys that everybody on
 the computer could read. Now [one short command](../examples/certificate.mjs) makes the certificate.
@@ -134,7 +151,8 @@ failed.
 and the network shows only a hash of the offer. So the owner of an agent could see that it had
 paid, but not for what. The wallet now
 [keeps a line for each payment](OFFICIAL_X402_CLIENT.md#what-your-program-has-bought), which also
-proves what the transaction paid for.
+proves what the transaction paid for. A shop sees
+[what it has sold](OFFICIAL_X402_SERVER.md#what-you-have-sold) on each day.
 
 **A program pays with one line.** The official `fetch` wrapper leaves lost connections and
 late confirmations to the program. [`createZenonFetch`](OFFICIAL_X402_CLIENT.md) takes

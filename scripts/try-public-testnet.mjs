@@ -27,7 +27,7 @@ import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trus
 import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 import { ROOT, createProject, createStarter, programsOf } from '../test-support/command-lab.mjs';
 import { freePort } from '../test-support/workspace.mjs';
-import { LISTEN, ORDINARY_MCP_CLIENT, SHOW, axiosBuyer, honoAndFastify } from '../test-support/programs.mjs';
+import { LISTEN, SHOW, axiosBuyer, honoAndFastify, mcpClient } from '../test-support/programs.mjs';
 
 const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/';
 const PRICE = '100000', ENOUGH_QSR = 1_200_000_000n; // The Plasma of one payment.
@@ -101,15 +101,15 @@ async function findBlock(hash) {
 /** The line that says why a program has stopped. The other lines can name folders of this computer. */
 function reasonOf(error) {
   const text = explainFailure(error) ?? error.message;
-  const [, reason] = /^(?:[A-Z]\w*Error|[\w ]*[Ss]topped)(?: \[\w+\])?: (.+)$/m.exec(text) ?? [null, text.split('\n', 1)[0]];
+  const [, reason] = /^(?:\w*Error|[\w ]*[Ss]topped)(?: \[\w+\])?: (.+)$/m.exec(text) ?? [null, text.split('\n', 1)[0]];
   return (explainFailure({ message: reason }) ?? reason).replaceAll(process.cwd(), '.');
 }
 
 const chosen = process.argv.slice(2).map(Number), results = [];
 let number = 0;
 /**
- * Tries one way to pay. `run` can return the transactions, or a reason why this way has to wait.
- * `check` sees what the network has.
+ * Tries one way to pay. `run` can return the transactions, or a reason why this way has to wait,
+ * and add facts to the result. `check` sees what the network has.
  */
 async function attempt(way, page, run, check = () => {}) {
   number += 1;
@@ -119,7 +119,7 @@ async function attempt(way, page, run, check = () => {}) {
   print(`${number}. ${way}`);
   openProject(String(number));
   try {
-    const outcome = await Promise.race([run(), sleep(PATIENCE_MS, null, { ref: false }).then(() => {
+    const outcome = await Promise.race([run(result), sleep(PATIENCE_MS, null, { ref: false }).then(() => {
       throw new Error('It took too long');
     })]);
     if (typeof outcome === 'string') {
@@ -195,10 +195,9 @@ const startExpress = () => express ??= (async () => {
 
 try {
   print(`${buyer.address} pays ${showCoins(PRICE, 'ZNN')} each time, and ${seller.address} sells. Both are yours.`);
-  for (const { hash, amount, coin } of (await buyer.status()).waiting) {
-    print(`Receiving ${showCoins(amount, coin)}`);
-    await buyer.receive(hash);
-  }
+  const { waiting } = await buyer.status();
+  for (const { amount, coin } of waiting) print(`Receiving ${showCoins(amount, coin)}`);
+  await buyer.receive(...waiting.map(({ hash }) => hash));
   const { balance: { ZNN, QSR }, fused } = await buyer.status();
   print(`The buyer has ${showCoins(ZNN, 'ZNN')} and ${showCoins(QSR, 'QSR')}. ${showCoins(fused, 'QSR')} more are fused.\n`);
 
@@ -226,8 +225,14 @@ try {
   await attempt('An ordinary MCP client buys one through the proxy', 'PAID_MCP_TOOLS.md', async () => {
     write('tools.mjs', tools);
     write('proxy.mjs', proxy);
-    write('ordinary.mjs', ORDINARY_MCP_CLIENT);
+    write('ordinary.mjs', mcpClient(['proxy.mjs', process.execPath, '--env-file=network.env', 'tools.mjs'], 'report', { about: 'Zenon' }));
     assert((await start(inProject('ordinary.mjs'), [], { ...network, ...WALLET }).output()).includes('All about Zenon'));
+  });
+  await attempt('An AI agent with a wallet buys from an Express shop', 'AGENT_WALLET.md', async () => {
+    write('agent-wallet.mjs', programsOf('AGENT_WALLET.md', [])[0]);
+    write('agent.mjs', mcpClient(['agent-wallet.mjs'], 'fetch_and_pay', { url: `${await startExpress()}/report` }));
+    const output = await start(inProject('agent.mjs'), [], { ...network, ...WALLET }).output();
+    assert(output.includes('Status 200') && output.includes('{"report":"..."}'), output.join('\n'));
   });
   await attempt('An agent pays another one for a task over A2A', 'PAID_AGENTS.md', async () => {
     const PORT = String(await freePort());
@@ -291,7 +296,7 @@ try {
     await buyReport(`https://127.0.0.1:${port}`);
   });
 
-  await attempt('One payment buys 100 requests from a prepaid provider', 'PREPAID_PROVIDER.md', async () => {
+  await attempt('One payment buys 100 requests from a prepaid provider', 'PREPAID_PROVIDER.md', async result => {
     if (process.platform === 'win32' || process.versions.node.split('.')[0] !== '24') return 'The provider needs Node.js 24 on Linux or macOS';
     const [shop, purchase, settings] = ['my-shop', 'my-purchase', 'settings.json'].map(inProject), port = await freePort();
     const buy = (...args) => start('src/prepaid-buyer-cli.js', args, WALLET).output();
@@ -305,10 +310,26 @@ try {
     const provider = start('src/issued-provider-run-cli.js', [shop]);
     await provider.ready('Waiting for the payment');
     await buy('buy', purchase, join(shop, 'offer.json'), PRICE);
+    await buy('use', purchase, '60');
+
+    // Another process serves the rest of the grant. It also repeats every result for nothing.
+    await provider.kill();
+    const successor = start('src/issued-provider-run-cli.js', [shop]);
+    await successor.ready('Serving ');
+    await buy('use', purchase, '40');
+    const path = join(purchase, 'results.jsonl'), results = readFileSync(path, 'utf8');
+    writeFileSync(path, '');
     await buy('use', purchase, '100');
-    const lines = readFileSync(join(purchase, 'results.jsonl'), 'utf8').trim().split('\n');
-    assert.equal(new Set(lines.map(line => JSON.stringify(JSON.parse(line).result))).size, 100);
-    await provider.stop();
+    assert.equal(readFileSync(path, 'utf8'), results);
+    await successor.stop();
+    const { readLedger } = await import('../test-support/issued-provider-native-fixture.mjs');
+    const { grants } = readLedger(JSON.parse(readFileSync(join(shop, 'provider.json'), 'utf8'))).ledger.state;
+    result.facts = {
+      grants: grants.map(({ consumedUnits, heldUnits }) => ({ consumedUnits, heldUnits })),
+      differentResults: new Set(results.trim().split('\n').map(line => JSON.stringify(JSON.parse(line).result))).size,
+      restartedAfter: 60, repeated: 100,
+    };
+    assert.deepEqual([result.facts.grants, result.facts.differentResults], [[{ consumedUnits: 100, heldUnits: 0 }], 100]);
     return [JSON.parse(readFileSync(join(purchase, 'payment.json'), 'utf8')).payload.transaction.hash];
   });
 
@@ -321,11 +342,11 @@ try {
     await buyReport(await startExpress());
   }, ({ difficulty }) => assert.equal(difficulty, 0, 'The payment had a proof of work'));
   await attempt('The seller receives what it has earned', 'PUBLIC_TESTNET_PAYMENT.md', async () => {
-    const { waiting: [transfer], balance: { ZNN: before } } = await seller.status();
-    if (transfer === undefined) return 'Nothing waits for the seller';
-    await seller.receive(transfer.hash);
-    assert.equal((await seller.status()).balance.ZNN, before + transfer.amount);
-    return [transfer.hash];
+    const { waiting: transfers, balance: { ZNN: before } } = await seller.status(), hashes = transfers.map(({ hash }) => hash);
+    if (hashes.length === 0) return 'Nothing waits for the seller';
+    await seller.receive(...hashes);
+    assert.equal((await seller.status()).balance.ZNN, transfers.reduce((sum, { amount }) => sum + amount, before));
+    return hashes;
   });
 } catch (error) {
   print(`Stopped: ${reasonOf(error)}`);

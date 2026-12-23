@@ -2,7 +2,7 @@
 
 An MCP server gives tools to AI agents. With the official x402 package for MCP it can ask for
 a payment for each call, and an agent can pay in ZNN without a person. This works only on the
-testnet.
+testnet. To let an agent buy from websites and APIs, [give it a wallet](AGENT_WALLET.md).
 
 The programs below need these packages:
 
@@ -10,8 +10,11 @@ The programs below need these packages:
 npm install @x402/mcp@2.23.0 @x402/core@2.23.0 @modelcontextprotocol/sdk zod@3 github:edgepillar/zenon-x402-poc
 ```
 
-They also need the lines for the current public testnet from [.env.example](../.env.example).
-Save them as `network.env`.
+They also need the settings of the public testnet. This writes them into `network.env`:
+
+```sh
+node node_modules/zenon-x402-poc/examples/settings.mjs network.env
+```
 
 ## Sell a tool
 
@@ -155,7 +158,8 @@ claude mcp add reports -- node --env-file=network.env --env-file=wallet.env payi
 ```
 
 The client starts the program, so `ZENON_MNEMONIC` has to be in a file, here `wallet.env`. Use
-a wallet that has nothing but test coins.
+a wallet that has nothing but test coins. [One command](AGENT_WALLET.md#connect-it-to-the-agent)
+makes such a file with a new wallet.
 
 The model behind the client decides which tools it calls. The limits of the wallet are what
 keeps it from spending more, so choose them with care.
