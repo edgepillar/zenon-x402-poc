@@ -261,14 +261,15 @@ test('an agent pays another one for a task', options, async t => {
     ['https://agent.example', `https://127.0.0.1:${PORT}`], ['z1...', PAYEE], ['maxTimeoutSeconds: 60', 'maxTimeoutSeconds: 1'],
   ]);
   project.write('seller.mjs', seller, CHECK, LISTEN);
-  project.write('buyer.mjs', buyer);
+  // The page says that the report stays in the task.
+  project.write('buyer.mjs', buyer, "console.log('Later:', (await seller.getTask({ id: task.id })).artifacts[0].parts[0].content.value);");
   await project.start('seller.mjs', { PORT, ...project.server }).ready('Selling');
   project.node.hold(true);
   const purchase = project.purchase('buyer.mjs');
   await project.waitUntil(() => project.node.published.length > 0);
   await sleep(3_000);
   project.node.hold(false);
-  assert.equal((await purchase).includes('payment-completed All about Zenon'), true);
+  assert.deepEqual((await purchase).slice(-2), ['payment-completed All about Zenon', 'Later: All about Zenon']);
 });
 
 test('an ordinary MCP client pays through the proxy until the limit of the day', options, async t => {
