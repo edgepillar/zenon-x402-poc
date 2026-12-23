@@ -20,7 +20,7 @@ const reply = await fetchWithPayment('https://seller.example/report');
 
 It works like `fetch`. If the seller asks for a payment, it pays and returns the reply to the
 paid request. After a lost connection, and while the network needs more time, it sends the same
-payment again, for up to ten minutes.
+payment again, for up to ten minutes. All modules on these pages have types for TypeScript.
 
 The environment needs the lines for the current public testnet from
 [.env.example](../.env.example), for example with `node --env-file=.env`, and the words of a

@@ -1,0 +1,31 @@
+import type { PaymentPayload, PaymentRequired, PaymentRequirements, SettleResponse } from '@x402/core/types';
+
+/** What a wallet may spend of one token, in atomic units. */
+export interface SpendingLimit {
+  /** The most for one payment. */
+  payment?: string;
+  /** The most in 24 hours. */
+  day?: string;
+}
+
+export interface ZenonWalletOptions {
+  /** One entry for each token that the wallet may use, by its token standard (`zts1...`). */
+  limits: Record<string, SpendingLimit>;
+  /** The settings of the network, and the words of the wallet in `ZENON_MNEMONIC`. `process.env` by default. */
+  environment?: Record<string, string | undefined>;
+  accountIndex?: number;
+  /** Where the wallet keeps its payments. `.runtime/payments` by default. */
+  folder?: string;
+}
+
+/** Keeps each payment until it has an outcome, and pays for one request after the other. */
+export interface ZenonWallet {
+  createPaymentPayload(paymentRequired: PaymentRequired, accepted?: PaymentRequirements): Promise<PaymentPayload>;
+  /** The file of a payment that has no outcome yet, or null. */
+  unfinished(payment: PaymentPayload): string | null;
+  /** The request with this payment has ended, with the receipt of the server if there is one. */
+  finish(payment: PaymentPayload, receipt?: SettleResponse): Promise<void>;
+}
+
+/** Opens the wallet of a program that pays on its own. */
+export function openZenonWallet(options: ZenonWalletOptions): ZenonWallet;

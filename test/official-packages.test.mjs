@@ -1,16 +1,18 @@
 // Runs the programs of the pages about x402 as they stand there: the Express shop of
 // docs/OFFICIAL_X402_SERVER.md with the buyer of docs/OFFICIAL_X402_CLIENT.md, and the paid
-// tool of docs/PAID_MCP_TOOLS.md with its agent. The official packages have a folder of their
-// own, because this repository does not depend on them:
+// tool of docs/PAID_MCP_TOOLS.md with its agent. It also checks our types with theirs. The
+// official packages have a folder of their own, because this repository does not depend on
+// them:
 //
 //   npm ci --ignore-scripts --prefix test-support/official-packages
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { ROOT, createLab, mnemonic } from '../test-support/command-lab.mjs';
-import { PAYEE, freePort } from '../test-support/issued-provider-native-fixture.mjs';
+import { PAYEE, createWorkspace, freePort } from '../test-support/issued-provider-native-fixture.mjs';
 
 const FOLDER = join(ROOT, 'test-support', 'official-packages'), PACKAGES = join(FOLDER, 'node_modules');
 const PRICE = '100000';
@@ -32,15 +34,21 @@ async function officialMcp() {
   return { ...await load('index.js'), ...await load('stdio.js') };
 }
 
-/** A facilitator, and a project with the packages of a reader. */
+/** The project of a reader, with all packages. */
+function createProject(directory) {
+  const project = join(directory, 'project'), modules = join(project, 'node_modules');
+  mkdirSync(modules, { recursive: true });
+  for (const name of readdirSync(PACKAGES)) if (!name.startsWith('.')) symlinkSync(join(PACKAGES, name), join(modules, name));
+  symlinkSync(ROOT, join(modules, 'zenon-x402-poc'));
+  return project;
+}
+
+/** Such a project next to a facilitator. */
 async function openProject(t) {
   const lab = await createLab(t), FACILITATOR_PORT = String(await freePort());
   lab.node.setBalance(10n * BigInt(PRICE));
   await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
-  const project = join(lab.directory, 'project'), modules = join(project, 'node_modules');
-  mkdirSync(modules, { recursive: true });
-  for (const name of ['@modelcontextprotocol', '@x402', 'express', 'zod']) symlinkSync(join(PACKAGES, name), join(modules, name));
-  symlinkSync(ROOT, join(modules, 'zenon-x402-poc'));
+  const project = createProject(lab.directory);
   return {
     ...lab,
     folder: project,
@@ -107,4 +115,23 @@ test('an ordinary MCP client pays through the proxy until the limit of the day',
   assert.equal(project.node.published.length, 2);
   // Nothing but the protocol comes through the pipe.
   assert.deepEqual(disturbances, []);
+});
+
+test('TypeScript programs can use the same modules', options, async t => {
+  const project = createProject(createWorkspace(t).directory);
+  copyFileSync(join(FOLDER, 'types.ts'), join(project, 'types.ts'));
+  writeFileSync(join(project, 'package.json'), '{ "type": "module" }');
+  // The links have to count as one installation, where all packages share the official types.
+  const { stdout, status } = spawnSync(process.execPath, [
+    'node_modules/typescript/bin/tsc', '--noEmit', '--strict', '--module', 'nodenext', '--target', 'es2024', '--types', 'node',
+    '--preserveSymlinks', 'types.ts',
+  ], { cwd: project, encoding: 'utf8' });
+  assert.deepEqual([stdout, status], ['', 0]);
+  // The types name everything that the modules export, and nothing else.
+  const program = readFileSync(join(FOLDER, 'types.ts'), 'utf8');
+  for (const [, name] of program.matchAll(/zenon-x402-poc\/src\/([\w-]+)\.js/g)) {
+    const text = readFileSync(join(ROOT, 'src', `${name}.d.ts`), 'utf8'), module = await import(join(ROOT, 'src', `${name}.js`));
+    const declared = [...text.matchAll(/^export (?:class|function) (\w+)/gm)].map(([, exported]) => exported);
+    assert.deepEqual(declared.sort(), Object.keys(module).sort(), name);
+  }
 });
