@@ -351,15 +351,20 @@ bind its reply to both.
 
 ## Open questions
 
-- **Network identifier.** The namespace needs a registration. A reference that contains
-  the start of the genesis hash, as Bitcoin has it, would also separate a testnet from
-  the one before its reset. `extra.zenonChain` could go then.
+The x402 repository has a specification for a similar network since 8 December 2026:
+[Atto](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_atto.md)
+has no fees either, a chain for each account, and a proof of work. It answers some of these
+questions.
+
+- **Network identifier.** The namespace needs a registration. For Atto, a pending one was
+  enough. A reference that contains the start of the genesis hash, as Bitcoin has it, would
+  also separate a testnet from the one before its reset. `extra.zenonChain` could go then.
 - **Payment flow.** x402 prefers `authorization`: verify, run the handler, settle. The
   client then pays nothing if the handler fails. On Zenon the account of the client would be
   locked until the handler is done, and the risk moves to the seller, because another block of
-  the client can invalidate the payment meanwhile.
+  the client can invalidate the payment meanwhile. Atto uses this flow and names the risk.
 - **Validity window.** A maximum age of the acknowledged momentum could give payments
-  an expiry that the facilitator enforces.
+  an expiry that the facilitator enforces. Atto does this with the time in its block.
 - **Fields without a use.** Every field of an x402 payment should be necessary. A final version
   drops `extra.poc`, `extra.settlement` and `payload.intentDigest`, which repeats `data`.
 
