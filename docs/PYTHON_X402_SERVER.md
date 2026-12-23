@@ -100,11 +100,52 @@ def report():
 Then [buy the report](OFFICIAL_X402_CLIENT.md) from `https://127.0.0.1:8402/report`. The buyer
 can be a Python program too. It pays [through a proxy](OFFICIAL_X402_CLIENT.md#from-other-languages).
 
-- **FastAPI.** The class works there too, with `x402ResourceServer`, `HTTPFacilitatorClient` and
-  the middleware from `x402.http.middleware.fastapi`.
 - **Next to USDC.** Give the server both facilitators and both schemes, as in
   [this shop](OFFICIAL_X402_SERVER.md#next-to-usdc).
 - **Status 500.** The offer has a mistake. The log says which one.
 - **Lost replies.** A payment succeeds once. A buyer who lost the reply and sends the same
   payment again gets 402 with the reason `duplicate_settlement`. Keep your replies by the hash of
   the payment, `payload["transaction"]["hash"]`, if you want to send them again.
+
+## With FastAPI
+
+The class is the same. Install FastAPI in the place of Flask:
+
+```sh
+pip install "x402[httpx]==2.32.0" fastapi uvicorn
+```
+
+This is the shop:
+
+```python
+from fastapi import FastAPI
+from x402 import x402ResourceServer
+from x402.http import FacilitatorConfig, HTTPFacilitatorClient
+from x402.http.middleware.fastapi import payment_middleware
+
+from zenon_x402 import ExactZenonServerScheme
+
+facilitator = HTTPFacilitatorClient(FacilitatorConfig(url="http://127.0.0.1:8403", timeout=90))
+server = x402ResourceServer(facilitator).register("zenon:testnet", ExactZenonServerScheme())
+
+app = FastAPI()
+app.middleware("http")(payment_middleware({
+    "GET /report": {
+        "accepts": {
+            "scheme": "exact", "network": "zenon:testnet", "pay_to": "z1...", "max_timeout_seconds": 60,
+            "price": {"amount": "100000", "asset": "zts1znnxxxxxxxxxxxxx9z4ulx"},
+        },
+    },
+}, server))
+
+
+@app.get("/report")
+def report():
+    return {"report": "..."}
+```
+
+Start it with
+
+```sh
+uvicorn shop:app --port 8402 --ssl-certfile tls-cert.pem --ssl-keyfile tls-key.pem
+```

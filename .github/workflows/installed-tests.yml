@@ -43,12 +43,19 @@ jobs:
       - name: Install the official x402 packages for that test
         run: npm ci --ignore-scripts --no-audit --no-fund --prefix test-support/official-packages
 
-      # Another one runs the shop of the page for Python.
+      # Another one runs the shops of the page for Python.
       - name: Install the official Python package for that test
         run: |
           python3 -m venv test-support/official-python/.venv
           test-support/official-python/.venv/bin/pip install --require-hashes --only-binary :all: \
             -r test-support/official-python/requirements.txt
+
+      # And one builds the shop of the page for Go. The hashes are in go.sum.
+      - name: Download the official Go package for that test
+        working-directory: test-support/official-go
+        run: |
+          echo "$GOROOT_1_26_X64/bin" >> "$GITHUB_PATH"
+          "$GOROOT_1_26_X64/bin/go" mod download
 
       # No test uses a live node or a real key. Python tests run in the
       # service credit integration workflow.

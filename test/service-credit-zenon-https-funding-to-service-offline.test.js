@@ -678,6 +678,8 @@ function tlsMaterial(directory, resources) {
   });
   assert.equal(generated.status, 0, 'SYNTHETIC_TLS_GENERATION_FAILED');
   assert.equal(generated.error, undefined, 'SYNTHETIC_TLS_GENERATION_FAILED');
+  // The openssl of macOS writes the key so that everybody can read it.
+  chmodSync(keyPath, 0o600);
   resources.retainFixturePath(configurationPath);
   resources.retainFixturePath(keyPath);
   resources.retainFixturePath(certificatePath, { publicCertificate: true });

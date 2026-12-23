@@ -1,0 +1,154 @@
+# Sell for ZNN from Go
+
+A shop with the official [Go package of x402](https://github.com/x402-foundation/x402/tree/main/go)
+can take ZNN. It needs one small file. [The facilitator](OFFICIAL_X402_SERVER.md#the-facilitator),
+which checks the payments, is a Node.js program of this repository and runs next to the shop. This
+works only on the testnet.
+
+1. Follow steps 1 to 3 of [the first payment](PUBLIC_TESTNET_PAYMENT.md#step-by-step). They
+   install this repository, make a certificate and fill `.env`. Then start the facilitator.
+
+   ```sh
+   node src/facilitator-cli.js
+   ```
+
+2. Make a folder for the shop, copy `tls-cert.pem` and `tls-key.pem` into it, and start a module
+   there. The package needs Go 1.26.10 or later.
+
+   ```sh
+   go mod init shop
+   ```
+
+3. Save this as `zenon.go`.
+
+```go
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"maps"
+	"net/http"
+	"regexp"
+
+	x402 "github.com/x402-foundation/x402/go/v2"
+	"github.com/x402-foundation/x402/go/v2/http/nethttp"
+	"github.com/x402-foundation/x402/go/v2/types"
+)
+
+var address = regexp.MustCompile("^z1[0-9a-z]{38}$")
+
+// ExactZenonScheme is Zenon for the official x402 server in Go.
+type ExactZenonScheme struct{}
+
+func (ExactZenonScheme) Scheme() string { return "exact" }
+
+func (ExactZenonScheme) DefaultAssetTransferMethod() string {
+	return x402.SDKDefaultAssetTransferMethod
+}
+
+func (ExactZenonScheme) PaymentFlows() map[string]x402.PaymentFlowConfig {
+	return map[string]x402.PaymentFlowConfig{x402.SDKDefaultAssetTransferMethod: {
+		Supported: []x402.PaymentFlowName{x402.PaymentFlowUpfront}, Default: x402.PaymentFlowUpfront,
+	}}
+}
+
+// ParsePrice takes a token and its atomic units, because ZNN has no fixed value in dollars.
+func (ExactZenonScheme) ParsePrice(price x402.Price, _ x402.Network) (x402.AssetAmount, error) {
+	amount, ok := price.(x402.AssetAmount)
+	if !ok {
+		return amount, errors.New("the price has to be an x402.AssetAmount")
+	}
+	return amount, nil
+}
+
+// EnhancePaymentRequirements adds the chain, which the facilitator names.
+func (ExactZenonScheme) EnhancePaymentRequirements(
+	_ context.Context, offer types.PaymentRequirements, kind types.SupportedKind, _ []string,
+) (types.PaymentRequirements, error) {
+	if !address.MatchString(offer.PayTo) {
+		return offer, errors.New("PayTo has to be the address that receives the money")
+	}
+	extra := map[string]any{}
+	maps.Copy(extra, kind.Extra)
+	maps.Copy(extra, offer.Extra)
+	offer.Extra = extra
+	return offer, nil
+}
+
+// CheckResource refuses a payment that its buyer signed for another address of this shop.
+func CheckResource(shop http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if header := r.Header.Get("PAYMENT-SIGNATURE"); header != "" {
+			var payment struct {
+				Resource struct {
+					URL string `json:"url"`
+				} `json:"resource"`
+			}
+			content, _ := base64.StdEncoding.DecodeString(header)
+			if json.Unmarshal(content, &payment) != nil || payment.Resource.URL != nethttp.NewNetHTTPAdapter(r).GetURL() {
+				http.Error(w, "invalid_exact_zenon_resource_mismatch", http.StatusPaymentRequired)
+				return
+			}
+		}
+		shop.ServeHTTP(w, r)
+	})
+}
+```
+
+4. Save this as `main.go`, and write the address that receives the money into `PayTo`.
+
+```go
+package main
+
+import (
+	"log"
+	"net/http"
+	"time"
+
+	x402 "github.com/x402-foundation/x402/go/v2"
+	x402http "github.com/x402-foundation/x402/go/v2/http"
+	"github.com/x402-foundation/x402/go/v2/http/nethttp"
+)
+
+func main() {
+	shop := http.NewServeMux()
+	shop.HandleFunc("GET /report", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"report":"..."}`))
+	})
+
+	// The facilitator waits up to 60 seconds for the network. Its answer needs a little more.
+	timeout := 90 * time.Second
+	pay := nethttp.X402Payment(nethttp.Config{
+		Facilitator: x402http.NewHTTPFacilitatorClient(&x402http.FacilitatorConfig{URL: "http://127.0.0.1:8403", Timeout: timeout}),
+		Timeout:     timeout,
+		Schemes:     []nethttp.SchemeConfig{{Network: "zenon:testnet", Server: ExactZenonScheme{}}},
+		Routes: x402http.RoutesConfig{"GET /report": {Accepts: x402http.PaymentOptions{{
+			Scheme: "exact", Network: "zenon:testnet", PayTo: "z1...", MaxTimeoutSeconds: 60,
+			Price: x402.AssetAmount{Amount: "100000", Asset: "zts1znnxxxxxxxxxxxxx9z4ulx"},
+		}}}},
+	})
+	log.Fatal(http.ListenAndServeTLS("127.0.0.1:8402", "tls-cert.pem", "tls-key.pem", CheckResource(pay(shop))))
+}
+```
+
+5. Start the shop.
+
+   ```sh
+   go get github.com/x402-foundation/x402/go/v2@v2.35.0
+   ```
+
+   ```sh
+   go run .
+   ```
+
+Then [buy the report](OFFICIAL_X402_CLIENT.md) from `https://127.0.0.1:8402/report`. A buyer in Go
+pays [through a proxy](OFFICIAL_X402_CLIENT.md#from-other-languages).
+
+- **Next to USDC.** Use `Facilitators` in the place of `Facilitator`, add the scheme for the other
+  network to `Schemes`, and add its offer to `Accepts`.
+- **Lost replies.** A payment succeeds once. A buyer who lost the reply and sends the same
+  payment again gets 402 with the reason `duplicate_settlement`.

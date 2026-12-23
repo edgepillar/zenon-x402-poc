@@ -135,6 +135,60 @@ test('a shop can take USDC and ZNN, and use extensions of x402', options, async 
   assert.deepEqual(Object.keys(usdc.settled[0].extensions), ['bazaar', 'payment-identifier']);
 });
 
+const HONO_AND_FASTIFY = `
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:https';
+import { serve } from '@hono/node-server';
+import { x402ResourceServer } from '@x402/core/server';
+import { paymentMiddleware as payFastify } from '@x402/fastify';
+import { paymentMiddleware as payHono } from '@x402/hono';
+import Fastify from 'fastify';
+import { Hono } from 'hono';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
+import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
+
+const { PORTS, TLS_CERT_FILE, TLS_KEY_FILE } = process.env, [honoPort, fastifyPort] = PORTS.split(',').map(Number);
+const tls = { cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE) };
+const server = new x402ResourceServer(createZenonFacilitator()).register('zenon:testnet', new ExactZenonServerScheme());
+const price = { amount: '${PRICE}', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' };
+const routes = { 'GET /report': { accepts: { scheme: 'exact', network: 'zenon:testnet', payTo: '${PAYEE}', maxTimeoutSeconds: 60, price } } };
+
+const hono = new Hono();
+hono.use(payHono(routes, server));
+hono.get('/report', context => context.json({ report: 'from Hono' }));
+serve({ fetch: hono.fetch, port: honoPort, hostname: '127.0.0.1', createServer, serverOptions: tls });
+const fastify = Fastify({ https: tls });
+payFastify(fastify, routes, server);
+fastify.get('/report', async () => ({ report: 'from Fastify' }));
+await fastify.listen({ port: fastifyPort, host: '127.0.0.1' });
+console.log('Selling');
+`;
+const AXIOS_BUYER = `
+import { wrapAxiosWithPayment } from '@x402/axios';
+import { x402Client } from '@x402/core/client';
+import axios from 'axios';
+import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
+import { openZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
+
+const network = 'zenon:testnet', asset = 'zts1znnxxxxxxxxxxxxx9z4ulx';
+const wallet = openZenonWallet({ limits: { [asset]: { payment: '${PRICE}' } } });
+const client = new x402Client().setSpendControls({ allowedAssets: [{ network, asset }] }).register(network, new ExactZenonScheme(wallet));
+for (const port of process.env.PORTS.split(',')) {
+  const { status, data } = await wrapAxiosWithPayment(axios.create(), client).get('https://127.0.0.1:' + port + '/report');
+  console.log(status, data.report);
+}
+`;
+
+test('shops with Hono and Fastify sell to a buyer with axios', options, async t => {
+  const project = await openProject(t), PORTS = (await Promise.all([freePort(), freePort()])).join();
+  project.write('shops.mjs', HONO_AND_FASTIFY);
+  project.write('axios-buyer.mjs', AXIOS_BUYER);
+  await project.start('shops.mjs', { PORTS, ...project.server }).ready('Selling');
+  const output = await project.start('axios-buyer.mjs', { PORTS, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }).output();
+  assert.deepEqual(output.filter(line => /^\d/.test(line)), ['200 from Hono', '200 from Fastify']);
+  assert.deepEqual(project.node.published.map(({ toAddress, amount }) => [toAddress, amount]), Array(2).fill([PAYEE, PRICE]));
+});
+
 // The server of a stranger must never see the wallet of the agent.
 const CHECK = "if (process.env.ZENON_MNEMONIC !== undefined) throw new Error('This server sees the wallet');";
 

@@ -63,7 +63,7 @@ wallet with a little ZNN, for example the one from above.
 2. Create a certificate for this computer. A live payment needs HTTPS.
 
    ```sh
-   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout tls-key.pem -out tls-cert.pem
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -days 30 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout tls-key.pem -out tls-cert.pem
    ```
 
 3. Create a `.env` file with the lines for the current public testnet from

@@ -17,7 +17,7 @@ Everything here works only on the testnet.
 | --- | --- |
 | see a real payment | [One command](docs/PUBLIC_TESTNET_PAYMENT.md) makes one with free test coins |
 | pay from your own program | [A `fetch` that pays](docs/OFFICIAL_X402_CLIENT.md), within limits that you set, and [a proxy for other languages](docs/OFFICIAL_X402_CLIENT.md#from-other-languages) |
-| take ZNN in your server | [The official x402 server](docs/OFFICIAL_X402_SERVER.md), for example with Express, also [next to USDC](docs/OFFICIAL_X402_SERVER.md#next-to-usdc) or [from Python](docs/PYTHON_X402_SERVER.md) |
+| take ZNN in your server | [The official x402 server](docs/OFFICIAL_X402_SERVER.md), for example with Express, also [next to USDC](docs/OFFICIAL_X402_SERVER.md#next-to-usdc), from [Python](docs/PYTHON_X402_SERVER.md) or from [Go](docs/GO_X402_SERVER.md) |
 | sell tools to AI agents, or buy them | [Paid MCP tools](docs/PAID_MCP_TOOLS.md), with a proxy for clients that cannot pay |
 | sell many requests for one payment | [Credits](docs/CREDITS.md), which renew themselves |
 | sell to one buyer with a complete record | [A prepaid provider](docs/PREPAID_PROVIDER.md) and [its buyer](docs/PREPAID_BUYER.md) |
