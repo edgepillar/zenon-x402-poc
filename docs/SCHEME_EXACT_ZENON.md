@@ -369,5 +369,9 @@ the network: rule 10, and whether the chain has the acknowledged momentum. A
 [test](../test/scheme-exact-zenon-draft.test.mjs) recomputes the example from the rules
 above, without the code of this repository.
 
+On 23 December 2026, payments [on the public testnet](PUBLIC_TESTNET_PAYMENT.md#what-this-does-and-does-not-show)
+followed this draft. Their records have every block, its proof of work and the salt, so everybody can
+check them.
+
 Our servers can also [repeat a reply](OFFICIAL_X402_SERVER.md) without an identifier. The same
 payment is enough, because only the client knows its salt.
