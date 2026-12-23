@@ -16,8 +16,7 @@ const client = new x402Client()
 
 The client part exists in this repository. [`ExactZenonScheme`](../src/x402-exact-zenon-client-scheme.js)
 takes an `ExactZenonClient`, which holds the wallet and the chain policy, instead
-of a bare signer. The [example](../examples/official-client.mjs) shows a complete
-payment.
+of a bare signer. The [page for buyers](OFFICIAL_X402_CLIENT.md) shows how a program uses it.
 
 - The official client pays only in tokens that `setSpendControls` allows. ZNN is
   not pegged to the dollar, so the scheme names no default asset.
@@ -26,8 +25,9 @@ payment.
 - One challenge is paid once. If the reply is unclear, send the same payment again.
   [`StoredZenonPayments`](../src/stored-zenon-payments.js) keeps it for a program that
   may stop in between.
-- Pay one offer at a time with each wallet. Each block of a Zenon account builds on
+- Pay one offer at a time with each account. Each block of a Zenon account builds on
   the one before it, so the provider refuses the second of two parallel payments.
+  `StoredZenonPayments` makes the payments of one program take turns.
 
 Server:
 

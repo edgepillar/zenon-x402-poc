@@ -49,9 +49,12 @@ export async function prepareBuyerCli({
 }
 
 /** Pays once. The payment stays in a file until it has an outcome, so a restart sends the same one. */
-async function payOnce({ client, paidFetch, reconcilePayment }, url, onOutput) {
-  const { StoredZenonPayments } = await import('./stored-zenon-payments.js');
-  const wallet = new StoredZenonPayments(client);
+async function payOnce({ client, paidFetch, reconcilePayment }, url, limits, onOutput) {
+  const [{ StoredZenonPayments }, { resolveZenonAsset }] = await Promise.all([
+    import('./stored-zenon-payments.js'), import('./zenon-payment.js'),
+  ]);
+  const { asset, ...limit } = limits;
+  const wallet = new StoredZenonPayments(client, { limits: { [await resolveZenonAsset(asset)]: limit } });
   try {
     let result = await paidFetch(url, wallet);
     const deadline = performance.now() + WAIT_MS;
@@ -68,6 +71,7 @@ async function payOnce({ client, paidFetch, reconcilePayment }, url, onOutput) {
     return result;
   } catch (error) {
     if (error.recoveryHandle !== undefined) onOutput(UNFINISHED_LINE);
+    if (error.code === 'spending_limit') onOutput(error.message);
     throw error;
   }
 }
@@ -87,8 +91,9 @@ export async function runBuyerCli({
     ...(loadRuntime === undefined ? {} : { loadRuntime }),
   });
   const url = argv[2] ?? env.RESOURCE_URL ?? 'http://127.0.0.1:8402/paid';
+  const limits = { asset: env.ZENON_ASSET || 'ZNN', payment: argv[3] ?? '1', day: env.ZENON_DAILY_LIMIT || undefined };
   const { client, mode, paidFetch, operatorTrust } = prepared;
-  const result = mode === 'mock' ? await paidFetch(url, client) : await payOnce(prepared, url, onOutput);
+  const result = mode === 'mock' ? await paidFetch(url, client) : await payOnce(prepared, url, limits, onOutput);
   const body = await result.response.text();
   if (mode === 'mock') {
     onOutput('HTTP:', result.response.status);

@@ -20,11 +20,12 @@ const { policy, rpcUrl, warning } = selectOperatorTrustedExecutionPolicy(env);
 console.error(warning);
 
 // The official client pays only in the tokens listed here, up to the limit.
-const allowedAssets = [{ network, asset: await resolveZenonAsset('ZNN'), maxAmountPerPayment: limit }];
+const asset = await resolveZenonAsset('ZNN'), allowedAssets = [{ network, asset, maxAmountPerPayment: limit }];
 // Until a payment has an outcome, it stays in `.runtime/payments`, and the next start
-// sends the same one again.
+// sends the same one again. The wallet can also limit what it spends in 24 hours.
 const wallet = new StoredZenonPayments(
   new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment: env }),
+  { limits: { [asset]: { day: env.ZENON_DAILY_LIMIT || undefined } } },
 );
 const client = new x402HTTPClient(
   new x402Client().setSpendControls({ allowedAssets }).register(network, new ExactZenonScheme(wallet)),

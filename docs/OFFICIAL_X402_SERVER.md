@@ -43,9 +43,27 @@ const server = new x402ResourceServer(facilitator)
   .register('zenon:testnet', new ExactZenonServerScheme());
 ```
 
-The official middlewares take such a server object. The
-[example](../examples/official-server.mjs) shows the complete code for a plain Node
-server, without a framework.
+The [example](../examples/official-server.mjs) shows the complete code for a plain Node
+server. The official middlewares take the same server object, for example with Express:
+
+```js
+import express from 'express';
+import { paymentMiddleware } from '@x402/express';
+
+const app = express();
+app.use(paymentMiddleware({
+  'GET /report': {
+    accepts: {
+      scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60,
+      price: { amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
+    },
+  },
+}, server));
+app.get('/report', (request, response) => { response.json({ report: '...' }); });
+```
+
+The offer has to name an HTTPS address. If a proxy in front of Express ends TLS, add
+`app.set('trust proxy', 1)`.
 
 Start the facilitator in the folder of your project. It reads the `.env` file there and
 keeps its journal in `.runtime/facilitator`.
@@ -72,7 +90,9 @@ node node_modules/zenon-x402-poc/src/facilitator-cli.js
   [`PaidReplies`](../src/x402-paid-replies.js) in a SQLite file, which belongs to one
   process. With `acceptUsedPayments` around the facilitator client, the same payment gets
   the same reply again. Your handler does not run a second time. `forget(before)` removes
-  old replies.
+  old replies. Behind a middleware, the id of the payment is
+  `decodePaymentSignatureHeader(header).payload.transaction.hash`, with the
+  `PAYMENT-SIGNATURE` header and the function from `@x402/core/http`.
 - **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price
   asks for more momentums. The buyer sends the same payment again until they exist,
   as the [example client](../examples/official-client.mjs) does.
@@ -114,5 +134,6 @@ three confirmations, two buyers at the same time, a node that is away, and a pay
 a stranger copied from the network. The buyer gets the same reply again after a restart of
 both servers. Without its journal, the facilitator refuses the used payment.
 
-It uses `@x402/core` 2.23.0. On 23 December 2026 it also passed with 2.35.0. The
-framework middlewares and a real payment are not part of it.
+It uses `@x402/core` 2.23.0. On 23 December 2026 it also passed with 2.35.0. On the same
+day the official Express and Hono middleware sold on this node to the official `fetch`
+wrapper, in both versions. A real payment is not part of it.
