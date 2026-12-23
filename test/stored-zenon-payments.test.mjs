@@ -79,6 +79,7 @@ test('a refused payment, or one for an old offer, stays if the network may have 
     await assert.rejects(pay('2'), /^Error: The offer has changed since the payment in .*Ask the seller/);
     assert.deepEqual(await pay('1'), first);
   }
+  await payments.finish(first);
   wallet.isPublished = async payment => {
     assert.deepEqual(payment, first);
     return false;
@@ -91,24 +92,25 @@ test('a refused payment, or one for an old offer, stays if the network may have 
   assert.deepEqual(readdirSync(folder), []);
 });
 
-test('payments for several resources wait for each other', async t => {
+test('requests at the same time get a payment each and take turns', async t => {
   const wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder: createFolder(t) });
   const pay = name => payments.createPaymentPayload({ ...challengeOf(offer('1')), resource: { url: `${url}/${name}` } });
-  const attempts = ['a', 'a', 'b', 'c'].map(pay);
-  const first = await attempts[0];
-  assert.deepEqual(await attempts[1], first);
+  // The first two can have different contents, although their address is the same.
+  const attempts = ['a', 'a', 'b'].map(pay), first = await attempts[0];
   await sleep(700);
   assert.equal(wallet.signed, 1);
-  // The first one can be sent again meanwhile.
+  // The network needs more time, so the first request is sent again. It keeps its payment.
+  await payments.finish(first, { success: false, errorReason: 'settlement_pending' });
   assert.deepEqual(await pay('a'), first);
   await payments.finish(first, { success: true });
-  const second = await attempts[2];
-  assert.equal(wallet.signed, 2);
+  const second = await attempts[1];
+  assert.deepEqual([second.resource, wallet.signed], [first.resource, 2]);
+  assert.notDeepEqual(second.payload, first.payload);
   // Nobody learns the outcome of the second one. After a while the third one takes its place.
   const longAgo = new Date(Date.now() - 100_000);
   utimesSync(payments.unfinished(second), longAgo, longAgo);
   const noticed = performance.now();
-  assert.equal((await attempts[3]).resource.url, `${url}/c`);
+  assert.equal((await attempts[2]).resource.url, `${url}/b`);
   assert.equal(performance.now() - noticed < 30_000, true);
 });
 

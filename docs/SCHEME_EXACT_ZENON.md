@@ -252,6 +252,9 @@ never a new one. If the payment was used, the facilitator reports `duplicate_set
 A server SHOULD keep its reply to each payment and then send the same reply again. Nobody
 else can ask for it, because only the client knows the salt.
 
+A payment names the resource, but not the method or the body of a request. The server SHOULD
+compare them with those of the first request and refuse another one.
+
 ## Security considerations
 
 - **Another chain.** The block names the chain identifier, and the intent digest also

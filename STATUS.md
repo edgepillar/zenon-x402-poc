@@ -105,7 +105,8 @@ the public faucet for free test coins. It has not made a real payment yet.
 for the payment, and the wallet of every buyer can also
 [limit what it spends in 24 hours](docs/OFFICIAL_X402_CLIENT.md). Payments without an outcome
 count as well, also after a restart and in other programs. Payments that one program starts
-at the same time now take turns. Before, all but one of them failed.
+at the same time now take turns, and each request has its own. Before, all but one of them
+failed.
 
 **The proof of work no longer stops the buyer's program.** A wallet without fused Plasma
 computes one for each payment. The SDK did this on one processor, and the whole program

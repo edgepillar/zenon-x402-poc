@@ -73,7 +73,7 @@ test('only a payment that nobody has seen does not count', async t => {
   // The seller says no. It still has the payment and could send it to the network later.
   await finish(await pay('a', '4'), { success: false, errorReason: 'insufficient_funds' });
   await assert.rejects(pay('a', '7'), spent(7, 4, 10));
-  await pay('a', '3');
+  await finish(await pay('a', '3'));
   // The price is another one now, so the wallet drops its unfinished payment.
   await assert.rejects(pay('a', '4'), spent(4, 7, 10));
   await pay('a', '2');

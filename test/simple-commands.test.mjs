@@ -131,14 +131,15 @@ test('payments do not wait for each other, and a node that is away stops none fo
   for (const { status, success } of await Promise.all(replies)) assert.deepEqual([status, success], [200, true]);
   assert.equal(new Set(node.published.map(({ address }) => address)).size, 2);
 
-  // The payments of one account build on each other. A program may still ask for several at once.
+  // The payments of one account build on each other. A program may still ask for several at
+  // once. Each request has a payment of its own, also if two have the same address.
   const wallet = new StoredZenonPayments(createWallet(lab, 2), { folder: join(lab.directory, 'wallet') });
-  const outcomes = await Promise.all(['a', 'b', 'c'].map(async name => {
+  const outcomes = await Promise.all(['a', 'a', 'b'].map(async name => {
     const { pay } = await preparePayment(lab, `${url}?for=${name}`, wallet);
-    return (await pay()).status;
+    return pay();
   }));
-  assert.deepEqual(outcomes, [200, 200, 200]);
-  assert.equal(node.published.length, 5);
+  assert.deepEqual(outcomes.map(({ status }) => status), [200, 200, 200]);
+  assert.deepEqual(outcomes.map(({ transaction }) => transaction), node.published.slice(2).map(({ hash }) => hash));
   await seller.stop();
   await facilitator.stop();
 });

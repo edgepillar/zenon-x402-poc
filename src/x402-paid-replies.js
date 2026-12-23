@@ -21,9 +21,14 @@ export function acceptUsedPayments(client, isRepeatable = () => true) {
   };
 }
 
+const problem = (status, error) => ({ status, type: TYPE, body: Buffer.from(JSON.stringify({ error })) });
+
 /**
  * Keeps the reply to each payment. The same payment always gets the same reply, and the
  * work behind it is done once. Use it together with `acceptUsedPayments`.
+ *
+ * A payment names the address, not the content of a request. If your resource takes a body,
+ * pass its hash as `request`. The payment of one request then never gets the reply to another.
  *
  * One process owns the file. Without the file, every old payment could buy once more.
  */
@@ -38,39 +43,42 @@ export class PaidReplies {
     database.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = FULL;
-      CREATE TABLE IF NOT EXISTS replies (
-        payment TEXT PRIMARY KEY, at INTEGER NOT NULL, status INTEGER NOT NULL, type TEXT NOT NULL, body BLOB
+      CREATE TABLE IF NOT EXISTS paid_replies (
+        payment TEXT PRIMARY KEY, request TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, type TEXT NOT NULL,
+        body BLOB
       ) STRICT, WITHOUT ROWID;
     `);
     this.#database = database;
-    this.#find = database.prepare('SELECT status, type, body FROM replies WHERE payment = ?');
-    this.#keep = database.prepare('INSERT INTO replies (payment, at, status, type, body) VALUES (?, ?, ?, ?, ?)');
+    this.#find = database.prepare('SELECT request, status, type, body FROM paid_replies WHERE payment = ?');
+    this.#keep = database.prepare('INSERT INTO paid_replies (payment, request, at, status, type, body) VALUES (?, ?, ?, ?, ?, ?)');
   }
 
   /**
    * Answers a settled payment. `handler` returns `{ status, type, body }`. It runs again
    * only if it failed before, or if the process ended before it was done.
    */
-  async serve(payment, handler) {
-    const kept = this.#find.get(payment);
-    if (kept?.body === null) return { status: 410, type: TYPE, body: Buffer.from('{"error":"reply_expired"}') };
-    if (kept !== undefined) return { status: kept.status, type: kept.type, body: Buffer.from(kept.body) };
-    if (!this.#running.has(payment)) {
-      this.#running.set(payment, this.#run(payment, handler).finally(() => this.#running.delete(payment)));
+  async serve(payment, handler, request = '') {
+    const known = this.#find.get(payment) ?? this.#running.get(payment);
+    if (known !== undefined && known.request !== request) return problem(409, 'payment_used_for_another_request');
+    if (known?.body === null) return problem(410, 'reply_expired');
+    if (known?.body !== undefined) return { status: known.status, type: known.type, body: Buffer.from(known.body) };
+    if (known === undefined) {
+      const reply = this.#run(payment, handler, request).finally(() => this.#running.delete(payment));
+      this.#running.set(payment, { request, reply });
     }
-    return this.#running.get(payment);
+    return this.#running.get(payment).reply;
   }
 
-  async #run(payment, handler) {
+  async #run(payment, handler, request) {
     const { status = 200, type = TYPE, body } = await handler();
     const reply = { status, type, body: Buffer.from(body) };
-    if (status < 500) this.#keep.run(payment, Date.now(), status, type, reply.body);
+    if (status < 500) this.#keep.run(payment, request, Date.now(), status, type, reply.body);
     return reply;
   }
 
   /** Forgets the content of replies before this time in milliseconds. Their payments stay used. */
   forget(before) {
-    return Number(this.#database.prepare('UPDATE replies SET body = NULL WHERE at < ? AND body IS NOT NULL').run(before).changes);
+    return Number(this.#database.prepare('UPDATE paid_replies SET body = NULL WHERE at < ? AND body IS NOT NULL').run(before).changes);
   }
 
   close() { this.#database.close(); }

@@ -16,8 +16,8 @@ function openShop(t) {
     replies.close();
     rmSync(directory, { recursive: true });
   });
-  async function ask(payment, run = async () => ({ type: 'text/plain', body: `reply ${served += 1}` })) {
-    const { status, type, body } = await replies.serve(payment, run);
+  async function ask(payment, run = async () => ({ type: 'text/plain', body: `reply ${served += 1}` }), request) {
+    const { status, type, body } = await replies.serve(payment, run, request);
     return [status, type, body.toString()];
   }
   return {
@@ -36,6 +36,15 @@ test('a payment always gets the same reply, and the work is done once', async t 
   assert.deepEqual(await ask(second), [200, 'text/plain', 'reply 2']);
   restart();
   assert.deepEqual(await ask(first), [200, 'text/plain', 'reply 1']);
+});
+
+test('the payment of one request never gets the reply to another', async t => {
+  const { ask, restart } = openShop(t), refused = [409, 'application/json', '{"error":"payment_used_for_another_request"}'];
+  const replies = await Promise.all([ask(first, undefined, 'one'), ask(first, undefined, 'two')]);
+  assert.deepEqual(replies, [[200, 'text/plain', 'reply 1'], refused]);
+  restart();
+  assert.deepEqual([await ask(first, undefined, 'two'), await ask(first)], [refused, refused]);
+  assert.deepEqual(await ask(first, undefined, 'one'), [200, 'text/plain', 'reply 1']);
 });
 
 test('failed work is done again, but a refusal is a reply', async t => {

@@ -44,11 +44,12 @@ and shows how to get free test coins.
   the same address again a few seconds later. The wallet then sends the same payment.
 - **Stops and lost connections.** The wallet keeps each payment in `.runtime/payments` until
   it has an outcome. Call the same address again, also after a restart. Nothing is paid
-  twice.
-- **Several payments at once.** Each block of a Zenon account builds on the one before it.
-  If your program asks for several resources at once, the wallet pays for one after the
-  other. Two programs should not pay from the same account at the same time. Give each its
-  own with `accountIndex`.
+  twice. If a connection breaks and your program goes on, the wallet first waits up to 90
+  seconds, because it cannot know that the first request has ended.
+- **Several requests at once.** Each gets its own payment, also if two have the same address
+  and different contents. Each block of a Zenon account builds on the one before it, so the
+  wallet pays for one after the other. Two programs should not pay from the same account at
+  the same time. Give each its own with `accountIndex`.
 - **Many requests.** Paying for every single request is slow. If the seller offers
   [credits](CREDITS.md), one payment buys many requests.
 
