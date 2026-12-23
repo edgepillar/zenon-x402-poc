@@ -2116,9 +2116,16 @@ export class ExactZenonClient {
     return snapshotLifecycleObservations(CLIENT_LIFECYCLE_OBSERVATIONS.get(this));
   }
 
-  /** Asks a node of the payment's own chain whether it has the transaction. */
-  async isPublished({ accepted, payload: { transaction } }) {
-    return withOwnedZenonSession({
+  /**
+   * What a node of the payment's own chain has in its place: the payment itself (`published`),
+   * another block of the account that a momentum contains (`replaced`), or neither (`open`). A
+   * replaced payment can never succeed.
+   *
+   * This asks for the height of the block. A node finds a block by its hash only after a momentum
+   * has included it.
+   */
+  async placeOf({ accepted, payload: { transaction: { address, height, hash } } }) {
+    const { list: [block] } = await withOwnedZenonSession({
       owner: 'buyer.lookup',
       expectedChainProfile: accepted.extra.zenonChain,
       authenticateChainProfile: this.authenticateChainProfile,
@@ -2127,14 +2134,16 @@ export class ExactZenonClient {
       rpcUrl: this.rpcUrl,
       runtime: this.runtime,
       rpcTimeoutMs: this.rpcTimeoutMs,
-      work: async ({ sdk, zenon }, scope) => await runRead(
+      work: async ({ sdk, zenon }, scope) => runRead(
         scope,
         zenon,
         this.rpcTimeoutMs,
-        'ledger.getAccountBlockByHash',
-        () => zenon.ledger.getAccountBlockByHash(sdk.Hash.parse(transaction.hash)),
-      ) !== null,
+        'ledger.getAccountBlocksByHeight',
+        () => zenon.ledger.getAccountBlocksByHeight(sdk.Address.parse(address), height, 1),
+      ),
     });
+    if (block?.hash.toString() === hash) return 'published';
+    return block?.confirmationDetail ? 'replaced' : 'open';
   }
 
   async createPaymentPayload(paymentRequired, accepted = paymentRequired?.accepts?.[0]) {
@@ -2883,7 +2892,7 @@ export class ExactZenonFacilitator {
       connection,
       callRead,
     );
-    if (checkFrontier) await this.#verifyFrontierState(preflight, connection, callRead);
+    if (checkFrontier && await this.#verifyFrontierState(preflight, connection, callRead)) safetyError('stale_height');
     this.#verifyBalance(await this.#readPayerAccount(preflight, connection, callRead), preflight, connection);
   }
 
@@ -2947,6 +2956,10 @@ export class ExactZenonFacilitator {
     });
   }
 
+  /**
+   * The payment has to be the next block of its account. Returns `true` if it is the newest one
+   * already. Without a momentum, the node does not find it by its hash.
+   */
   async #verifyFrontierState(preflight, connection, callRead) {
     const { sdk, zenon } = connection;
     let frontier;
@@ -2973,6 +2986,7 @@ export class ExactZenonFacilitator {
           !validSafeInteger(acknowledgedHeight)) {
         safetyError('malformed_frontier_account_block');
       }
+      if (frontierHash === preflight.transactionHash) return true;
       if (preflight.block.height !== frontier.height + 1) safetyError('stale_height');
       if (preflight.block.previousHash.toString() !== frontierHash) safetyError('stale_frontier');
       // The network refuses a block that acknowledges an older momentum than
@@ -2990,6 +3004,7 @@ export class ExactZenonFacilitator {
       transactionHash: preflight.transactionHash,
       callRead,
     });
+    return false;
   }
 
   /**
@@ -3167,7 +3182,7 @@ export class ExactZenonFacilitator {
       initialRecord.deliveryState === DELIVERY_STATES.NONE &&
       initialRecord.momentumEvidence.confirmationDetail.numConfirmations <
         minimumMomentumConfirmations;
-    let observed;
+    let observed, isNext = false;
     if (durableSubthresholdInclusion) {
       try {
         observed = await lookup();
@@ -3195,6 +3210,12 @@ export class ExactZenonFacilitator {
           assertJournalRecordMatches(initialRecord, preflight);
           noteRecordEvidence(attempt, initialRecord);
         } else {
+          if (requireUnpublished) {
+            // If the account has moved on, the payment can never succeed, and its payer has to know
+            // that. The check of the balance would only say that the node shows another account.
+            if (await this.#verifyFrontierState(preflight, connection, callRead)) safetyError('payment_already_on_network');
+            isNext = true;
+          }
           this.#verifyBalance(accountObservation, preflight, connection);
         }
       }
@@ -3212,8 +3233,11 @@ export class ExactZenonFacilitator {
         EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED,
       );
     }
-    if (!observed && (!initialRecord || initialRecord.evidenceState === EVIDENCE_STATES.VALIDATED)) {
-      await this.#verifyFrontierState(preflight, connection, callRead);
+    if (!observed && !isNext && (!initialRecord || initialRecord.evidenceState === EVIDENCE_STATES.VALIDATED) &&
+        await this.#verifyFrontierState(preflight, connection, callRead)) {
+      // An earlier attempt has published it and stopped before it could write that down.
+      observed = Object.freeze({ confirmationDetail: null, inclusionObservedAt: null });
+      attempt.evidenceState = strongestEvidenceState(attempt.evidenceState, EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED);
     }
 
     const concurrentlyRecovered = terminalJournalSettlement(requirements, preflight, initialRecord);

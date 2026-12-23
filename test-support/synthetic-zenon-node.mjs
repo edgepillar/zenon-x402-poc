@@ -1,7 +1,8 @@
 // A synthetic Zenon node for the native tests. Every account has one deposit and Plasma.
 // On an `empty` chain it has neither, so each block needs a small proof of work. The node
-// takes the transactions and includes each in the next momentum. It checks no signature,
-// and nothing leaves this computer.
+// takes the transactions and includes each in the next momentum. Like a real node, it finds a
+// block by its hash only after that, and it has one block for each height of an account. It
+// checks no signature, and nothing leaves this computer.
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:https';
 import { WebSocketServer } from 'ws';
@@ -79,6 +80,13 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     - sum(sentBy(account).filter(({ tokenStandard }) => tokenStandard === coin)) : balance);
   /** The contract takes the QSR one momentum after the block that sends it. */
   const fusedBy = account => sum(sentBy(account).filter(({ toAddress, hash }) => toAddress === PLASMA_CONTRACT && included.get(hash) < frontier));
+  const isIncluded = ({ hash }) => included.get(hash) <= frontier;
+  const withConfirmations = found => {
+    const height = included.get(found.hash);
+    return isIncluded(found) ? { ...found, confirmationDetail: {
+      numConfirmations: frontier - height + 1, momentumHeight: height, momentumHash: hashOf(height), momentumTimestamp: height,
+    } } : found;
+  };
   const heightOf = account => (empty ? 0 : 1) + published.filter(({ address }) => address === account).length;
   const token = {
     name: 'Zenon', symbol: 'ZNN', domain: 'zenon.network', totalSupply: '1000', maxSupply: '1000', decimals: 8,
@@ -126,26 +134,39 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
       const list = empty ? transfersTo(account).filter(transfer => !isReceived(transfer)) : [];
       return { count: list.length, list, more: false };
     },
-    'ledger.getUnconfirmedBlocksByAddress': () => ({ count: 0, list: [], more: false }),
+    'ledger.getUnconfirmedBlocksByAddress': ([account]) => {
+      const list = published.filter(sent => sent.address === account && !isIncluded(sent));
+      return { count: list.length, list, more: false };
+    },
+    'ledger.getAccountBlocksByHeight': ([account, first, count]) => {
+      const blocks = [...empty ? [] : [deposit(account)], ...published.filter(({ address }) => address === account)];
+      return { count: blocks.length, list: blocks.slice(first - 1, first - 1 + count).map(withConfirmations), more: false };
+    },
     'ledger.publishRawTransaction': ([transaction]) => {
-      // Like a real node, it accepts a block again as long as no momentum contains it.
-      if (published.some(({ hash }) => hash === transaction.hash)) {
-        return included.get(transaction.hash) <= frontier ? new Error('account-block prevHash exists but it has a cemented block on top of it') : null;
+      const { address, hash, height, previousHash } = transaction;
+      // It accepts a block again as long as no momentum contains it.
+      if (published.some(known => known.hash === hash)) {
+        return isIncluded(transaction) ? new Error('account-block prevHash exists but it has a cemented block on top of it') : null;
       }
+      const { list } = methods['ledger.getAccountBlocksByHeight']([address, 1, Infinity]);
+      if ((list[height - 2]?.hash ?? ZERO_HASH) !== previousHash) return new Error('missing previous');
+      // Of two blocks for the same height, the pool keeps the one with the lower hash.
+      const later = list.slice(height - 1);
+      if (later.some(isIncluded)) return new Error('older than stable identifier');
+      if (later.length > 0 && later[0].hash < hash) return new Error('account-block has a worse hash');
+      for (const lost of later) published.splice(published.findIndex(known => known.hash === lost.hash), 1);
       published.push(block(transaction));
-      if (!held) included.set(transaction.hash, frontier + 1);
+      if (!held) included.set(hash, frontier + 1);
       return null;
     },
-    // The first lookup finds the payment published but not yet included. The
-    // next momentum includes it. More of them arrive only through "advance".
+    // Only a momentum makes a block known by its hash. The first question is too early, but then
+    // the next momentum comes. More of them arrive only through "advance".
     'ledger.getAccountBlockByHash': ([hash]) => {
       const found = published.find(transaction => transaction.hash === hash);
       if (found === undefined) return gifts.find(transfer => transfer.hash === hash) ?? null;
-      const height = included.get(hash) ?? Infinity, numConfirmations = frontier - height + 1;
-      if (numConfirmations < 1 && !held) frontier = height;
-      return { ...found, confirmationDetail: numConfirmations < 1 ? null : {
-        numConfirmations, momentumHeight: height, momentumHash: hashOf(height), momentumTimestamp: height,
-      } };
+      if (isIncluded(found)) return withConfirmations(found);
+      if (!held) frontier = included.get(hash);
+      return null;
     },
   };
   return {

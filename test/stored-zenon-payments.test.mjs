@@ -28,6 +28,7 @@ function createWallet() {
   let signed = 0;
   return {
     get signed() { return signed; },
+    async placeOf() { return 'open'; },
     async createPaymentPayload({ x402Version, resource }, accepted) {
       signed += 1;
       const intentDigest = paymentIntentDigest({ x402Version, resource }, accepted);
@@ -75,21 +76,21 @@ test('a refused payment, or one for an old offer, stays if the network may have 
   const pay = amount => payments.createPaymentPayload(challengeOf(offer(amount)));
   const refuse = payment => payments.finish(payment, { success: false, errorReason: 'insufficient_funds' });
   const first = await pay('1');
-  for (const answer of [async () => true, async () => { throw new Error('the node is away'); }]) {
-    wallet.isPublished = answer;
+  for (const answer of [async () => 'published', async () => { throw new Error('the node is away'); }]) {
+    wallet.placeOf = answer;
     await refuse(first);
     await assert.rejects(pay('2'), /^Error: The offer has changed since the payment in .*Ask the seller/);
     assert.deepEqual(await pay('1'), first);
   }
   await payments.finish(first);
-  wallet.isPublished = async payment => {
+  wallet.placeOf = async payment => {
     assert.deepEqual(payment, first);
-    return false;
+    return 'open';
   };
   const second = await pay('2');
   assert.equal(second.accepted.amount, '2');
   assert.equal(payments.unfinished(first), null);
-  wallet.isPublished = async () => false;
+  wallet.placeOf = async () => 'open';
   await refuse(second);
   assert.equal(payments.unfinished(second), null);
 });
@@ -97,7 +98,7 @@ test('a refused payment, or one for an old offer, stays if the network may have 
 test('the wallet lists what it has paid for', async t => {
   const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder });
   assert.deepEqual(readPurchases(folder), []);
-  wallet.isPublished = async () => false;
+  wallet.placeOf = async () => 'open';
   const pay = async (name, amount, receipt) => {
     const resource = { url: `${url}/${name}`, description: name };
     const payment = await payments.createPaymentPayload({ ...challengeOf(offer(amount)), resource });

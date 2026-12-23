@@ -265,8 +265,8 @@ in the payment with its own resource.
 
 1. The facilitator records the payment, then sends the block with
    `ledger.publishRawTransaction`.
-2. If the answer is unclear, it looks the block up by its hash. It MUST NOT ask for
-   another payment.
+2. If the answer is unclear, it looks the block up by its hash. A node finds it that way only
+   after a momentum has included it. The facilitator MUST NOT ask for another payment.
 3. It reports success when enough momentums confirm the block. `transaction` is the
    block hash, and `payer` is the address.
 4. If that takes longer than `maxTimeoutSeconds`, it reports `settlement_pending` with
@@ -314,6 +314,10 @@ A client cannot tell a lost reply from a lost request. It sends the same payment
 never a new one. If the payment was used, the facilitator reports `duplicate_settlement`, and
 the client has paid without a reply. A server that wants to repeat its reply uses the extension
 [`payment-identifier`](https://github.com/x402-foundation/x402/blob/main/specs/extensions/payment_identifier.md).
+
+A server can also refuse a payment that it has sent. Before a client pays again, it MUST ask a node
+for the block at the `height` of the payment. If that is the payment, the network has it, with or
+without a momentum. If a momentum has another block there, the payment can never succeed.
 
 A payment names the resource, but not the method or the body of a request. The server SHOULD
 bind its reply to both.

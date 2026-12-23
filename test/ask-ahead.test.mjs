@@ -1,32 +1,12 @@
 // A node can be far away. Then a payment takes as long as the questions that wait for each other.
 import assert from 'node:assert/strict';
-import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { createZenonFacilitator } from '../src/zenon-facilitator.js';
-import { openZenonWallet } from '../src/zenon-wallet.js';
-import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE as zenonChain } from '../src/zenon/operator-trusted-testnet-profile.js';
-import { asset, createLab, mnemonic, network } from '../test-support/command-lab.mjs';
-import { PAYEE } from '../test-support/workspace.mjs';
+import { network } from '../test-support/command-lab.mjs';
+import { openShop } from '../test-support/in-process-shop.mjs';
 
-const accepted = {
-  scheme: 'exact', network, asset, amount: '1', payTo: PAYEE, maxTimeoutSeconds: 60,
-  extra: { paymentFlow: 'upfront', poc: true, settlement: 'account-block', zenonChain },
-};
 const PUBLISH = 'ledger.publishRawTransaction';
-
-async function openShop(t) {
-  const lab = await createLab(t), wallet = openZenonWallet({
-    limits: { [asset]: {} }, environment: { ...lab.settings, ZENON_MNEMONIC: mnemonic }, folder: join(lab.directory, 'payments'),
-  });
-  const facilitator = createZenonFacilitator({ environment: lab.settings, folder: join(lab.directory, 'facilitator') });
-  return {
-    ...lab,
-    pay: () => wallet.createPaymentPayload({ x402Version: 2, resource: { url: 'https://shop.example/' }, accepts: [accepted] }, accepted),
-    settle: payment => facilitator.settle(payment, accepted),
-  };
-}
 
 test('a payment waits for the node only seven times before it is published', { timeout: 60_000 }, async t => {
   const { node, pay, settle } = await openShop(t);
@@ -45,8 +25,9 @@ test('an early answer counts once, and the next one is newer', { timeout: 60_000
   node.answerAfter(() => isPublished);
   const result = settle(payment);
   await waitUntil(() => node.rounds()[1]?.[0].length === 9);
-  // The facilitator has asked for this payment. Now somebody else publishes it.
+  // The facilitator has asked for this payment. Now somebody else publishes it, and a momentum comes.
   node.call(PUBLISH, [payment.payload.transaction]);
+  node.advance(1);
   answer();
   assert.deepEqual(await result, {
     success: false, transaction: '', network, errorReason: 'invalid_exact_zenon_chain_state', errorMessage: 'payment_already_on_network',

@@ -16,8 +16,8 @@ function openWallet(t, limits) {
   const directory = mkdtempSync(join(tmpdir(), 'limits-')), folder = join(directory, 'payments');
   t.after(() => removeFolder(directory));
   const client = {
-    signed: 0, broken: false, published: false,
-    async isPublished() { return client.published; },
+    signed: 0, broken: false, place: 'open',
+    async placeOf() { return client.place; },
     async createPaymentPayload({ resource }, accepted) {
       if (client.broken) throw new Error('the node is away');
       client.signed += 1;
@@ -41,6 +41,9 @@ test('each payment and each token has its limit', async t => {
   await pay('a', '10');
   await assert.rejects(pay('b', '11'), refusal('The price is 11, but one payment may cost at most 10'));
   await assert.rejects(pay('b', '1', 'zts1other'), refusal('This wallet has no limit for the token zts1other, so it does not pay with it'));
+  for (const amount of ['-5', '0', '', '0x10', ' 5']) {
+    await assert.rejects(pay('b', amount), refusal(`The price ${amount} is not an amount that somebody can pay`));
+  }
   await pay('b', '1000000000000000000000000000000', QSR);
   assert.equal(client.signed, 2);
   // Only a limit for a day needs a database.

@@ -52,8 +52,8 @@ export class StoredZenonPayments {
     return { path, stored: existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null };
   }
 
-  /** Without an answer of the node, a payment counts as published. */
-  async #mayBePublished(payment) { return this.#client.isPublished(payment).catch(() => true); }
+  /** As `ExactZenonClient.placeOf` describes. Without an answer of the node, a payment counts as published. */
+  async #placeOf(payment) { return this.#client.placeOf(payment).catch(() => 'published'); }
 
   #isInUse(path) { return performance.now() - (this.#inUse.get(path) ?? -Infinity) < WAIT_MS; }
 
@@ -76,15 +76,18 @@ export class StoredZenonPayments {
   async #keptFor(paymentRequired, accepted) {
     const { path, stored } = this.#find(paymentRequired.resource, accepted);
     if (stored === null) return null;
-    const { intentDigest, salt } = stored.payload;
-    if (intentDigest === paymentIntentDigest(paymentRequired, accepted, salt)) return stored;
-    if (await this.#mayBePublished(stored)) {
+    const { intentDigest, salt } = stored.payload, place = await this.#placeOf(stored);
+    if (place !== 'replaced' && intentDigest === paymentIntentDigest(paymentRequired, accepted, salt)) return stored;
+    if (place === 'published') {
       throw new Error(`The offer has changed since the payment in ${path}. Ask the seller before you delete it to pay anew`);
     }
-    await this.#limits?.finish(path);
+    await this.#release(path, place);
     rmSync(path);
     return null;
   }
+
+  /** Call this before the file goes. A replaced payment will never cost anything. */
+  async #release(path, place) { return place === 'replaced' ? this.#limits?.cancelFile(path) : this.#limits?.finish(path); }
 
   async #create(paymentRequired, accepted) {
     mkdirSync(this.#folder, { recursive: true, mode: 0o700 });
@@ -132,19 +135,23 @@ export class StoredZenonPayments {
   /**
    * The request with this payment has ended, with the receipt of the server if there is one.
    * The file goes if the payment succeeded, or if the server refused it and the network does
-   * not have it. Then the resource can be paid again. Otherwise the next request uses the
-   * same payment.
+   * not have it. It also goes if another block of the account has taken its place. Then the
+   * resource can be paid again. Otherwise the next request uses the same payment.
    */
   async finish(payment, receipt) {
-    this.#inUse.delete(this.#find(payment.resource, payment.accepted).path);
-    if (receipt?.success !== true) {
-      if (receipt?.errorReason === undefined || receipt.retrySamePayment === true) return;
-      if (UNDECIDED.includes(receipt.errorReason) || await this.#mayBePublished(payment)) return;
-    }
-    const path = this.unfinished(payment);
-    if (path === null) return;
-    await this.#limits?.finish(path);
-    keepPurchase(this.#folder, JSON.parse(readFileSync(path, 'utf8')), receipt);
-    rmSync(path);
+    const { path } = this.#find(payment.resource, payment.accepted);
+    try {
+      if (this.unfinished(payment) === null) return;
+      let place = null;
+      if (receipt?.success !== true) {
+        if (receipt?.errorReason === undefined) return;
+        const isUndecided = receipt.retrySamePayment === true || UNDECIDED.includes(receipt.errorReason);
+        place = await this.#placeOf(payment);
+        if (place === 'published' || (place === 'open' && isUndecided)) return;
+      }
+      await this.#release(path, place);
+      keepPurchase(this.#folder, JSON.parse(readFileSync(path, 'utf8')), receipt);
+      rmSync(path);
+    } finally { this.#inUse.delete(path); }
   }
 }

@@ -60,7 +60,7 @@ function create() {
 
 /** A new payment is safe only if the network never got the refused one. */
 async function giveUp(payment, reason) {
-  if (await openWallet().isPublished(payment)) {
+  if (await openWallet().placeOf(payment) === 'published') {
     throw new Error(`the provider refused the payment (${reason}), but the network has it. Do not pay again`);
   }
   renameSync(path('payment.json'), path(`refused-${payment.payload.transaction.hash}.json`));
