@@ -97,7 +97,8 @@ wallet with a little ZNN, for example the one from above.
 `HTTP status: 200` means that the server's node showed the payment in a momentum
 and the server delivered the document. The payment then also appears in the
 history of the wallet. `HTTP status: 402` means that the server refused or could
-not complete the payment. The usual reason is a wallet without testnet ZNN.
+not complete the payment. If the wallet does not have enough ZNN, both commands stop
+before they sign a payment.
 
 Both commands keep a payment in `.runtime/payments` until it has an outcome. If one of
 them stops early, or says that the payment is not finished, run it again. It then sends

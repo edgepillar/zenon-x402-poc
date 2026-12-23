@@ -19,12 +19,9 @@ import { resolveZenonAsset } from '../src/zenon-payment.js';
 import { createZenonFetch } from '../src/zenon-fetch.js';
 
 const FILE = '.runtime/paying-proxy.txt';
-// These belong to one connection, or to a compression that `fetch` has already undone.
-const SKIPPED = new Set([
-  'host', 'connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'expect',
-  'content-length', 'content-encoding', 'accept-encoding',
-]);
-const passOn = headers => [...headers].filter(([name]) => !SKIPPED.has(name.toLowerCase()));
+// These belong to one connection. `fetch` also asks for its own compression and undoes it.
+const CONNECTION = ['connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'expect', 'content-length'];
+const without = (headers, ...names) => [...headers].filter(([name]) => !CONNECTION.includes(name) && !names.includes(name));
 
 explainFailures();
 loadDotEnv();
@@ -47,11 +44,11 @@ const server = createServer(async (request, response) => {
   try {
     if (!url.startsWith(path)) return response.writeHead(404).end();
     const reply = await pay(url.slice(path.length), {
-      method, headers: passOn(Object.entries(request.headers)), signal: gone.signal,
+      method, headers: without(Object.entries(request.headers), 'host', 'accept-encoding'), signal: gone.signal,
       body: ['GET', 'HEAD'].includes(method) ? undefined : await buffer(request),
     });
     response.statusCode = reply.status;
-    for (const [name, value] of passOn(reply.headers)) response.appendHeader(name, value);
+    for (const [name, value] of without(reply.headers, 'content-encoding')) response.appendHeader(name, value);
     return reply.body === null ? response.end() : await pipeline(Readable.fromWeb(reply.body), response);
   } catch (error) {
     if (response.headersSent || gone.signal.aborted) return response.destroy();

@@ -1950,6 +1950,9 @@ export class ExactZenonClient {
   /**
    * `salted: false` makes a payment without a salt, for a receiver that knows only this
    * older format. Then anybody who sees the block can present the payment as well.
+   *
+   * With `checksBalance: true`, a wallet without enough money fails before the proof of work,
+   * which can take a minute.
    */
   constructor({
     mnemonic,
@@ -1963,6 +1966,7 @@ export class ExactZenonClient {
     lifecycleObserver,
     expectedPayer,
     salted = true,
+    checksBalance = false,
   } = {}) {
     const selectedEnvironment = runtimeEnvironment(environment);
     const chainAuthenticator = authenticateChainProfile ?? authenticateNodeNetwork;
@@ -2050,6 +2054,12 @@ export class ExactZenonClient {
       },
       salted: {
         value: salted,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      },
+      checksBalance: {
+        value: checksBalance,
         writable: false,
         configurable: false,
         enumerable: false,
@@ -2196,6 +2206,13 @@ export class ExactZenonClient {
           if (offlineExpectedPayer &&
               keyPair.getAddress().toString() !== offlineExpectedPayer.toString()) {
             safetyError('reset_epoch_wallet_payer_mismatch');
+          }
+          if (this.checksBalance) {
+            const { balanceInfoMap } = await callRead(
+              'ledger.getAccountInfoByAddress', () => zenon.ledger.getAccountInfoByAddress(keyPair.getAddress()),
+            );
+            const balance = balanceInfoMap[accepted.asset]?.balance ?? 0n;
+            if (balance < BigInt(accepted.amount)) safetyError('insufficient_payer_balance');
           }
           const salt = this.salted ? randomBytes(32).toString('hex') : undefined;
           const intentDigest = paymentIntentDigest(paymentRequired, accepted, salt);

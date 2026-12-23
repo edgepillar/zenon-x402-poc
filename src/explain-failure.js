@@ -18,6 +18,9 @@ const SENTENCES = new Map([
   ]],
   [NODE, ['node_connection_unavailable', 'node_health_unavailable', 'node_not_synchronized', 'live_rpc_read_timeout']],
   [WALLET, ['mnemonic_not_configured', 'mnemonic_invalid']],
+  ['The wallet does not have enough coins. docs/PUBLIC_TESTNET_PAYMENT.md shows how to get some for free', [
+    'insufficient_payer_balance',
+  ]],
   [CERTIFICATE, ['DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE']],
   ['ZENON_PAY_TO has to be the address that receives the money', ['ZENON_PAY_TO must be configured for live mode']],
   ['A payment needs an address that starts with https', ['live_resource_requires_https']],

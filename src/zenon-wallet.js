@@ -15,7 +15,8 @@ export function openZenonWallet({ limits, environment = process.env, accountInde
   const { policy, rpcUrl, warning } = selectOperatorTrustedExecutionPolicy(environment);
   process.emitWarning(warning.replace(/^Warning: /, ''));
   useAllProcessors();
-  return new StoredZenonPayments(
-    new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment, accountIndex }), { folder, limits },
-  );
+  const client = new ExactZenonClient({
+    operatorTrustedChainPolicy: policy, rpcUrl, environment, accountIndex, checksBalance: true,
+  });
+  return new StoredZenonPayments(client, { folder, limits });
 }
