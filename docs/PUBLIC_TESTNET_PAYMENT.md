@@ -85,6 +85,10 @@ ask more than 20 questions before the payment is on the network. They now send t
 not depend on each other together, so they wait only seven times. On a synthetic node with the same
 delay, this brought a payment to the network after 2.0 seconds instead of 5.0.
 
+On the public testnet, a buyer needs about 2 seconds without its proof of work, and a shop 1.5. So on
+a laptop with nothing else to do, a payment is on the network after about five seconds, and the next
+momentum usually takes it. On a busy computer the proof of work takes longer.
+
 ## Step by step
 
 These steps run the simple server and buyer of this repository on one computer, each in
@@ -177,8 +181,8 @@ proof of work. It leaves out what your computer does not have, such as Go. The f
 `results.json` then names every transaction.
 
 On 23 December 2026 all 15 ways worked, in eleven minutes on a busy laptop. Most payments took 19
-seconds, which is two momentums. That was before buyers and shops asked their
-[questions together](#how-long-a-payment-takes). Then the seller received its 16 payments with 16 blocks, of which
+seconds, which is two momentums. Since then, buyers and shops need about
+[three seconds less](#how-long-a-payment-takes). Then the seller received its 16 payments with 16 blocks, of which
 up to three were in the same momentum. The [record](evidence/public-testnet-2026-12-23.json) has
 every block and what each payment was for.
 

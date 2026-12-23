@@ -236,7 +236,7 @@ payment. `npm run server` still has a single one, for at most 256 payments.
 
 **A payment reaches the network sooner.** A buyer and a shop ask the node 22 questions before a
 payment is on the network, and each waited for the answer to the one before. At the distance of the
-public node, that took about four seconds, so many payments missed the next momentum. They now send
+public node, that took about four seconds of the ten between two momentums. They now send
 the questions that do not depend on each other [together](PUBLIC_TESTNET_PAYMENT.md#how-long-a-payment-takes).
 Every check is still made, and a check for a change still asks the node again.
 
