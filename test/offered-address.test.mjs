@@ -1,0 +1,26 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { isOfferFor, onlyOwnOffers } from '../src/offered-address.js';
+import { encodeB64Json } from '../src/x402-wire.js';
+
+const ADDRESS = 'https://shop.example/report?day=1';
+
+test('an offer is for the address that the buyer asked for, with or without its query', () => {
+  const offers = [ADDRESS, 'https://shop.example/report', 'https://shop.example/report?day=2', 'https://shop.example/other', 'http://shop.example/report', 'https://other.example/report'];
+  assert.deepEqual(offers.map(url => isOfferFor(ADDRESS, { url })), [true, true, false, false, false, false]);
+});
+
+test('a client that does not look at the address gets no offer of another shop for ZNN', async () => {
+  const ask = ({ status = 402, url = 'https://other.example/report', network = 'zenon:testnet', headers } = {}) => {
+    const challenge = { x402Version: 2, resource: { url }, accepts: [{ network: 'eip155:8453' }, { network }] };
+    const reply = new Response('a body', { status, headers: headers ?? { 'PAYMENT-REQUIRED': encodeB64Json(challenge) } });
+    Object.defineProperty(reply, 'url', { value: ADDRESS });
+    return onlyOwnOffers(async (...call) => { assert.deepEqual(call, [ADDRESS, { method: 'POST' }]); return reply; })(ADDRESS, { method: 'POST' });
+  };
+  await assert.rejects(ask(), { message: `The offer is for https://other.example/report, not for ${ADDRESS}` });
+  // The payment for another coin does not name what it pays for, so its shop may not know its own address.
+  for (const change of [{ url: ADDRESS }, { network: 'eip155:84532' }, { status: 200 }, { headers: {} }]) {
+    assert.equal(await (await ask(change)).text(), 'a body');
+  }
+});

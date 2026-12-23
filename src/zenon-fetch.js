@@ -3,7 +3,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { sha256Hex } from './canonical.js';
 import { explainFailure } from './explain-failure.js';
-import { isOfferFor } from './offered-address.js';
+import { assertOfferFor } from './offered-address.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
 import { openZenonWallet } from './zenon-wallet.js';
 
@@ -60,8 +60,8 @@ export function createZenonFetch(options) {
     const { signal } = request, unpaid = await fetch(request.clone());
     if (unpaid.status !== 402 || !unpaid.headers.has('PAYMENT-REQUIRED')) return unpaid;
     discard(unpaid);
-    const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(name)), { resource } = challenge;
-    if (!isOfferFor(unpaid.url, resource)) throw new Error(`The offer is for ${resource.url}, not for ${unpaid.url}`);
+    const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(name));
+    assertOfferFor(unpaid.url, challenge.resource);
     const payment = await client.createPaymentPayload(challenge).catch(explain), deadline = end ?? performance.now() + PATIENCE_MS;
 
     for (;;) {

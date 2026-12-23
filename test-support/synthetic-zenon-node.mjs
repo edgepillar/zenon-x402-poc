@@ -144,16 +144,15 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     },
     'ledger.publishRawTransaction': ([transaction]) => {
       const { address, hash, height, previousHash } = transaction;
-      // It accepts a block again as long as no momentum contains it.
-      if (published.some(known => known.hash === hash)) {
-        return isIncluded(transaction) ? new Error('account-block prevHash exists but it has a cemented block on top of it') : null;
-      }
       const { list } = methods['ledger.getAccountBlocksByHeight']([address, 1, Infinity]);
-      if ((list[height - 2]?.hash ?? ZERO_HASH) !== previousHash) return new Error('missing previous');
-      // Of two blocks for the same height, the pool keeps the one with the lower hash.
-      const later = list.slice(height - 1);
-      if (later.some(isIncluded)) return new Error('older than stable identifier');
-      if (later.length > 0 && later[0].hash < hash) return new Error('account-block has a worse hash');
+      const isNext = (list[height - 2]?.hash ?? ZERO_HASH) === previousHash, later = list.slice(height - 1);
+      if (later.some(isIncluded)) {
+        return new Error(`account-block ${isNext ? 'prevHash exists but it has a cemented block on top of it' : 'prevHeight is cemented but has different hash'}`);
+      }
+      if (!isNext) return new Error('account-block previous block is missing');
+      // Of two blocks for the same height, the pool keeps the one with the lower hash. The node
+      // does not tell the sender of the other one.
+      if (later.length > 0 && later[0].hash <= hash) return null;
       for (const lost of later) published.splice(published.findIndex(known => known.hash === lost.hash), 1);
       published.push(block(transaction));
       if (!held) included.set(hash, frontier + 1);

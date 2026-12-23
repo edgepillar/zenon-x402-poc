@@ -7,6 +7,7 @@ import {
   HTTPFacilitatorClient, x402HTTPResourceServer, x402ResourceServer, type FacilitatorClient,
 } from '@x402/core/server';
 import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
+import { assertOfferFor, isOfferFor, onlyOwnOffers } from 'zenon-x402-poc/src/offered-address.js';
 import { readPurchases, type Purchase } from 'zenon-x402-poc/src/purchases.js';
 import { readSales, type Sale } from 'zenon-x402-poc/src/sales.js';
 import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey } from 'zenon-x402-poc/src/x402-credits.js';
@@ -26,7 +27,8 @@ const pay: typeof fetch = createZenonFetch({ limits: { [ZNN]: { payment: '100000
 const reply: Response = await pay('https://seller.example/report', { method: 'POST', body: 'a question' });
 const wallet: ZenonWallet = openZenonWallet({ limits: { [ZNN]: {} }, environment: process.env, accountIndex: 1, folder: 'payments' });
 const client = new x402Client().register(network, new ExactZenonScheme(wallet));
-const payToo: typeof fetch = wrapFetchWithPayment(fetch, client);
+const payToo: typeof fetch = wrapFetchWithPayment(onlyOwnOffers(fetch), client);
+if (isOfferFor('https://seller.example/report?day=1', { url: 'https://seller.example/report' })) assertOfferFor('https://a.example', { url: 'https://b.example' });
 const refused: Purchase[] = readPurchases('payments').filter(({ outcome, reason }) => outcome === 'refused' && reason !== undefined);
 // @ts-expect-error A wallet without limits would pay any price.
 openZenonWallet({});
