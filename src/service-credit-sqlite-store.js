@@ -668,6 +668,8 @@ function rejectWalSidecars(configuration) {
 function inspectHotJournal(configuration, uid) {
   try {
     const stat = lstatSync(`${configuration.databasePath}-journal`, { bigint: true });
+    // Its writer removed it after the path was resolved. No path leads to it any more.
+    if (stat.nlink === 0n) return false;
     if (!safeDatabaseFile(stat, uid)) failStore('SERVICE_CREDIT_STORE_UNSAFE_FILE');
     return true;
   } catch (error) {

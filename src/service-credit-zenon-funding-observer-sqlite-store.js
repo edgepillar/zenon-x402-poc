@@ -824,6 +824,8 @@ function inspectSidecars(configuration, uid, creating = false) {
         if (vanished) continue;
         throw error;
       }
+      // Its writer removed it after the path was resolved. No path leads to it any more.
+      if (stat.nlink === 0n) continue;
       if (!safeDatabaseFile(stat, uid)) {
         fail('ZENON_FUNDING_OBSERVER_STORE_UNSAFE_FILE');
       }
