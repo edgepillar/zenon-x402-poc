@@ -1,10 +1,39 @@
 # Make one payment on the public testnet
 
-These steps run the simple server and buyer of this repository on one computer.
-The buyer pays 0.00000001 ZNN for one JSON document. This is a real transaction
-on the public testnet, so use a wallet that you keep only for tests.
+One command makes a real x402 payment, from an empty folder to a receipt. You need
+Node.js 24 or later, `openssl` and a browser. The coins are free and have no value.
 
-You need Node.js 24, a testnet wallet with a little ZNN and `openssl`.
+```sh
+npm ci --ignore-scripts
+```
+
+```sh
+node examples/first-payment.mjs
+```
+
+The command makes a test wallet and prints its address. Open the
+[faucet](https://faucet.zenonhub.io/), ask for ZNN for this address and wait. Everything
+else happens by itself: the command receives the coins, starts a facilitator and a shop on
+your computer, pays 0.001 ZNN with the official x402 client and prints a link to the
+transaction in the public explorer. Both accounts belong to the same wallet, so the coins
+stay yours.
+
+Each block of a wallet without fused Plasma needs a proof of work, about half a minute on
+average on a recent laptop. Allow a few minutes for everything. If the command stops, start
+it again. It continues and does not pay twice for one purchase.
+
+The wallet, the certificate and the receipt are in `.runtime/first-payment`. Use this wallet
+only for tests, because its words are in a plain file there. The other guides can use it too:
+
+```sh
+export ZENON_MNEMONIC="$(cat .runtime/first-payment/wallet.txt)"
+```
+
+## Step by step
+
+These steps run the simple server and buyer of this repository on one computer, each in
+its own terminal. The buyer pays 0.00000001 ZNN for one JSON document. You need a testnet
+wallet with a little ZNN, for example the one from above.
 
 1. Install the locked dependencies.
 
@@ -28,8 +57,8 @@ You need Node.js 24, a testnet wallet with a little ZNN and `openssl`.
    npm run server
    ```
 
-5. Open a second terminal in the same folder. Type the mnemonic of the test wallet
-   there. It is not shown and not stored.
+5. Open a second terminal in the same folder. Set `ZENON_MNEMONIC` as above, or type the
+   mnemonic of another test wallet. It is not shown and not stored.
 
    ```sh
    read -rs ZENON_MNEMONIC && export ZENON_MNEMONIC
@@ -57,9 +86,7 @@ the same payment, so nothing is paid twice. The file also stays if the network h
 payment that the server refuses, or whose offer has changed. Ask the seller before you
 delete it to pay anew.
 
-A wallet without fused Plasma first computes a proof of work. That takes about
-half a minute on average on a recent laptop, sometimes a few minutes. With 12 QSR
-fused for the wallet, one payment at a time needs none.
+With 12 QSR fused for the wallet, one payment at a time needs no proof of work.
 
 The server keeps its settlement journal in `.runtime/`. Keep that folder until
 every payment has an outcome.
@@ -72,8 +99,9 @@ describe how to add it.
 
 ## What this does and does not show
 
-The [test](../test/simple-commands.test.mjs) runs the server and both buyers
-against a synthetic node. On 22 December 2026 they also ran on the public testnet
-with an empty wallet and with publishing blocked. The server refused the payments
-because of the missing balance. A successful payment is not the G1 acceptance of the
-prepaid API credit product. See the [roadmap](ROADMAP.md).
+The [test](../test/simple-commands.test.mjs) runs the first command, the server and both
+buyers against a synthetic node, which also plays the faucet. It interrupts the first
+command during a payment and starts it again. On 22 December 2026 the server and both
+buyers also ran on the public testnet with an empty wallet and with publishing blocked.
+The server refused the payments because of the missing balance. A successful payment is
+not the G1 acceptance of the prepaid API credit product. See the [roadmap](ROADMAP.md).

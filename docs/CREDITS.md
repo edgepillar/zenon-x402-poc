@@ -61,7 +61,9 @@ request.
 [example](../examples/credits-server.mjs) shows the complete code. Three things matter:
 
 - Check the key with `X402Credits.isKey` before you ask for the payment.
-- Wrap the facilitator client in `reopenCredits`, but only for the address of the credits.
+- Wrap the facilitator client in [`acceptUsedPayments`](../src/x402-paid-replies.js), but
+  only for the address of the credits. Then a buyer whose purchase got no reply can send
+  the same payment again.
 - Keep the file. It knows every credit. `forgetReplies(before)` removes only old replies of
   used-up credits.
 

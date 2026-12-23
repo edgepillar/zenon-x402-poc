@@ -38,24 +38,6 @@ export function creditKey(privateKey) {
 }
 
 /**
- * Wraps the facilitator client of a server that sells credits. If the reply to a payment was
- * lost, the buyer sends the same payment again. For `isCredit(url)` this counts as paid,
- * because the same payment always opens the same credit.
- */
-export function reopenCredits(client, isCredit) {
-  return {
-    getSupported: () => client.getSupported(),
-    verify: (payload, requirements) => client.verify(payload, requirements),
-    async settle(payload, requirements) {
-      const result = await client.settle(payload, requirements);
-      if (result.errorReason !== 'duplicate_settlement' || !isCredit(new URL(payload.resource.url))) return result;
-      const { hash: transaction, address: payer } = payload.payload.transaction;
-      return { success: true, transaction, payer, network: requirements.network };
-    },
-  };
-}
-
-/**
  * Credits: a buyer pays once and then makes many requests without waiting for the network.
  *
  * The buyer pays for a resource whose address contains a public key. The payment signs this
@@ -63,6 +45,7 @@ export function reopenCredits(client, isCredit) {
  * charged once. If its reply is lost, the same request gets the same reply again.
  *
  * One process owns the file. It keeps every credit, because a payment must never open two.
+ * `acceptUsedPayments` lets a buyer whose purchase got no reply send the same payment again.
  */
 export class X402Credits {
   #database;

@@ -67,6 +67,12 @@ node node_modules/zenon-x402-poc/src/facilitator-cli.js
   buyer gets 402 with the reason `settlement_pending`. The buyer can send the same
   payment again. It is not taken twice. Both buyers of this repository
   [keep their payment](PUBLIC_TESTNET_PAYMENT.md) for this.
+- **Lost replies.** If your reply gets lost, the buyer has paid and has nothing. The
+  example therefore keeps each reply with
+  [`PaidReplies`](../src/x402-paid-replies.js) in a SQLite file, which belongs to one
+  process. With `acceptUsedPayments` around the facilitator client, the same payment gets
+  the same reply again. Your handler does not run a second time. `forget(before)` removes
+  old replies.
 - **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price
   asks for more momentums. The buyer sends the same payment again until they exist,
   as the [example client](../examples/official-client.mjs) does.
@@ -82,10 +88,10 @@ It settles up to 16 payments at the same time, each with its own connection to t
 node. Others wait for their turn. If the node does not answer in time, only that
 payment fails, and the buyer can send it again.
 
-Each payment buys one delivery. A second one ends with `duplicate_settlement`. The
-facilitator remembers used payments in `.runtime/facilitator`, with one small folder for
-each. Their number does not matter. Keep the folders of recent payments. Without its
-folder, the facilitator refuses a payment that is already on the network.
+Each payment succeeds once. After that, the facilitator answers `duplicate_settlement`. It
+remembers used payments in `.runtime/facilitator`, with one small folder for each. Their
+number does not matter. Keep the folders of recent payments. Without its folder, the
+facilitator refuses a payment that is already on the network.
 
 Problems have the names of the x402 specification where it has one, such as
 `insufficient_funds`. The others start with `invalid_exact_zenon_`. The message next
@@ -104,9 +110,9 @@ The [draft specification](SCHEME_EXACT_ZENON.md) lists all rules and names.
 The [test](../test/simple-commands.test.mjs) starts the facilitator and the example
 server and pays with the official client on a synthetic node with active Dynamic
 Plasma. It covers an empty wallet, a payment for another address, a late inclusion,
-three confirmations, two buyers at the same time, a node that is away, a payment that a
-stranger copied from the network, and a second use of the same payment, also after a
-restart and without the journal.
+three confirmations, two buyers at the same time, a node that is away, and a payment that
+a stranger copied from the network. The buyer gets the same reply again after a restart of
+both servers. Without its journal, the facilitator refuses the used payment.
 
 It uses `@x402/core` 2.23.0. On 23 December 2026 it also passed with 2.35.0. The
 framework middlewares and a real payment are not part of it.
