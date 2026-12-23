@@ -133,7 +133,7 @@ test('a provider and a buyer trade 100 requests with their commands', { timeout:
   // start serves the rest of the grant.
   provider.kill('SIGKILL');
   assert.deepEqual(await provider.exit, ['SIGKILL', '']);
-  await assert.rejects(buy('use', wallet, '1'), /ECONNREFUSED/);
+  await assert.rejects(buy('use', wallet, '1'), /Nothing answers at 127/);
   provider = run();
   assert.equal(await provider.report('Serving '), serving);
   await buy('use', wallet, '40');
