@@ -52,7 +52,7 @@ async function getCoins() {
       failures = 0;
       if (balance >= PRICE) return print(`The wallet has ${znn(balance)}`);
       if (transfer !== undefined) {
-        print(`Receiving ${znn(transfer.amount)}. This can take a few minutes`);
+        print(`Receiving ${znn(transfer.amount)}. This can take a minute`);
         await buyer.receive(transfer.hash);
         continue;
       }
@@ -116,7 +116,7 @@ async function buy() {
   });
   try {
     await shop.line('Selling ');
-    print(`Paying ${znn(PRICE)} for ${url}. This can take a few minutes`);
+    print(`Paying ${znn(PRICE)} for ${url}. This can take a minute`);
     const client = start('examples/official-client.mjs', [url, String(PRICE)], {
       ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: file('tls-cert.pem'),
     });

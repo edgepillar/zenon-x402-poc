@@ -296,7 +296,7 @@ test('the first payment needs only coins from the faucet', { timeout: 120_000 },
 test('the wallet command receives coins, and fused QSR replaces the proof of work', { timeout: 120_000 }, async t => {
   const { node, start, certPath, server } = await createLab(t, { empty: true }), PORT = String(await freePort());
   const wallet = (...args) => start('examples/wallet.mjs', args, { ZENON_MNEMONIC: mnemonic });
-  const wait = 'This can take a few minutes', advice = 'With 12 fused QSR, one payment at a time needs no proof of work';
+  const wait = 'This can take a minute', advice = 'With 12 fused QSR, one payment at a time needs no proof of work';
   assert.match(await wallet('fuse', '9').failure(), /^Stopped: Usage: /m);
   assert.deepEqual(await wallet().output(), [`Address: ${payer}`, 'Balance: 0 ZNN and 0 QSR', 'Fused: 0 QSR', advice]);
 

@@ -42,13 +42,13 @@ try {
   let status = await wallet.status();
   for (; status.waiting.length > 0; status = await wallet.status()) {
     for (const transfer of status.waiting) {
-      print(`Receiving ${showCoins(transfer.amount, transfer.coin)}. This can take a few minutes`);
+      print(`Receiving ${showCoins(transfer.amount, transfer.coin)}. This can take a minute`);
       await wallet.receive(transfer.hash);
     }
   }
   if (amount > 0n) {
     if (status.balance.QSR < amount) throw new Error(`The wallet has only ${showCoins(status.balance.QSR, 'QSR')}`);
-    print(`Fusing ${showCoins(amount, 'QSR')}. This can take a few minutes`);
+    print(`Fusing ${showCoins(amount, 'QSR')}. This can take a minute`);
     await wallet.fuse(amount);
     status = await wallet.status();
   }
