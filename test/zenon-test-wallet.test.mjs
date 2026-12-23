@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import * as sdk from 'znn-typescript-sdk';
 
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
@@ -35,7 +36,7 @@ test('the test wallet receives transfers of its token and gives up on a silent n
   node.hold(true);
   let received = false;
   const receiving = wallet.receive(hash).then(() => { received = true; });
-  while (node.published.length === 0) await new Promise(setImmediate);
+  while (node.published.length === 0) await sleep(5, undefined, { signal: t.signal });
   await wallet.status();
   assert.equal(received, false);
   node.hold(false);

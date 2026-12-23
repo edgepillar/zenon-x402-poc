@@ -18,6 +18,7 @@ Zenon node.
 | Buyers with axios | Yes, with the same scheme | Test |
 | Buyers in other languages | [Through a local proxy](OFFICIAL_X402_CLIENT.md#from-other-languages) | Test with Python |
 | Paid tools over MCP | [Yes](PAID_MCP_TOOLS.md), also for clients that cannot pay | Test |
+| Paid tasks between agents over A2A | [Yes](PAID_AGENTS.md) | Test |
 | Your own facilitator | [Yes](OFFICIAL_X402_SERVER.md#the-facilitator), in the shop or as a program of its own | Test |
 | ZNN next to USDC in one shop | [Yes](OFFICIAL_X402_SERVER.md#next-to-usdc) | Test |
 | Extensions Bazaar and `payment-identifier` | Yes | Test |
@@ -27,7 +28,7 @@ Zenon node.
 | Schemes other than `exact` | No. For many small requests there are [credits](CREDITS.md) | |
 | Public facilitators, such as the one of x402.org | No, they do not know Zenon | |
 | Shops in Java | No. The official Java package speaks only version 1 of x402 | |
-| Payments over A2A, other extensions | Not tried | |
+| Other extensions | Not tried | |
 
 Two things are missing outside of the code:
 

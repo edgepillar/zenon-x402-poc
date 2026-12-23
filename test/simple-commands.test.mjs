@@ -6,7 +6,6 @@ import { readFileSync, readdirSync, rmSync } from 'node:fs';
 import { get } from 'node:https';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { HTTPFacilitatorClient } from '@x402/core/server';
 import * as sdk from 'znn-typescript-sdk';
@@ -48,7 +47,7 @@ for (const script of BUYERS) test(`${script} pays the simple server over HTTPS`,
 });
 
 for (const script of BUYERS) test(`${script} never pays twice, also when it is stopped`, { timeout: 120_000 }, async t => {
-  const { node, directory, certPath, server: settings, start } = await createLab(t), port = await freePort();
+  const { node, directory, certPath, server: settings, start, waitUntil } = await createLab(t), port = await freePort();
   const server = start('src/server-cli.js', [], { PORT: String(port), ...settings });
   await server.ready('Zenon resource server listening.');
   const buy = () => start(script, [`https://127.0.0.1:${port}/paid`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath });
@@ -63,7 +62,7 @@ for (const script of BUYERS) test(`${script} never pays twice, also when it is s
   // The network has the payment, but no momentum includes it yet.
   node.hold(true);
   const stopped = buy();
-  while (node.published.length === 0) await sleep(50);
+  await waitUntil(() => node.published.length > 0);
   await stopped.kill();
   assert.equal(unfinished().length, 1);
   node.hold(false);
@@ -110,7 +109,7 @@ async function preparePayment(lab, url, wallet = createWallet(lab)) {
 }
 
 test('payments do not wait for each other, and a node that is away stops none for good', { timeout: 120_000 }, async t => {
-  const lab = await createLab(t), { node, start } = lab;
+  const lab = await createLab(t), { node, start, waitUntil } = lab;
   const [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), url = `https://127.0.0.1:${PORT}/paid`;
   const facilitator = start('src/facilitator-cli.js', [], { FACILITATOR_PORT, ZENON_RPC_TIMEOUT_MS: '1000' });
   await facilitator.ready('x402 facilitator listening');
@@ -125,7 +124,7 @@ test('payments do not wait for each other, and a node that is away stops none fo
   // The network has both payments before a momentum includes one of them.
   node.hold(true);
   const replies = buyers.map(({ pay }) => pay());
-  while (node.published.length < 2) await sleep(50);
+  await waitUntil(() => node.published.length === 2);
   node.hold(false);
   for (const { status, success } of await Promise.all(replies)) assert.deepEqual([status, success], [200, true]);
   assert.equal(new Set(node.published.map(({ address }) => address)).size, 2);
@@ -229,7 +228,7 @@ test('the official x402 server sells for ZNN through the facilitator command', {
 });
 
 test('one payment buys many requests, also when its first reply is lost', { timeout: 120_000 }, async t => {
-  const { node, directory, certPath, server: settings, start } = await createLab(t);
+  const { node, directory, certPath, server: settings, start, waitUntil } = await createLab(t);
   const [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), origin = `https://127.0.0.1:${PORT}`;
   const facilitator = start('src/facilitator-cli.js', [], { FACILITATOR_PORT });
   await facilitator.ready('x402 facilitator listening');
@@ -248,7 +247,7 @@ test('one payment buys many requests, also when its first reply is lost', { time
   let shop = await openShop();
   node.hold(true);
   const buyer = ask('one');
-  while (node.published.length === 0) await sleep(50);
+  await waitUntil(() => node.published.length > 0);
   await Promise.all([shop.kill(), buyer.kill()]);
   node.hold(false);
   shop = await openShop();
@@ -266,7 +265,7 @@ test('one payment buys many requests, also when its first reply is lost', { time
 });
 
 test('the first payment needs only coins from the faucet', { timeout: 120_000 }, async t => {
-  const { node, directory, start } = await createLab(t, { empty: true });
+  const { node, directory, start, waitUntil } = await createLab(t, { empty: true });
   const begin = () => start('examples/first-payment.mjs', [], {}), pay = onLine => begin().output(onLine);
   let account;
   const output = await pay(line => {
@@ -286,7 +285,7 @@ test('the first payment needs only coins from the faucet', { timeout: 120_000 },
   // The next one needs no more coins. Stopped in the middle, it continues with the same payment.
   node.hold(true);
   const stopped = begin();
-  while (node.published.length < 4) await sleep(50);
+  await waitUntil(() => node.published.length === 4);
   await stopped.interrupt();
   node.hold(false);
   const { hash: next } = node.published[3];

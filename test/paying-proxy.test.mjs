@@ -21,7 +21,7 @@ const ask = (url, { body, ...options } = {}) => new Promise((resolve, reject) =>
 });
 
 test('programs in any language pay through the proxy', { timeout: 120_000 }, async t => {
-  const { node, directory, tls, certPath, server, start } = await createLab(t);
+  const { node, directory, tls, certPath, server, start, waitUntil } = await createLab(t);
   const [PORT, PAYING_PROXY_PORT] = (await Promise.all([freePort(), freePort()])).map(String), shop = `https://127.0.0.1:${PORT}/paid`;
   const open = (...limits) => start('examples/paying-proxy.mjs', limits, { PAYING_PROXY_PORT, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath });
   assert.match(await open('1').failure(), /^Usage: /m);
@@ -63,7 +63,7 @@ test('programs in any language pay through the proxy', { timeout: 120_000 }, asy
   // A program that gives up too early does not pay twice.
   node.hold(true);
   const impatient = request(address + shop).once('error', () => {}).end();
-  while (node.published.length < 2) await sleep(20);
+  await waitUntil(() => node.published.length === 2);
   impatient.destroy();
   await sleep(500);
   node.hold(false);

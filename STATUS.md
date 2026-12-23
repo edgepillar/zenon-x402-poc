@@ -82,7 +82,8 @@ also after a restart of the facilitator. [Another test](test/official-packages.t
 runs the programs of the pages for buyers and sellers as they stand, with the official
 Express middleware and `fetch` wrapper. It also runs an [MCP server with a paid
 tool](docs/PAID_MCP_TOOLS.md), an agent that pays for it, and a proxy that pays for an
-ordinary MCP client. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
+ordinary MCP client. Two other agents [trade over A2A](docs/PAID_AGENTS.md), so all three
+transports of x402 work with ZNN. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
 layout of the x402 specifications describes the payment and all checks.
 
 **Programs in any language can pay, and shops in Python and Go can sell.**

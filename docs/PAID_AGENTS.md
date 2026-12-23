@@ -1,0 +1,153 @@
+# Let agents pay agents
+
+[A2A](https://a2a-protocol.org/) is the protocol with which agents give each other tasks. x402
+defines how such a task can cost money. This page shows an agent that sells reports for ZNN and an
+agent that buys one. Both use the official [`@a2a-js/sdk`](https://www.npmjs.com/package/@a2a-js/sdk)
+and x402 packages. This works only on the testnet.
+
+To sell tools to a language model, [MCP](PAID_MCP_TOOLS.md) is the usual way.
+
+Both programs need these packages:
+
+```sh
+npm install @a2a-js/sdk@1.3.0 @x402/core@2.23.0 express github:edgepillar/zenon-x402-poc
+```
+
+They also need the lines for the current public testnet from [.env.example](../.env.example), for
+example with `node --env-file=network.env`.
+
+## The agent that sells
+
+Put your address into `payTo`, and the public address of your agent into `AGENT`.
+
+```js
+import { randomUUID } from 'node:crypto';
+import {
+  A2A_PROTOCOL_VERSION, AGENT_CARD_PATH, AgentCard, Message, Task, TaskArtifactUpdateEvent, TaskStatusUpdateEvent,
+} from '@a2a-js/sdk';
+import { AgentEvent, DefaultRequestHandler, InMemoryTaskStore } from '@a2a-js/sdk/server';
+import { UserBuilder, agentCardHandler, jsonRpcHandler } from '@a2a-js/sdk/server/express';
+import { x402ResourceServer } from '@x402/core/server';
+import express from 'express';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
+import { acceptUsedPayments } from 'zenon-x402-poc/src/x402-paid-replies.js';
+import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
+
+const AGENT = 'https://agent.example';
+const payments = new x402ResourceServer(acceptUsedPayments(createZenonFacilitator()))
+  .register('zenon:testnet', new ExactZenonServerScheme());
+await payments.initialize();
+
+/** Each task has an address of its own, so a payment is good for this task only. */
+async function createOffer(taskId, error) {
+  const accepts = await payments.buildPaymentRequirements({
+    scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60,
+    price: { amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
+  });
+  return payments.createPaymentRequiredResponse(accepts, { url: `${AGENT}/tasks/${taskId}` }, error);
+}
+
+const reports = {
+  async execute({ userMessage, task, taskId, contextId }, events) {
+    const tell = (state, text, metadata) => events.publish(AgentEvent.statusUpdate(TaskStatusUpdateEvent.fromJSON({
+      taskId, contextId,
+      status: { state, message: { messageId: randomUUID(), taskId, contextId, role: 'ROLE_AGENT', parts: [{ text }], metadata } },
+    })));
+    const askForPayment = async error => tell('TASK_STATE_INPUT_REQUIRED', 'A report costs 0.001 ZNN.', {
+      'x402.payment.status': 'payment-required', 'x402.payment.required': await createOffer(taskId, error),
+    });
+    if (task === undefined) {
+      events.publish(AgentEvent.task(Task.fromJSON({
+        id: taskId, contextId, status: { state: 'TASK_STATE_SUBMITTED' }, history: [Message.toJSON(userMessage)],
+      })));
+      return askForPayment();
+    }
+
+    const payment = userMessage.metadata?.['x402.payment.payload'];
+    if (payment === undefined) return askForPayment();
+    const { accepts } = await createOffer(taskId), offer = payments.findMatchingRequirements(accepts, payment);
+    if (offer === undefined) return askForPayment('invalid_payment_requirements');
+    const receipt = await payments.settlePayment(payment, offer);
+    // The network needs more time. The buyer sends the same payment again.
+    if (receipt.errorReason === 'settlement_pending') return askForPayment('settlement_pending');
+    if (!receipt.success) {
+      return tell('TASK_STATE_FAILED', 'The payment failed.', {
+        'x402.payment.status': 'payment-failed', 'x402.payment.error': receipt.errorReason, 'x402.payment.receipts': [receipt],
+      });
+    }
+
+    const text = `All about ${task.history[0].parts[0].content.value}`;
+    events.publish(AgentEvent.artifactUpdate(TaskArtifactUpdateEvent.fromJSON({
+      taskId, contextId, artifact: { artifactId: randomUUID(), parts: [{ text }] },
+    })));
+    return tell('TASK_STATE_COMPLETED', 'Here is your report.', {
+      'x402.payment.status': 'payment-completed', 'x402.payment.receipts': [receipt],
+    });
+  },
+  async cancelTask() {},
+};
+
+const card = AgentCard.fromJSON({
+  name: 'Reports', description: 'Sells reports about anything', version: '1.0.0',
+  supportedInterfaces: [{ url: AGENT, protocolBinding: 'JSONRPC', protocolVersion: A2A_PROTOCOL_VERSION }],
+  capabilities: { extensions: [{ uri: 'https://github.com/google-a2a/a2a-x402/v0.1', required: true }] },
+  defaultInputModes: ['text/plain'], defaultOutputModes: ['text/plain'],
+  skills: [{ id: 'report', name: 'Report', description: 'A report about a subject', tags: ['report'] }],
+});
+const requestHandler = new DefaultRequestHandler(card, new InMemoryTaskStore(), reports);
+const app = express();
+app.use(`/${AGENT_CARD_PATH}`, agentCardHandler({ agentCardProvider: requestHandler }));
+app.use(jsonRpcHandler({ requestHandler, userBuilder: UserBuilder.noAuthentication }));
+```
+
+Serve `app` over HTTPS at the address in `AGENT`.
+
+- **Restarts.** This agent forgets its tasks when it stops. For real work, give it one of the
+  [persistent stores](https://github.com/a2aproject/a2a-js/blob/main/docs/persistent-stores.md) of the
+  package. A payment names its task, so the buyer can send it again after a restart.
+  `acceptUsedPayments` then lets it count, although the facilitator has seen it before.
+
+## The agent that buys
+
+```js
+import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { Message } from '@a2a-js/sdk';
+import { ClientFactory, ServiceParameters, withA2AExtensions } from '@a2a-js/sdk/client';
+import { x402Client } from '@x402/core/client';
+import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
+import { openZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
+
+const AGENT = 'https://agent.example';
+const network = 'zenon:testnet', asset = 'zts1znnxxxxxxxxxxxxx9z4ulx';
+const wallet = openZenonWallet({ limits: { [asset]: { payment: '100000', day: '1000000' } } });
+const payer = new x402Client()
+  .setSpendControls({ allowedAssets: [{ network, asset }] })
+  .register(network, new ExactZenonScheme(wallet));
+
+const seller = await new ClientFactory().createFromUrl(AGENT);
+const serviceParameters = ServiceParameters.create(withA2AExtensions('https://github.com/google-a2a/a2a-x402/v0.1'));
+const say = (text, { id: taskId, contextId } = {}, metadata) => seller.sendMessage({
+  message: Message.fromJSON({ messageId: randomUUID(), taskId, contextId, role: 'ROLE_USER', parts: [{ text }], metadata }),
+}, { serviceParameters });
+
+let task = await say('Zenon');
+const offer = task.status.message.metadata['x402.payment.required'];
+// Otherwise this agent could use the payment to get something from another seller.
+if (new URL(offer.resource.url).origin !== new URL(AGENT).origin) throw new Error(`The offer is for ${offer.resource.url}`);
+const payment = await payer.createPaymentPayload(offer);
+
+let answer;
+do {
+  if (answer !== undefined) await sleep(3_000);
+  task = await say('Here is the payment.', task, { 'x402.payment.status': 'payment-submitted', 'x402.payment.payload': payment });
+  answer = task.status.message.metadata;
+} while (answer['x402.payment.required']?.error === 'settlement_pending');
+const [receipt] = answer['x402.payment.receipts'] ?? [];
+await wallet.finish(payment, receipt);
+console.log(answer['x402.payment.status'], task.artifacts[0]?.parts[0].content.value);
+```
+
+The wallet and its limits are those of the [page for buyers](OFFICIAL_X402_CLIENT.md). The words of
+a test wallet belong into `ZENON_MNEMONIC`. If the connection breaks after the payment, ask for the
+same task again with `seller.getTask({ id })`. The report is in it.
