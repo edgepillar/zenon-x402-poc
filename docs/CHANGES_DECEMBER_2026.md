@@ -262,6 +262,12 @@ the facilitator took this for a problem of its node, and the wallet sent the sam
 again. The facilitator now names the reason, and the wallet makes a new payment. The old one no
 longer counts in the limit for the day.
 
+**Several programs can use one wallet.** If two of them signed at the same moment, the network took
+one payment, and the other program failed. This happens when an AI agent has two sessions. Programs
+in the same folder now take turns. If something else uses the wallet, for example an app, a program
+waits for its momentum, and it pays anew if its own payment came too late. In a
+[test](../test/shared-wallet.test.mjs), three programs buy two things each.
+
 **The buyer and the observer can read the public testnet node.** Their HTTPS
 reader accepted only replies with a declared length. The node sends chunked
 replies, so every read failed. The reader now accepts both kinds of framing with

@@ -13,7 +13,7 @@ test('a payment waits for the node only seven times before it is published', { t
   node.answerAfter(() => sleep(100));
   assert.equal((await settle(await pay())).success, true);
   const [buyer, facilitator] = node.rounds();
-  assert.deepEqual(buyer.map(({ length }) => length), [4, 1, 4, 1, 1]);
+  assert.deepEqual(buyer.map(({ length }) => length), [4, 1, 5, 1, 1]);
   assert.deepEqual(facilitator.slice(0, 3).map(({ length }) => length), [9, 2, 1]);
   assert.deepEqual(facilitator[2], [PUBLISH]);
 });

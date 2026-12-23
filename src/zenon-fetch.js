@@ -44,6 +44,9 @@ function explain(error) {
  * Until the seller has an outcome, it sends the same payment again, for up to ten minutes:
  * after a lost connection, and while the network needs more time. If it gives up, the
  * payment stays in the wallet, and the next request to this address uses it.
+ *
+ * If something else has used the wallet meanwhile, another block has taken the place of the
+ * payment, which then never costs anything. In this case this pays anew.
  */
 export function createZenonFetch(options) {
   const wallet = openZenonWallet(options);
@@ -53,14 +56,13 @@ export function createZenonFetch(options) {
       .registerExtension(PaymentIdentifier),
   );
 
-  return async (input, init) => {
-    const request = new Request(input, init), { signal } = request;
-    const unpaid = await fetch(request.clone());
+  async function buy(request, end) {
+    const { signal } = request, unpaid = await fetch(request.clone());
     if (unpaid.status !== 402 || !unpaid.headers.has('PAYMENT-REQUIRED')) return unpaid;
     discard(unpaid);
     const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(name)), { resource } = challenge;
     if (!isOfferFor(unpaid.url, resource)) throw new Error(`The offer is for ${resource.url}, not for ${unpaid.url}`);
-    const payment = await client.createPaymentPayload(challenge).catch(explain), deadline = performance.now() + PATIENCE_MS;
+    const payment = await client.createPaymentPayload(challenge).catch(explain), deadline = end ?? performance.now() + PATIENCE_MS;
 
     for (;;) {
       const paid = request.clone(), isLate = performance.now() > deadline;
@@ -73,10 +75,14 @@ export function createZenonFetch(options) {
       });
       if (reply !== null) {
         const { settleResponse } = await client.processPaymentResult(payment, name => reply.headers.get(name), reply.status);
-        if (settleResponse?.errorReason !== 'settlement_pending' || isLate) return reply;
+        const isReplaced = wallet.isReplaced(payment);
+        if (isLate || (!isReplaced && settleResponse?.errorReason !== 'settlement_pending')) return reply;
         discard(reply);
+        if (isReplaced) return buy(request, deadline);
       }
       await sleep(PAUSE_MS);
     }
-  };
+  }
+
+  return (input, init) => buy(new Request(input, init));
 }

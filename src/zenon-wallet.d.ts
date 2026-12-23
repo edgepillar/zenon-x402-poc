@@ -23,6 +23,8 @@ export interface ZenonWallet {
   createPaymentPayload(paymentRequired: PaymentRequired, accepted?: PaymentRequirements): Promise<PaymentPayload>;
   /** The file of a payment that has no outcome yet, or null. */
   unfinished(payment: PaymentPayload): string | null;
+  /** Another block of the account has taken the place of the payment, so it never costs anything. */
+  isReplaced(payment: PaymentPayload): boolean;
   /** The request with this payment has ended, with the receipt of the server if there is one. */
   finish(payment: PaymentPayload, receipt?: SettleResponse): Promise<void>;
 }

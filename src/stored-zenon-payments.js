@@ -10,9 +10,24 @@ import { SpendingLimits } from './spending-limits.js';
 
 // After these answers the same payment can still succeed.
 const UNDECIDED = ['settlement_pending', 'unexpected_verify_error', 'unexpected_settle_error'];
+// The account is not in the state that the payment needs. Usually another block has taken its place.
+const MOVED_ON = 'invalid_exact_zenon_chain_state';
+const MOMENTUMS_MS = 30_000; // Two momentums, even if one of them comes late.
 // A seller has usually answered long before.
 const WAIT_MS = 90_000;
 const PAUSE_MS = 500;
+
+/** Creates a file. Of several programs that try it at the same moment, only one gets `true`. */
+function isFirst(path) {
+  try {
+    closeSync(openSync(path, 'wx', 0o600));
+    return true;
+  } catch (error) {
+    // Windows says EPERM while another program removes the file.
+    if (['EEXIST', 'EPERM'].includes(error.code)) return false;
+    throw error;
+  }
+}
 
 /**
  * A wallet that keeps each payment in a file from its signature to its outcome.
@@ -25,7 +40,8 @@ const PAUSE_MS = 500;
  *
  * Requests at the same time get a payment each, also for the same address, because they can
  * have different contents. They take turns: each block of a Zenon account builds on the one
- * before it, so a payment waits for the outcome of the one before.
+ * before it, so a payment waits for the outcome of the one before. Programs that share the
+ * folder take turns as well.
  *
  * `limits` says what the wallet may spend, as `SpendingLimits` describes. Without it, the
  * wallet pays whatever a seller asks.
@@ -37,6 +53,7 @@ export class StoredZenonPayments {
   #turn = Promise.resolve();
   // Payments of requests that have no answer yet, with the time at which they started.
   #inUse = new Map();
+  #replaced = new Set();
 
   constructor(client, { folder = resolve('.runtime', 'payments'), limits } = {}) {
     this.#client = client;
@@ -91,14 +108,38 @@ export class StoredZenonPayments {
 
   async #create(paymentRequired, accepted) {
     mkdirSync(this.#folder, { recursive: true, mode: 0o700 });
-    const { path } = this.#find(paymentRequired.resource, accepted);
-    const isRecent = name => name.endsWith('.json')
-      && Date.now() - (statSync(join(this.#folder, name), { throwIfNoEntry: false })?.mtimeMs ?? 0) < WAIT_MS;
-    const deadline = performance.now() + WAIT_MS;
-    while (performance.now() < deadline && (this.#isInUse(path) || readdirSync(this.#folder).some(isRecent))) await sleep(PAUSE_MS);
-    const payment = await this.#keptFor(paymentRequired, accepted) ?? await this.#sign(path, paymentRequired, accepted);
-    this.#inUse.set(path, performance.now());
-    return payment;
+    const { path } = this.#find(paymentRequired.resource, accepted), deadline = performance.now() + WAIT_MS;
+    for (;;) {
+      const turn = await this.#takeTurn(path);
+      try {
+        const payment = await this.#keptFor(paymentRequired, accepted) ?? await this.#sign(path, paymentRequired, accepted);
+        this.#inUse.set(path, performance.now());
+        return payment;
+      } catch (error) {
+        // Something else has used the wallet, for example an app. Its block needs a momentum first.
+        if (error.code !== 'payer_block_unconfirmed' || performance.now() > deadline) throw error;
+      } finally { rmSync(turn, { force: true }); }
+      await sleep(PAUSE_MS);
+    }
+  }
+
+  /**
+   * Waits until no other payment needs the account. Only the program that has created the file
+   * `turn` may look at the payments and sign. Whoever has not finished after a while has stopped.
+   */
+  async #takeTurn(path) {
+    const turn = join(this.#folder, 'turn');
+    const isRecent = file => Date.now() - (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0) < WAIT_MS;
+    const isFree = () => !this.#isInUse(path)
+      && !readdirSync(this.#folder).some(name => name.endsWith('.json') && isRecent(join(this.#folder, name)));
+    for (;;) {
+      if (!isRecent(turn)) rmSync(turn, { force: true });
+      if (isFirst(turn)) {
+        if (isFree()) return turn;
+        rmSync(turn, { force: true });
+      }
+      await sleep(PAUSE_MS);
+    }
   }
 
   async #sign(path, paymentRequired, accepted) {
@@ -126,6 +167,9 @@ export class StoredZenonPayments {
     } finally { closeSync(file); }
   }
 
+  /** Another block of the account has taken the place of the payment, so it never costs anything. */
+  isReplaced({ payload: { transaction: { hash } } }) { return this.#replaced.has(hash); }
+
   /** The file of a payment that has no outcome yet, or null. */
   unfinished({ resource, accepted, payload: { transaction: { hash } } }) {
     const { path, stored } = this.#find(resource, accepted);
@@ -146,8 +190,15 @@ export class StoredZenonPayments {
       if (receipt?.success !== true) {
         if (receipt?.errorReason === undefined) return;
         const isUndecided = receipt.retrySamePayment === true || UNDECIDED.includes(receipt.errorReason);
-        place = await this.#placeOf(payment);
+        const deadline = performance.now() + (receipt.errorReason === MOVED_ON ? MOMENTUMS_MS : 0);
+        // The block that has taken the place may still wait for its momentum. The payment itself may too.
+        for (;;) {
+          place = await this.#placeOf(payment);
+          if (place !== 'open' || performance.now() > deadline) break;
+          await sleep(PAUSE_MS);
+        }
         if (place === 'published' || (place === 'open' && isUndecided)) return;
+        if (place === 'replaced') this.#replaced.add(payment.payload.transaction.hash);
       }
       await this.#release(path, place);
       keepPurchase(this.#folder, JSON.parse(readFileSync(path, 'utf8')), receipt);

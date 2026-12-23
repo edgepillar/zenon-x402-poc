@@ -81,8 +81,8 @@ payment. A payment that is not on the network by then waits for the next one. So
 that has to be short: the proof of work, and the questions to the node.
 
 The public node can be far away. In our tests each answer took 0.19 seconds, and a buyer and a shop
-ask 22 questions before the payment is on the network. They now send the questions that do not depend
-on each other together, so they wait seven times instead of 22. On a synthetic node with the same
+ask more than 20 questions before the payment is on the network. They now send the questions that do
+not depend on each other together, so they wait only seven times. On a synthetic node with the same
 delay, this brought a payment to the network after 2.0 seconds instead of 5.0.
 
 ## Step by step

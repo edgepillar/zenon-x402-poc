@@ -54,8 +54,11 @@ node node_modules/zenon-x402-poc/examples/settings.mjs .env
   is paid twice.
 - **Several requests at once.** Each gets its own payment, also if two have the same address
   and different contents. Each block of a Zenon account builds on the one before it, so the
-  wallet pays for one after the other. Two programs should not pay from the same account at
-  the same time. Give each its own with `accountIndex`.
+  wallet pays for one after the other.
+- **Several programs.** They can use the same wallet. If they start in the same folder, they take
+  turns and share the limits. In different folders, two of them can sign at the same moment. The
+  network then takes only one of the payments, and the other program pays anew. To pay at the same
+  time, give each program an account of its own with `accountIndex`.
 - **Many requests.** Paying for every single request is slow. If the seller offers
   [credits](CREDITS.md), one payment buys many requests.
 - **Next.js.** The build of Next.js has to [leave this repository
@@ -146,6 +149,9 @@ The wallet is the same one, with the same limits. The wrapper leaves more to you
 
 - After the reason `settlement_pending`, call the same address again a few seconds later. The
   wallet then sends the same payment.
+- After the reason `invalid_exact_zenon_chain_state`, something else has usually used the wallet
+  meanwhile. Call the same address again. The wallet then pays anew, unless the network has the
+  payment after all.
 - If a connection breaks and your program goes on, the wallet waits up to 90 seconds before it
   uses the payment again. It cannot know that the first request has ended.
 - The wrapper does not compare the address in the offer with the one that you asked for.

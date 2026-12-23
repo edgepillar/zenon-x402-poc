@@ -1981,8 +1981,10 @@ export class ExactZenonClient {
    * `salted: false` makes a payment without a salt, for a receiver that knows only this
    * older format. Then anybody who sees the block can present the payment as well.
    *
-   * With `checksBalance: true`, a wallet without enough money fails before the proof of work,
-   * which can take a minute. With `asksAhead: true`, it sends its questions to the node together.
+   * With `checksBalance: true`, a payment that every facilitator would refuse fails before the
+   * proof of work, which can take a minute: from a wallet without enough money, or while the
+   * last block of the wallet waits for its momentum. With `asksAhead: true`, the client sends its
+   * questions to the node together.
    */
   constructor({
     mnemonic,
@@ -2265,6 +2267,10 @@ export class ExactZenonClient {
             );
             const balance = balanceInfoMap[accepted.asset]?.balance ?? 0n;
             if (balance < BigInt(accepted.amount)) safetyError('insufficient_payer_balance');
+            const { count } = await callRead(
+              'ledger.getUnconfirmedBlocksByAddress', () => zenon.ledger.getUnconfirmedBlocksByAddress(keyPair.getAddress(), 0, 1),
+            );
+            if (count > 0) safetyError('payer_block_unconfirmed');
           }
           const payTo = offlinePayTo;
           if (payTo.toString() !== accepted.payTo || payTo.toString() === sdk.EMPTY_ADDRESS.toString() ||
@@ -2555,7 +2561,9 @@ function finishMaintenanceResult(result, remainingInCycle) {
 
 /** What the buyer and its SDK ask about the account that pays. */
 const questionsBeforeSigning = (address, block, checksBalance) => [
-  ...checksBalance ? [['ledger.getAccountInfoByAddress', [address]]] : [],
+  ...checksBalance ? [
+    ['ledger.getAccountInfoByAddress', [address]], ['ledger.getUnconfirmedBlocksByAddress', [address, 0, 1]],
+  ] : [],
   ['ledger.getFrontierAccountBlock', [address]],
   ['ledger.getFrontierMomentum', []],
   ['embedded.plasma.getRequiredPoWForAccountBlock', [{ address, ...block }]],
