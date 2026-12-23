@@ -1,0 +1,75 @@
+// Programs that complete the ones of the pages. The tests run them on a synthetic network, and
+// scripts/try-public-testnet.mjs on the public testnet.
+
+/** Starts the Express shop of a page with HTTPS. */
+export const LISTEN = `
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:https';
+const { PORT, TLS_CERT_FILE, TLS_KEY_FILE } = process.env;
+createServer({ cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE) }, app)
+  .listen(Number(PORT), '127.0.0.1', () => console.log('Selling'));
+`;
+/** Shows what a buyer of a page got. */
+export const SHOW = 'console.log(reply.status, await reply.text());';
+
+/** Two shops with other official adapters. */
+export const honoAndFastify = (payTo, price) => `
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:https';
+import { serve } from '@hono/node-server';
+import { x402ResourceServer } from '@x402/core/server';
+import { paymentMiddleware as payFastify } from '@x402/fastify';
+import { paymentMiddleware as payHono } from '@x402/hono';
+import Fastify from 'fastify';
+import { Hono } from 'hono';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
+import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
+
+const { PORTS, TLS_CERT_FILE, TLS_KEY_FILE } = process.env, [honoPort, fastifyPort] = PORTS.split(',').map(Number);
+const tls = { cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE) };
+const server = new x402ResourceServer(createZenonFacilitator()).register('zenon:testnet', new ExactZenonServerScheme());
+const price = { amount: '${price}', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' };
+const routes = { 'GET /report': { accepts: { scheme: 'exact', network: 'zenon:testnet', payTo: '${payTo}', maxTimeoutSeconds: 60, price } } };
+const honoRoutes = routes;
+
+const hono = new Hono();
+hono.use(payHono(honoRoutes, server));
+hono.get('/report', context => context.json({ report: 'from Hono' }));
+serve({ fetch: hono.fetch, port: honoPort, hostname: '127.0.0.1', createServer, serverOptions: tls });
+const fastify = Fastify({ https: tls });
+payFastify(fastify, routes, server);
+fastify.get('/report', async () => ({ report: 'from Fastify' }));
+await fastify.listen({ port: fastifyPort, host: '127.0.0.1' });
+console.log('Selling');
+`;
+
+/** Buys from both of them. */
+export const axiosBuyer = price => `
+import { wrapAxiosWithPayment } from '@x402/axios';
+import { x402Client } from '@x402/core/client';
+import axios from 'axios';
+import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
+import { openZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
+
+const network = 'zenon:testnet', asset = 'zts1znnxxxxxxxxxxxxx9z4ulx';
+const wallet = openZenonWallet({ limits: { [asset]: { payment: '${price}' } } });
+const client = new x402Client().setSpendControls({ allowedAssets: [{ network, asset }] }).register(network, new ExactZenonScheme(wallet));
+for (const port of process.env.PORTS.split(',')) {
+  const { status, data } = await wrapAxiosWithPayment(axios.create(), client).get('https://127.0.0.1:' + port + '/report');
+  console.log(status, data.report);
+}
+`;
+
+/** An MCP client that knows nothing about payments. It starts proxy.mjs, which starts tools.mjs. */
+export const ORDINARY_MCP_CLIENT = `
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+
+const client = new Client({ name: 'ordinary', version: '1.0.0' });
+await client.connect(new StdioClientTransport({
+  command: process.execPath, args: ['proxy.mjs', process.execPath, '--env-file=network.env', 'tools.mjs'], env: process.env,
+}));
+const { content } = await client.callTool({ name: 'report', arguments: { about: 'Zenon' } });
+console.log(content[0].text);
+await client.close();
+`;

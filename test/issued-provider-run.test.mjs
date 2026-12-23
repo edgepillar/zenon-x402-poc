@@ -16,6 +16,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 import * as sdk from 'znn-typescript-sdk';
 
 import { canonicalJson } from '../src/canonical.js';
+import { startOperatorProcess } from '../src/operator-process.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { ExactZenonClient } from '../src/zenon-payment.js';
 import {
@@ -347,7 +348,7 @@ test('without a proxy, one visitor gets only a few connections', { timeout: 120_
 });
 
 test('mistakes in the settings are explained', { timeout: 120_000 }, async t => {
-  const { setUp, run } = await createShop(t);
+  const { directory, setUp, run } = await createShop(t);
   const refused = stderr => ({ stderr: `Setup stopped: ${stderr}\n` });
   await assert.rejects(setUp({ payTo: `${PAYEE.slice(0, -1)}7` }), refused('The setting "payTo" must be a Zenon address'));
   await assert.rejects(setUp({ requests: 10 }), refused('The setting "requests" must be a number from 100 to 10000'));
@@ -361,4 +362,10 @@ test('mistakes in the settings are explained', { timeout: 120_000 }, async t => 
   provider.kill('SIGINT');
   await provider.report('Closed');
   assert.deepEqual(await provider.exit, [0, '']);
+
+  // The command itself refuses every other version of Node with this word.
+  const entry = join(directory, 'refused.mjs');
+  writeFileSync(entry, "console.error('ISSUED_PROVIDER_CONTEXT_REFUSED');");
+  const { reply } = startOperatorProcess({ cwd: directory, entry, secretFlag: '--tls-fd', profile: {}, secret: '' });
+  await assert.rejects(reply(), { message: `This needs Node.js 24 on Linux or macOS, and here is ${process.versions.node} on ${process.platform}` });
 });

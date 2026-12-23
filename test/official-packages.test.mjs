@@ -17,10 +17,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { ROOT, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, createWorkspace, freePort } from '../test-support/issued-provider-native-fixture.mjs';
+import { LISTEN, SHOW, axiosBuyer, honoAndFastify } from '../test-support/programs.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 
 const FOLDER = join(ROOT, 'test-support', 'official-packages'), PACKAGES = join(FOLDER, 'node_modules');
-const PRICE = '100000';
+const PRICE = '100000', BOUGHT = '200 {"report":"..."}';
 const options = { timeout: 120_000, skip: existsSync(PACKAGES) ? false : 'The official packages are not installed' };
 
 /** The programs of a page. It tells its reader to install the versions that this test uses. */
@@ -52,7 +53,7 @@ async function openProject(t) {
     ...lab,
     folder: project,
     write(name, ...parts) { writeFileSync(join(project, name), parts.join('\n')); },
-    start: (name, env) => lab.start(join(project, name), [], env, project),
+    start: (name, env, ...args) => lab.start(join(project, name), args, env, project),
     /** What an agent or a buyer prints. It paid the price of the page once. */
     async purchase(name, env) {
       const buyer = lab.start(join(project, name), [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath, ...env }, project);
@@ -62,16 +63,6 @@ async function openProject(t) {
     },
   };
 }
-
-const LISTEN = `
-import { readFileSync } from 'node:fs';
-import { createServer } from 'node:https';
-const { PORT, TLS_CERT_FILE, TLS_KEY_FILE } = process.env;
-createServer({ cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE) }, app)
-  .listen(Number(PORT), '127.0.0.1', () => console.log('Selling'));
-`;
-
-const SHOW = 'console.log(reply.status, await reply.text());', BOUGHT = '200 {"report":"..."}';
 
 /** Starts this shop. Each buyer of the page for buyers gets the report from it. */
 async function sellReports(project, env, ...shop) {
@@ -193,55 +184,10 @@ test('a facilitator for another network adds ZNN with one line', options, async 
   await sellReports(project, { NODE_EXTRA_CA_CERTS: project.certPath }, shop.replace(before, after));
 });
 
-const HONO_AND_FASTIFY = `
-import { readFileSync } from 'node:fs';
-import { createServer } from 'node:https';
-import { serve } from '@hono/node-server';
-import { x402ResourceServer } from '@x402/core/server';
-import { paymentMiddleware as payFastify } from '@x402/fastify';
-import { paymentMiddleware as payHono } from '@x402/hono';
-import Fastify from 'fastify';
-import { Hono } from 'hono';
-import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
-import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
-
-const { PORTS, TLS_CERT_FILE, TLS_KEY_FILE } = process.env, [honoPort, fastifyPort] = PORTS.split(',').map(Number);
-const tls = { cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE) };
-const server = new x402ResourceServer(createZenonFacilitator()).register('zenon:testnet', new ExactZenonServerScheme());
-const price = { amount: '${PRICE}', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' };
-const routes = { 'GET /report': { accepts: { scheme: 'exact', network: 'zenon:testnet', payTo: '${PAYEE}', maxTimeoutSeconds: 60, price } } };
-const honoRoutes = routes;
-
-const hono = new Hono();
-hono.use(payHono(honoRoutes, server));
-hono.get('/report', context => context.json({ report: 'from Hono' }));
-serve({ fetch: hono.fetch, port: honoPort, hostname: '127.0.0.1', createServer, serverOptions: tls });
-const fastify = Fastify({ https: tls });
-payFastify(fastify, routes, server);
-fastify.get('/report', async () => ({ report: 'from Fastify' }));
-await fastify.listen({ port: fastifyPort, host: '127.0.0.1' });
-console.log('Selling');
-`;
-const AXIOS_BUYER = `
-import { wrapAxiosWithPayment } from '@x402/axios';
-import { x402Client } from '@x402/core/client';
-import axios from 'axios';
-import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
-import { openZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
-
-const network = 'zenon:testnet', asset = 'zts1znnxxxxxxxxxxxxx9z4ulx';
-const wallet = openZenonWallet({ limits: { [asset]: { payment: '${PRICE}' } } });
-const client = new x402Client().setSpendControls({ allowedAssets: [{ network, asset }] }).register(network, new ExactZenonScheme(wallet));
-for (const port of process.env.PORTS.split(',')) {
-  const { status, data } = await wrapAxiosWithPayment(axios.create(), client).get('https://127.0.0.1:' + port + '/report');
-  console.log(status, data.report);
-}
-`;
-
 test('shops with Hono and Fastify sell to a buyer with axios', options, async t => {
   const project = await openProject(t), PORTS = (await Promise.all([freePort(), freePort()])).join();
-  project.write('shops.mjs', HONO_AND_FASTIFY);
-  project.write('axios-buyer.mjs', AXIOS_BUYER);
+  project.write('shops.mjs', honoAndFastify(PAYEE, PRICE));
+  project.write('axios-buyer.mjs', axiosBuyer(PRICE));
   await project.start('shops.mjs', { PORTS, ...project.server }).ready('Selling');
   const output = await project.start('axios-buyer.mjs', { PORTS, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }).output();
   assert.deepEqual(output.filter(line => /^\d/.test(line)), ['200 from Hono', '200 from Fastify']);
@@ -256,7 +202,7 @@ test('shops behind a proxy name the address that buyers ask for', options, async
   const [, forExpress, forFastify] = /With Express, add `(.+?)`, and with Fastify the option\s`(.+?)`/.exec(page);
   const [server, app] = serverPrograms();
   project.write('express.mjs', server, app, `${forExpress};`, `app.listen(${ports[2]}, '127.0.0.1', () => console.log('Selling'));`);
-  project.write('others.mjs', HONO_AND_FASTIFY.replace(', createServer, serverOptions: tls', '').replace('https: tls', forFastify)
+  project.write('others.mjs', honoAndFastify(PAYEE, PRICE).replace(', createServer, serverOptions: tls', '').replace('https: tls', forFastify)
     .replace('honoRoutes = routes', `honoRoutes = { 'GET /report': { resource: '${behindHono}/report', ...routes['GET /report'] } }`));
   await project.start('express.mjs').ready('Selling');
   await project.start('others.mjs', { PORTS: ports.slice(0, 2).join(), ...project.server }).ready('Selling');
@@ -324,6 +270,12 @@ test('an ordinary MCP client pays through the proxy until the limit of the day',
   assert.equal(project.node.published.length, 2);
   // Nothing but the protocol comes through the pipe.
   assert.deepEqual(disturbances, []);
+
+  // A client that has crashed leaves only the end of the input. Then neither server stays, nor the wallet.
+  const orphans = [
+    project.start('proxy.mjs', { ZENON_MNEMONIC: mnemonic }, process.execPath, '--env-file=network.env', 'tools.mjs'), project.start('tools.mjs'),
+  ];
+  for (const { exit } of orphans) assert.equal(await Promise.race([exit, sleep(20_000, 'still running', { ref: false })]), 0);
 });
 
 test('TypeScript programs can use the same modules', options, async t => {

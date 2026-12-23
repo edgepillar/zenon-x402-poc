@@ -54,7 +54,13 @@ export function startOperatorProcess({ cwd, entry, secretFlag, profile, secret }
     send(request) { requests.write(`${canonicalJson(request)}\n`); },
     async reply() {
       const { value, done } = await lines.next();
-      if (done) throw new Error(`The command closed its output: ${JSON.stringify(await exit)}`);
+      if (done) {
+        const outcome = await exit;
+        if (outcome.stderr.includes('_CONTEXT_REFUSED')) {
+          throw new Error(`This needs Node.js 24 on Linux or macOS, and here is ${process.versions.node} on ${process.platform}`);
+        }
+        throw new Error(`The command closed its output: ${JSON.stringify(outcome)}`);
+      }
       return JSON.parse(value);
     },
     /** For tests that failed. The shell leads its own process group. */
