@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 
 import { loadDotEnv } from './env.js';
+import { explainFailure } from './explain-failure.js';
 import { setUpIssuedProvider } from './issued-provider-setup.js';
 import { readZenonNode } from './service-credit-zenon-funding-websocket-read-transport-owner.js';
 import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-execution-policy-selector.js';
@@ -39,6 +40,6 @@ try {
   const created = await setUpIssuedProvider({ directory, settings, chain, checkpoint: await readCheckpoint(chain) });
   console.log(`Created ${created.directory}. Give the buyer its file offer.json.`);
 } catch (error) {
-  console.error(`Setup stopped: ${error.message}`);
+  console.error(`Setup stopped: ${explainFailure(error) ?? error.message}`);
   process.exitCode = 1;
 }

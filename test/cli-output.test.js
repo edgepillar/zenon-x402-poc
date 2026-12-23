@@ -151,18 +151,22 @@ function dynamicPlasmaEnv(overrides = {}) {
   };
 }
 
+const MISSING_SETTINGS = 'The network settings are missing or do not match. '
+  + 'Copy the lines for the current public testnet from .env.example into .env';
+
 test('buyer CLI emits one fixed failure line without diagnostics',
   { timeout: 10_000 }, async () => {
     await withEmptyCwd(async cwd => {
-      for (const { args, env } of [
+      for (const { args, env, sentence } of [
         { args: ['not-a-valid-url'], env: { PAYMENT_MODE: 'mock' } },
-        { args: [], env: liveEnv({ ZENON_CHAIN_PROFILE_NAME: '' }) },
-        { args: [], env: liveEnv({ ZENON_OPERATOR_TRUST_ACK: '' }) },
-        { args: [], env: liveEnv({ ZENON_LIVE_ACK: '' }) },
-        { args: [], env: liveEnv() },
+        { args: [], env: liveEnv({ ZENON_CHAIN_PROFILE_NAME: '' }), sentence: MISSING_SETTINGS },
+        { args: [], env: liveEnv({ ZENON_OPERATOR_TRUST_ACK: '' }), sentence: MISSING_SETTINGS },
+        { args: [], env: liveEnv({ ZENON_LIVE_ACK: '' }), sentence: MISSING_SETTINGS },
+        // The request fails, because nothing may connect to this port.
+        { args: ['http://127.0.0.1:1/paid'], env: liveEnv() },
       ]) {
         const result = await runChild(BUYER_CLI, args, { cwd, env });
-        assertFixedFailure(result, 'Buyer CLI failed.\n', 'buyer CLI');
+        assertFixedFailure(result, `Buyer CLI failed${sentence === undefined ? '' : `: ${sentence}`}.\n`, 'buyer CLI');
       }
     });
   });
@@ -170,17 +174,20 @@ test('buyer CLI emits one fixed failure line without diagnostics',
 test('server CLI emits one fixed failure line without diagnostics',
   { timeout: 10_000 }, async () => {
     await withEmptyCwd(async cwd => {
-      for (const env of [
-        { PAYMENT_MODE: 'mock', PORT: '-1' },
-        { PAYMENT_MODE: 'mock', PORT: '0', TLS_CERT_FILE: 'missing.pem', TLS_KEY_FILE: 'missing.pem' },
-        { PAYMENT_MODE: 'mock', PORT: '0', TLS_KEY_FILE: 'missing.pem' },
-        liveEnv({ ZENON_CHAIN_PROFILE_NAME: '' }),
-        liveEnv({ ZENON_OPERATOR_TRUST_ACK: '' }),
-        liveEnv({ ZENON_LIVE_ACK: '' }),
-        liveEnv(),
+      for (const { env, sentence } of [
+        { env: { PAYMENT_MODE: 'mock', PORT: '-1' } },
+        {
+          env: { PAYMENT_MODE: 'mock', PORT: '0', TLS_CERT_FILE: 'missing.pem', TLS_KEY_FILE: 'missing.pem' },
+          sentence: 'The file missing.pem is missing',
+        },
+        { env: { PAYMENT_MODE: 'mock', PORT: '0', TLS_KEY_FILE: 'missing.pem' } },
+        { env: liveEnv({ ZENON_CHAIN_PROFILE_NAME: '' }), sentence: MISSING_SETTINGS },
+        { env: liveEnv({ ZENON_OPERATOR_TRUST_ACK: '' }), sentence: MISSING_SETTINGS },
+        { env: liveEnv({ ZENON_LIVE_ACK: '' }), sentence: MISSING_SETTINGS },
+        { env: liveEnv(), sentence: 'ZENON_PAY_TO has to be the address that receives the money' },
       ]) {
         const result = await runChild(SERVER_CLI, [], { cwd, env });
-        assertFixedFailure(result, 'Server CLI failed.\n', 'server CLI');
+        assertFixedFailure(result, `Server CLI failed${sentence === undefined ? '' : `: ${sentence}`}.\n`, 'server CLI');
       }
     });
   });

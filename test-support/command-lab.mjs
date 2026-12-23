@@ -21,10 +21,10 @@ export const network = 'zenon:testnet', asset = sdk.ZNN_ZTS.toString();
 export const { mnemonic } = sdk.KeyStore.fromEntropy('42'.repeat(32));
 
 /** A node, a certificate and a copy of the commands below the folder in which they start, like an installed package. */
-export async function createLab(t, { empty = false } = {}) {
+export async function createLab(t, { empty = false, zenonChain = OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } = {}) {
   const { directory, certPath, keyPath, tls } = createWorkspace(t);
   const node = await startNode(t, tls, {
-    requirement: { asset, amount: '1', payTo: PAYEE, extra: { zenonChain: OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } },
+    requirement: { asset, amount: '1', payTo: PAYEE, extra: { zenonChain } },
     dynamicPlasma: true,
     empty,
   });
@@ -42,13 +42,24 @@ export async function createLab(t, { empty = false } = {}) {
     node, directory, tls, certPath, settings, server: { ZENON_PAY_TO: PAYEE, TLS_CERT_FILE: certPath, TLS_KEY_FILE: keyPath },
     start(file, args, env) {
       const child = spawn(process.execPath, [resolve(home, file), ...args], {
-        cwd: directory, env: { PATH: process.env.PATH, ...settings, ...env }, stdio: ['ignore', 'pipe', 'inherit'], detached: true,
+        cwd: directory, env: { PATH: process.env.PATH, ...settings, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+      });
+      let errors = '';
+      child.stderr.setEncoding('utf8').on('data', text => {
+        errors += text;
+        process.stderr.write(text);
       });
       // It leads a group of its own, with everything that it starts.
       t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* All of them have ended. */ } });
       const lines = createInterface({ input: child.stdout }), exit = new Promise(resolve => { child.once('close', resolve); });
       return {
         lines, exit,
+        /** What a command that fails has written to its error output. */
+        async failure() {
+          child.stdout.resume();
+          assert.equal(await exit, 1);
+          return errors;
+        },
         async ready(line) {
           for await (const text of lines) if (text.startsWith(line)) break;
           child.stdout.resume();

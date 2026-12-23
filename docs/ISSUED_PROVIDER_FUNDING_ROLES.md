@@ -80,9 +80,16 @@ lists the epochs since 24 September 2026:
 | Genesis momentum | `e4dbf88a917a8c3c283b854ff5e378a860b5c9949ab495f4ddf8d7fa58dd0a47` |
 
 The selection uses the acknowledgements of the reset-epoch profile. After the
-next reset the provider refuses the network until its epoch is listed. To add
-it, take the event from the [published node plan](https://testnet.zenon.info/node-plan.json),
-read heights 1 and 2 over TLS and run the profile tests.
+next reset the provider refuses the network until its epoch is listed. This
+command says whether that has happened, and prints the entry to add:
+
+```sh
+node scripts/describe-testnet-epoch.mjs
+```
+
+It reads the [published node plan](https://testnet.zenon.info/node-plan.json), the
+published genesis, and heights 1 and 2 of the node over TLS. The profile tests
+check the entry, the example settings and the table above.
 
 These values come from the node itself. Nobody recomputed the genesis hash from
 the published genesis, and a match does not authenticate the node. On

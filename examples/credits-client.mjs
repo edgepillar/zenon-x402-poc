@@ -11,6 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { loadDotEnv } from '../src/env.js';
+import { explainFailure } from '../src/explain-failure.js';
 import { createCreditFetch, creditKey } from '../src/x402-credits.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
@@ -67,6 +68,6 @@ try {
   else if (command === 'use') await use(...values);
   else throw new Error('Use "buy" or "use"');
 } catch (error) {
-  console.error(`Stopped: ${error.message}. The same command continues, and it does not pay twice.`);
+  console.error(`Stopped: ${explainFailure(error) ?? error.message}. The same command continues, and it does not pay twice.`);
   process.exitCode = 1;
 }
