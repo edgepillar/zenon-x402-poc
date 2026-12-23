@@ -35,16 +35,14 @@ async function officialMcp() {
   return { ...await load('index.js'), ...await load('stdio.js') };
 }
 
-/** Such a project next to a facilitator. */
+/** Such a project with the settings of a synthetic network. */
 async function openProject(t) {
-  const lab = await createLab(t), FACILITATOR_PORT = String(await freePort());
+  const lab = await createLab(t), project = createOfficialProject(lab.directory);
   lab.node.setBalance(10n * BigInt(PRICE));
-  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
-  const project = createOfficialProject(lab.directory);
+  writeFileSync(join(project, 'network.env'), Object.entries(lab.settings).map(([name, value]) => `${name}=${value}\n`).join(''));
   return {
     ...lab,
     folder: project,
-    facilitator: ['127.0.0.1:8403', `127.0.0.1:${FACILITATOR_PORT}`],
     write(name, ...parts) { writeFileSync(join(project, name), parts.join('\n')); },
     start: (name, env) => lab.start(join(project, name), [], env, project),
     /** What an agent or a buyer prints. It paid the price of the page once. */
@@ -67,7 +65,7 @@ createServer({ cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE
 
 test('the programs for buyers and sellers trade with each other', options, async t => {
   const project = await openProject(t), PORT = String(await freePort());
-  project.write('shop.mjs', ...officialProgramsOf('OFFICIAL_X402_SERVER.md', [project.facilitator, ['z1...', PAYEE]]), LISTEN);
+  project.write('shop.mjs', ...officialProgramsOf('OFFICIAL_X402_SERVER.md', [['z1...', PAYEE]]), LISTEN);
   await project.start('shop.mjs', { PORT, ...project.server }).ready('Selling');
   const buyers = officialProgramsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/', `https://127.0.0.1:${PORT}/`]]);
   assert.equal(buyers.length, 2);
@@ -77,10 +75,13 @@ test('the programs for buyers and sellers trade with each other', options, async
   }
 });
 
+// The server of a stranger must never see the wallet of the agent.
+const CHECK = "if (process.env.ZENON_MNEMONIC !== undefined) throw new Error('This server sees the wallet');";
+
 test('the agent buys a call of the paid tool', options, async t => {
   const project = await openProject(t);
-  const [tools, agent] = officialProgramsOf('PAID_MCP_TOOLS.md', [project.facilitator, ["'z1...'", `'${PAYEE}'`]]);
-  project.write('tools.mjs', tools);
+  const [tools, agent] = officialProgramsOf('PAID_MCP_TOOLS.md', [["'z1...'", `'${PAYEE}'`]]);
+  project.write('tools.mjs', tools, CHECK);
   project.write('agent.mjs', agent);
   assert.equal((await project.purchase('agent.mjs')).includes('All about Zenon'), true);
 });
@@ -88,21 +89,22 @@ test('the agent buys a call of the paid tool', options, async t => {
 test('an ordinary MCP client pays through the proxy until the limit of the day', options, async t => {
   const { Client, StdioClientTransport } = await officialMcp();
   const project = await openProject(t);
-  const [tools, , proxy] = officialProgramsOf('PAID_MCP_TOOLS.md', [project.facilitator, ["'z1...'", `'${PAYEE}'`]]);
-  project.write('tools.mjs', tools);
+  const [tools, , proxy] = officialProgramsOf('PAID_MCP_TOOLS.md', [["'z1...'", `'${PAYEE}'`]]);
+  project.write('tools.mjs', tools, CHECK);
   // The wallet may buy two calls a day.
   project.write('proxy.mjs', proxy.replace("day: '1000000'", "day: '200000'"));
   const client = new Client({ name: 'ordinary', version: '1.0.0' }), disturbances = [];
   client.onerror = error => { disturbances.push(error.message); };
   t.after(() => client.close());
   await client.connect(new StdioClientTransport({
-    command: process.execPath, args: ['proxy.mjs', process.execPath, 'tools.mjs'], cwd: project.folder,
+    command: process.execPath, args: ['proxy.mjs', process.execPath, '--env-file=network.env', 'tools.mjs'], cwd: project.folder,
     env: { ...project.settings, ZENON_MNEMONIC: mnemonic }, stderr: 'ignore',
   }));
   assert.deepEqual((await client.listTools()).tools.map(({ name }) => name), ['report']);
   const call = async about => (await client.callTool({ name: 'report', arguments: { about } })).content.map(({ text }) => text);
   const replies = await Promise.all(['one', 'two'].map(call));
-  assert.deepEqual(replies, ['one', 'two'].map((about, index) => [`All about ${about}`, `Paid with ${project.node.published[index].hash}`]));
+  assert.deepEqual(replies.map(([report]) => report), ['All about one', 'All about two']);
+  assert.deepEqual(replies.map(([, receipt]) => receipt).sort(), project.node.published.map(({ hash }) => `Paid with ${hash}`).sort());
   await assert.rejects(call('three'), /The price is 100000, and 200000 of the 200000 for 24 hours are already spent or reserved/);
   assert.equal(project.node.published.length, 2);
   // Nothing but the protocol comes through the pipe.

@@ -13,10 +13,9 @@ node examples/first-payment.mjs
 
 The command makes a test wallet and prints its address. Open the
 [faucet](https://faucet.zenonhub.io/), ask for ZNN for this address and wait. Everything
-else happens by itself: the command receives the coins, starts a facilitator and a shop on
-your computer, pays 0.001 ZNN with the official x402 client and prints a link to the
-transaction in the public explorer. Both accounts belong to the same wallet, so the coins
-stay yours.
+else happens by itself: the command receives the coins, starts a shop on your computer, pays
+0.001 ZNN with the official x402 client and prints a link to the transaction in the public
+explorer. Both accounts belong to the same wallet, so the coins stay yours.
 
 Each block of a wallet without fused Plasma needs a proof of work. All processors but one
 compute it. That took about 15 seconds on average on a busy laptop with six, and the time

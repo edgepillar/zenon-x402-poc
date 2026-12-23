@@ -15,7 +15,7 @@ async function readBody(request) {
 }
 
 /**
- * Serves an `x402Facilitator` with the three endpoints that official servers call:
+ * Serves a facilitator with the three endpoints that official servers call:
  * GET /supported, POST /verify and POST /settle. It has no authentication, so keep
  * it on the computer or in the network of the servers that use it.
  */
@@ -26,7 +26,7 @@ export function createFacilitatorServer(facilitator) {
       response.end(JSON.stringify(body));
     };
     if (request.method === 'GET' && request.url === '/supported') {
-      reply(200, facilitator.getSupported());
+      reply(200, await facilitator.getSupported());
       return;
     }
     const operation = request.method === 'POST' ? OPERATIONS.get(request.url) : undefined;

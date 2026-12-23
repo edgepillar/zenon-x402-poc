@@ -9,6 +9,20 @@ The prepaid API-credit candidate extends that design to one Zenon funding
 operation, one grant, and many metered API requests. The provider accounts for
 service units locally and ties recovery to the original payment and request.
 
+## What you can do with it
+
+Everything here works only on the testnet.
+
+| You want to | Read |
+| --- | --- |
+| see a real payment | [One command](docs/PUBLIC_TESTNET_PAYMENT.md) makes one with free test coins |
+| pay from your own program | [A `fetch` that pays](docs/OFFICIAL_X402_CLIENT.md), within limits that you set |
+| take ZNN in your server | [The official x402 server](docs/OFFICIAL_X402_SERVER.md), for example with Express |
+| sell tools to AI agents, or buy them | [Paid MCP tools](docs/PAID_MCP_TOOLS.md), with a proxy for clients that cannot pay |
+| sell many requests for one payment | [Credits](docs/CREDITS.md), which renew themselves |
+| sell to one buyer with a complete record | [A prepaid provider](docs/PREPAID_PROVIDER.md) and [its buyer](docs/PREPAID_BUYER.md) |
+| understand the payment | [The draft](docs/SCHEME_EXACT_ZENON.md) in the layout of the x402 specifications |
+
 ## Try the mock demo
 
 Use Node.js 24 and npm.
@@ -25,14 +39,6 @@ installation, wallet, listener, or network connection.
 
 For the separate prepaid credit example, use `npm run --silent demo:service-credit`.
 It demonstrates three unique requests and exact replay against a mock grant.
-
-To see a real transaction, [make one payment on the public testnet](docs/PUBLIC_TESTNET_PAYMENT.md)
-with one command and free test coins. Your own program can
-[pay with the official x402 client](docs/OFFICIAL_X402_CLIENT.md), within limits. To take ZNN
-in a server of your own, [use the official x402 server](docs/OFFICIAL_X402_SERVER.md), or
-[sell tools to AI agents](docs/PAID_MCP_TOOLS.md) over MCP. For many requests with one
-payment, [sell credits](docs/CREDITS.md). You can also
-[run a prepaid provider](docs/PREPAID_PROVIDER.md) and [buy from it](docs/PREPAID_BUYER.md).
 
 ## Develop and test
 

@@ -10,18 +10,13 @@ can come. This works only on the testnet.
 1. Follow steps 1 to 3 of [the first payment](PUBLIC_TESTNET_PAYMENT.md). They install the
    dependencies, make a certificate and fill `.env`.
 
-2. Start the facilitator, and the example seller in a second terminal. It sells 100
-   requests to `/report`.
-
-   ```sh
-   node src/facilitator-cli.js
-   ```
+2. Start the example seller. It sells 100 requests to `/report`.
 
    ```sh
    node examples/credits-server.mjs
    ```
 
-3. Type the mnemonic of the test wallet in a third terminal, as in step 5 of the first
+3. Type the mnemonic of the test wallet in a second terminal, as in step 5 of the first
    payment. Then ask for a report. The first request buys a credit.
 
    ```sh

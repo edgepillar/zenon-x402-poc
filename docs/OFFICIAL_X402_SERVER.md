@@ -10,17 +10,13 @@ This works only on the testnet.
 1. Follow steps 1 to 3 of [the first payment](PUBLIC_TESTNET_PAYMENT.md). They
    install the dependencies, make a certificate and fill `.env`.
 
-2. Start the facilitator, and the example server in a second terminal.
-
-   ```sh
-   node src/facilitator-cli.js
-   ```
+2. Start the example server.
 
    ```sh
    node examples/official-server.mjs
    ```
 
-3. Type the mnemonic of the test wallet in a third terminal, as in step 5 of the
+3. Type the mnemonic of the test wallet in a second terminal, as in step 5 of the
    first payment. Then pay with the official client.
 
    ```sh
@@ -38,16 +34,15 @@ npm install @x402/core@2.23.0 @x402/express@2.23.0 express github:edgepillar/zen
 ```
 
 ```js
-import { HTTPFacilitatorClient, x402ResourceServer } from '@x402/core/server';
+import { x402ResourceServer } from '@x402/core/server';
 import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
+import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
 
-const facilitator = new HTTPFacilitatorClient({ url: 'http://127.0.0.1:8403', timeoutMs: 90_000 });
-const server = new x402ResourceServer(facilitator)
+const server = new x402ResourceServer(createZenonFacilitator())
   .register('zenon:testnet', new ExactZenonServerScheme());
 ```
 
-The [example](../examples/official-server.mjs) shows the complete code for a plain Node
-server. The official middlewares take the same server object, for example with Express:
+The official middlewares take this server object, for example with Express:
 
 ```js
 import express from 'express';
@@ -65,15 +60,12 @@ app.use(paymentMiddleware({
 app.get('/report', (request, response) => { response.json({ report: '...' }); });
 ```
 
+The environment of your program needs the lines for the current public testnet from
+[.env.example](../.env.example), for example with `node --env-file=.env`.
+
 The offer has to name an HTTPS address. If a proxy in front of Express ends TLS, add
-`app.set('trust proxy', 1)`.
-
-Start the facilitator in the folder of your project. It reads the `.env` file there and
-keeps its journal in `.runtime/facilitator`.
-
-```sh
-node node_modules/zenon-x402-poc/src/facilitator-cli.js
-```
+`app.set('trust proxy', 1)`. The [example](../examples/official-server.mjs) shows a plain Node
+server without a framework.
 
 - **Price.** Name the token and its atomic units, for example
   `{ amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' }` for 0.001 ZNN. A price
@@ -83,15 +75,14 @@ node node_modules/zenon-x402-poc/src/facilitator-cli.js
 - **Order.** The server settles before your handler runs. That takes about ten
   seconds, until the next momentum. If your handler fails afterwards, the buyer has
   already paid.
-- **Waiting.** Let `timeoutMs` be about 30 seconds longer than the `maxTimeoutSeconds`
-  of your offers. If no momentum includes the payment within `maxTimeoutSeconds`, the
+- **Waiting.** If no momentum includes the payment within `maxTimeoutSeconds`, the
   buyer gets 402 with the reason `settlement_pending`. The buyer can send the same
-  payment again. It is not taken twice. Both buyers of this repository
-  [keep their payment](PUBLIC_TESTNET_PAYMENT.md) for this.
+  payment again. It is not taken twice. The buyers of this repository
+  [keep their payment](OFFICIAL_X402_CLIENT.md) for this.
 - **Lost replies.** If your reply gets lost, the buyer has paid and has nothing. The
   example therefore keeps each reply with
   [`PaidReplies`](../src/x402-paid-replies.js) in a SQLite file, which belongs to one
-  process. With `acceptUsedPayments` around the facilitator client, the same payment gets
+  process. With `acceptUsedPayments` around the facilitator, the same payment gets
   the same reply again. Your handler does not run a second time. `forget(before)` removes
   old replies. Behind a middleware, the id of the payment is
   `decodePaymentSignatureHeader(header).payload.transaction.hash`, with the
@@ -107,10 +98,21 @@ node node_modules/zenon-x402-poc/src/facilitator-cli.js
 
 ## The facilitator
 
-It answers `GET /supported`, `POST /verify` and `POST /settle` as the x402
-specification describes. It has no wallet and only sends blocks that buyers have
-signed. It listens on 127.0.0.1 without authentication, so run it on the same
-computer as the servers. `FACILITATOR_PORT` changes its port.
+It has no wallet and only sends blocks that buyers have signed. `createZenonFacilitator` runs it
+inside of your program. If several programs sell the same resource, they have to share one,
+because each payment may succeed only once. Start it on its own then, in the folder with the
+`.env` file:
+
+```sh
+node node_modules/zenon-x402-poc/src/facilitator-cli.js
+```
+
+It answers `GET /supported`, `POST /verify` and `POST /settle` as the x402 specification
+describes. It listens on 127.0.0.1 without authentication, so run it on the same computer as
+the servers. `FACILITATOR_PORT` changes its port, 8403. In your servers, replace
+`createZenonFacilitator()` by `new HTTPFacilitatorClient({ url, timeoutMs })` from
+`@x402/core/server`. Let `timeoutMs` be about 30 seconds longer than the `maxTimeoutSeconds` of
+your offers.
 
 It settles up to 16 payments at the same time, each with its own connection to the
 node. Others wait for their turn. If the node does not answer in time, only that
@@ -126,9 +128,6 @@ facilitator refuses a payment that is already on the network.
 Problems have the names of the x402 specification where it has one, such as
 `insufficient_funds`. The others start with `invalid_exact_zenon_`. The message next
 to the name says what exactly was wrong.
-
-A payment is also bound to the address of the resource. Let all servers that sell
-the same resource use the same facilitator.
 
 Everybody can see a payment on the network. A secret salt in it proves that the buyer
 sends it. Do not write payments to a public log.

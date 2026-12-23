@@ -12,6 +12,7 @@ import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-serv
 import { createListener, takePayment } from 'zenon-x402-poc/src/x402-node-http.js';
 import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/src/x402-paid-replies.js';
 import { createZenonCreditFetch } from 'zenon-x402-poc/src/zenon-credit-fetch.js';
+import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
 import { createZenonFetch } from 'zenon-x402-poc/src/zenon-fetch.js';
 import { openZenonWallet, type ZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
 
@@ -29,8 +30,9 @@ openZenonWallet({});
 createZenonFetch({ limits: { [ZNN]: { payment: 100000 } } });
 
 // A seller.
-const facilitator: FacilitatorClient = acceptUsedPayments(new HTTPFacilitatorClient(), url => url.pathname === '/report');
-const server = new x402ResourceServer(facilitator).register(network, new ExactZenonServerScheme());
+const facilitator: FacilitatorClient = acceptUsedPayments(createZenonFacilitator({ folder: 'used-payments' }));
+const another = acceptUsedPayments(new HTTPFacilitatorClient(), url => url.pathname === '/report');
+const server = new x402ResourceServer([facilitator, another]).register(network, new ExactZenonServerScheme());
 const shop = new x402HTTPResourceServer(server, {
   'GET /report': { accepts: { scheme: 'exact', network, payTo: 'z1', price: { amount: '100000', asset: ZNN } } },
 });

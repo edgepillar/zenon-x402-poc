@@ -85,6 +85,10 @@ tool](docs/PAID_MCP_TOOLS.md), an agent that pays for it, and a proxy that pays 
 ordinary MCP client. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
 layout of the x402 specifications describes the payment and all checks.
 
+**A seller needs one program.** The facilitator, which checks the payments, had to run as a
+second one. [`createZenonFacilitator`](docs/OFFICIAL_X402_SERVER.md#the-facilitator) now runs it
+inside of the shop. The command is still there for several shops that share it.
+
 **A stranger can no longer collect what somebody else has paid for.** Everybody can
 read a payment on the network, and the offer is public. That was enough to rebuild the
 payment, send it to the seller and get the goods before the buyer, who was still

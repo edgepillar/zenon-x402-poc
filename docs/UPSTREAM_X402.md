@@ -54,8 +54,8 @@ registerExactZenonScheme(facilitator, {
 });
 ```
 
-This part exists as [`ExactZenonFacilitatorScheme`](../src/x402-exact-zenon-facilitator-scheme.js),
-and [a command](OFFICIAL_X402_SERVER.md) serves it over HTTP. The official
+This part exists as [`ExactZenonFacilitatorScheme`](../src/x402-exact-zenon-facilitator-scheme.js).
+It [runs inside of the server](OFFICIAL_X402_SERVER.md#the-facilitator) or as a command of its own. The official
 facilitator passes on the chosen offer and the payment, but not the challenge. A
 Zenon payment signs the resource, so the facilitator takes the resource from the
 payment, and the server scheme compares it with the resource that the server sells.

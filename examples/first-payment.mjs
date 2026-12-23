@@ -2,9 +2,8 @@
 //
 //   node examples/first-payment.mjs
 //
-// It makes a test wallet, waits for free test coins and receives them. Then it starts a
-// facilitator and a shop on this computer and buys from the shop with the official x402
-// client. All its files are in `.runtime/first-payment`. Started again, it continues or
+// It makes a test wallet, waits for free test coins and receives them. Then it starts a shop
+// on this computer and buys from it with the official x402 client. All its files are in `.runtime/first-payment`. Started again, it continues or
 // pays once more. See docs/PUBLIC_TESTNET_PAYMENT.md.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -89,11 +88,9 @@ const freePort = () => new Promise((done, fail) => {
 });
 
 /** The shop keeps its address. An unfinished payment is only good for the same one. */
-async function getPorts() {
-  if (!existsSync(file('ports.json'))) {
-    writeFileSync(file('ports.json'), JSON.stringify({ PORT: await freePort(), FACILITATOR_PORT: await freePort() }));
-  }
-  return JSON.parse(readFileSync(file('ports.json'), 'utf8'));
+async function getPort() {
+  if (!existsSync(file('ports.json'))) writeFileSync(file('ports.json'), JSON.stringify({ PORT: await freePort() }));
+  return JSON.parse(readFileSync(file('ports.json'), 'utf8')).PORT;
 }
 
 function makeCertificate() {
@@ -126,13 +123,10 @@ function start(script, args, settings) {
 }
 
 async function buy() {
-  const ports = await getPorts(), url = `https://127.0.0.1:${ports.PORT}/paid`, facilitator = start('src/facilitator-cli.js', [], ports);
-  let shop;
+  const PORT = await getPort(), url = `https://127.0.0.1:${PORT}/paid`, shop = start('examples/official-server.mjs', [], {
+    PORT, ZENON_PAY_TO: seller.address, ZENON_AMOUNT: String(PRICE), TLS_CERT_FILE: 'tls-cert.pem', TLS_KEY_FILE: 'tls-key.pem',
+  });
   try {
-    await facilitator.line('x402 facilitator listening');
-    shop = start('examples/official-server.mjs', [], {
-      ...ports, ZENON_PAY_TO: seller.address, ZENON_AMOUNT: String(PRICE), TLS_CERT_FILE: 'tls-cert.pem', TLS_KEY_FILE: 'tls-key.pem',
-    });
     await shop.line('Selling ');
     print(`Paying ${znn(PRICE)} for ${url}. This can take a few minutes`);
     const client = start('examples/official-client.mjs', [url, String(PRICE)], {
@@ -141,10 +135,7 @@ async function buy() {
     const { success, transaction, network, errorReason, errorMessage } = JSON.parse(await client.line('Receipt: '));
     if (!success) throw new Error(`the shop refused the payment: ${errorReason} (${errorMessage})`);
     return { network, transaction, resource: JSON.parse(await client.line('Resource: ')) };
-  } finally {
-    shop?.stop();
-    facilitator.stop();
-  }
+  } finally { shop.stop(); }
 }
 
 try {
