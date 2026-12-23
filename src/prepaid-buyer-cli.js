@@ -32,7 +32,9 @@ const save = (name, text) => writeFileSync(path(name), text, { mode: 0o600, flag
 function openWallet() {
   const { env } = process, { policy, rpcUrl } = selectOperatorTrustedExecutionPolicy(env);
   useAllProcessors();
-  return new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment: env, salted: false });
+  return new ExactZenonClient({
+    operatorTrustedChainPolicy: policy, rpcUrl, environment: env, salted: false, checksBalance: true,
+  });
 }
 
 function openBuyer(offer, limit) {

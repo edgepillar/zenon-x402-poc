@@ -121,7 +121,7 @@ test('a provider and a buyer trade 100 requests with their commands', { timeout:
   await provider.report(`Waiting for the payment at ${origin}/funding`);
 
   const bought = buy('buy', wallet, join(shop, 'offer.json'), PRICE);
-  while (node.published.length === 0) await sleep(20);
+  while (node.published.length === 0) await sleep(20, undefined, { signal: t.signal });
   // The network adds momentums while both sides wait.
   node.advance(10);
   const serving = await provider.report('Serving ');
@@ -173,16 +173,27 @@ test('a buyer pays only for its own offer and never twice', { timeout: 300_000 }
   await assert.rejects(buy('buy', wallet, changedPath, PRICE), stopped('the provider asks for something else than its offer'));
   assert.equal(existsSync(join(wallet, 'payment.json')), false);
 
-  // The wallet is empty, so the provider refuses the payment. The next one is new.
+  // An empty wallet signs nothing.
+  const paymentPath = join(wallet, 'payment.json');
   node.setBalance(0n);
   await assert.rejects(buy('buy', wallet, offerPath, PRICE), stopped(
+    'The wallet does not have enough coins. docs/PUBLIC_TESTNET_PAYMENT.md shows how to get some for free',
+  ));
+  assert.equal(existsSync(paymentPath), false);
+
+  // The money is gone when the provider looks, so it refuses the payment. The next one is new.
+  node.setBalance(BigInt(PRICE));
+  const refusal = assert.rejects(buy('buy', wallet, offerPath, PRICE), stopped(
     'the provider refused the payment: insufficient_payer_balance. Start again to sign a new one',
   ));
-  assert.equal(existsSync(join(wallet, 'payment.json')), false);
+  while (!existsSync(paymentPath)) await sleep(1, undefined, { signal: t.signal });
+  node.setBalance(0n);
+  await refusal;
+  assert.equal(existsSync(paymentPath), false);
   const refused = readdirSync(wallet).find(name => name.startsWith('refused-'));
   // If the network has a refused payment after all, the buyer keeps it.
   node.call('ledger.publishRawTransaction', [JSON.parse(readFileSync(join(wallet, refused), 'utf8')).payload.transaction]);
-  renameSync(join(wallet, refused), join(wallet, 'payment.json'));
+  renameSync(join(wallet, refused), paymentPath);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await assert.rejects(buy('buy', wallet, offerPath, PRICE), stopped(
       'the provider refused the payment (stale_height), but the network has it. Do not pay again',
@@ -198,7 +209,7 @@ test('a payment with enough confirmations at once needs no further check', { tim
   const provider = run();
   await provider.report('Waiting for the payment');
   const paid = buyer.pay(await buyer.prepare(await buyer.challenge()));
-  while (node.published.length === 0) await sleep(20);
+  while (node.published.length === 0) await sleep(20, undefined, { signal: t.signal });
   node.advance(10);
   const { statusCode, headers } = await paid;
   assert.equal(statusCode, 202);
@@ -224,7 +235,7 @@ test('a sale continues when the provider stopped before or during the payment', 
   // The provider sends the payment and stops before a momentum includes it.
   node.hold(true);
   const paid = assert.rejects(buyer.pay(await buyer.prepare(challenge)));
-  while (node.published.length === 0) await sleep(20);
+  while (node.published.length === 0) await sleep(20, undefined, { signal: t.signal });
   provider.kill('SIGKILL');
   await paid;
 
