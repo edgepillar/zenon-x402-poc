@@ -250,6 +250,18 @@ memory. If one stopped after it had paid, the next start paid again. They now ke
 payment in a file until it has an outcome. The test stops both while the network has the
 payment. Their next start gets the resource for it.
 
+**A refused payment is not paid twice.** A node finds a block by its hash only after a momentum has
+included it. Our wallets asked for the hash, so for ten seconds they took a payment on its way for
+one that nobody had sent. If the shop refused it in this time, the next request paid again. They now
+ask for the [place in the account](SCHEME_EXACT_ZENON.md#lost-replies). The synthetic node had hidden
+this, because it showed every block at once. It now follows the source of the real node, and a
+[test](../test/unconfirmed-payments.test.mjs) covers the time before the momentum.
+
+**A payment that can never succeed is given up.** If another program had used the wallet meanwhile,
+the facilitator took this for a problem of its node, and the wallet sent the same payment again and
+again. The facilitator now names the reason, and the wallet makes a new payment. The old one no
+longer counts in the limit for the day.
+
 **The buyer and the observer can read the public testnet node.** Their HTTPS
 reader accepted only replies with a declared length. The node sends chunked
 replies, so every read failed. The reader now accepts both kinds of framing with

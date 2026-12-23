@@ -21,7 +21,8 @@ const BEHIND = 3;
 async function acceptPayment(t) {
   const { directory, tls } = createWorkspace(t), port = await freePort();
   const profile = providerProfile(directory, port), { chain, funding, offer } = profile, { requirement } = funding.terms;
-  const node = await startNode(t, tls, { requirement });
+  // The payment is the first block of its account.
+  const node = await startNode(t, tls, { requirement, empty: true });
   chain.rpcUrl = node.rpcUrl;
   const { privateKey: attestationKey } = generateKeyPairSync('ed25519');
   funding.authorityRecord = createIssuedProviderAuthorityRecord({

@@ -45,6 +45,7 @@ export class SpendingLimits {
   /** Reserves the price of an offer before the payment is signed. Throws if a limit forbids it. */
   async reserve({ asset, amount }) {
     if (!this.#limits.has(asset)) refuse(`This wallet has no limit for the token ${asset}, so it does not pay with it`);
+    if (!/^[1-9]\d*$/.test(amount)) refuse(`The price ${amount} is not an amount that somebody can pay`);
     const { payment, day } = this.#limits.get(asset), price = BigInt(amount);
     if (payment !== undefined && price > BigInt(payment)) refuse(`The price is ${amount}, but one payment may cost at most ${payment}`);
     if (day === undefined) return null;
@@ -82,6 +83,12 @@ export class SpendingLimits {
   cancel(reservation) {
     if (reservation === null) return;
     this.#database.prepare('DELETE FROM payments WHERE id = ?').run(reservation);
+  }
+
+  /** The network can never take this payment any more. Call this before its file goes. */
+  async cancelFile(file) {
+    if (!existsSync(this.#path)) return;
+    (await this.#open()).prepare('DELETE FROM payments WHERE file = ? AND until = ?').run(file, OPEN);
   }
 
   /** The payment has an outcome. Call this before its file goes. */
