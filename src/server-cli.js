@@ -1,19 +1,21 @@
 import { readFileSync, writeSync } from 'node:fs';
 
+import { explainFailure } from './explain-failure.js';
 import {
   selectOperatorTrustedCliExecution,
 } from './zenon/operator-trusted-execution-policy-selector.js';
 
-const FAILURE_LINE = 'Server CLI failed.\n';
+const FAILURE_LINE = 'Server CLI failed';
 const SHUTDOWN_SIGNALS = ['SIGINT', 'SIGTERM'];
 let failureReported = false;
 
-function reportFailure() {
+function reportFailure(error) {
   if (failureReported) return;
   failureReported = true;
   process.exitCode = 1;
   try {
-    writeSync(2, FAILURE_LINE);
+    const sentence = explainFailure(error);
+    writeSync(2, sentence === null ? `${FAILURE_LINE}.\n` : `${FAILURE_LINE}: ${sentence}.\n`);
   } catch {}
   process.exit(1);
 }
@@ -170,7 +172,7 @@ export async function runServerCli({
   await runServerLifecycle({
     app,
     signalTarget,
-    onTerminalFailure: reportFailure,
+    onTerminalFailure: () => reportFailure(),
     onListening(listening) {
       if (mode === 'mock') {
         onOutput(`[${mode}] x402 resource server listening on ${listening.url}/paid`);
@@ -193,4 +195,4 @@ async function launchServerCli() {
   await runServerCli();
 }
 
-void launchServerCli().catch(() => reportFailure());
+void launchServerCli().catch(error => reportFailure(error));

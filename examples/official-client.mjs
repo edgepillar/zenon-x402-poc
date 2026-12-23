@@ -8,10 +8,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { loadDotEnv } from '../src/env.js';
+import { explainFailures } from '../src/explain-failure.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
 
+explainFailures();
 loadDotEnv();
 const { env } = process, network = 'zenon:testnet';
 const url = new URL(process.argv[2]).href, limit = process.argv[3] ?? '1';

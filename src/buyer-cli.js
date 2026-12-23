@@ -1,19 +1,21 @@
+import { explainFailure } from './explain-failure.js';
 import {
   selectOperatorTrustedCliExecution,
 } from './zenon/operator-trusted-execution-policy-selector.js';
 
-const FAILURE_LINE = 'Buyer CLI failed.\n';
+const FAILURE_LINE = 'Buyer CLI failed';
 const UNFINISHED_LINE = 'This payment is not finished. The same command sends it again.';
 const PAUSE_MS = 5_000;
 const WAIT_MS = 600_000;
 let failureReported = false;
 
-function reportFailure() {
+function reportFailure(error) {
   if (failureReported) return;
   failureReported = true;
   process.exitCode = 1;
   try {
-    process.stderr.write(FAILURE_LINE);
+    const sentence = explainFailure(error);
+    process.stderr.write(sentence === null ? `${FAILURE_LINE}.\n` : `${FAILURE_LINE}: ${sentence}.\n`);
   } catch {
     // The nonzero exit status remains the only available failure signal.
   }
@@ -72,7 +74,6 @@ async function payOnce({ client, paidFetch, reconcilePayment }, url, limits, onO
     return result;
   } catch (error) {
     if (error.recoveryHandle !== undefined) onOutput(UNFINISHED_LINE);
-    if (error.code === 'spending_limit') onOutput(error.message);
     throw error;
   }
 }
@@ -215,4 +216,4 @@ async function launchBuyerCli() {
   await runBuyerCli();
 }
 
-void launchBuyerCli().catch(() => reportFailure());
+void launchBuyerCli().catch(error => reportFailure(error));

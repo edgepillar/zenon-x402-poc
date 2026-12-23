@@ -112,6 +112,13 @@ computes one for each payment. The SDK did this on one processor, and the whole 
 stood still. Now [all processors but one](src/proof-of-work.js) compute it. On a busy
 laptop with six processors the average fell from 80 to 15 seconds.
 
+**The commands say what is wrong.** A missing `.env` file ended in
+`operator_trusted_local_devnet_execution_invalid`, and `npm run buyer` gave no reason at
+all. The usual mistakes now [get a sentence](src/explain-failure.js) that says what to do.
+This includes the next reset of the public testnet, which stops every command. A
+[script](docs/ISSUED_PROVIDER_FUNDING_ROLES.md#public-testnet-epochs) then prints the entry
+for the new network.
+
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator
 can now [resolve the interrupted request](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#resolve-interrupted-requests).

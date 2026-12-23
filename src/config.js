@@ -37,6 +37,12 @@ async function resolveLiveAsset(asset) {
   return resolveZenonAsset(asset);
 }
 
+/** The address that receives the money of a shop. */
+export function readPayTo({ ZENON_PAY_TO: payTo }) {
+  if (!/^z1[0-9a-z]{38}$/.test(payTo)) throw new Error('ZENON_PAY_TO must be configured for live mode');
+  return payTo;
+}
+
 /**
  * Build the single payment option exposed by the PoC.
  *

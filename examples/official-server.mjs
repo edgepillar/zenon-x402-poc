@@ -8,12 +8,15 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { HTTPFacilitatorClient, x402HTTPResourceServer, x402ResourceServer } from '@x402/core/server';
 
+import { readPayTo } from '../src/config.js';
 import { envInt, loadDotEnv } from '../src/env.js';
+import { explainFailures } from '../src/explain-failure.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { createListener, takePayment } from '../src/x402-node-http.js';
 import { PaidReplies, acceptUsedPayments } from '../src/x402-paid-replies.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 
+explainFailures();
 loadDotEnv();
 const { env } = process, network = 'zenon:testnet', port = envInt('PORT', 8402), origin = `https://127.0.0.1:${port}`;
 
@@ -31,7 +34,7 @@ const shop = new x402HTTPResourceServer(
   {
     'GET /paid': {
       accepts: {
-        scheme: 'exact', network, payTo: env.ZENON_PAY_TO, maxTimeoutSeconds,
+        scheme: 'exact', network, payTo: readPayTo(env), maxTimeoutSeconds,
         price: { amount: env.ZENON_AMOUNT ?? '1', asset: await resolveZenonAsset('ZNN') },
         extra: confirmations > 1 ? { minimumMomentumConfirmations: confirmations } : {},
       },

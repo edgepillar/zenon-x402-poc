@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { types as utilTypes } from 'node:util';
 import * as sdk from 'znn-typescript-sdk';
@@ -1238,6 +1239,18 @@ test('later public testnet epochs are pinned observations of distinct networks',
     assert.equal(provenance.observationHeight, 2);
     assert.equal(provenance.independentlyVerified, false);
     for (const value of [chainProfile, provenance]) assert.equal(Object.isFrozen(value), true);
+  }
+});
+
+test('the example settings and the provider page name the newest epoch', () => {
+  const { profileName, eventId, rpcEndpoint, chainProfile } = PUBLIC_TESTNET_EPOCHS.at(-1);
+  const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  const settings = read('.env.example'), page = read('docs/ISSUED_PROVIDER_FUNDING_ROLES.md');
+  for (const line of [
+    `ZENON_CHAIN_PROFILE_NAME=${profileName}`, `ZENON_DYNAMIC_PLASMA_EPOCH_EVENT_ID=${eventId}`, `ZENON_RPC_URL=${rpcEndpoint}`,
+  ]) assert.equal(settings.includes(`\n# ${line}\n`), true, line);
+  for (const value of [profileName, eventId, rpcEndpoint, chainProfile.genesisMomentumHash]) {
+    assert.equal(page.includes(`\`${value}\``), true, value);
   }
 });
 

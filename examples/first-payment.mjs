@@ -14,6 +14,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { explainFailure } from '../src/explain-failure.js';
 import { useAllProcessors } from '../src/proof-of-work.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
@@ -44,6 +45,7 @@ const env = process.env.ZENON_CHAIN_PROFILE_NAME ? { ...process.env } : {
   ZENON_LIVE_ACK: TESTNET_LIVE_ACKNOWLEDGEMENT,
 };
 const { policy, chainProfile, rpcUrl = env.ZENON_RPC_URL } = selectOperatorTrustedExecutionPolicy(env);
+const messageOf = error => explainFailure(error) ?? (error.message || error.code);
 const znn = amount => `${(Number(amount) / 1e8).toFixed(8).replace(/\.?0+$/, '')} ZNN`;
 
 const folder = resolve('.runtime', 'first-payment'), file = name => join(folder, name);
@@ -73,6 +75,7 @@ async function getCoins() {
       // The node is far away. A few lost connections are no reason to stop.
       failures += 1;
       if (failures === ATTEMPTS) throw error;
+      if (failures === 1) print(`${messageOf(error)}. Trying again`);
     }
     await sleep(PAUSE_MS);
   }
@@ -115,7 +118,7 @@ function start(script, args, settings) {
     async line(text) {
       for (;;) {
         const { value, done } = await lines.next();
-        if (done) throw new Error(`${script} ended early: ${errors.trim().split('\n').at(-1)}`);
+        if (done) throw new Error(/^Stopped: (.*)/m.exec(errors)?.[1] ?? `${script} ended early: ${errors.trim()}`);
         if (value.startsWith(text)) return value.slice(text.length);
       }
     },
@@ -157,7 +160,7 @@ try {
   print(`Paid. The shop answered ${JSON.stringify(resource)}\n\n  ${EXPLORER}/transaction/${transaction}\n`);
   print(`The receipt is in ${file('receipt.json')}`);
 } catch (error) {
-  console.error(`Stopped: ${error.message || error.code}. Start the command again to continue. It does not pay twice for one purchase.`);
+  console.error(`Stopped: ${messageOf(error)}. Start the command again to continue. It does not pay twice for one purchase.`);
   process.exitCode = 1;
 } finally {
   // A connection of the SDK would keep the process alive for some more seconds.

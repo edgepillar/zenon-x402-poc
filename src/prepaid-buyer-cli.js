@@ -7,6 +7,7 @@ import { KeyStore } from 'znn-typescript-sdk';
 
 import { createApiCreditServicePacing } from './api-credit-service-pacing.js';
 import { envInt, loadDotEnv } from './env.js';
+import { explainFailure } from './explain-failure.js';
 import { PrepaidBuyer, capabilityPublicKey } from './prepaid-buyer.js';
 import { useAllProcessors } from './proof-of-work.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
@@ -120,6 +121,7 @@ try {
   else if (command === 'use' && /^[1-9]\d*$/.test(values.join(' '))) await use(Number(values[0]));
   else throw new Error(USAGE);
 } catch (error) {
-  console.error(`Buyer stopped: ${error.message}${error.cause?.code ? ` (${error.cause.code})` : ''}`);
+  const message = explainFailure(error) ?? `${error.message}${error.cause?.code ? ` (${error.cause.code})` : ''}`;
+  console.error(`Buyer stopped: ${message}`);
   process.exitCode = 1;
 }

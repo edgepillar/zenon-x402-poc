@@ -97,9 +97,10 @@ every payment has an outcome.
 
 ## When the network was reset
 
-The public testnet is wiped from time to time. Both commands then refuse the new
-chain until its profile is listed. The [provider notes](ISSUED_PROVIDER_FUNDING_ROLES.md#public-testnet-epochs)
-describe how to add it.
+The public testnet is wiped from time to time. Every command then stops and says that the
+node is on another network. Update this repository. If the new network is not in it yet, the
+[provider notes](ISSUED_PROVIDER_FUNDING_ROLES.md#public-testnet-epochs) show how to add it.
+Test coins do not survive a reset, so ask the faucet again.
 
 ## What this does and does not show
 

@@ -1,0 +1,46 @@
+const SETTINGS = 'The network settings are missing or do not match. Copy the lines for the current public testnet from .env.example into .env';
+const NETWORK = 'The node is on another network than the one that this version knows. The public testnet is reset from time to time. '
+  + 'See "When the network was reset" in docs/PUBLIC_TESTNET_PAYMENT.md';
+const NODE = 'The Zenon node did not answer as expected. Try again in a minute';
+const WALLET = 'ZENON_MNEMONIC has to contain the words of a test wallet';
+const CERTIFICATE = 'This computer does not trust the certificate of that address. '
+  + 'For a certificate of your own, start the command with NODE_EXTRA_CA_CERTS=tls-cert.pem';
+
+/** What a person can do about the usual problems, by the code or the message of the error. */
+const SENTENCES = new Map([
+  [SETTINGS, [
+    'operator_trusted_local_devnet_execution_invalid', 'operator_trusted_testnet_acknowledgement_invalid',
+    'operator_trusted_testnet_profile_selection_invalid', 'testnet_live_acknowledgement_invalid',
+    'public_testnet_epoch_selection_invalid', 'live_mode_not_acknowledged', 'configured_network_is_not_testnet',
+  ]],
+  [NETWORK, [
+    'operator_trusted_chain_observation_unavailable', 'operator_trusted_chain_observation_invalid', 'node_chain_identifier_mismatch',
+  ]],
+  [NODE, ['node_connection_unavailable', 'node_health_unavailable', 'node_not_synchronized', 'live_rpc_read_timeout']],
+  [WALLET, ['mnemonic_not_configured', 'mnemonic_invalid']],
+  [CERTIFICATE, ['DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE']],
+  ['ZENON_PAY_TO has to be the address that receives the money', ['ZENON_PAY_TO must be configured for live mode']],
+  ['A payment needs an address that starts with https', ['live_resource_requires_https']],
+  [({ address, port }) => `Nothing answers at ${address}:${port}. Start that program first`, ['ECONNREFUSED']],
+  [({ port }) => `Another program uses the port ${port}. Stop it, or choose another port`, ['EADDRINUSE']],
+  [({ path }) => `The file ${path} is missing`, ['ENOENT']],
+  [({ message }) => message, ['spending_limit']],
+].flatMap(([sentence, codes]) => codes.map(code => [code, sentence])));
+
+/** One sentence about a usual problem, or null. */
+export function explainFailure(error) {
+  for (let cause = error; cause != null; cause = cause.cause ?? cause.errors?.[0]) {
+    const sentence = SENTENCES.get(cause.code) ?? SENTENCES.get(cause.message);
+    if (sentence !== undefined) return typeof sentence === 'string' ? sentence : sentence(cause);
+  }
+  return null;
+}
+
+/** Ends a command with that sentence instead of a stack trace. Other errors keep their trace. */
+export function explainFailures() {
+  process.once('uncaughtException', error => {
+    const sentence = explainFailure(error);
+    console.error(sentence === null ? error : `Stopped: ${sentence}`);
+    process.exit(1);
+  });
+}

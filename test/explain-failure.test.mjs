@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { explainFailure } from '../src/explain-failure.js';
+import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } from '../src/zenon/operator-trusted-testnet-profile.js';
+import { createLab, mnemonic } from '../test-support/command-lab.mjs';
+import { freePort } from '../test-support/issued-provider-native-fixture.mjs';
+
+test('a usual problem gets a sentence, also deep inside of other errors', () => {
+  const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED', address: '127.0.0.1', port: 8403 });
+  const sentence = 'Nothing answers at 127.0.0.1:8403. Start that program first';
+  for (const error of [
+    refused, new Error('Failed to initialize', { cause: new TypeError('fetch failed', { cause: refused }) }),
+    new TypeError('fetch failed', { cause: new AggregateError([refused, refused]) }),
+  ]) assert.equal(explainFailure(error), sentence);
+  assert.match(explainFailure(new Error('public_testnet_epoch_selection_invalid')), /^The network settings are missing/);
+  assert.equal(explainFailure(Object.assign(new Error('The price is 2'), { code: 'spending_limit' })), 'The price is 2');
+  for (const error of [undefined, null, new Error('something else'), { code: 'constructor' }]) assert.equal(explainFailure(error), null);
+});
+
+test('the commands explain the usual mistakes', { timeout: 120_000 }, async t => {
+  const { start, server, certPath } = await createLab(t);
+  const [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), url = `https://127.0.0.1:${PORT}/paid`;
+  const fails = async (script, args, env) => (await start(script, args, env).failure()).split('\n').find(line => line.includes('topped: '));
+  const shop = env => fails('examples/official-server.mjs', [], { PORT, FACILITATOR_PORT, ...server, ...env });
+  const buy = env => fails('examples/official-client.mjs', [url], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath, ...env });
+
+  assert.match(await fails('src/facilitator-cli.js', [], { FACILITATOR_PORT, ZENON_CHAIN_PROFILE_NAME: '' }), /^Stopped: The network settings are missing/);
+  assert.equal(await shop(), `Stopped: Nothing answers at 127.0.0.1:${FACILITATOR_PORT}. Start that program first`);
+  assert.equal(await buy(), `Stopped: Nothing answers at 127.0.0.1:${PORT}. Start that program first`);
+  await start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
+  assert.equal(await shop({ ZENON_PAY_TO: 'z1_REPLACE_WITH_TESTNET_SELLER_ADDRESS' }), 'Stopped: ZENON_PAY_TO has to be the address that receives the money');
+  assert.equal(await shop({ TLS_CERT_FILE: 'other.pem' }), 'Stopped: The file other.pem is missing');
+  await start('examples/official-server.mjs', [], { PORT, FACILITATOR_PORT, ...server }).ready('Selling ');
+  assert.equal(await shop(), `Stopped: Another program uses the port ${PORT}. Stop it, or choose another port`);
+  assert.match(await buy({ NODE_EXTRA_CA_CERTS: '' }), /^Stopped: This computer does not trust the certificate of that address/);
+  assert.equal(await buy({ ZENON_MNEMONIC: '' }), 'Stopped: ZENON_MNEMONIC has to contain the words of a test wallet');
+  assert.equal(await buy({ ZENON_MNEMONIC: 'not a wallet' }), 'Stopped: ZENON_MNEMONIC has to contain the words of a test wallet');
+  assert.equal(await buy({ ZENON_RPC_URL: 'ws://127.0.0.1:9' }), 'Stopped: The Zenon node did not answer as expected. Try again in a minute');
+  assert.match(await fails('src/prepaid-buyer-cli.js', ['buy', '.', 'offer.json', '1'], {}), /^Buyer stopped: The file .*offer\.json is missing/);
+
+  // After a reset, the same address leads to another network.
+  const { node } = await createLab(t, { zenonChain: { ...OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE, genesisMomentumHash: 'ab'.repeat(32) } });
+  assert.match(await buy({ ZENON_RPC_URL: node.rpcUrl }), /^Stopped: The node is on another network than the one that this version knows/);
+});
