@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { get } from 'node:https';
 import { join } from 'node:path';
 import test from 'node:test';
+import { parseEnv } from 'node:util';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { HTTPFacilitatorClient } from '@x402/core/server';
 import * as sdk from 'znn-typescript-sdk';
@@ -20,7 +21,7 @@ import {
   selectOperatorTrustedTestnetPolicy,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { asset, createLab, mnemonic, network } from '../test-support/command-lab.mjs';
-import { PAYEE, freePort } from '../test-support/workspace.mjs';
+import { PAYEE, freePort, isPrivate } from '../test-support/workspace.mjs';
 
 const payer = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(0).getAddress().toString();
 
@@ -312,6 +313,14 @@ test('the wallet command receives coins, and fused QSR replaces the proof of wor
   const wallet = (...args) => start('examples/wallet.mjs', args, { ZENON_MNEMONIC: mnemonic });
   const wait = 'This can take a minute', advice = 'With 12 fused QSR, one payment at a time needs no proof of work';
   assert.match(await wallet('fuse', '9').failure(), /^Stopped: Usage: /m);
+
+  // A new wallet needs no network. Its words are in a file that only its owner can read.
+  const [made] = await wallet('create', 'new.env').output(), file = join(directory, 'new.env');
+  const { ZENON_MNEMONIC: words } = parseEnv(readFileSync(file, 'utf8'));
+  assert.equal(made, `The new wallet is in new.env. Its address: ${sdk.KeyStore.fromMnemonic(words).getKeyPair(0).getAddress()}`);
+  assert.equal(isPrivate(file), true);
+  assert.match(await wallet('create', 'new.env').failure(), /^Stopped: The file .*new\.env exists already$/m);
+  assert.equal(parseEnv(readFileSync(file, 'utf8')).ZENON_MNEMONIC, words);
   assert.deepEqual(await wallet().output(), [`Address: ${payer}`, 'Balance: 0 ZNN and 0 QSR', 'Fused: 0 QSR', advice]);
 
   for (const amount of ['100000000', '50000000']) node.give(payer, amount);

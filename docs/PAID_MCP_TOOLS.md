@@ -158,7 +158,8 @@ claude mcp add reports -- node --env-file=network.env --env-file=wallet.env payi
 ```
 
 The client starts the program, so `ZENON_MNEMONIC` has to be in a file, here `wallet.env`. Use
-a wallet that has nothing but test coins.
+a wallet that has nothing but test coins. [One command](AGENT_WALLET.md#connect-it-to-the-agent)
+makes such a file with a new wallet.
 
 The model behind the client decides which tools it calls. The limits of the wallet are what
 keeps it from spending more, so choose them with care.

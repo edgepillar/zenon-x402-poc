@@ -42,6 +42,13 @@ its recipient has received it. Run it after the faucet has sent more coins, or t
 what a shop has earned. Each transfer needs a proof of work, so a hundred sales take a few
 minutes.
 
+This makes another wallet, for example for an AI agent. It writes the words into a new file for
+`node --env-file=other.env` and prints the address:
+
+```sh
+node examples/wallet.mjs create other.env
+```
+
 The faucet also gives QSR. If you lock some of it for the wallet, its payments need no proof
 of work and leave at once. 12 QSR are enough for one payment at a time:
 

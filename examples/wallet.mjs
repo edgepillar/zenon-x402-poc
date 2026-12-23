@@ -1,13 +1,17 @@
 // Shows a test wallet and receives the coins that wait for it.
 //
 //   node examples/wallet.mjs
+//   node examples/wallet.mjs create wallet.env
 //   node examples/wallet.mjs fuse 12
 //   node examples/wallet.mjs purchases
 //
 // The words of the wallet come from `ZENON_MNEMONIC`. The network is the public testnet,
-// unless `.env` names another one. `fuse` locks QSR for the wallet, so that its payments need
-// no proof of work. See docs/PUBLIC_TESTNET_PAYMENT.md. `purchases` lists what the programs in
-// this folder have paid for. It needs no words and no network.
+// unless `.env` names another one. `create` makes a new wallet and writes its words into a new
+// file for `node --env-file`. `fuse` locks QSR for the wallet, so that its payments need no proof
+// of work. See docs/PUBLIC_TESTNET_PAYMENT.md. `purchases` lists what the programs in this folder
+// have paid for. The first and the last of these commands need no network.
+import { writeFileSync } from 'node:fs';
+
 import { loadDotEnv } from '../src/env.js';
 import { explainFailure } from '../src/explain-failure.js';
 import { plainText } from '../src/plain-text.js';
@@ -17,7 +21,7 @@ import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trus
 import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 
 const ENOUGH = 12; // The Plasma of one payment at the lowest price.
-const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/';
+const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/', FAUCET = 'https://faucet.zenonhub.io/';
 
 // The SDK writes a few lines for each connection. Only our own lines matter here.
 const print = console.log.bind(console);
@@ -27,9 +31,16 @@ console.log = () => {};
 function readFuse([command, value, ...rest]) {
   if (command === undefined) return 0n;
   if (command !== 'fuse' || !/^[1-9]\d{1,8}$/.test(value) || rest.length > 0) {
-    throw new Error('Usage: node examples/wallet.mjs [fuse <whole QSR, 10 or more> | purchases [<folder>]]');
+    throw new Error('Usage: node examples/wallet.mjs [create <file> | fuse <whole QSR, 10 or more> | purchases [<folder>]]');
   }
   return BigInt(value) * 100_000_000n;
+}
+
+function createWallet(file) {
+  const mnemonic = ZenonTestWallet.createMnemonic(), { address } = new ZenonTestWallet({ mnemonic });
+  writeFileSync(file, `# A wallet for test coins. Whoever has these words has its coins.\nZENON_MNEMONIC="${mnemonic}"\n`, { mode: 0o600, flag: 'wx' });
+  print(`The new wallet is in ${file}. Its address: ${address}`);
+  print(`Ask ${FAUCET} for coins for this address. They count after the next start of this command with the file`);
 }
 
 function showPurchases(folder) {
@@ -76,8 +87,9 @@ async function showWallet(amount) {
 }
 
 try {
-  const [command, folder, ...rest] = process.argv.slice(2);
-  if (command === 'purchases' && rest.length === 0) showPurchases(folder);
+  const [command, path, ...rest] = process.argv.slice(2);
+  if (command === 'purchases' && rest.length === 0) showPurchases(path);
+  else if (command === 'create' && path !== undefined && rest.length === 0) createWallet(path);
   else await showWallet(readFuse(process.argv.slice(2)));
 } catch (error) {
   console.error(`Stopped: ${explainFailure(error) ?? error.message}`);

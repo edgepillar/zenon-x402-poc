@@ -53,8 +53,18 @@ await server.connect(new StdioServerTransport());
    node node_modules/zenon-x402-poc/examples/settings.mjs network.env
    ```
 
-2. Put the words of a wallet with nothing but test coins into another file, `wallet.env`:
-   `ZENON_MNEMONIC="..."`. [One command](PUBLIC_TESTNET_PAYMENT.md) makes such a wallet.
+2. Make a wallet for the agent. This writes its words into another file and prints its address.
+
+   ```sh
+   node node_modules/zenon-x402-poc/examples/wallet.mjs create wallet.env
+   ```
+
+   Ask the [faucet](https://faucet.zenonhub.io/) for free test coins for this address. On Zenon, the
+   wallet has to receive them:
+
+   ```sh
+   node --env-file=wallet.env node_modules/zenon-x402-poc/examples/wallet.mjs
+   ```
 
 3. Add the program to the agent. With Claude Code:
 
@@ -74,6 +84,8 @@ such a shop.
   limits in the program are what protects you. Start with small ones.
 - **The wallet stays yours.** The model sees the replies of the shops and the list of purchases. It
   never sees the words of the wallet.
+- **Your own network.** The tool reaches every https address that this computer reaches, also in
+  your own network. Do not run it where that matters.
 - **Prices above the limit.** The agent gets the reason, for example that one payment may cost at
   most 100000, and nothing is paid.
 - **Time.** A payment takes ten seconds or more. If the agent gives up earlier, its next request to
