@@ -245,6 +245,13 @@ also for two requests at the same time and after a restart of the facilitator. A
 facilitator processes that serve one resource MUST share this record. A facilitator
 SHOULD refuse a payment that is already on the network if its record does not know it.
 
+### Lost replies
+
+A client cannot tell a lost reply from a lost request. It sends the same payment again,
+never a new one. If the payment was used, the facilitator reports `duplicate_settlement`.
+A server SHOULD keep its reply to each payment and then send the same reply again. Nobody
+else can ask for it, because only the client knows the salt.
+
 ## Security considerations
 
 - **Another chain.** The block names the chain identifier, and the intent digest also

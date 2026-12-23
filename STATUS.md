@@ -89,6 +89,16 @@ waiting for the momentum. A payment now contains a
 knows, and the facilitator refuses one without it. The prepaid provider needs no salt,
 because its grant belongs to the key of the buyer.
 
+**A lost reply no longer costs the purchase.** The facilitator lets each payment succeed
+once. If the connection broke after that, the buyer had paid and could never get the
+goods. The [example shop](docs/OFFICIAL_X402_SERVER.md) now keeps its replies, and the
+same payment gets the same one again.
+
+**One command makes the first real payment.** It took a certificate, a settings file, a
+wallet with coins and three terminals. The
+[command](docs/PUBLIC_TESTNET_PAYMENT.md) does all of this and only needs its user to ask
+the public faucet for free test coins. It has not made a real payment yet.
+
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator
 can now [resolve the interrupted request](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#resolve-interrupted-requests).

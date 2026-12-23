@@ -4,7 +4,7 @@
 // it, as on the public testnet. The wallet is a public test key.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cpSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { get } from 'node:https';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -30,11 +30,12 @@ const { mnemonic } = sdk.KeyStore.fromEntropy('42'.repeat(32));
 const payer = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(0).getAddress().toString();
 
 /** A node, a certificate and a copy of the commands below the folder in which they start, like an installed package. */
-async function createLab(t) {
+async function createLab(t, { empty = false } = {}) {
   const { directory, certPath, keyPath, tls } = createWorkspace(t);
   const node = await startNode(t, tls, {
     requirement: { asset, amount: '1', payTo: PAYEE, extra: { zenonChain: OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } },
     dynamicPlasma: true,
+    empty,
   });
   const home = join(directory, 'package');
   for (const name of ['src', 'examples']) cpSync(join(ROOT, name), join(home, name), { recursive: true });
@@ -50,9 +51,10 @@ async function createLab(t) {
     node, directory, tls, certPath, settings, server: { ZENON_PAY_TO: PAYEE, TLS_CERT_FILE: certPath, TLS_KEY_FILE: keyPath },
     start(file, args, env) {
       const child = spawn(process.execPath, [join(home, file), ...args], {
-        cwd: directory, env: { PATH: process.env.PATH, ...settings, ...env }, stdio: ['ignore', 'pipe', 'inherit'],
+        cwd: directory, env: { PATH: process.env.PATH, ...settings, ...env }, stdio: ['ignore', 'pipe', 'inherit'], detached: true,
       });
-      t.after(() => { child.kill('SIGKILL'); });
+      // It leads a group of its own, with everything that it starts.
+      t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* All of them have ended. */ } });
       const lines = createInterface({ input: child.stdout }), exit = new Promise(resolve => { child.once('close', resolve); });
       return {
         lines, exit,
@@ -66,6 +68,11 @@ async function createLab(t) {
         },
         async kill() {
           child.kill('SIGKILL');
+          await exit;
+        },
+        /** Ctrl-C in a terminal also reaches the commands that this one has started. */
+        async interrupt() {
+          process.kill(-child.pid, 'SIGINT');
           await exit;
         },
         /** Everything that it prints until it ends by itself. `onLine` sees each line at once. */
@@ -133,8 +140,9 @@ for (const script of BUYERS) test(`${script} never pays twice, also when it is s
 /** The official client in this process. Each account is another buyer. */
 async function preparePayment({ tls, settings }, url, accountIndex = 0) {
   const ask = (address, headers = {}) => new Promise((resolve, reject) => {
-    get(address, { ca: tls.cert, agent: false, headers }, reply => {
-      reply.resume().once('end', () => resolve({ status: reply.statusCode, header: name => reply.headers[name.toLowerCase()] }));
+    get(address, { ca: tls.cert, agent: false, headers }, async reply => {
+      const body = (await reply.toArray()).join('');
+      resolve({ status: reply.statusCode, header: name => reply.headers[name.toLowerCase()], body });
     }).once('error', reject);
   });
   const client = new x402HTTPClient(new x402Client()
@@ -152,9 +160,9 @@ async function preparePayment({ tls, settings }, url, accountIndex = 0) {
   const payment = await client.createPaymentPayload(client.getPaymentRequiredResponse(unpaid.header));
   /** Sends the same payment to an address of the seller. */
   async function pay(address = url, sent = payment) {
-    const { status, header } = await ask(address, client.encodePaymentSignatureHeader(sent));
+    const { status, header, body } = await ask(address, client.encodePaymentSignatureHeader(sent));
     const { success, transaction, errorReason, errorMessage } = client.getPaymentSettleResponse(header);
-    return { status, success, transaction, reason: errorReason, message: errorMessage };
+    return { status, success, transaction, reason: errorReason, message: errorMessage, ...(success ? { body } : {}) };
   }
   return { payment, pay };
 }
@@ -209,10 +217,14 @@ test('the official x402 server sells for ZNN through the facilitator command', {
     return started;
   };
   let facilitator = await startFacilitator();
-  const seller = start('examples/official-server.mjs', [], {
-    PORT, FACILITATOR_PORT, ZENON_MAX_TIMEOUT_SECONDS: '2', ZENON_MINIMUM_MOMENTUM_CONFIRMATIONS: '3', ...lab.server,
-  });
-  await seller.ready('Selling ');
+  const startSeller = async () => {
+    const started = start('examples/official-server.mjs', [], {
+      PORT, FACILITATOR_PORT, ZENON_MAX_TIMEOUT_SECONDS: '2', ZENON_MINIMUM_MOMENTUM_CONFIRMATIONS: '3', ...lab.server,
+    });
+    await started.ready('Selling ');
+    return started;
+  };
+  let seller = await startSeller();
   const { payment, pay } = await preparePayment(lab, url);
 
   const service = new HTTPFacilitatorClient({ url: `http://127.0.0.1:${FACILITATOR_PORT}` });
@@ -241,19 +253,22 @@ test('the official x402 server sells for ZNN through the facilitator command', {
   assert.deepEqual(await present(copied), refused('invalid_payload', 'malformed_payment_without_salt'));
   assert.deepEqual(await present({ ...copied, salt: '0'.repeat(64) }), refused('invalid_exact_zenon_intent_mismatch', 'intent_mismatch'));
   node.advance(2);
-  // Two requests at once get one delivery. The payment is used up then, even for
-  // a facilitator that starts again.
-  const used = { ...refused('duplicate_settlement', 'the payment was already used'), transaction };
-  const replies = await Promise.all([pay(url), pay(url)]);
-  assert.deepEqual(replies.sort((first, second) => first.status - second.status), [
-    { status: 200, success: true, transaction, reason: undefined, message: undefined }, used,
-  ]);
-  await facilitator.stop();
+  // The facilitator lets the payment succeed once. The seller gives its buyer the same
+  // reply as often as they ask, also after both have started again.
+  const [paid, ...others] = await Promise.all([pay(url), pay(url)]);
+  const { message } = JSON.parse(paid.body);
+  assert.deepEqual(paid, { status: 200, success: true, transaction, reason: undefined, message: undefined, body: paid.body });
+  assert.equal(message, 'Paid with Zenon');
+  await Promise.all([facilitator.stop(), seller.stop()]);
   facilitator = await startFacilitator();
-  assert.deepEqual(await pay(url), used);
+  seller = await startSeller();
+  others.push(await pay(url));
+  assert.deepEqual(others, [paid, paid]);
+  const { success, errorReason } = await service.settle(payment, payment.accepted);
+  assert.deepEqual([success, errorReason], [false, 'duplicate_settlement']);
   // Without its journal, the facilitator still finds the payment on the network.
   await facilitator.stop();
-  rmSync(join(directory, '.runtime'), { recursive: true });
+  rmSync(join(directory, '.runtime', 'facilitator'), { recursive: true });
   facilitator = await startFacilitator();
   assert.deepEqual(await pay(url), refused('invalid_exact_zenon_chain_state', 'payment_already_on_network'));
   assert.deepEqual(node.published.map(({ hash }) => hash), [transaction]);
@@ -294,4 +309,33 @@ test('one payment buys many requests, also when its first reply is lost', { time
   assert.deepEqual(await use('three'), ['402 {"error":"no_requests_left"}']);
   await shop.stop();
   await facilitator.stop();
+});
+
+test('the first payment needs only coins from the faucet', { timeout: 120_000 }, async t => {
+  const { node, directory, start } = await createLab(t, { empty: true });
+  const begin = () => start('examples/first-payment.mjs', [], {}), pay = onLine => begin().output(onLine);
+  let account;
+  const output = await pay(line => {
+    [account = undefined] = /z1\w{38}/.exec(line) ?? [account];
+    if (line === 'Waiting for the coins') for (const amount of ['5', '1050000000']) node.give(account, amount);
+  });
+  assert.deepEqual(output.filter(line => /^(Receiving|The wallet has|Paying)/.test(line)).map(line => line.split(/ for |\. /)[0]), [
+    'Receiving 0.00000005 ZNN', 'Receiving 10.5 ZNN', 'The wallet has 10.50000005 ZNN', 'Paying 0.001 ZNN',
+  ]);
+  const { transaction, payer: from, payTo, amount } = JSON.parse(readFileSync(join(directory, '.runtime', 'first-payment', 'receipt.json'), 'utf8'));
+  assert.equal(output.includes(`  https://explorer.testnet.zenon.info/transaction/${transaction}`), true, output.join('\n'));
+  assert.deepEqual(node.published.map(({ blockType, address }) => [blockType, address]), [[3, account], [3, account], [2, account]]);
+  const { hash, toAddress, amount: paid } = node.published[2];
+  assert.deepEqual([hash, from, toAddress, paid], [transaction, account, payTo, amount]);
+  assert.notEqual(payTo, account);
+
+  // The next one needs no more coins. Stopped in the middle, it continues with the same payment.
+  node.hold(true);
+  const stopped = begin();
+  while (node.published.length < 4) await sleep(50);
+  await stopped.interrupt();
+  node.hold(false);
+  const { hash: next } = node.published[3];
+  assert.equal((await pay()).includes(`  https://explorer.testnet.zenon.info/transaction/${next}`), true);
+  assert.equal(node.published.length, 4);
 });

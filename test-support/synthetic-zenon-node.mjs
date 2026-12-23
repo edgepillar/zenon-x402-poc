@@ -1,6 +1,6 @@
-// A synthetic Zenon node for the native tests. Every payer has one deposit. The
-// node takes one transaction of each and includes it in the next momentum. It
-// checks no signature, and nothing leaves this computer.
+// A synthetic Zenon node for the native tests. Every account has one deposit, or none
+// if the chain is `empty`. The node takes the transactions and includes each in the next
+// momentum. It checks no signature, and nothing leaves this computer.
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:https';
 import { WebSocketServer } from 'ws';
@@ -12,11 +12,11 @@ const PRICES_FROM = 10;
 export const SPORKS = { libp2pId: '01'.repeat(32), dynamicPlasmaId: '02'.repeat(32) };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
-function createChain({ zenonChain, payee, asset, amount, dynamicPlasma }) {
+function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty }) {
   const chainIdentifier = Number(zenonChain.chainIdentifier);
   // The provider recognizes its network by the first two momentums.
   const known = [ZERO_HASH, zenonChain.genesisMomentumHash, OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE.observationHash];
-  const published = [], included = new Map();
+  const published = [], included = new Map(), gifts = [];
   let frontier = 100, forkedAfter = Infinity, balance = 2n * BigInt(amount), held = false, refused = null;
   const hashOf = height => known[height] ?? sha256(`synthetic ${height > forkedAfter ? 'fork ' : ''}momentum ${height}`);
   const momentum = height => ({
@@ -62,6 +62,16 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma }) {
     publicKey: '',
     signature: '',
   });
+  /** An incoming transfer. It counts as money only once its recipient has received it. */
+  const gift = (recipient, value) => block({
+    ...deposit(recipient), blockType: 2, hash: sha256(`synthetic gift ${gifts.length} to ${recipient}`), amount: value,
+  });
+  const isReceived = ({ hash }) => published.some(({ fromBlockHash }) => fromBlockHash === hash);
+  const giftsTo = account => gifts.filter(({ toAddress }) => toAddress === account);
+  const balanceOf = account => (empty ? giftsTo(account).filter(isReceived).map(({ amount: value }) => BigInt(value))
+    .concat(published.filter(({ address, blockType }) => address === account && blockType === 2).map(({ amount: value }) => -BigInt(value)))
+    .reduce((sum, value) => sum + value, 0n) : balance);
+  const heightOf = account => (empty ? 0 : 1) + published.filter(({ address }) => address === account).length;
   const token = {
     name: 'Zenon', symbol: 'ZNN', domain: 'zenon.network', totalSupply: '1000', maxSupply: '1000', decimals: 8,
     owner: payee, tokenStandard: asset, isBurnable: true, isMintable: true, isUtility: true,
@@ -88,12 +98,17 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma }) {
     'embedded.plasma.getRequiredPoWForAccountBlock': () => (
       { availablePlasma: 84_000, basePlasma: 21_000, requiredDifficulty: 0 }
     ),
-    'ledger.getFrontierAccountBlock': ([payer]) => published.findLast(({ address }) => address === payer) ?? deposit(payer),
-    'ledger.getAccountInfoByAddress': ([payer]) => ({
-      address: payer,
-      accountHeight: 1 + published.filter(({ address }) => address === payer).length,
-      balanceInfoMap: { [asset]: { token, balance: String(balance) } },
+    'ledger.getFrontierAccountBlock': ([account]) => published.findLast(({ address }) => address === account)
+      ?? (empty ? null : deposit(account)),
+    'ledger.getAccountInfoByAddress': ([account]) => ({
+      address: account,
+      accountHeight: heightOf(account),
+      balanceInfoMap: heightOf(account) === 0 ? null : { [asset]: { token, balance: String(balanceOf(account)) } },
     }),
+    'ledger.getUnreceivedBlocksByAddress': ([account]) => {
+      const list = giftsTo(account).filter(transfer => !isReceived(transfer));
+      return { count: list.length, list, more: false };
+    },
     'ledger.getUnconfirmedBlocksByAddress': () => ({ count: 0, list: [], more: false }),
     'ledger.publishRawTransaction': ([transaction]) => {
       published.push(block(transaction));
@@ -104,7 +119,7 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma }) {
     // next momentum includes it. More of them arrive only through "advance".
     'ledger.getAccountBlockByHash': ([hash]) => {
       const found = published.find(transaction => transaction.hash === hash);
-      if (found === undefined) return null;
+      if (found === undefined) return gifts.find(transfer => transfer.hash === hash) ?? null;
       const height = included.get(hash) ?? Infinity, numConfirmations = frontier - height + 1;
       if (numConfirmations < 1 && !held) frontier = height;
       return { ...found, confirmationDetail: numConfirmations < 1 ? null : {
@@ -114,6 +129,8 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma }) {
   };
   return {
     published,
+    /** Sends coins to an account, as a faucet does. */
+    give(recipient, value) { gifts.push(gift(recipient, value)); },
     advance(momentums) { frontier += momentums; },
     setBalance(value) { balance = value; },
     /** While it holds payments, no momentum includes them. */
@@ -140,9 +157,9 @@ const listen = server => new Promise((resolve, reject) => {
 });
 
 /** Serves the chain over HTTPS, as the buyer reads it, and over WebSocket for the provider. */
-export async function startNode(t, { key, cert }, { requirement, dynamicPlasma = false }) {
+export async function startNode(t, { key, cert }, { requirement, dynamicPlasma = false, empty = false }) {
   const { asset, amount, payTo, extra } = requirement;
-  const chain = createChain({ zenonChain: extra.zenonChain, payee: payTo, asset, amount, dynamicPlasma });
+  const chain = createChain({ zenonChain: extra.zenonChain, payee: payTo, asset, amount, dynamicPlasma, empty });
   const reads = createServer({ key, cert, minVersion: 'TLSv1.3' }, async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);

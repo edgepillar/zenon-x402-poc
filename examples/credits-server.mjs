@@ -9,9 +9,10 @@ import { createServer } from 'node:https';
 import { HTTPFacilitatorClient, x402HTTPResourceServer, x402ResourceServer } from '@x402/core/server';
 
 import { envInt, loadDotEnv } from '../src/env.js';
-import { X402Credits, reopenCredits } from '../src/x402-credits.js';
+import { X402Credits } from '../src/x402-credits.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { createListener, takePayment } from '../src/x402-node-http.js';
+import { acceptUsedPayments } from '../src/x402-paid-replies.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 
 loadDotEnv();
@@ -26,7 +27,8 @@ const facilitator = new HTTPFacilitatorClient({
   url: `http://127.0.0.1:${envInt('FACILITATOR_PORT', 8403)}`, timeoutMs: (maxTimeoutSeconds + 30) * 1000,
 });
 const shop = new x402HTTPResourceServer(
-  new x402ResourceServer(reopenCredits(facilitator, ({ pathname }) => pathname === '/credits'))
+  // The same payment always opens the same credit, so it may come again.
+  new x402ResourceServer(acceptUsedPayments(facilitator, ({ pathname }) => pathname === '/credits'))
     .register(network, new ExactZenonServerScheme()),
   {
     'POST /credits': {

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey, reopenCredits } from '../src/x402-credits.js';
+import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey } from '../src/x402-credits.js';
 import { createListener } from '../src/x402-node-http.js';
 
 const transaction = 'a'.repeat(64), url = 'https://seller.example/report?about=zenon';
@@ -100,27 +100,6 @@ test('old replies of a used-up credit can be forgotten, but not the credit', asy
   assert.equal(left(), 0);
   assert.deepEqual(await ask('one'), [402, '{"error":"no_requests_left"}']);
   assert.deepEqual(await ask('two'), [200, 'reply 2']);
-});
-
-test('a payment whose reply was lost opens its credit, but buys nothing else twice', async () => {
-  const requirements = { network: 'zenon:testnet' };
-  let reason = 'duplicate_settlement';
-  const facilitator = {
-    getSupported: async () => 'kinds', verify: async () => 'verified',
-    settle: async () => ({ success: false, errorReason: reason, transaction }),
-  };
-  const client = reopenCredits(facilitator, ({ pathname }) => pathname === '/credits');
-  const settle = async path => {
-    const { success } = await client.settle({
-      resource: { url: `https://seller.example${path}` }, payload: { transaction: { hash: transaction, address: 'z1' } },
-    }, requirements);
-    return success;
-  };
-  assert.equal(await settle(`/credits?key=${key}`), true);
-  assert.equal(await settle('/paid?at=/credits'), false);
-  reason = 'settlement_pending';
-  assert.equal(await settle(`/credits?key=${key}`), false);
-  assert.deepEqual([await client.getSupported(), await client.verify()], ['kinds', 'verified']);
 });
 
 test('a malformed key is noticed before the payment', () => {

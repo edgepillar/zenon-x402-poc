@@ -17,8 +17,10 @@ chain, signs and sends one payment, looks up its grant, gets 100 results, repeat
 one and closes. The key and the chain are synthetic, so this is not an acceptance
 run. The other modes below have no such test yet.
 
-**This command cannot pay on the public testnet yet.** It supports only networks
-on which Dynamic Plasma is inactive, and the public testnet has activated it.
+**This command cannot pay on the public testnet.** It supports only networks on which
+Dynamic Plasma is inactive, and the public testnet has activated it. It also needs two
+different HTTPS nodes, and the public testnet has one. The
+[prepaid buyer commands](PREPAID_BUYER.md) make the same purchase there.
 
 The same source candidate also has an explicit original-funding grant-history
 query mode, with two distinct owned FIFO ends and no key descriptor:
