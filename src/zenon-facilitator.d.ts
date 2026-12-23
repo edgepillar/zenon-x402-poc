@@ -1,7 +1,7 @@
 export interface ZenonFacilitatorOptions {
   /** The settings of the network. `process.env` by default. */
   environment?: Record<string, string | undefined>;
-  /** Remembers the used payments. `.runtime/facilitator` by default. Only one program may use it. */
+  /** Remembers the used payments. `.runtime/facilitator` by default. Programs on one computer can share it. */
   folder?: string;
 }
 

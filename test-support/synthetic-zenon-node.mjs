@@ -126,6 +126,10 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     },
     'ledger.getUnconfirmedBlocksByAddress': () => ({ count: 0, list: [], more: false }),
     'ledger.publishRawTransaction': ([transaction]) => {
+      // Like a real node, it accepts a block again as long as no momentum contains it.
+      if (published.some(({ hash }) => hash === transaction.hash)) {
+        return included.get(transaction.hash) <= frontier ? new Error('account-block prevHash exists but it has a cemented block on top of it') : null;
+      }
       published.push(block(transaction));
       if (!held) included.set(transaction.hash, frontier + 1);
       return null;
@@ -160,9 +164,10 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     fork(height) { forkedAfter = height; },
     call: (method, params) => methods[method](params),
     answer(text) {
-      const { id, method, params = [] } = JSON.parse(text);
-      return JSON.stringify({ jsonrpc: '2.0', id, ...Object.hasOwn(methods, method) && method !== refused
-        ? { result: methods[method](params) } : { error: { code: -32_601, message: 'This node has no such method' } } });
+      const { id, method, params = [] } = JSON.parse(text), known = Object.hasOwn(methods, method) && method !== refused;
+      const result = known ? methods[method](params) : new Error('This node has no such method');
+      return JSON.stringify({ jsonrpc: '2.0', id, ...result instanceof Error
+        ? { error: { code: known ? -32_000 : -32_601, message: result.message } } : { result } });
     },
   };
 }

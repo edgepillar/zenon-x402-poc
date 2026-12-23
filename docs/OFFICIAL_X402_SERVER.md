@@ -142,20 +142,7 @@ server without a framework.
 ## The facilitator
 
 It has no wallet and only sends blocks that buyers have signed. `createZenonFacilitator` runs it
-inside of your program. If several programs sell the same resource, they have to share one,
-because each payment may succeed only once. Start it on its own then, in the folder with the
-`.env` file:
-
-```sh
-node node_modules/zenon-x402-poc/src/facilitator-cli.js
-```
-
-It answers `GET /supported`, `POST /verify` and `POST /settle` as the x402 specification
-describes. It listens on 127.0.0.1 without authentication, so run it on the same computer as
-the servers. `FACILITATOR_PORT` changes its port, 8403. In your servers, replace
-`createZenonFacilitator()` by `new HTTPFacilitatorClient({ url, timeoutMs })` from
-`@x402/core/server`. Let `timeoutMs` be about 30 seconds longer than the `maxTimeoutSeconds` of
-your offers.
+inside of your program.
 
 If you already run an official `x402Facilitator` for other networks, this adds Zenon to it:
 
@@ -185,6 +172,35 @@ sends it. Do not write payments to a public log.
 
 The [draft specification](SCHEME_EXACT_ZENON.md) lists all rules and names.
 
+### Several servers
+
+Several copies of your server on one computer, for example in PM2, can each run their own
+facilitator. They have to share its folder, `.runtime/facilitator` or the one that you pass as
+`folder`. A payment that reaches two copies at the same moment then still succeeds only once.
+They also have to share the files of `PaidReplies` and [`X402Credits`](CREDITS.md), if you use
+them. If two copies get the same request at the same moment, both do the work. It still counts
+once, and the buyer gets the same reply from both. In containers, all of this needs a common
+volume.
+
+Servers on several computers have no common folder. They need one facilitator that runs on its
+own, and they cannot use `PaidReplies` or `X402Credits` together. Servers in
+[Python](PYTHON_X402_SERVER.md) and [Go](GO_X402_SERVER.md) use such a facilitator too. Start it
+in the folder with the `.env` file:
+
+```sh
+node node_modules/zenon-x402-poc/src/facilitator-cli.js
+```
+
+It answers `GET /supported`, `POST /verify` and `POST /settle` as the x402 specification
+describes. `FACILITATOR_PORT` changes its port, 8403. In your servers, replace
+`createZenonFacilitator()` by `new HTTPFacilitatorClient({ url, timeoutMs })` from
+`@x402/core/server`. Let `timeoutMs` be about 30 seconds longer than the `maxTimeoutSeconds` of
+your offers.
+
+It listens on 127.0.0.1 without authentication. For servers on other computers, put a proxy with
+TLS and a password in front of it. The official client sends the password if you pass it as
+`createAuthHeaders`.
+
 ## What the test shows
 
 The [test](../test/simple-commands.test.mjs) starts the facilitator and the example
@@ -193,6 +209,8 @@ Plasma. It covers an empty wallet, a payment for another address, a late inclusi
 three confirmations, two buyers at the same time, a node that is away, and a payment that
 a stranger copied from the network. The buyer gets the same reply again after a restart of
 both servers. Without its journal, the facilitator refuses the used payment.
+[A test with three copies](../test/several-copies.test.mjs) gives all of them the same payments
+and requests at the same moment.
 
 [Another test](../test/official-packages.test.mjs) runs the Express program of this page as
 it stands. Its buyer is the program of the [page for buyers](OFFICIAL_X402_CLIENT.md). It also
