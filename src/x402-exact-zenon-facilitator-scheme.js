@@ -31,6 +31,8 @@ function nameOf(reason, unexpected) {
   return isNodeFailure(reason) || !/^(malformed|wrong|unexpected|unsupported)_/.test(reason) ? unexpected : 'invalid_payload';
 }
 
+const isCopyable = ({ payload }) => payload?.salt === undefined;
+
 /** The official facilitator hands over only the chosen offer. The payment names its resource. */
 const challengeOf = ({ x402Version, resource }, requirements) => ({ x402Version, resource, accepts: [requirements] });
 
@@ -41,7 +43,8 @@ const challengeOf = ({ x402Version, resource }, requirements) => ({ x402Version,
  * change nothing in it. An official server delivers for every successful settlement.
  * Each payment therefore succeeds only once, even after a restart: the journal of
  * the `ExactZenonFacilitator` remembers it. A payment that is on the network but not
- * in the journal was sent by somebody else, and it is refused.
+ * in the journal was sent by somebody else, and it is refused. So is a payment without
+ * a salt, because everybody could copy it from the network.
  */
 export class ExactZenonFacilitatorScheme {
   #facilitator;
@@ -60,9 +63,9 @@ export class ExactZenonFacilitatorScheme {
   getSigners() { return []; }
 
   async verify(payload, requirements) {
-    const { isValid, payer, invalidReason } = await this.#facilitator.verify(
-      payload, requirements, challengeOf(payload, requirements),
-    );
+    const { isValid, payer, invalidReason } = isCopyable(payload)
+      ? { isValid: false, invalidReason: 'malformed_payment_without_salt' }
+      : await this.#facilitator.verify(payload, requirements, challengeOf(payload, requirements));
     if (isValid) return { isValid, payer };
     return { isValid, invalidReason: nameOf(invalidReason, 'unexpected_verify_error'), invalidMessage: invalidReason };
   }
@@ -72,13 +75,16 @@ export class ExactZenonFacilitatorScheme {
     const failed = (errorReason, errorMessage, transaction = '') => (
       { success: false, transaction, network, errorReason, errorMessage }
     );
+    if (isCopyable(payload)) return failed('invalid_payload', 'malformed_payment_without_salt');
     const settlement = await this.#facilitator.settle(
       payload, requirements, challengeOf(payload, requirements), { requireUnpublished: true },
     );
     const { success, payer, transaction, errorReason, state } = settlement;
     const used = () => failed('duplicate_settlement', 'the payment was already used', transaction);
     if (success) {
-      const { deliveryClaimed } = await this.#facilitator.markDeliveryPending(settlement, requirements);
+      const { deliveryClaimed } = await this.#facilitator.markDeliveryPending(
+        settlement, requirements, payload.payload.salt,
+      );
       return deliveryClaimed ? { success, payer, transaction, network } : used();
     }
     // This outcome means that the journal already has a claim for the payment.

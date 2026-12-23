@@ -22,10 +22,14 @@ const path = name => join(directory, name);
 const read = name => readFileSync(path(name), 'utf8');
 const save = (name, text) => writeFileSync(path(name), text, { mode: 0o600, flag: 'wx' });
 
-/** The wallet, the network and its acknowledgements are those of `npm run buyer`. */
+/**
+ * The wallet, the network and its acknowledgements are those of `npm run buyer`. The
+ * provider knows only payments without a salt. A copy of one gains nothing, because the
+ * grant belongs to the key of the buyer.
+ */
 function openWallet() {
   const { env } = process, { policy, rpcUrl } = selectOperatorTrustedExecutionPolicy(env);
-  return new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment: env });
+  return new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment: env, salted: false });
 }
 
 function openBuyer(offer, limit) {

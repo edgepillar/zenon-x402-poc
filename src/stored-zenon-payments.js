@@ -36,7 +36,8 @@ export class StoredZenonPayments {
   async createPaymentPayload(paymentRequired, accepted = paymentRequired.accepts[0]) {
     const { path, stored } = this.#find(paymentRequired.resource);
     if (stored !== null) {
-      if (stored.payload.intentDigest === paymentIntentDigest(paymentRequired, accepted)) return stored;
+      const { intentDigest, salt } = stored.payload;
+      if (intentDigest === paymentIntentDigest(paymentRequired, accepted, salt)) return stored;
       if (await this.#mayBePublished(stored)) {
         throw new Error(`The offer has changed since the payment in ${path}. Ask the seller before you delete it to pay anew`);
       }

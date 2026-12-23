@@ -151,8 +151,8 @@ async function preparePayment({ tls, settings }, url, accountIndex = 0) {
   assert.equal(unpaid.status, 402);
   const payment = await client.createPaymentPayload(client.getPaymentRequiredResponse(unpaid.header));
   /** Sends the same payment to an address of the seller. */
-  async function pay(address = url) {
-    const { status, header } = await ask(address, client.encodePaymentSignatureHeader(payment));
+  async function pay(address = url, sent = payment) {
+    const { status, header } = await ask(address, client.encodePaymentSignatureHeader(sent));
     const { success, transaction, errorReason, errorMessage } = client.getPaymentSettleResponse(header);
     return { status, success, transaction, reason: errorReason, message: errorMessage };
   }
@@ -236,6 +236,10 @@ test('the official x402 server sells for ZNN through the facilitator command', {
   node.hold(false);
   node.advance(1);
   assert.deepEqual(await pay(url), pending('momentum_confirmation_threshold_pending'));
+  // Now everybody can copy the block from the network. Only the buyer knows its salt.
+  const { salt, ...copied } = payment.payload, present = payload => pay(url, { ...payment, payload });
+  assert.deepEqual(await present(copied), refused('invalid_payload', 'malformed_payment_without_salt'));
+  assert.deepEqual(await present({ ...copied, salt: '0'.repeat(64) }), refused('invalid_exact_zenon_intent_mismatch', 'intent_mismatch'));
   node.advance(2);
   // Two requests at once get one delivery. The payment is used up then, even for
   // a facilitator that starts again.

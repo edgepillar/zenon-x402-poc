@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `3ac30b58a8b3f95c63e61c9e4ad5fddcf0be8217`.
+pins the buyer and provider catalog inputs at `a9c3a401e2f60a8d1cc11d17c1930fe8a2328d53`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 8a1ad830589ea00a7b1c09dc54998a6b67d063df7c980ade0c3c9ad1bd673ee8
+  --source-only-sha256 2ede951d17fa8c731a0880bd1a81539a82e45d7db90c84907509aeae7a03c003
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -81,6 +81,14 @@ server with the official client on a synthetic node. Each payment buys one deliv
 also after a restart of the facilitator. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
 layout of the x402 specifications describes the payment and all checks.
 
+**A stranger can no longer collect what somebody else has paid for.** Everybody can
+read a payment on the network, and the offer is public. That was enough to rebuild the
+payment, send it to the seller and get the goods before the buyer, who was still
+waiting for the momentum. A payment now contains a
+[secret salt](docs/SCHEME_EXACT_ZENON.md#intent-digest-and-salt) that only its buyer
+knows, and the facilitator refuses one without it. The prepaid provider needs no salt,
+because its grant belongs to the key of the buyer.
+
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator
 can now [resolve the interrupted request](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#resolve-interrupted-requests).
@@ -93,7 +101,8 @@ operator sets a start period.** 130 bare TCP connections used up the connection
 budget of a test profile in 0.3 seconds, and the listener stayed closed until a
 restart. The optional [`startPeriodMs`](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#explicit-public-profile)
 renews the budgets after each period. `STATUS` now shows whether the listener
-still accepts connections. There is no limit per client yet.
+still accepts connections. The run command also limits how much of it one client can
+take.
 
 **One grant lookup from a stranger no longer stops the provider.** The HTTPS
 listener and the [lookup route](docs/ORIGINAL_FUNDING_GRANT_HTTP.md) disagreed

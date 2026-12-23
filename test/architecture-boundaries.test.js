@@ -378,23 +378,23 @@ test('exact-six native reset admission stays offline-only and cannot import live
     assert.doesNotMatch(frontEnd, /createReset.*Tty|reset.*createTtyInput/iu);
   });
 
-test('delivery claims carry the authenticated accepted requirement across every concrete boundary', async () => {
+test('delivery claims carry the authenticated accepted requirement and its salt across every concrete boundary', async () => {
   const { SettlementJournal } = await import('../src/settlement-journal.js');
   const { ExactZenonFacilitator } = await import('../src/zenon-payment.js');
   assert.equal(
     SettlementRepository.prototype.markDeliveryPending.length,
-    3,
+    4,
     'the repository contract must reject the legacy two-argument claim boundary',
   );
   assert.equal(
     SettlementJournal.prototype.markDeliveryPending.length,
-    3,
-    'the journal must receive authorization, transaction, and accepted requirement',
+    4,
+    'the journal must receive authorization, transaction, accepted requirement, and salt',
   );
   assert.equal(
     ExactZenonFacilitator.prototype.markDeliveryPending.length,
-    2,
-    'the facilitator must receive settlement evidence and the accepted requirement',
+    3,
+    'the facilitator must receive settlement evidence, the accepted requirement, and the salt',
   );
 });
 

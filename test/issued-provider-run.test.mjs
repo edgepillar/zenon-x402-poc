@@ -102,6 +102,7 @@ function createBuyer({ network, port, cert }) {
         OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, OPERATOR_TRUST_ACKNOWLEDGEMENT, TESTNET_LIVE_ACKNOWLEDGEMENT,
       ),
       environment: network,
+      salted: false,
     }))));
   return {
     async challenge() {

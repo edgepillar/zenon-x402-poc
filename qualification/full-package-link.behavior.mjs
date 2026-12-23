@@ -304,12 +304,12 @@ test('link both full role catalogs once from the selected bytes without installe
   });
   assert.deepEqual(result, {
     status: 'APPLICATION_SOURCES_LINKED',
-    buyer: { modules: 182, relativeImports: 487, builtinImports: 342, packageImports: 5,
+    buyer: { modules: 182, relativeImports: 487, builtinImports: 343, packageImports: 5,
       deferredPackageImports: 4, deferredLocalImports: 25 },
-    provider: { modules: 109, relativeImports: 330, builtinImports: 222, packageImports: 1,
+    provider: { modules: 109, relativeImports: 330, builtinImports: 223, packageImports: 1,
       deferredPackageImports: 3, deferredLocalImports: 3 },
-    rpc: { modules: 72, relativeImports: 178, builtinImports: 127, packageImports: 1 },
-    probes: { modules: 135, relativeImports: 426, builtinImports: 278, packageImports: 0,
+    rpc: { modules: 72, relativeImports: 178, builtinImports: 128, packageImports: 1 },
+    probes: { modules: 135, relativeImports: 426, builtinImports: 279, packageImports: 0,
       deferredPackageImports: 3, deferredBuiltinImports: 1, deferredLocalImports: 8 },
     installedFilesChecked: 0, applicationsExecuted: 0,
   });
@@ -626,7 +626,7 @@ function packageGraph(changes = {}, extra = []) {
 
 const suiteCounts = {
   official: { modules: 13, relativeImports: 25, builtinImports: 24, packageImports: 10 },
-  funding: { modules: 73, relativeImports: 198, builtinImports: 156, packageImports: 4 },
+  funding: { modules: 73, relativeImports: 198, builtinImports: 157, packageImports: 4 },
 };
 
 test('the optional source pass links eight real test entries without evaluating them', async () => {

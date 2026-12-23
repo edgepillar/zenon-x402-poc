@@ -3431,6 +3431,7 @@ test('ExactZenonFacilitator deterministic settlement integration scenarios', asy
         mnemonic: 'offline-placeholder-only',
         authenticateChainProfile: async () => ({ ...PROFILE }),
         rpcTimeoutMs: 100,
+        salted: false,
       };
       if (lifecycleObserver !== undefined) configuration.lifecycleObserver = lifecycleObserver;
       const client = new ExactZenonClient(configuration);

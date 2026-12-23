@@ -339,6 +339,7 @@ async function runSdkHarness({ scenario, mnemonic, behavior }) {
       accountIndex: scenario.accountIndex,
       authenticateChainProfile: authenticateProfile(state, scenario),
       rpcTimeoutMs: behavior.rpcTimeoutMs ?? 500,
+      salted: false,
     });
     const fetchImpl = makeFakeFetch(state, paymentRequired);
     const operation = paidFetch(paymentRequired.resource.url, client, fetchImpl, {

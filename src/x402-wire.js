@@ -898,10 +898,17 @@ export function validatePaymentPayloadEnvelope(paymentPayload) {
   if (paymentPayload.x402Version !== X402_VERSION) throw new Error('unsupported x402Version');
   validateResource(paymentPayload.resource);
   validateRequirement(paymentPayload.accepted);
-  assertExactKeys(paymentPayload.payload, INNER_PAYMENT_PAYLOAD_FIELDS, { label: 'PaymentPayload.payload' });
+  assertExactKeys(paymentPayload.payload, INNER_PAYMENT_PAYLOAD_FIELDS, {
+    optional: ['salt'],
+    label: 'PaymentPayload.payload',
+  });
   assertPlainObject(paymentPayload.payload.transaction, 'PaymentPayload.payload.transaction');
   if (typeof paymentPayload.payload.intentDigest !== 'string' || !LOWERCASE_HASH.test(paymentPayload.payload.intentDigest)) {
     throw new Error('PaymentPayload.payload.intentDigest must be a lowercase 32-byte hexadecimal digest');
+  }
+  const { salt } = paymentPayload.payload;
+  if (salt !== undefined && (typeof salt !== 'string' || !LOWERCASE_HASH.test(salt))) {
+    throw new Error('PaymentPayload.payload.salt must be 32 bytes in lowercase hexadecimal');
   }
 }
 

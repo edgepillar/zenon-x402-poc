@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { types as utilTypes } from 'node:util';
 import { canonicalJson, paymentIntentDigest, sha256Hex } from './canonical.js';
@@ -1904,7 +1905,7 @@ export async function preflightZenonPayment(paymentPayload, requirements, paymen
   }
   if (block.fromBlockHash.toString() !== sdk.EMPTY_HASH.toString()) safetyError('unexpected_from_block_hash');
 
-  const expectedIntent = paymentIntentDigest(paymentRequired, requirements);
+  const expectedIntent = paymentIntentDigest(paymentRequired, requirements, paymentPayload.payload.salt);
   if (Buffer.from(block.data).toString('hex') !== expectedIntent ||
       paymentPayload.payload.intentDigest !== expectedIntent) safetyError('intent_mismatch');
   if (sdk.Address.fromPublicKey(block.publicKey).toString() !== block.address.toString()) {
@@ -1945,6 +1946,10 @@ export async function preflightZenonPayment(paymentPayload, requirements, paymen
 }
 
 export class ExactZenonClient {
+  /**
+   * `salted: false` makes a payment without a salt, for a receiver that knows only this
+   * older format. Then anybody who sees the block can present the payment as well.
+   */
   constructor({
     mnemonic,
     accountIndex,
@@ -1956,6 +1961,7 @@ export class ExactZenonClient {
     rpcTimeoutMs,
     lifecycleObserver,
     expectedPayer,
+    salted = true,
   } = {}) {
     const selectedEnvironment = runtimeEnvironment(environment);
     const chainAuthenticator = authenticateChainProfile ?? authenticateNodeNetwork;
@@ -2037,6 +2043,12 @@ export class ExactZenonClient {
       },
       expectedPayer: {
         value: expectedPayer,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      },
+      salted: {
+        value: salted,
         writable: false,
         configurable: false,
         enumerable: false,
@@ -2184,7 +2196,8 @@ export class ExactZenonClient {
               keyPair.getAddress().toString() !== offlineExpectedPayer.toString()) {
             safetyError('reset_epoch_wallet_payer_mismatch');
           }
-          const intentDigest = paymentIntentDigest(paymentRequired, accepted);
+          const salt = this.salted ? randomBytes(32).toString('hex') : undefined;
+          const intentDigest = paymentIntentDigest(paymentRequired, accepted, salt);
           const payTo = offlinePayTo;
           if (payTo.toString() !== accepted.payTo || payTo.toString() === sdk.EMPTY_ADDRESS.toString() ||
               payTo.getBytes()[0] !== sdk.Address.userByte) safetyError('unsupported_recipient_address');
@@ -2224,7 +2237,7 @@ export class ExactZenonClient {
             x402Version: paymentRequired.x402Version,
             resource: structuredClone(paymentRequired.resource),
             accepted: structuredClone(accepted),
-            payload: { transaction: prepared.toJson(), intentDigest },
+            payload: { transaction: prepared.toJson(), intentDigest, ...(salt === undefined ? {} : { salt }) },
           };
           // Compare the actual SDK-prepared block with the exact request before
           // returning it to the HTTP client. This is local verification only.
@@ -3335,12 +3348,13 @@ export class ExactZenonFacilitator {
     return tombstone ? terminalTombstoneSettlement(requirements, preflight, tombstone) : null;
   }
 
-  async markDeliveryPending(settlement, acceptedRequirement) {
+  async markDeliveryPending(settlement, acceptedRequirement, salt) {
     validateSettlementIdentity(settlement);
     return this.journal.markDeliveryPending(
       settlement.authorizationKey,
       settlement.transaction,
       acceptedRequirement,
+      salt,
     );
   }
 
