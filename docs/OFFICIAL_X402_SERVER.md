@@ -133,8 +133,8 @@ server without a framework.
   For a test wallet without an app, [one command](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet)
   does it.
 - **Time.** `maxTimeoutSeconds` can be 300 at most for an offer in ZNN.
-- **Extensions.** Extensions of x402, for example the directory Bazaar or payment identifiers,
-  work as on other networks.
+- **Extensions.** Extensions of x402, for example the directory Bazaar, payment identifiers or
+  signed receipts, work as on other networks.
 - **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price
   asks for more momentums. The buyer sends the same payment again until they exist,
   as the [example client](../examples/official-client.mjs) does.
@@ -156,6 +156,14 @@ the servers. `FACILITATOR_PORT` changes its port, 8403. In your servers, replace
 `createZenonFacilitator()` by `new HTTPFacilitatorClient({ url, timeoutMs })` from
 `@x402/core/server`. Let `timeoutMs` be about 30 seconds longer than the `maxTimeoutSeconds` of
 your offers.
+
+If you already run an official `x402Facilitator` for other networks, this adds Zenon to it:
+
+```js
+import { createZenonFacilitatorScheme } from 'zenon-x402-poc/src/zenon-facilitator.js';
+
+facilitator.register('zenon:testnet', createZenonFacilitatorScheme());
+```
 
 It settles up to 16 payments at the same time, each with its own connection to the
 node. Others wait for their turn. If the node does not answer in time, only that

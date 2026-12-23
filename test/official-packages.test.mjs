@@ -7,6 +7,7 @@
 //   npm ci --ignore-scripts --prefix test-support/official-packages
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -49,8 +50,8 @@ async function openProject(t) {
     write(name, ...parts) { writeFileSync(join(project, name), parts.join('\n')); },
     start: (name, env) => lab.start(join(project, name), [], env, project),
     /** What an agent or a buyer prints. It paid the price of the page once. */
-    async purchase(name) {
-      const buyer = lab.start(join(project, name), [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath }, project);
+    async purchase(name, env) {
+      const buyer = lab.start(join(project, name), [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath, ...env }, project);
       const before = lab.node.published.length, output = await buyer.output();
       assert.deepEqual(lab.node.published.slice(before).map(({ toAddress, amount }) => [toAddress, amount]), [[PAYEE, PRICE]]);
       return output;
@@ -69,10 +70,10 @@ createServer({ cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE
 const SHOW = 'console.log(reply.status, await reply.text());', BOUGHT = '200 {"report":"..."}';
 
 /** Starts this shop. Each buyer of the page for buyers gets the report from it. */
-async function sellReports(project, ...shop) {
+async function sellReports(project, env, ...shop) {
   const PORT = String(await freePort());
   project.write('shop.mjs', ...shop, LISTEN);
-  await project.start('shop.mjs', { PORT, ...project.server }).ready('Selling');
+  await project.start('shop.mjs', { PORT, ...project.server, ...env }).ready('Selling');
   const buyers = officialProgramsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/', `https://127.0.0.1:${PORT}/`]]);
   assert.equal(buyers.length, 2);
   for (const [index, buyer] of buyers.entries()) {
@@ -86,7 +87,7 @@ const serverPrograms = (...values) => officialProgramsOf('OFFICIAL_X402_SERVER.m
 
 test('the programs for buyers and sellers trade with each other', options, async t => {
   const [server, app] = serverPrograms();
-  await sellReports(await openProject(t), server, app);
+  await sellReports(await openProject(t), {}, server, app);
 });
 
 /** A facilitator for USDC that believes everything. Returns its address and the payments that it settled. */
@@ -106,12 +107,30 @@ async function startUsdcFacilitator(t, network) {
 }
 
 const EXTENSIONS = `
+import { createPrivateKey, sign } from 'node:crypto';
 import { declareDiscoveryExtension } from '@x402/extensions/bazaar';
+import {
+  createJWSOfferReceiptIssuer, createOfferReceiptExtension, declareOfferReceiptExtension,
+} from '@x402/extensions/offer-receipt';
 import { declarePaymentIdentifierExtension } from '@x402/extensions/payment-identifier';
 const extensions = {
   ...declareDiscoveryExtension({ output: { example: { report: '...' } } }),
   'payment-identifier': declarePaymentIdentifierExtension(false),
+  ...declareOfferReceiptExtension(),
 };
+// The shop signs its offers and receipts with a key of its own.
+const kid = 'did:web:shop.example#key', key = createPrivateKey({ key: JSON.parse(process.env.RECEIPT_KEY), format: 'jwk' });
+const receipts = createOfferReceiptExtension(createJWSOfferReceiptIssuer(kid, {
+  kid, format: 'jws', algorithm: 'EdDSA', sign: async content => sign(null, content, key).toString('base64url'),
+}));
+`;
+const RECEIPT_BUYER = `
+import { extractReceiptFromResponse, verifyReceiptSignatureJWS } from '@x402/extensions/offer-receipt';
+import { createZenonFetch } from 'zenon-x402-poc/src/zenon-fetch.js';
+const pay = createZenonFetch({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: { payment: '${PRICE}' } } });
+const reply = await pay(process.env.REPORT);
+const { x, crv, kty } = JSON.parse(process.env.RECEIPT_KEY);
+console.log('RECEIPT', JSON.stringify(await verifyReceiptSignatureJWS(extractReceiptFromResponse(reply), { x, crv, kty })));
 `;
 const USDC_BUYER = `
 import { x402Client } from '@x402/core/client';
@@ -125,15 +144,49 @@ const reply = await wrapFetchWithPayment(fetch, client)(process.env.REPORT);
 test('a shop can take USDC and ZNN, and use extensions of x402', options, async t => {
   const project = await openProject(t), usdc = await startUsdcFacilitator(t, 'eip155:84532');
   const [, , shop] = serverPrograms(['https://x402.org/facilitator', usdc.url], ['0x...', `0x${'2'.repeat(40)}`]);
-  const REPORT = await sellReports(project, EXTENSIONS, shop.replace('accepts: [', 'extensions,\n    accepts: ['));
+  const RECEIPT_KEY = JSON.stringify(generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' }));
+  const REPORT = await sellReports(project, { RECEIPT_KEY }, EXTENSIONS, shop
+    .replace('accepts: [', 'extensions,\n    accepts: [')
+    .replace('new ExactZenonServerScheme());', 'new ExactZenonServerScheme()).registerExtension(receipts);'));
   assert.equal(usdc.settled.length, 0);
+
+  // The shop signs a receipt for a payment in ZNN too.
+  project.write('receipt-buyer.mjs', RECEIPT_BUYER);
+  const receipt = (await project.purchase('receipt-buyer.mjs', { REPORT, RECEIPT_KEY })).find(line => line.startsWith('RECEIPT '));
+  const { network, resourceUrl, payer } = JSON.parse(receipt.slice(8));
+  assert.deepEqual([network, resourceUrl, payer], ['zenon:testnet', REPORT, project.node.published.at(-1).address]);
 
   project.write('usdc-buyer.mjs', USDC_BUYER, SHOW);
   const sold = project.node.published.length;
   const output = await project.start('usdc-buyer.mjs', { REPORT, NODE_EXTRA_CA_CERTS: project.certPath }).output();
   assert.deepEqual(output, [BOUGHT]);
   assert.deepEqual([usdc.settled.length, project.node.published.length], [1, sold]);
-  assert.deepEqual(Object.keys(usdc.settled[0].extensions), ['bazaar', 'payment-identifier']);
+  assert.deepEqual(Object.keys(usdc.settled[0].extensions), ['bazaar', 'payment-identifier', 'offer-receipt']);
+});
+
+/** An official facilitator for another network, with the endpoints that shops call. */
+const OTHER_FACILITATOR = `
+import { x402Facilitator } from '@x402/core/facilitator';
+import express from 'express';
+
+const facilitator = new x402Facilitator().register('eip155:84532', {
+  scheme: 'exact', caipFamily: 'eip155:*', getExtra: () => undefined, getSigners: () => [], verify: async () => ({}), settle: async () => ({}),
+});
+const app = express().use(express.json());
+app.get('/supported', (request, response) => { response.json(facilitator.getSupported()); });
+for (const name of ['verify', 'settle']) app.post('/' + name, async ({ body }, response) => {
+  response.json(await facilitator[name](body.paymentPayload, body.paymentRequirements));
+});
+`;
+
+test('a facilitator for another network adds ZNN with one line', options, async t => {
+  const project = await openProject(t), PORT = String(await freePort());
+  const [, , shop, addition] = serverPrograms(['0x...', `0x${'2'.repeat(40)}`]);
+  project.write('facilitator.mjs', OTHER_FACILITATOR, addition, LISTEN);
+  await project.start('facilitator.mjs', { PORT, ...project.server }).ready('Selling');
+  const [before, after] = ["{ url: 'https://x402.org/facilitator' }), createZenonFacilitator(),", `{ url: 'https://127.0.0.1:${PORT}' }),`];
+  assert.equal(shop.includes(before), true);
+  await sellReports(project, { NODE_EXTRA_CA_CERTS: project.certPath }, shop.replace(before, after));
 });
 
 const HONO_AND_FASTIFY = `
