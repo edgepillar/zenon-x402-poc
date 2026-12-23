@@ -33,7 +33,7 @@ function openWallet() {
   const { env } = process, { policy, rpcUrl } = selectOperatorTrustedExecutionPolicy(env);
   useAllProcessors();
   return new ExactZenonClient({
-    operatorTrustedChainPolicy: policy, rpcUrl, environment: env, salted: false, checksBalance: true,
+    operatorTrustedChainPolicy: policy, rpcUrl, environment: env, salted: false, checksBalance: true, asksAhead: true,
   });
 }
 

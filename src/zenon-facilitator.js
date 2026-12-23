@@ -23,7 +23,7 @@ export function createZenonFacilitatorScheme({
   return new ExactZenonFacilitatorScheme({
     chainProfile,
     facilitator: new ExactZenonFacilitator({
-      operatorTrustedChainPolicy: policy, rpcUrl, environment, separateConnections: true,
+      operatorTrustedChainPolicy: policy, rpcUrl, environment, separateConnections: true, asksAhead: true,
       journal: new PaymentJournals({ directory, allowedRoot: directory }),
     }),
   });
