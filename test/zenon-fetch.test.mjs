@@ -22,7 +22,7 @@ for (const [url, init] of JSON.parse(process.argv[2])) {
   try {
     const reply = await pay(url, init.abort ? { signal: AbortSignal.timeout(init.abort) } : init);
     console.log('RESULT', JSON.stringify([reply.status, await reply.text()]));
-  } catch (error) { console.log('RESULT', JSON.stringify([error.name, error.message])); }
+  } catch (error) { console.log('RESULT', JSON.stringify([error.name, error.message, ...typeof error.code === 'string' ? [error.code] : []])); }
 }
 `;
 
@@ -92,4 +92,11 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
   assert.deepEqual(payments.at(-1), slow);
   assert.match(slow[2].id, /^pay_[0-9a-f]{64}$/);
   assert.equal(slow[2].required, true);
+
+  // A program, or the AI agent behind it, learns what to do about an empty wallet.
+  lab.node.setBalance(0n);
+  steps.splice(0, Infinity, offer('/paid'));
+  const [[name, message, code]] = await buy([['/paid']]);
+  assert.deepEqual([name, code], ['Error', 'insufficient_payer_balance']);
+  assert.match(message, /^The wallet does not have enough coins\. docs\/PUBLIC_TESTNET_PAYMENT\.md shows/);
 });

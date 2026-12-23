@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { sha256Hex } from './canonical.js';
+import { explainFailure } from './explain-failure.js';
 import { isOfferFor } from './offered-address.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
 import { openZenonWallet } from './zenon-wallet.js';
@@ -30,6 +31,12 @@ const PaymentIdentifier = {
  */
 function discard({ body }) { body?.cancel().catch(() => {}); }
 
+/** Gives a usual problem a sentence that says what to do. Its `code` stays. */
+function explain(error) {
+  const sentence = explainFailure(error);
+  throw sentence === null ? error : Object.assign(new Error(sentence, { cause: error }), { code: error.code });
+}
+
 /**
  * A `fetch` that pays when a seller asks for it. It takes the options of `openZenonWallet`,
  * so it never spends more than the `limits` in them.
@@ -53,7 +60,7 @@ export function createZenonFetch(options) {
     discard(unpaid);
     const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(name)), { resource } = challenge;
     if (!isOfferFor(unpaid.url, resource)) throw new Error(`The offer is for ${resource.url}, not for ${unpaid.url}`);
-    const payment = await client.createPaymentPayload(challenge), deadline = performance.now() + PATIENCE_MS;
+    const payment = await client.createPaymentPayload(challenge).catch(explain), deadline = performance.now() + PATIENCE_MS;
 
     for (;;) {
       const paid = request.clone(), isLate = performance.now() > deadline;
