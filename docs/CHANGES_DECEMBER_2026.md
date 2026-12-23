@@ -110,6 +110,11 @@ macOS after every change.
 wallet waited about ten seconds for each. The network takes many blocks of one account at once, so
 the wallet now sends them one after the other and waits only for the last.
 
+**A store no longer refuses its own journal.** SQLite removes a small journal file at the end of
+each write. A second process that checked the files of the store at this moment could see the journal
+without its name, took it for unsafe and refused the store. In a prepaid sale, the provider and its
+observer share such stores. A removed journal now counts as absent.
+
 **Several facilitators no longer write over each other.** Copies of a shop on one computer share the
 records of its payments. If the same payment reached two of them at the same moment, one could write
 back what it had read before the other one changed it, and answered with an error. A payment still

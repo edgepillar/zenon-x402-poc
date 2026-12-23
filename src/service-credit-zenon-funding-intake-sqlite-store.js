@@ -421,9 +421,10 @@ function inspectFile(configuration, expected, rejectSidecars = false) {
       if (rejectSidecars || entry !== `${basename(configuration.databasePath)}-journal`) {
         fail('ZENON_FUNDING_INTAKE_STORE_UNEXPECTED_SIDECAR');
       }
-      if (!safeFile(lstatSync(join(configuration.allowedRoot, entry), { bigint: true }))) {
-        fail('ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE');
-      }
+      const journal = lstatSync(join(configuration.allowedRoot, entry), { bigint: true, throwIfNoEntry: false });
+      // Its writer removed it meanwhile, before or after the path was resolved.
+      if (journal === undefined || journal.nlink === 0n) continue;
+      if (!safeFile(journal)) fail('ZENON_FUNDING_INTAKE_STORE_UNSAFE_FILE');
     }
     const current = lstatSync(configuration.databasePath, { bigint: true });
     if (
