@@ -2,7 +2,7 @@
 // chain observation here is disposable test data, and the facilitator never
 // publishes a transaction. No node, wallet or live payment is involved.
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import {
   chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
@@ -22,6 +22,7 @@ import {
 } from '../src/issued-provider-operator-bootstrap.js';
 import { issuedProviderRecoveryPins as recoveryPins, tlsFrame } from '../src/issued-provider-run.js';
 import { createIssuedProviderProfile } from '../src/issued-provider-setup.js';
+import { createLocalCertificate } from '../src/local-certificate.js';
 import { authorizeServiceRequest, createGrantQuery } from '../src/prepaid-buyer.js';
 import { SERVICE_CREDIT_HTTP_PATH } from '../src/service-credit-http.js';
 import {
@@ -128,23 +129,15 @@ const SOURCE = deepFreeze({
   bootstrapCheckpoint: structuredClone(AUTHORITY.bootstrapCheckpoint),
 });
 
-/** A private directory with a one-day certificate for this computer. */
+/** A private directory with a certificate for this computer. */
 export function createWorkspace(t) {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'issued-provider-')));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   chmodSync(directory, 0o700);
   mkdirSync(join(directory, 'observers'), { mode: 0o700 });
-  const [config, keyPath, certPath] = ['tls.cnf', 'tls-key.pem', 'tls-cert.pem'].map(name => join(directory, name));
-  writeFileSync(config, [
-    '[req]', 'prompt=no', 'distinguished_name=dn', 'x509_extensions=v3',
-    '[dn]', 'CN=127.0.0.1',
-    '[v3]', 'subjectAltName=IP:127.0.0.1,DNS:localhost', 'basicConstraints=CA:FALSE', 'extendedKeyUsage=serverAuth', '',
-  ].join('\n'), { mode: 0o600 });
-  const generated = spawnSync('/usr/bin/openssl', [
-    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-pkeyopt', 'ec_param_enc:named_curve',
-    '-sha256', '-nodes', '-days', '1', '-keyout', keyPath, '-out', certPath, '-config', config, '-extensions', 'v3',
-  ], { env: {}, encoding: 'utf8', timeout: 15_000 });
-  assert.equal(generated.status, 0, generated.stderr);
+  const [keyPath, certPath] = ['tls-key.pem', 'tls-cert.pem'].map(name => join(directory, name)), { cert, key } = createLocalCertificate();
+  writeFileSync(keyPath, key, { mode: 0o600 });
+  writeFileSync(certPath, cert, { mode: 0o600 });
   return F({ directory, keyPath, certPath, tls: readTls({ keyPath, certPath }) });
 }
 

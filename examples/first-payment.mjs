@@ -6,7 +6,7 @@
 // on this computer and buys from it with the official x402 client. All its files are in
 // `.runtime/first-payment`. Started again, it continues or pays once more. See
 // docs/PUBLIC_TESTNET_PAYMENT.md.
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
@@ -15,6 +15,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 import { explainFailure } from '../src/explain-failure.js';
+import { createLocalCertificate } from '../src/local-certificate.js';
 import { useAllProcessors } from '../src/proof-of-work.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 import { ZenonTestWallet, showCoins } from '../src/zenon-test-wallet.js';
@@ -83,11 +84,9 @@ async function getPort() {
 
 function makeCertificate() {
   if (existsSync(file('tls-cert.pem'))) return;
-  const { status } = spawnSync('openssl', [
-    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-pkeyopt', 'ec_param_enc:named_curve',
-    '-nodes', '-days', '3650', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', file('tls-key.pem'), '-out', file('tls-cert.pem'),
-  ], { stdio: 'ignore' });
-  if (status !== 0) throw new Error('openssl is needed to make a certificate');
+  const { cert, key } = createLocalCertificate();
+  writeFileSync(file('tls-key.pem'), key, { mode: 0o600 });
+  writeFileSync(file('tls-cert.pem'), cert);
 }
 
 /** Starts a command of this repository. `line` waits for a line that starts with this text and returns the rest. */

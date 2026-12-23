@@ -101,6 +101,10 @@ once. If the connection broke after that, the buyer had paid and could never get
 goods. The [example shop](OFFICIAL_X402_SERVER.md) now keeps its replies, and the
 same payment gets the same one again.
 
+**A certificate needs no `openssl`.** Small Linux systems and Windows often do not have it, and its
+command line was the longest one of the guides. The one of macOS also made keys that everybody on
+the computer could read. Now [one short command](../examples/certificate.mjs) makes the certificate.
+
 **One command makes the first real payment.** It took a certificate, a settings file, a
 wallet with coins and three terminals. The
 [command](PUBLIC_TESTNET_PAYMENT.md) does all of this and only needs its user to ask
