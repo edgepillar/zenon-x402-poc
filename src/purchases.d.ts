@@ -1,0 +1,24 @@
+import type { PaymentPayload, SettleResponse } from '@x402/core/types';
+
+/** What a wallet has paid for once. The texts come from the seller. */
+export interface Purchase {
+  /** When the wallet learned the outcome. As long as it is `open`, when the wallet signed the payment. */
+  at: string;
+  outcome: 'paid' | 'refused' | 'open';
+  /** Why the seller refused the payment. */
+  reason?: string;
+  url: string;
+  description?: string;
+  /** In atomic units of the token `asset`. */
+  amount: string;
+  asset: string;
+  payTo: string;
+  /** The hash of the block that pays. */
+  transaction: string;
+}
+
+/** What a wallet has paid for, the oldest first. `folder` is the one of the wallet, `.runtime/payments` by default. */
+export function readPurchases(folder?: string): Purchase[];
+
+/** Keeps a payment that has an outcome. The wallet does this itself. */
+export function keepPurchase(folder: string, payment: PaymentPayload, receipt: SettleResponse): void;

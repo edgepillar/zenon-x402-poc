@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { paymentIntentDigest, sha256Hex } from './canonical.js';
+import { keepPurchase } from './purchases.js';
 import { SpendingLimits } from './spending-limits.js';
 
 // After these answers the same payment can still succeed.
@@ -19,7 +20,8 @@ const PAUSE_MS = 500;
  * Until then a resource gets the same payment, also after a restart. So a program that
  * loses its connection or stops after it has paid never pays twice. Put this around an
  * `ExactZenonClient`. The files belong to the folder in which the program starts, not to
- * this package, because a new installation would delete them.
+ * this package, because a new installation would delete them. `readPurchases` lists what the
+ * wallet has paid for.
  *
  * Requests at the same time get a payment each, also for the same address, because they can
  * have different contents. They take turns: each block of a Zenon account builds on the one
@@ -142,6 +144,7 @@ export class StoredZenonPayments {
     const path = this.unfinished(payment);
     if (path === null) return;
     await this.#limits?.finish(path);
+    keepPurchase(this.#folder, JSON.parse(readFileSync(path, 'utf8')), receipt);
     rmSync(path);
   }
 }

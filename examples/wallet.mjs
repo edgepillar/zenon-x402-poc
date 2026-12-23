@@ -2,18 +2,22 @@
 //
 //   node examples/wallet.mjs
 //   node examples/wallet.mjs fuse 12
+//   node examples/wallet.mjs purchases
 //
 // The words of the wallet come from `ZENON_MNEMONIC`. The network is the public testnet,
 // unless `.env` names another one. `fuse` locks QSR for the wallet, so that its payments need
-// no proof of work. See docs/PUBLIC_TESTNET_PAYMENT.md.
+// no proof of work. See docs/PUBLIC_TESTNET_PAYMENT.md. `purchases` lists what the programs in
+// this folder have paid for. It needs no words and no network.
 import { loadDotEnv } from '../src/env.js';
 import { explainFailure } from '../src/explain-failure.js';
 import { useAllProcessors } from '../src/proof-of-work.js';
-import { ZenonTestWallet, showCoins } from '../src/zenon-test-wallet.js';
+import { readPurchases } from '../src/purchases.js';
+import { ZenonTestWallet, showAmount, showCoins } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 
 const ENOUGH = 12; // The Plasma of one payment at the lowest price.
+const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/';
 
 // The SDK writes a few lines for each connection. Only our own lines matter here.
 const print = console.log.bind(console);
@@ -23,13 +27,29 @@ console.log = () => {};
 function readFuse([command, value, ...rest]) {
   if (command === undefined) return 0n;
   if (command !== 'fuse' || !/^[1-9]\d{1,8}$/.test(value) || rest.length > 0) {
-    throw new Error('Usage: node examples/wallet.mjs [fuse <whole QSR, 10 or more>]');
+    throw new Error('Usage: node examples/wallet.mjs [fuse <whole QSR, 10 or more> | purchases [<folder>]]');
   }
   return BigInt(value) * 100_000_000n;
 }
 
-try {
-  const amount = readFuse(process.argv.slice(2));
+/** Sellers wrote these texts. They must not control the terminal. */
+const plain = text => String(text).replace(/\p{C}/gu, '?');
+
+function showPurchases(folder) {
+  const sums = { paid: new Map(), open: new Map() };
+  for (const { at, outcome, reason, url, description, amount, asset, transaction } of readPurchases(folder)) {
+    const time = new Date(at).toLocaleString('sv'), why = reason === undefined ? '' : `: ${plain(reason)}`;
+    print(`${time}  ${outcome} ${showAmount(amount, asset)} for ${plain(url)}${why}`);
+    if (description !== undefined) print(`  ${plain(description)}`);
+    if (outcome === 'paid') print(`  ${EXPLORER}${transaction}`);
+    sums[outcome]?.set(asset, (sums[outcome].get(asset) ?? 0n) + BigInt(amount));
+  }
+  const show = sum => [...sum].map(([asset, amount]) => showAmount(amount, asset)).join(', ');
+  print(sums.paid.size === 0 ? 'Nothing is paid yet' : `Paid: ${show(sums.paid)}`);
+  if (sums.open.size > 0) print(`Open: ${show(sums.open)}. The next request to the same address uses this payment`);
+}
+
+async function showWallet(amount) {
   loadDotEnv();
   const env = publicTestnetSettings(process.env);
   const { policy, chainProfile, rpcUrl = env.ZENON_RPC_URL } = selectOperatorTrustedExecutionPolicy(env);
@@ -56,6 +76,12 @@ try {
   print(`Balance: ${showCoins(balance.ZNN, 'ZNN')} and ${showCoins(balance.QSR, 'QSR')}`);
   print(`Fused: ${showCoins(fused, 'QSR')}`);
   if (fused < BigInt(ENOUGH) * 100_000_000n) print(`With ${ENOUGH} fused QSR, one payment at a time needs no proof of work`);
+}
+
+try {
+  const [command, folder, ...rest] = process.argv.slice(2);
+  if (command === 'purchases' && rest.length === 0) showPurchases(folder);
+  else await showWallet(readFuse(process.argv.slice(2)));
 } catch (error) {
   console.error(`Stopped: ${explainFailure(error) ?? error.message}`);
   process.exitCode = 1;

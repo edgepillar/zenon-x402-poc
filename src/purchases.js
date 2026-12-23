@@ -1,0 +1,46 @@
+import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+const fileOf = folder => join(folder, 'purchases.jsonl');
+
+/**
+ * Keeps a payment that has an outcome, one line for each. The payment contains the secret
+ * that ties it to its block, so the line also proves what the block paid for.
+ */
+export function keepPurchase(folder, payment, receipt) {
+  const line = JSON.stringify({ at: new Date().toISOString(), payment, receipt });
+  appendFileSync(fileOf(folder), `${line}\n`, { mode: 0o600, flush: true });
+}
+
+/** A line can be incomplete, for example after the disk was full. */
+function parse(line) {
+  try { return [JSON.parse(line)]; } catch { return []; }
+}
+
+/**
+ * What a wallet has paid for, the oldest first. `folder` is the one of the wallet.
+ *
+ * The `outcome` is `paid`, `refused` for the `reason` of the seller, or `open` as long as the
+ * wallet does not know. The texts come from the seller.
+ */
+export function readPurchases(folder = resolve('.runtime', 'payments')) {
+  if (!existsSync(folder)) return [];
+  const open = readdirSync(folder).filter(name => name.endsWith('.json')).map(name => join(folder, name)).flatMap(path => (
+    parse(readFileSync(path, 'utf8')).map(payment => ({ at: statSync(path).mtime.toISOString(), payment }))
+  ));
+  const kept = existsSync(fileOf(folder)) ? readFileSync(fileOf(folder), 'utf8').split('\n').flatMap(parse) : [];
+  const purchases = [...open, ...kept].map(({ at, payment: { resource, accepted, payload }, receipt }) => ({
+    at,
+    outcome: receipt === undefined ? 'open' : receipt.success === true ? 'paid' : 'refused',
+    ...(receipt?.errorReason === undefined ? {} : { reason: receipt.errorReason }),
+    url: resource.url,
+    ...(resource.description === undefined ? {} : { description: resource.description }),
+    amount: accepted.amount,
+    asset: accepted.asset,
+    payTo: accepted.payTo,
+    transaction: payload.transaction.hash,
+  }));
+  // A program that stopped in between has left a line and the file.
+  return [...new Map(purchases.map(purchase => [purchase.transaction, purchase])).values()]
+    .sort((a, b) => (a.at < b.at ? -1 : 1));
+}
