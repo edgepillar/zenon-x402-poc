@@ -9,7 +9,7 @@ import { preflightZenonPayment } from '../src/zenon-payment.js';
 
 const page = readFileSync(new URL('../docs/SCHEME_EXACT_ZENON.md', import.meta.url), 'utf8');
 const [requirements, payment] = [...page.matchAll(/```json\n([\s\S]*?)```/g)].map(([, text]) => JSON.parse(text));
-const { x402Version, resource, accepted, payload: { intentDigest, transaction: block } } = payment;
+const { x402Version, resource, accepted, payload: { salt, intentDigest, transaction: block } } = payment;
 
 const sha3 = (...parts) => createHash('sha3-256').update(Buffer.concat(parts)).digest();
 const hex = text => Buffer.from(text, 'hex'), base64 = text => Buffer.from(text, 'base64');
@@ -38,7 +38,7 @@ test('the example of the draft follows the rules of the draft', () => {
   assert.equal(String(block.chainIdentifier), accepted.extra.zenonChain.chainIdentifier);
   assert.deepEqual([block.toAddress, block.tokenStandard, block.amount], [accepted.payTo, accepted.asset, accepted.amount]);
 
-  const digest = createHash('sha256').update(canonical({ x402Version, resource, accepted })).digest();
+  const digest = createHash('sha256').update(canonical({ x402Version, resource, accepted, salt })).digest();
   assert.equal(intentDigest, digest.toString('hex'));
   assert.deepEqual(base64(block.data), digest);
 
@@ -58,7 +58,7 @@ test('the example of the draft follows the rules of the draft', () => {
   assert.equal(work >= 2n ** 64n - 2n ** 64n / BigInt(block.difficulty), true);
 });
 
-test('the facilitator accepts the example, but not with another resource', async () => {
+test('the facilitator accepts the example, but not with another resource or without its salt', async () => {
   const challenge = { x402Version, resource, accepts: [requirements] };
   const { payer, transactionHash } = await preflightZenonPayment(payment, requirements, challenge);
   assert.deepEqual([payer, transactionHash], [block.address, block.hash]);
@@ -66,4 +66,8 @@ test('the facilitator accepts the example, but not with another resource', async
   await assert.rejects(
     preflightZenonPayment({ ...payment, resource: other }, requirements, { ...challenge, resource: other }), { code: 'intent_mismatch' },
   );
+  const copied = { ...payment, payload: { intentDigest, transaction: block } };
+  await assert.rejects(preflightZenonPayment(copied, requirements, challenge), { code: 'intent_mismatch' });
+  const malformed = { ...payment, payload: { ...payment.payload, salt: salt.toUpperCase() } };
+  await assert.rejects(preflightZenonPayment(malformed, requirements, challenge), { code: 'malformed_payment' });
 });

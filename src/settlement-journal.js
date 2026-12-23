@@ -1706,7 +1706,7 @@ export class SettlementJournal {
     });
   }
 
-  async markDeliveryPending(authorizationKey, transactionHash, acceptedRequirement) {
+  async markDeliveryPending(authorizationKey, transactionHash, acceptedRequirement, salt) {
     let immutableAcceptedRequirement;
     try {
       immutableAcceptedRequirement = snapshotActiveUpfrontRequirement(acceptedRequirement);
@@ -1731,6 +1731,7 @@ export class SettlementJournal {
         x402Version: 2,
         resource: record.resourceIdentity,
         accepted: durableRequirement,
+        ...(salt === undefined ? {} : { salt }),
       });
       if (expectedIntentDigest !== record.intentDigest) {
         journalError('journal_delivery_claim_invalid');

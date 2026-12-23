@@ -81,6 +81,14 @@ server with the official client on a synthetic node. Each payment buys one deliv
 also after a restart of the facilitator. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
 layout of the x402 specifications describes the payment and all checks.
 
+**A stranger can no longer collect what somebody else has paid for.** Everybody can
+read a payment on the network, and the offer is public. That was enough to rebuild the
+payment, send it to the seller and get the goods before the buyer, who was still
+waiting for the momentum. A payment now contains a
+[secret salt](docs/SCHEME_EXACT_ZENON.md#intent-digest-and-salt) that only its buyer
+knows, and the facilitator refuses one without it. The prepaid provider needs no salt,
+because its grant belongs to the key of the buyer.
+
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator
 can now [resolve the interrupted request](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#resolve-interrupted-requests).
@@ -93,7 +101,8 @@ operator sets a start period.** 130 bare TCP connections used up the connection
 budget of a test profile in 0.3 seconds, and the listener stayed closed until a
 restart. The optional [`startPeriodMs`](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#explicit-public-profile)
 renews the budgets after each period. `STATUS` now shows whether the listener
-still accepts connections. There is no limit per client yet.
+still accepts connections. The run command also limits how much of it one client can
+take.
 
 **One grant lookup from a stranger no longer stops the provider.** The HTTPS
 listener and the [lookup route](docs/ORIGINAL_FUNDING_GRANT_HTTP.md) disagreed

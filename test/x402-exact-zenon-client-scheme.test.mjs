@@ -102,6 +102,7 @@ test('the official client pays the provider command', { timeout: 300_000 }, asyn
         profileName, operatorTrustAcknowledgement, liveAcknowledgement,
       ),
       environment: { ZENON_LIVE_ACK: liveAcknowledgement, ZENON_RPC_URL: node.rpcUrl },
+      salted: false,
     }))));
   const headersOf = reply => name => reply.headers[name.toLowerCase()];
   const prepare = async () => client.createPaymentPayload(

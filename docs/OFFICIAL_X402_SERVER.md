@@ -94,6 +94,9 @@ to the name says what exactly was wrong.
 A payment is also bound to the address of the resource. Let all servers that sell
 the same resource use the same facilitator.
 
+Everybody can see a payment on the network. A secret salt in it proves that the buyer
+sends it. Do not write payments to a public log.
+
 The [draft specification](SCHEME_EXACT_ZENON.md) lists all rules and names.
 
 ## What the test shows
@@ -101,8 +104,9 @@ The [draft specification](SCHEME_EXACT_ZENON.md) lists all rules and names.
 The [test](../test/simple-commands.test.mjs) starts the facilitator and the example
 server and pays with the official client on a synthetic node with active Dynamic
 Plasma. It covers an empty wallet, a payment for another address, a late inclusion,
-three confirmations, two buyers at the same time, a node that is away, and a second use
-of the same payment, also after a restart and without the journal.
+three confirmations, two buyers at the same time, a node that is away, a payment that a
+stranger copied from the network, and a second use of the same payment, also after a
+restart and without the journal.
 
 It uses `@x402/core` 2.23.0. On 23 December 2026 it also passed with 2.35.0. The
 framework middlewares and a real payment are not part of it.

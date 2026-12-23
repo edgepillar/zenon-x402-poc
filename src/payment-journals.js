@@ -39,7 +39,7 @@ export class PaymentJournals extends SettlementJournal {
 
   async updateEvidence(key, hash, ...evidence) { return this.#of(hash).updateEvidence(key, hash, ...evidence); }
 
-  async markDeliveryPending(key, hash, requirement) { return this.#of(hash).markDeliveryPending(key, hash, requirement); }
+  async markDeliveryPending(key, hash, ...claim) { return this.#of(hash).markDeliveryPending(key, hash, ...claim); }
 
   async markDelivered(key, hash, response) { return this.#of(hash).markDelivered(key, hash, response); }
 

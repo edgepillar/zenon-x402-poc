@@ -106,29 +106,30 @@ respond.
     }
   },
   "payload": {
-    "intentDigest": "ab0fe20d6dc96cae489b5ed014fd7709bf83c450241076bb1757de07589634d2",
+    "salt": "8c2745e1822c84cf8f1ab0f5f82f878a4b73d4e12d8f0097454cf96b05c59e8a",
+    "intentDigest": "d8858028a3473a08f7e175bb7b80d741e828b36148e3f5294bf492264a29a484",
     "transaction": {
       "version": 1,
       "chainIdentifier": 73404,
       "blockType": 2,
-      "hash": "6244d12dd9d49f6cbd34c0d31d653047952bf16a5bdcfcbcab1525e5491e47ab",
+      "hash": "0d4b0696b4b24c712dac14447b93f91d9824e77ced5ccaff315802185c599502",
       "previousHash": "b5c2602160d9a2157b6cd545bbf62f784c837cc4b1790e84c210ebfb76bb7491",
       "height": 8,
       "momentumAcknowledged": {
         "hash": "f50d8ec1fbd64a5189bd470cc2374b2a69673264af1c293da039ca0f0e86efba",
         "height": 121547
       },
-      "address": "z1qpqc8a473rn25e7fn9qs7eswkdl240d4c742ql",
+      "address": "z1qqa36d95fmm7zngnwmqey9xkjjlk4u9e9qjtjy",
       "toAddress": "z1qpn8lst2e79eqzmezm3qsqlt0e0vxs0m962w6g",
       "amount": "100000",
       "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
       "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
-      "data": "qw/iDW3JbK5Im17QFP13Cb+DxFAkEHa7F1feB1iWNNI=",
+      "data": "2IWAKKNHOgj34XW7e4DXQegos2FI4/UpS/SSJkoppIQ=",
       "fusedPlasma": 0,
       "difficulty": 1000000,
-      "nonce": "00000000003b01bf",
-      "publicKey": "c+sqppCnjYaDJqQtEa7qMBxaE6XHh/xtDXi7E+f8br0=",
-      "signature": "0Zng2vt/g+akeOKH8LdJNpFrC/c+f6lDuzJmBE4PJ/z1W+s0ylNJbQYfaiyBGu/J0gqnC0gd56WhswF21zWZBQ=="
+      "nonce": "00000000001df72e",
+      "publicKey": "t39ikZsS1DgnDgsk7b1sqixvMyE+1BIcW4DC48lwq6M=",
+      "signature": "i1S5Ro8+e4E8jtjYPgMyFY6O0HBxTbl74Z6sZZ+t6pNx80W2MatX2H+CCmGa+LTkij3p9+TtJ1/mBUDL/nhjBw=="
     }
   }
 }
@@ -139,16 +140,20 @@ Hashes and the nonce are lower case hexadecimal. `data`, `publicKey` and `signat
 are Base64. Every value of this example is correct, but its proof of work is smaller
 than the network demands, and the account does not exist.
 
-### Intent digest
+### Intent digest and salt
 
 The block commits to the offer and to the resource. Its `data` MUST be the SHA-256 hash
 of this object as canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)):
 
 ```text
-{ "x402Version": 2, "resource": <resource>, "accepted": <accepted> }
+{ "x402Version": 2, "resource": <resource>, "accepted": <accepted>, "salt": <salt> }
 ```
 
 `payload.intentDigest` repeats the hash in hexadecimal.
+
+`payload.salt` MUST be 32 random bytes in hexadecimal, new for every payment. The client
+keeps it with the payment until the payment has an outcome. The server and the
+facilitator MUST NOT publish it.
 
 ### Block hash and signature
 
@@ -181,7 +186,8 @@ sends the block. The first six need no node.
    `extra.zenonChain` and a zero `fromBlockHash`.
 3. **Transfer.** `toAddress`, `tokenStandard` and `amount` equal `payTo`, `asset` and
    `amount`.
-4. **Intent.** `data` is the intent digest of the resource and the requirements.
+4. **Intent.** `data` is the intent digest of the resource, the requirements and the
+   salt. A payment without a salt is not valid.
 5. **Signature.** The hash, the address and the signature are correct.
 6. **Proof of work.** The first 8 bytes of
    `SHA3-256(nonce ‖ SHA3-256(address ‖ previousHash))`, read as a little endian
@@ -244,6 +250,10 @@ SHOULD refuse a payment that is already on the network if its record does not kn
 - **Another chain.** The block names the chain identifier, and the intent digest also
   covers the genesis hash. A payment for a chain with the same identifier fails.
 - **Swapped goods.** The digest ties the payment to one offer for one resource.
+- **Copied payments.** Everybody can read the block on the network, and the offer is
+  public. Without a secret, a stranger could rebuild the payment and collect the goods
+  while the client still waits for the momentum. The salt is this secret. It also hides
+  what the client bought.
 - **Parallel payments.** Each payment builds on the block before it. An account pays
   one offer at a time.
 - **No refund.** Nobody can take back a block. If the handler fails after the

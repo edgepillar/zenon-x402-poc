@@ -37,11 +37,15 @@ export function sha256Hex(value) {
 /**
  * Bind a payment to both its exact requirements and the resource being bought.
  * The 32-byte digest can fit in a Zenon account block's data field.
+ *
+ * Everybody can read that block and the offer. Only the buyer knows the salt, so nobody
+ * else can rebuild the payment and collect the goods.
  */
-export function paymentIntentDigest(paymentRequired, accepted) {
+export function paymentIntentDigest(paymentRequired, accepted, salt) {
   return sha256Hex({
     x402Version: paymentRequired.x402Version,
     resource: paymentRequired.resource,
     accepted,
+    ...(salt === undefined ? {} : { salt }),
   });
 }

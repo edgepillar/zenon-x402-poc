@@ -363,7 +363,7 @@ function exactThresholdPendingDataSnapshot(value, fields) {
 
 function submittedSettlementIdentity(paymentPayload, requirement, paymentRequired, addressType) {
   const transaction = paymentPayload.payload.transaction.hash;
-  const intentDigest = paymentIntentDigest(paymentRequired, requirement);
+  const intentDigest = paymentIntentDigest(paymentRequired, requirement, paymentPayload.payload.salt);
   const resourceDigest = sha256Hex(paymentRequired.resource);
   return {
     network: requirement.network,
@@ -629,11 +629,13 @@ async function authorizeAndDeliver({ facilitator, paymentPayload, requirement, p
   }
 
   let claim;
+  const { salt } = paymentPayload.payload;
   try {
     const claimResult = await capabilities.markDeliveryPending.call(
       capabilities.receiver,
       structuredClone(settlement),
       reservedAcceptedRequirement,
+      ...(salt === undefined ? [] : [salt]),
     );
     claim = positiveTransitionEvidence(
       claimResult,

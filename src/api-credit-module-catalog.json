@@ -2649,8 +2649,8 @@
     },
     {
       "path": "src/canonical.js",
-      "bytes": 1439,
-      "sha256": "112257ef8dddc52e967fbed6fb62a9dbb4eab6f36f4dd2879b970e6abb62aaf9",
+      "bytes": 1637,
+      "sha256": "a2507cfa15765edc84e19dea1ea2090a6cb5ab244475175c931ee32450c083dd",
       "format": "module"
     },
     {
@@ -2979,8 +2979,8 @@
     },
     {
       "path": "src/settlement-journal.js",
-      "bytes": 75061,
-      "sha256": "69631490fac3dd7a1e458fd0240d0034df852a3e0b82937dcbb073a3ff45437e",
+      "bytes": 75116,
+      "sha256": "cdb8bc03ab38fb9e7861843d6d20beff56f6d10ce128e11acec119864b0b2815",
       "format": "module"
     },
     {
@@ -3039,14 +3039,14 @@
     },
     {
       "path": "src/x402-wire.js",
-      "bytes": 39886,
-      "sha256": "5fba91af5a352f62d1a335c7176a45a604e2af5d92b1c4b0e53825c1f20d4e56",
+      "bytes": 40146,
+      "sha256": "97c12bfc6823a6bff1f314d2507ecb61bf0b9ca3db7c2745e1ae10d9ca4f1246",
       "format": "module"
     },
     {
       "path": "src/zenon-payment.js",
-      "bytes": 140626,
-      "sha256": "1d739a4ba088e4eec9512b409c9b3570140c3aa78347582b2d09aaca2ae9d902",
+      "bytes": 141178,
+      "sha256": "ffa38147143fd44d3c1ebf8c6b20682401c8167503f72a2a254ffe4f7dc4166b",
       "format": "module"
     },
     {

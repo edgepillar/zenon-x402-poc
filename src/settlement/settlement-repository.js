@@ -28,7 +28,7 @@ export class SettlementRepository {
     return notImplemented('SettlementRepository', 'updateEvidence()');
   }
 
-  async markDeliveryPending(_authorizationKey, _transactionHash, _acceptedRequirement) {
+  async markDeliveryPending(_authorizationKey, _transactionHash, _acceptedRequirement, _salt) {
     return notImplemented('SettlementRepository', 'markDeliveryPending()');
   }
 

@@ -3843,6 +3843,7 @@ async function defaultOperations(
           operatorTrustedChainPolicy: policy,
           rpcTimeoutMs: config.runtime.rpcTimeoutMs,
           lifecycleObserver,
+          salted: false,
         };
         if (resetEpochWss) {
           ownData(clientOptions, 'rpcUrl', buyerRpc.rpcEndpoint);
