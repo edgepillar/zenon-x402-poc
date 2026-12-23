@@ -42,37 +42,49 @@ async function openShop(t, { tls }, steps) {
 test('a paying fetch buys once, whatever happens to the replies', { timeout: 120_000 }, async t => {
   const lab = await createLab(t), payments = [], program = join(lab.directory, 'program.mjs');
   let origin;
-  const offer = (path, url) => () => [402, {
-    'PAYMENT-REQUIRED': encodeB64Json({ x402Version: 2, resource: { url: url ?? origin + path }, accepts: [accepted] }),
+  const offer = (path, { url, extensions } = {}) => () => [402, {
+    'PAYMENT-REQUIRED': encodeB64Json({ x402Version: 2, resource: { url: url ?? origin + path }, accepts: [accepted], extensions }),
   }];
+  // This shop wants an identifier for each payment.
+  const identified = { extensions: { 'payment-identifier': { info: { required: true }, schema: {} } } };
   const receipt = fields => ({ 'PAYMENT-RESPONSE': encodeB64Json({ network, transaction: '', ...fields }) });
   const pending = () => [402, receipt({ success: false, errorReason: 'settlement_pending' })];
   const take = answer => ({ body, payment }) => {
-    payments.push([body, payment.payload.transaction.hash]);
+    payments.push([body, payment.payload.transaction.hash, payment.extensions?.['payment-identifier'].info]);
     return answer(payment);
   };
   const sell = ({ payload: { transaction: { hash, address } } }) => [200, receipt({ success: true, transaction: hash, payer: address }), 'goods'];
-  origin = await openShop(t, lab, [
+  const steps = [
     () => [200, {}, 'free'],
     () => [402, {}, 'not x402'],
-    offer('/other', 'https://other.example/paid'),
+    offer('/other', { url: 'https://other.example/paid' }),
     offer('/paid'), take(() => undefined), take(pending), take(sell),
     offer('/paid'), take(() => [402, receipt({ success: false, errorReason: 'insufficient_funds' })]),
-    offer('/slow'), ...Array(9).fill(take(pending)),
-  ]);
+    offer('/slow', identified), ...Array(9).fill(take(pending)),
+  ];
+  origin = await openShop(t, lab, steps);
   writeFileSync(program, PROGRAM);
-  const buyer = lab.start(program, [JSON.stringify([
-    [`${origin}/free`, {}], [`${origin}/strange`, {}], [`${origin}/other`, {}],
-    [`${origin}/paid`, { method: 'POST', body: 'a question' }], [`${origin}/paid`, {}], [`${origin}/slow`, { abort: 8000 }],
-  ])], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath });
-  const results = (await buyer.output()).filter(line => line.startsWith('RESULT ')).map(line => JSON.parse(line.slice(7)));
-  assert.deepEqual(results, [
+  async function buy(requests) {
+    const list = JSON.stringify(requests.map(([path, init = {}]) => [origin + path, init]));
+    const buyer = lab.start(program, [list], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath });
+    return (await buyer.output()).filter(line => line.startsWith('RESULT ')).map(line => JSON.parse(line.slice(7)));
+  }
+  assert.deepEqual(await buy([
+    ['/free'], ['/strange'], ['/other'], ['/paid', { method: 'POST', body: 'a question' }], ['/paid'], ['/slow', { abort: 8000 }],
+  ]), [
     [200, 'free'], [402, 'not x402'], ['Error', `The offer is for https://other.example/paid, not for ${origin}/other`],
     [200, 'goods'], [402, ''], ['TimeoutError', 'The operation was aborted due to timeout'],
   ]);
   // The first purchase needed three requests with the same content and the same payment.
-  const [[question, first]] = payments;
+  const [[question, first]] = payments, slow = payments.at(-1);
   assert.equal(question, 'a question');
-  assert.deepEqual(payments.slice(0, 3), Array(3).fill([question, first]));
+  assert.deepEqual(payments.slice(0, 3), Array(3).fill([question, first, undefined]));
   assert.equal(new Set(payments.map(([, hash]) => hash)).size, 3);
+
+  // After a restart, the unfinished payment still has the same identifier.
+  steps.splice(0, Infinity, offer('/slow', identified), take(sell));
+  assert.deepEqual(await buy([['/slow']]), [[200, 'goods']]);
+  assert.deepEqual(payments.at(-1), slow);
+  assert.match(slow[2].id, /^pay_[0-9a-f]{64}$/);
+  assert.equal(slow[2].required, true);
 });
