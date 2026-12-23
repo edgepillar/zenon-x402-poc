@@ -133,8 +133,8 @@ server without a framework.
   For a test wallet without an app, [one command](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet)
   does it.
 - **Time.** `maxTimeoutSeconds` can be 300 at most for an offer in ZNN.
-- **Extensions.** Extensions of x402, for example the directory Bazaar or payment identifiers,
-  work as on other networks.
+- **Extensions.** Extensions of x402, for example the directory Bazaar, payment identifiers or
+  signed receipts, work as on other networks.
 - **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price
   asks for more momentums. The buyer sends the same payment again until they exist,
   as the [example client](../examples/official-client.mjs) does.

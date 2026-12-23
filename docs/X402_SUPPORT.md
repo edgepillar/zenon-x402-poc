@@ -21,14 +21,14 @@ Zenon node.
 | Paid tasks between agents over A2A | [Yes](PAID_AGENTS.md) | Test |
 | Your own facilitator | [Yes](OFFICIAL_X402_SERVER.md#the-facilitator), in the shop or as a program of its own | Test |
 | ZNN next to USDC in one shop | [Yes](OFFICIAL_X402_SERVER.md#next-to-usdc) | Test |
-| Extensions Bazaar and `payment-identifier` | Yes | Test |
+| Extensions Bazaar, `payment-identifier` and `offer-receipt` | Yes | Test |
+| Extensions `sign-in-with-x`, `builder-code` and gas sponsoring | No, they are made for Ethereum or Solana | |
 | Payment flow `upfront` | Yes | Test |
 | Payment flow `authorization` | No, for [these reasons](SCHEME_EXACT_ZENON.md#open-questions) | |
 | Splits between several recipients | No. Such an offer is refused, as the specification demands | Test |
 | Schemes other than `exact` | No. For many small requests there are [credits](CREDITS.md) | |
 | Public facilitators, such as the one of x402.org | No, they do not know Zenon | |
 | Shops in Java | No. The official Java package speaks only version 1 of x402 | |
-| Other extensions | Not tried | |
 
 Two things are missing outside of the code:
 
