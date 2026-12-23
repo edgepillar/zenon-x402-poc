@@ -39,7 +39,8 @@ node examples/wallet.mjs
 
 It also receives the coins that wait for the wallet. On Zenon, a transfer counts only after
 its recipient has received it. Run it after the faucet has sent more coins, or to collect
-what a shop has earned.
+what a shop has earned. Each transfer needs a proof of work, so a hundred sales take a few
+minutes.
 
 The faucet also gives QSR. If you lock some of it for the wallet, its payments need no proof
 of work and leave at once. 12 QSR are enough for one payment at a time:

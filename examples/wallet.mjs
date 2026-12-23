@@ -57,10 +57,11 @@ async function showWallet(amount) {
 
   let status = await wallet.status();
   for (; status.waiting.length > 0; status = await wallet.status()) {
-    for (const transfer of status.waiting) {
-      print(`Receiving ${showCoins(transfer.amount, transfer.coin)}. This can take a minute`);
-      await wallet.receive(transfer.hash);
-    }
+    const { waiting } = status, sums = Map.groupBy(waiting, ({ coin }) => coin);
+    const shown = [...sums].map(([coin, transfers]) => showCoins(transfers.reduce((sum, { amount: value }) => sum + value, 0n), coin));
+    const number = waiting.length > shown.length ? ` in ${waiting.length} transfers` : '';
+    print(`Receiving ${shown.join(' and ')}${number}. This can take ${waiting.length > 10 ? 'a few minutes' : 'a minute'}`);
+    await wallet.receive(...waiting.map(({ hash }) => hash));
   }
   if (amount > 0n) {
     if (status.balance.QSR < amount) throw new Error(`The wallet has only ${showCoins(status.balance.QSR, 'QSR')}`);

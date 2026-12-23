@@ -195,10 +195,9 @@ const startExpress = () => express ??= (async () => {
 
 try {
   print(`${buyer.address} pays ${showCoins(PRICE, 'ZNN')} each time, and ${seller.address} sells. Both are yours.`);
-  for (const { hash, amount, coin } of (await buyer.status()).waiting) {
-    print(`Receiving ${showCoins(amount, coin)}`);
-    await buyer.receive(hash);
-  }
+  const { waiting } = await buyer.status();
+  for (const { amount, coin } of waiting) print(`Receiving ${showCoins(amount, coin)}`);
+  await buyer.receive(...waiting.map(({ hash }) => hash));
   const { balance: { ZNN, QSR }, fused } = await buyer.status();
   print(`The buyer has ${showCoins(ZNN, 'ZNN')} and ${showCoins(QSR, 'QSR')}. ${showCoins(fused, 'QSR')} more are fused.\n`);
 
@@ -327,11 +326,11 @@ try {
     await buyReport(await startExpress());
   }, ({ difficulty }) => assert.equal(difficulty, 0, 'The payment had a proof of work'));
   await attempt('The seller receives what it has earned', 'PUBLIC_TESTNET_PAYMENT.md', async () => {
-    const { waiting: [transfer], balance: { ZNN: before } } = await seller.status();
-    if (transfer === undefined) return 'Nothing waits for the seller';
-    await seller.receive(transfer.hash);
-    assert.equal((await seller.status()).balance.ZNN, before + transfer.amount);
-    return [transfer.hash];
+    const { waiting: transfers, balance: { ZNN: before } } = await seller.status(), hashes = transfers.map(({ hash }) => hash);
+    if (hashes.length === 0) return 'Nothing waits for the seller';
+    await seller.receive(...hashes);
+    assert.equal((await seller.status()).balance.ZNN, transfers.reduce((sum, { amount }) => sum + amount, before));
+    return hashes;
   });
 } catch (error) {
   print(`Stopped: ${reasonOf(error)}`);

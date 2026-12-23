@@ -106,6 +106,10 @@ Windows does not let a program sync a folder, and the proof of work of the SDK d
 work now, and the [tests of these parts](../.github/workflows/installed-tests.yml) run on Windows and
 macOS after every change.
 
+**A shop collects its money faster.** On Zenon, each payment needs a block of its recipient, and the
+wallet waited about ten seconds for each. The network takes many blocks of one account at once, so
+the wallet now sends them one after the other and waits only for the last.
+
 **An AI agent can have a wallet.** Agents could pay for the tools of an MCP server, but not for a
 website or an API. [A small MCP server](AGENT_WALLET.md) now lets any agent buy from every shop that
 takes ZNN, within the limits of its owner.

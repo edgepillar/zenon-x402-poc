@@ -42,4 +42,17 @@ test('the test wallet receives transfers of its token and gives up on a silent n
   node.hold(false);
   await receiving;
   assert.deepEqual(await wallet.status(), { balance: { ZNN: 7n, QSR: 0n }, waiting: [], fused: 0n });
+
+  // Several blocks build on each other. None of them waits for the momentum of the one before.
+  for (const amount of ['1', '2', '3']) node.give(wallet.address, amount);
+  node.hold(true);
+  const all = wallet.receive(...(await wallet.status()).waiting.map(({ hash: waiting }) => waiting));
+  while (node.published.length < 4) await sleep(5, undefined, { signal: t.signal });
+  assert.deepEqual(node.published.slice(1).map(({ height, previousHash }) => [height, previousHash]), [
+    [2, node.published[0].hash], [3, node.published[1].hash], [4, node.published[2].hash],
+  ]);
+  node.hold(false);
+  await all;
+  assert.deepEqual(await wallet.status(), { balance: { ZNN: 13n, QSR: 0n }, waiting: [], fused: 0n });
+  await wallet.receive();
 });
