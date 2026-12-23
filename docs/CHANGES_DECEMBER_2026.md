@@ -268,6 +268,10 @@ in the same folder now take turns. If something else uses the wallet, for exampl
 waits for its momentum, and it pays anew if its own payment came too late. In a
 [test](../test/shared-wallet.test.mjs), three programs buy two things each.
 
+**A buyer with the official `fetch` wrapper checks the address too.** The wrapper pays for an offer
+of another shop as well, and the seller could then use the payment there. The program on the
+[page for buyers](OFFICIAL_X402_CLIENT.md#with-the-official-x402-client) now refuses such offers.
+
 **The buyer and the observer can read the public testnet node.** Their HTTPS
 reader accepted only replies with a declared length. The node sends chunked
 replies, so every read failed. The reader now accepts both kinds of framing with

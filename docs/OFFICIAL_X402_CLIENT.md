@@ -132,6 +132,7 @@ npm install @x402/fetch@2.35.0 github:edgepillar/zenon-x402-poc
 
 ```js
 import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
+import { onlyOwnOffers } from 'zenon-x402-poc/src/offered-address.js';
 import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
 import { openZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
 
@@ -140,7 +141,7 @@ const wallet = openZenonWallet({ limits: { [asset]: { payment: '100000', day: '1
 const client = new x402Client()
   .setSpendControls({ allowedAssets: [{ network, asset }] })
   .register(network, new ExactZenonScheme(wallet));
-const fetchWithPayment = wrapFetchWithPayment(fetch, client);
+const fetchWithPayment = wrapFetchWithPayment(onlyOwnOffers(fetch), client);
 
 const reply = await fetchWithPayment('https://seller.example/report');
 ```
@@ -154,7 +155,8 @@ The wallet is the same one, with the same limits. The wrapper leaves more to you
   payment after all.
 - If a connection breaks and your program goes on, the wallet waits up to 90 seconds before it
   uses the payment again. It cannot know that the first request has ended.
-- The wrapper does not compare the address in the offer with the one that you asked for.
+- The wrapper does not compare the address in the offer with the one that you asked for. A seller
+  could offer something of another one and use your payment there. `onlyOwnOffers` fails then.
 
 ## From the command line
 
