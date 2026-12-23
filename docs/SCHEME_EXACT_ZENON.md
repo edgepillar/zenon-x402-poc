@@ -149,7 +149,8 @@ of this object as canonical JSON ([RFC 8785](https://www.rfc-editor.org/rfc/rfc8
 { "x402Version": 2, "resource": <resource>, "accepted": <accepted>, "salt": <salt> }
 ```
 
-`payload.intentDigest` repeats the hash in hexadecimal.
+`payload.intentDigest` repeats the hash in hexadecimal. The `extensions` of a payment are not
+part of the digest, so the block does not prove them.
 
 `payload.salt` MUST be 32 random bytes in hexadecimal, new for every payment. The client
 keeps it with the payment until the payment has an outcome. The server and the

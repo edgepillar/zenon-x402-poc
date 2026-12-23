@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { explainFailure } from '../src/explain-failure.js';
+import { validatePaymentRequiredForOfferSelection } from '../src/x402-wire.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { createLab, mnemonic } from '../test-support/command-lab.mjs';
 import { freePort } from '../test-support/issued-provider-native-fixture.mjs';
@@ -15,6 +16,12 @@ test('a usual problem gets a sentence, also deep inside of other errors', () => 
   ]) assert.equal(explainFailure(error), sentence);
   assert.match(explainFailure(new Error('public_testnet_epoch_selection_invalid')), /^The network settings are missing/);
   assert.equal(explainFailure(Object.assign(new Error('The price is 2'), { code: 'spending_limit' })), 'The price is 2');
+  assert.throws(
+    () => validatePaymentRequiredForOfferSelection({
+      x402Version: 2, resource: { url: 'https://shop.invalid/' }, accepts: [{}], extensions: { bazaar: {} },
+    }),
+    error => explainFailure(error).endsWith('Buy with examples/official-client.mjs'),
+  );
   for (const error of [undefined, null, new Error('something else'), { code: 'constructor' }]) assert.equal(explainFailure(error), null);
 });
 

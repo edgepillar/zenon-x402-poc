@@ -8,7 +8,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { json } from 'node:stream/consumers';
 import test from 'node:test';
 
 import { ROOT, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
@@ -63,16 +65,74 @@ createServer({ cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE
   .listen(Number(PORT), '127.0.0.1', () => console.log('Selling'));
 `;
 
-test('the programs for buyers and sellers trade with each other', options, async t => {
-  const project = await openProject(t), PORT = String(await freePort());
-  project.write('shop.mjs', ...officialProgramsOf('OFFICIAL_X402_SERVER.md', [['z1...', PAYEE]]), LISTEN);
+const SHOW = 'console.log(reply.status, await reply.text());', BOUGHT = '200 {"report":"..."}';
+
+/** Starts this shop. Each buyer of the page for buyers gets the report from it. */
+async function sellReports(project, ...shop) {
+  const PORT = String(await freePort());
+  project.write('shop.mjs', ...shop, LISTEN);
   await project.start('shop.mjs', { PORT, ...project.server }).ready('Selling');
   const buyers = officialProgramsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/', `https://127.0.0.1:${PORT}/`]]);
   assert.equal(buyers.length, 2);
   for (const [index, buyer] of buyers.entries()) {
-    project.write(`buyer-${index}.mjs`, buyer, 'console.log(reply.status, await reply.text());');
-    assert.equal((await project.purchase(`buyer-${index}.mjs`)).includes('200 {"report":"..."}'), true);
+    project.write(`buyer-${index}.mjs`, buyer, SHOW);
+    assert.equal((await project.purchase(`buyer-${index}.mjs`)).includes(BOUGHT), true);
   }
+  return `https://127.0.0.1:${PORT}/report`;
+}
+
+const serverPrograms = (...values) => officialProgramsOf('OFFICIAL_X402_SERVER.md', [['z1...', PAYEE], ...values]);
+
+test('the programs for buyers and sellers trade with each other', options, async t => {
+  const [server, app] = serverPrograms();
+  await sellReports(await openProject(t), server, app);
+});
+
+/** A facilitator for USDC that believes everything. Returns its address and the payments that it settled. */
+async function startUsdcFacilitator(t, network) {
+  const settled = [], replies = {
+    '/supported': { kinds: [{ x402Version: 2, scheme: 'exact', network }], extensions: [], signers: {} },
+    '/verify': { isValid: true },
+    '/settle': { success: true, network, transaction: `0x${'1'.repeat(64)}` },
+  };
+  const server = createServer(async (request, response) => {
+    if (request.url === '/settle') settled.push((await json(request)).paymentPayload);
+    response.setHeader('Content-Type', 'application/json').end(JSON.stringify(replies[request.url]));
+  });
+  await new Promise(resolve => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => server.close());
+  return { url: `http://127.0.0.1:${server.address().port}`, settled };
+}
+
+const EXTENSIONS = `
+import { declareDiscoveryExtension } from '@x402/extensions/bazaar';
+import { declarePaymentIdentifierExtension } from '@x402/extensions/payment-identifier';
+const extensions = {
+  ...declareDiscoveryExtension({ output: { example: { report: '...' } } }),
+  'payment-identifier': declarePaymentIdentifierExtension(false),
+};
+`;
+const USDC_BUYER = `
+import { x402Client } from '@x402/core/client';
+import { ExactEvmScheme } from '@x402/evm/exact/client';
+import { wrapFetchWithPayment } from '@x402/fetch';
+import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+const client = new x402Client().register('eip155:84532', new ExactEvmScheme(privateKeyToAccount(generatePrivateKey())));
+const reply = await wrapFetchWithPayment(fetch, client)(process.env.REPORT);
+`;
+
+test('a shop can take USDC and ZNN, and use extensions of x402', options, async t => {
+  const project = await openProject(t), usdc = await startUsdcFacilitator(t, 'eip155:84532');
+  const [, , shop] = serverPrograms(['https://x402.org/facilitator', usdc.url], ['0x...', `0x${'2'.repeat(40)}`]);
+  const REPORT = await sellReports(project, EXTENSIONS, shop.replace('accepts: [', 'extensions,\n    accepts: ['));
+  assert.equal(usdc.settled.length, 0);
+
+  project.write('usdc-buyer.mjs', USDC_BUYER, SHOW);
+  const sold = project.node.published.length;
+  const output = await project.start('usdc-buyer.mjs', { REPORT, NODE_EXTRA_CA_CERTS: project.certPath }).output();
+  assert.deepEqual(output, [BOUGHT]);
+  assert.deepEqual([usdc.settled.length, project.node.published.length], [1, sold]);
+  assert.deepEqual(Object.keys(usdc.settled[0].extensions), ['bazaar', 'payment-identifier']);
 });
 
 // The server of a stranger must never see the wallet of the agent.

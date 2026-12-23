@@ -6,6 +6,8 @@ import { x402HTTPResourceServer, x402ResourceServer } from '@x402/core/server';
 
 import { ExactZenonFacilitatorScheme } from '../src/x402-exact-zenon-facilitator-scheme.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
+import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE as chainProfile } from '../src/zenon/operator-trusted-testnet-profile.js';
+import { PAYEE } from '../test-support/issued-provider-native-fixture.mjs';
 
 const network = 'zenon:testnet', transaction = 'a'.repeat(64), salt = 'b'.repeat(64);
 const payment = { x402Version: 2, resource: {}, payload: { salt, transaction: { hash: transaction } } };
@@ -45,6 +47,18 @@ test('a payment that everybody could copy from the network is refused', async ()
   });
 });
 
+test('extensions of x402 are not part of the payment', async () => {
+  const seen = [];
+  const scheme = new ExactZenonFacilitatorScheme({
+    chainProfile: {},
+    facilitator: { verify: async given => { seen.push(given); return {}; }, settle: async given => { seen.push(given); return {}; } },
+  });
+  const extended = { ...payment, extensions: { bazaar: {} } };
+  await scheme.verify(extended, { network });
+  await scheme.settle(extended, { network });
+  assert.deepEqual(seen, [payment, payment]);
+});
+
 test('problems get the names that the x402 specification shares', async () => {
   let outcome;
   const scheme = new ExactZenonFacilitatorScheme({
@@ -80,23 +94,25 @@ test('problems get the names that the x402 specification shares', async () => {
   }
 });
 
-/** Starts an official server that sells at this price, with a facilitator that supports `extra`. */
-async function sell(price, extra) {
+/** Starts an official server with this offer, and with a facilitator that supports `extra`. */
+async function sell(offer, extra = new ExactZenonFacilitatorScheme({ chainProfile }).getExtra()) {
   const facilitator = {
     getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network, extra }], extensions: [], signers: {} }),
   };
   const server = new x402HTTPResourceServer(
     new x402ResourceServer(facilitator).register(network, new ExactZenonServerScheme()),
-    { 'GET /paid': { accepts: { scheme: 'exact', network, payTo: 'z1payee', price }, resource: 'https://shop.invalid/paid' } },
+    { 'GET /paid': { accepts: { scheme: 'exact', network, payTo: PAYEE, ...offer }, resource: 'https://shop.invalid/paid' } },
   );
   await server.initialize();
   const adapter = { getHeader: () => undefined, getUrl: () => 'https://shop.invalid/paid', getAcceptHeader: () => '', getUserAgent: () => '' };
   return server.processHTTPRequest({ adapter, method: 'GET', path: '/paid' });
 }
 
-test('a price needs a token, and the facilitator needs a chain', async () => {
-  const price = { amount: '1', asset: 'zts1token' }, zenonChain = { chainIdentifier: '1' };
-  assert.equal((await sell(price, { zenonChain })).response.status, 402);
-  await assert.rejects(sell('$0.01', { zenonChain }), /exact_zenon_price_needs_amount_and_asset/);
-  await assert.rejects(sell(price, undefined), /the facilitator names no chain for zenon:testnet/);
+test('the seller hears of an offer that no buyer could pay', async () => {
+  const price = { amount: '1', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' };
+  assert.equal((await sell({ price })).response.status, 402);
+  await assert.rejects(sell({ price: '$0.01' }), /exact_zenon_price_needs_amount_and_asset/);
+  await assert.rejects(sell({ price, payTo: 'z1...' }), /exact_zenon_pay_to_needs_an_address/);
+  await assert.rejects(sell({ price, maxTimeoutSeconds: 600 }), /maxTimeoutSeconds must be between 1 and 300/);
+  await assert.rejects(sell({ price }, {}), /the facilitator names no chain for zenon:testnet/);
 });
