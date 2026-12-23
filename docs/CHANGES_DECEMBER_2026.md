@@ -110,6 +110,10 @@ macOS after every change.
 wallet waited about ten seconds for each. The network takes many blocks of one account at once, so
 the wallet now sends them one after the other and waits only for the last.
 
+**A prepaid buyer waits for a busy provider.** The provider starts at most 64 requests in a second.
+Two quick commands of the buyer could exceed that, and the second one stopped with the wrong reason
+that all requests are used. It now sends the same request again, which counts only once.
+
 **Several facilitators no longer write over each other.** Copies of a shop on one computer share the
 records of its payments. If the same payment reached two of them at the same moment, one could write
 back what it had read before the other one changed it, and answered with an error. A payment still
