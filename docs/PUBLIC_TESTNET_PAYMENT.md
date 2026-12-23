@@ -86,6 +86,9 @@ the same payment, so nothing is paid twice. The file also stays if the network h
 payment that the server refuses, or whose offer has changed. Ask the seller before you
 delete it to pay anew.
 
+Both commands pay at most 1 atomic unit, 0.00000001 ZNN. For a higher price, add your limit
+after the address. `ZENON_DAILY_LIMIT` in `.env` limits what they spend in 24 hours.
+
 With 12 QSR fused for the wallet, one payment at a time needs no proof of work.
 
 The server keeps its settlement journal in `.runtime/`. Keep that folder until

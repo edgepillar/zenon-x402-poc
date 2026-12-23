@@ -33,8 +33,11 @@ async function buy(address, file, limit = '1') {
   if (kept.credit) throw new Error(`${file} has a credit already`);
   url.searchParams.set('key', creditKey(createPrivateKey(kept.privateKey)));
 
-  const wallet = new StoredZenonPayments(new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment: env }));
-  const allowedAssets = [{ network, asset: await resolveZenonAsset('ZNN'), maxAmountPerPayment: limit }];
+  const asset = await resolveZenonAsset('ZNN'), allowedAssets = [{ network, asset, maxAmountPerPayment: limit }];
+  const wallet = new StoredZenonPayments(
+    new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment: env }),
+    { limits: { [asset]: { day: env.ZENON_DAILY_LIMIT || undefined } } },
+  );
   const client = new x402HTTPClient(
     new x402Client().setSpendControls({ allowedAssets }).register(network, new ExactZenonScheme(wallet)),
   );

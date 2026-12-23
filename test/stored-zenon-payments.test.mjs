@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { paidFetch, reconcilePayment } from '../src/buyer.js';
 import { paymentIntentDigest } from '../src/canonical.js';
@@ -42,9 +43,9 @@ function createFolder(t) {
 
 test('a resource gets the same payment until it has an outcome', async t => {
   const folder = createFolder(t), wallet = createWallet();
-  const payments = new StoredZenonPayments(wallet, folder), pay = (store = payments) => store.createPaymentPayload(challengeOf(offer('1')));
+  const payments = new StoredZenonPayments(wallet, { folder }), pay = (store = payments) => store.createPaymentPayload(challengeOf(offer('1')));
   const first = await pay();
-  assert.deepEqual(await pay(new StoredZenonPayments(wallet, folder)), first);
+  assert.deepEqual(await pay(new StoredZenonPayments(wallet, { folder })), first);
   assert.equal(statSync(payments.unfinished(first)).mode & 0o777, 0o600);
   assert.equal(wallet.signed, 1);
 
@@ -68,7 +69,7 @@ test('a resource gets the same payment until it has an outcome', async t => {
 });
 
 test('a refused payment, or one for an old offer, stays if the network may have it', async t => {
-  const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, folder);
+  const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder });
   const pay = amount => payments.createPaymentPayload(challengeOf(offer(amount)));
   const refuse = payment => payments.finish(payment, { success: false, errorReason: 'insufficient_funds' });
   const first = await pay('1');
@@ -90,9 +91,30 @@ test('a refused payment, or one for an old offer, stays if the network may have 
   assert.deepEqual(readdirSync(folder), []);
 });
 
+test('payments for several resources wait for each other', async t => {
+  const wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder: createFolder(t) });
+  const pay = name => payments.createPaymentPayload({ ...challengeOf(offer('1')), resource: { url: `${url}/${name}` } });
+  const attempts = ['a', 'a', 'b', 'c'].map(pay);
+  const first = await attempts[0];
+  assert.deepEqual(await attempts[1], first);
+  await sleep(700);
+  assert.equal(wallet.signed, 1);
+  // The first one can be sent again meanwhile.
+  assert.deepEqual(await pay('a'), first);
+  await payments.finish(first, { success: true });
+  const second = await attempts[2];
+  assert.equal(wallet.signed, 2);
+  // Nobody learns the outcome of the second one. After a while the third one takes its place.
+  const longAgo = new Date(Date.now() - 100_000);
+  utimesSync(payments.unfinished(second), longAgo, longAgo);
+  const noticed = performance.now();
+  assert.equal((await attempts[3]).resource.url, `${url}/c`);
+  assert.equal(performance.now() - noticed < 30_000, true);
+});
+
 test('two programs cannot pay for the same offer at the same time', async t => {
   const folder = createFolder(t), wallet = createWallet();
-  const pay = () => new StoredZenonPayments(wallet, folder).createPaymentPayload(challengeOf(offer('1')));
+  const pay = () => new StoredZenonPayments(wallet, { folder }).createPaymentPayload(challengeOf(offer('1')));
   const outcomes = await Promise.allSettled([pay(), pay()]);
   assert.deepEqual(outcomes.map(({ status }) => status).sort(), ['fulfilled', 'rejected']);
   assert.equal(outcomes.find(({ status }) => status === 'rejected').reason.code, 'EEXIST');

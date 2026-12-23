@@ -15,6 +15,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { HTTPFacilitatorClient } from '@x402/core/server';
 import * as sdk from 'znn-typescript-sdk';
 
+import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { ExactZenonClient } from '../src/zenon-payment.js';
 import {
@@ -97,9 +98,14 @@ for (const script of BUYERS) test(`${script} pays the simple server over HTTPS`,
   const server = start('src/server-cli.js', [], { PORT: String(port), ...settings });
   await server.ready('Zenon resource server listening.');
 
-  const buyer = start(script, [`https://127.0.0.1:${port}/paid`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath });
-  const output = await buyer.output();
+  const env = { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath, ZENON_DAILY_LIMIT: '1' };
+  const buy = (...args) => start(script, [`https://127.0.0.1:${port}/paid`, ...args], env);
+  assert.equal(await buy('0').exit, 1);
+  assert.equal(node.published.length, 0);
+  const output = await buy().output();
   assert.equal(output.includes('HTTP status: 200'), true, output.join('\n'));
+  // The limit for this day is used up.
+  assert.equal(await buy().exit, 1);
   const [{ hash }] = node.published;
   assert.deepEqual(node.published.map(({ address, toAddress, amount }) => [address, toAddress, amount]), [[payer, PAYEE, '1']]);
   if (script.startsWith('examples/')) {
@@ -137,8 +143,19 @@ for (const script of BUYERS) test(`${script} never pays twice, also when it is s
   await server.stop();
 });
 
-/** The official client in this process. Each account is another buyer. */
-async function preparePayment({ tls, settings }, url, accountIndex = 0) {
+/** Each account is another buyer. */
+const createWallet = ({ settings }, accountIndex = 0) => new ExactZenonClient({
+  mnemonic,
+  accountIndex,
+  environment: settings,
+  operatorTrustedChainPolicy: selectOperatorTrustedTestnetPolicy(
+    OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, OPERATOR_TRUST_ACKNOWLEDGEMENT, TESTNET_LIVE_ACKNOWLEDGEMENT,
+  ),
+});
+
+/** The official client in this process. */
+async function preparePayment(lab, url, wallet = createWallet(lab)) {
+  const { tls } = lab;
   const ask = (address, headers = {}) => new Promise((resolve, reject) => {
     get(address, { ca: tls.cert, agent: false, headers }, async reply => {
       const body = (await reply.toArray()).join('');
@@ -147,21 +164,15 @@ async function preparePayment({ tls, settings }, url, accountIndex = 0) {
   });
   const client = new x402HTTPClient(new x402Client()
     .setSpendControls({ allowedAssets: [{ network, asset, maxAmountPerPayment: '1' }] })
-    .register(network, new ExactZenonScheme(new ExactZenonClient({
-      mnemonic,
-      accountIndex,
-      environment: settings,
-      operatorTrustedChainPolicy: selectOperatorTrustedTestnetPolicy(
-        OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, OPERATOR_TRUST_ACKNOWLEDGEMENT, TESTNET_LIVE_ACKNOWLEDGEMENT,
-      ),
-    }))));
+    .register(network, new ExactZenonScheme(wallet)));
   const unpaid = await ask(url);
   assert.equal(unpaid.status, 402);
   const payment = await client.createPaymentPayload(client.getPaymentRequiredResponse(unpaid.header));
   /** Sends the same payment to an address of the seller. */
   async function pay(address = url, sent = payment) {
     const { status, header, body } = await ask(address, client.encodePaymentSignatureHeader(sent));
-    const { success, transaction, errorReason, errorMessage } = client.getPaymentSettleResponse(header);
+    const { settleResponse } = await client.processPaymentResult(sent, header, status);
+    const { success, transaction, errorReason, errorMessage } = settleResponse;
     return { status, success, transaction, reason: errorReason, message: errorMessage, ...(success ? { body } : {}) };
   }
   return { payment, pay };
@@ -175,7 +186,7 @@ test('payments do not wait for each other, and a node that is away stops none fo
   const seller = start('examples/official-server.mjs', [], { PORT, FACILITATOR_PORT, ...lab.server });
   await seller.ready('Selling ');
   const buyers = [];
-  for (const account of [0, 1]) buyers.push(await preparePayment(lab, url, account));
+  for (const account of [0, 1]) buyers.push(await preparePayment(lab, url, createWallet(lab, account)));
 
   node.pause(true);
   for (const { pay } of buyers) assert.equal((await pay()).reason, 'unexpected_settle_error');
@@ -187,6 +198,15 @@ test('payments do not wait for each other, and a node that is away stops none fo
   node.hold(false);
   for (const { status, success } of await Promise.all(replies)) assert.deepEqual([status, success], [200, true]);
   assert.equal(new Set(node.published.map(({ address }) => address)).size, 2);
+
+  // The payments of one account build on each other. A program may still ask for several at once.
+  const wallet = new StoredZenonPayments(createWallet(lab, 2), { folder: join(lab.directory, 'wallet') });
+  const outcomes = await Promise.all(['a', 'b', 'c'].map(async name => {
+    const { pay } = await preparePayment(lab, `${url}?for=${name}`, wallet);
+    return (await pay()).status;
+  }));
+  assert.deepEqual(outcomes, [200, 200, 200]);
+  assert.equal(node.published.length, 5);
   await seller.stop();
   await facilitator.stop();
 });
