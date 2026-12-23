@@ -11,7 +11,7 @@ import test from 'node:test';
 
 import { buyReport } from '../test-support/buy-report.mjs';
 import { ROOT, createLab, programsOf } from '../test-support/command-lab.mjs';
-import { PAYEE, freePort } from '../test-support/issued-provider-native-fixture.mjs';
+import { PAYEE, freePort } from '../test-support/workspace.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 
 const FOLDER = join(ROOT, 'test-support', 'official-go'), PAGE = 'GO_X402_SERVER.md', PRICE = '100000';

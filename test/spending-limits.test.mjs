@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
+import { removeFolder } from '../test-support/workspace.mjs';
 
 const HOUR = 3_600_000, ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx', QSR = 'zts1qsrxxxxxxxxxxxxxmrhjll';
 
@@ -13,7 +14,7 @@ function openWallet(t, limits) {
   // An hour ahead, so that no payment looks new to the next one, which would wait for it.
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + HOUR });
   const directory = mkdtempSync(join(tmpdir(), 'limits-')), folder = join(directory, 'payments');
-  t.after(() => rmSync(directory, { recursive: true }));
+  t.after(() => removeFolder(directory));
   const client = {
     signed: 0, broken: false, published: false,
     async isPublished() { return client.published; },

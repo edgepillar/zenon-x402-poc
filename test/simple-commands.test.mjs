@@ -20,7 +20,7 @@ import {
   selectOperatorTrustedTestnetPolicy,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { asset, createLab, mnemonic, network } from '../test-support/command-lab.mjs';
-import { PAYEE, freePort } from '../test-support/issued-provider-native-fixture.mjs';
+import { PAYEE, freePort } from '../test-support/workspace.mjs';
 
 const payer = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(0).getAddress().toString();
 

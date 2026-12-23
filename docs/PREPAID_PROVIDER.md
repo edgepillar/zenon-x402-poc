@@ -8,7 +8,7 @@ request returns the same code without another charge.
 This works only on the testnet. It is not the acceptance of the product, which
 the [roadmap](ROADMAP.md) describes.
 
-You need Node.js 24 and the network lines in `.env`. Steps 1 and 3 of
+You need Node.js 24 on Linux or macOS and the network lines in `.env`. Steps 1 and 3 of
 [the first payment](PUBLIC_TESTNET_PAYMENT.md) show how to get them.
 
 ## Set up

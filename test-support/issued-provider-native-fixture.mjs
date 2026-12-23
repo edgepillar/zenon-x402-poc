@@ -4,12 +4,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import {
-  chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
-} from 'node:fs';
 import { request } from 'node:https';
-import { connect, createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as sdk from 'znn-typescript-sdk';
@@ -22,7 +18,6 @@ import {
 } from '../src/issued-provider-operator-bootstrap.js';
 import { issuedProviderRecoveryPins as recoveryPins, tlsFrame } from '../src/issued-provider-run.js';
 import { createIssuedProviderProfile } from '../src/issued-provider-setup.js';
-import { createLocalCertificate } from '../src/local-certificate.js';
 import { authorizeServiceRequest, createGrantQuery } from '../src/prepaid-buyer.js';
 import { SERVICE_CREDIT_HTTP_PATH } from '../src/service-credit-http.js';
 import {
@@ -54,8 +49,9 @@ import {
   TESTNET_LIVE_ACKNOWLEDGEMENT,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { computeBlockHash } from '../src/zenon-payment.js';
+import { PAYEE, createWorkspace, freePort, readTls } from './workspace.mjs';
 
-export { recoveryPins, tlsFrame };
+export { PAYEE, createWorkspace, freePort, readTls, recoveryPins, tlsFrame };
 
 /** One grant pays for exactly this many requests. */
 export const REQUESTS = 100;
@@ -89,7 +85,6 @@ const ATTESTOR = ed25519();
 const CAPABILITY = ed25519();
 export const CAPABILITY_PUBLIC_KEY = CAPABILITY.publicKey;
 const PAYER = withKey(17, key => key.getAddress().toString());
-export const PAYEE = withKey(18, key => key.getAddress().toString());
 export const PAYER_KEY = F({
   privateKey: privateKey(17), publicKey: withKey(17, key => Buffer.from(key.getPublicKey()).toString('base64')),
 });
@@ -128,30 +123,6 @@ const SOURCE = deepFreeze({
   chainProfile: structuredClone(AUTHORITY.chainProfile),
   bootstrapCheckpoint: structuredClone(AUTHORITY.bootstrapCheckpoint),
 });
-
-/** A private directory with a certificate for this computer. */
-export function createWorkspace(t) {
-  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'issued-provider-')));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  chmodSync(directory, 0o700);
-  mkdirSync(join(directory, 'observers'), { mode: 0o700 });
-  const [keyPath, certPath] = ['tls-key.pem', 'tls-cert.pem'].map(name => join(directory, name)), { cert, key } = createLocalCertificate();
-  writeFileSync(keyPath, key, { mode: 0o600 });
-  writeFileSync(certPath, cert, { mode: 0o600 });
-  return F({ directory, keyPath, certPath, tls: readTls({ keyPath, certPath }) });
-}
-
-export function readTls({ keyPath, certPath }) {
-  return F({ key: readFileSync(keyPath), cert: readFileSync(certPath) });
-}
-
-export async function freePort() {
-  const server = createServer();
-  await new Promise((resolve, reject) => { server.once('error', reject).listen(0, '127.0.0.1', resolve); });
-  const { port } = server.address();
-  await new Promise(resolve => { server.close(resolve); });
-  return port;
-}
 
 /**
  * The profile that the setup command writes, with synthetic terms. A test must

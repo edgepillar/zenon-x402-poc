@@ -30,6 +30,8 @@ node. The tests use version 2.23.0 of the official packages for JavaScript, 2.32
 | Facilitators for several networks | [Yes](OFFICIAL_X402_SERVER.md#the-facilitator), one line adds Zenon | Test |
 | Public facilitators, such as the one of x402.org | No, none of them has added it | |
 | Shops in Java | No. The official Java package speaks only version 1 of x402 | |
+| Linux and macOS | Yes | Test |
+| Windows | Yes, but not the [prepaid provider](PREPAID_PROVIDER.md) | Test |
 
 On 23 December 2026 the official client also paid an official server with coins, on the public
 testnet: [this transaction](https://explorer.testnet.zenon.info/transaction/0283ee71f1b0085e73935a237857bd647a39591f859bcaf4d65267c49e78af8f).

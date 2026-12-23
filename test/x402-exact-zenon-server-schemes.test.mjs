@@ -7,7 +7,7 @@ import { x402HTTPResourceServer, x402ResourceServer } from '@x402/core/server';
 import { ExactZenonFacilitatorScheme } from '../src/x402-exact-zenon-facilitator-scheme.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE as chainProfile } from '../src/zenon/operator-trusted-testnet-profile.js';
-import { PAYEE } from '../test-support/issued-provider-native-fixture.mjs';
+import { PAYEE } from '../test-support/workspace.mjs';
 
 const network = 'zenon:testnet', transaction = 'a'.repeat(64), salt = 'b'.repeat(64);
 const payment = { x402Version: 2, resource: {}, payload: { salt, transaction: { hash: transaction } } };

@@ -7,7 +7,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
 import { asset, mnemonic, network } from './command-lab.mjs';
-import { PAYEE } from './issued-provider-native-fixture.mjs';
+import { PAYEE } from './workspace.mjs';
 
 /**
  * Buys the report of a shop in another language with the official client. The payment is good

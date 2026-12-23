@@ -4,18 +4,19 @@ import { writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE as zenonChain } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { ROOT, asset, createLab, mnemonic, network } from '../test-support/command-lab.mjs';
-import { PAYEE } from '../test-support/issued-provider-native-fixture.mjs';
+import { PAYEE } from '../test-support/workspace.mjs';
 
 const accepted = {
   scheme: 'exact', network, asset, amount: '1', payTo: PAYEE, maxTimeoutSeconds: 60,
   extra: { paymentFlow: 'upfront', poc: true, settlement: 'account-block', zenonChain },
 };
 const PROGRAM = `
-import { createZenonFetch } from '${ROOT}src/zenon-fetch.js';
+import { createZenonFetch } from '${pathToFileURL(ROOT).href}src/zenon-fetch.js';
 const pay = createZenonFetch({ limits: { '${asset}': { payment: '1' } } });
 for (const [url, init] of JSON.parse(process.argv[2])) {
   try {

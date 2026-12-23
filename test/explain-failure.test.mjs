@@ -5,7 +5,7 @@ import { explainFailure } from '../src/explain-failure.js';
 import { validatePaymentRequiredForOfferSelection } from '../src/x402-wire.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { createLab, mnemonic } from '../test-support/command-lab.mjs';
-import { freePort } from '../test-support/issued-provider-native-fixture.mjs';
+import { freePort } from '../test-support/workspace.mjs';
 
 test('a usual problem gets a sentence, also deep inside of other errors', () => {
   const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED', address: '127.0.0.1', port: 8403 });
@@ -37,7 +37,8 @@ test('the commands explain the usual mistakes', { timeout: 120_000 }, async t =>
   assert.equal(await buy(), `Stopped: Nothing answers at 127.0.0.1:${PORT}. Start that program first`);
   await start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
   assert.equal(await shop({ ZENON_PAY_TO: 'z1_REPLACE_WITH_TESTNET_SELLER_ADDRESS' }), 'Stopped: ZENON_PAY_TO has to be the address that receives the money');
-  assert.equal(await shop({ TLS_CERT_FILE: 'other.pem' }), 'Stopped: The file other.pem is missing');
+  // Windows adds the folder.
+  assert.match(await shop({ TLS_CERT_FILE: 'other.pem' }), /^Stopped: The file (?:[A-Z]:\\.*\\)?other\.pem is missing$/);
   await start('examples/official-server.mjs', [], { PORT, FACILITATOR_PORT, ...server }).ready('Selling ');
   assert.equal(await shop(), `Stopped: Another program uses the port ${PORT}. Stop it, or choose another port`);
   assert.match(await buy({ NODE_EXTRA_CA_CERTS: '' }), /^Stopped: This computer does not trust the certificate of that address/);

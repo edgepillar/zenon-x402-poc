@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { X509Certificate, createPrivateKey } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, get } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { createLocalCertificate } from '../src/local-certificate.js';
+import { isPrivate } from '../test-support/workspace.mjs';
 
 const DAY_MS = 86_400_000;
 
@@ -48,9 +49,10 @@ test('the command makes both files and never replaces them', t => {
   assert.deepEqual(make().stdout, 'The certificate is in tls-cert.pem, and its secret key in tls-key.pem\n');
   const [key, cert] = ['tls-key.pem', 'tls-cert.pem'].map(name => readFileSync(join(folder, name), 'utf8'));
   assert.equal(new X509Certificate(cert).checkPrivateKey(createPrivateKey(key)), true);
-  assert.equal(statSync(join(folder, 'tls-key.pem')).mode & 0o777, 0o600);
+  assert.equal(isPrivate(join(folder, 'tls-key.pem')), true);
 
-  assert.deepEqual([make('.').status, make('.').stderr], [1, 'Stopped: The file tls-key.pem exists already\n']);
+  assert.equal(make('.').status, 1);
+  assert.match(make('.').stderr, /^Stopped: The file (?:[A-Z]:\\.*\\)?tls-key\.pem exists already\n$/); // Windows adds the folder.
   assert.equal(readFileSync(join(folder, 'tls-key.pem'), 'utf8'), key);
   assert.match(make('missing').stderr, /^Stopped: The file .*missing.*tls-key\.pem is missing\n$/);
 });

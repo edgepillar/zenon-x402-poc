@@ -1,7 +1,8 @@
 # Make one payment on the public testnet
 
 One command makes a real x402 payment, from an empty folder to a receipt. You need
-Node.js 24 or later and a browser. The coins are free and have no value.
+Node.js 24 or later and a browser. The coins are free and have no value. On Windows, type
+the commands of these pages into the Git Bash that comes with Git.
 
 ```sh
 npm ci --ignore-scripts

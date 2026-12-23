@@ -1,7 +1,7 @@
 // Runs the commands of this repository as separate people would. Only the Zenon node is
 // synthetic. Dynamic Plasma is active on it, as on the public testnet.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -13,7 +13,7 @@ import {
   OPERATOR_TRUST_ACKNOWLEDGEMENT, OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE,
   OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, TESTNET_LIVE_ACKNOWLEDGEMENT,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
-import { PAYEE, createWorkspace } from './issued-provider-native-fixture.mjs';
+import { PAYEE, createWorkspace } from './workspace.mjs';
 import { startNode } from './synthetic-zenon-node.mjs';
 
 export const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -29,13 +29,22 @@ export function programsOf(page, values, language = 'js') {
     .map(([, code]) => values.reduce((program, [shown, value]) => program.replaceAll(shown, value), code));
 }
 
+/** A link to a folder. On Windows only this kind needs no special rights. */
+const link = (folder, path) => symlinkSync(folder, path, 'junction');
+
 /** The folder of a reader who has installed this repository and other packages. */
 export function createProject(directory, packages = []) {
   const project = join(directory, 'project'), modules = join(project, 'node_modules');
   mkdirSync(modules, { recursive: true });
-  for (const path of packages) symlinkSync(path, join(modules, basename(path)));
-  symlinkSync(ROOT, join(modules, 'zenon-x402-poc'));
+  for (const path of packages) link(path, join(modules, basename(path)));
+  link(ROOT, join(modules, 'zenon-x402-poc'));
   return project;
+}
+
+/** Ends a program and everything that it has started. */
+function endAll({ pid }) {
+  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore' });
+  else try { process.kill(-pid, 'SIGKILL'); } catch { /* All of them have ended. */ }
 }
 
 /**
@@ -55,7 +64,7 @@ export const createStarter = ({
     onError(text);
   });
   // It leads a group of its own, with everything that it starts.
-  atEnd(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* All of them have ended. */ } });
+  atEnd(() => endAll(child));
   const lines = createInterface({ input: child.stdout }), exit = new Promise(resolve => { child.once('close', resolve); });
   return {
     lines, exit,
@@ -73,7 +82,9 @@ export const createStarter = ({
     },
     async stop() {
       child.kill('SIGTERM');
-      assert.equal(await exit, 0);
+      // Windows has no signals. It ends the program at once.
+      if (process.platform !== 'win32') assert.equal(await exit, 0);
+      await exit;
     },
     async kill() {
       child.kill('SIGKILL');
@@ -81,7 +92,8 @@ export const createStarter = ({
     },
     /** Ctrl-C in a terminal also reaches the commands that this one has started. */
     async interrupt() {
-      process.kill(-child.pid, 'SIGINT');
+      if (process.platform === 'win32') endAll(child);
+      else process.kill(-child.pid, 'SIGINT');
       await exit;
     },
     /** Everything that it prints until it ends by itself. `onLine` sees each line at once. */
@@ -107,7 +119,7 @@ export async function createLab(t, { empty = false, zenonChain = OPERATOR_TRUSTE
   });
   const home = join(directory, 'package');
   for (const name of ['src', 'examples']) cpSync(join(ROOT, name), join(home, name), { recursive: true });
-  symlinkSync(join(ROOT, 'node_modules'), join(home, 'node_modules'));
+  link(join(ROOT, 'node_modules'), join(home, 'node_modules'));
   const settings = {
     PAYMENT_MODE: 'zenon',
     ZENON_CHAIN_PROFILE_NAME: OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME,

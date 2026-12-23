@@ -21,13 +21,12 @@ import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { explainFailure } from '../src/explain-failure.js';
-import { useAllProcessors } from '../src/proof-of-work.js';
 import { readPurchases } from '../src/purchases.js';
 import { ZenonTestWallet, showCoins } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 import { ROOT, createProject, createStarter, programsOf } from '../test-support/command-lab.mjs';
-import { freePort } from '../test-support/issued-provider-native-fixture.mjs';
+import { freePort } from '../test-support/workspace.mjs';
 import { LISTEN, ORDINARY_MCP_CLIENT, SHOW, axiosBuyer, honoAndFastify } from '../test-support/programs.mjs';
 
 const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/';
@@ -58,7 +57,6 @@ const network = Object.fromEntries(Object.entries(environment).filter(([name]) =
 )));
 const mnemonic = readFileSync(first('wallet.txt'), 'utf8').trim();
 const [buyer, seller] = [0, 1].map(accountIndex => new ZenonTestWallet({ mnemonic, accountIndex, policy, chainProfile, rpcUrl }));
-useAllProcessors();
 
 const folder = resolve('.runtime', 'public-testnet', new Date().toISOString().replace(/[:.]/g, '-'));
 mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -294,7 +292,7 @@ try {
   });
 
   await attempt('One payment buys 100 requests from a prepaid provider', 'PREPAID_PROVIDER.md', async () => {
-    if (process.versions.node.split('.')[0] !== '24') return `The provider needs Node.js 24, and this is ${process.versions.node}`;
+    if (process.platform === 'win32' || process.versions.node.split('.')[0] !== '24') return 'The provider needs Node.js 24 on Linux or macOS';
     const [shop, purchase, settings] = ['my-shop', 'my-purchase', 'settings.json'].map(inProject), port = await freePort();
     const buy = (...args) => start('src/prepaid-buyer-cli.js', args, WALLET).output();
     writeFileSync(settings, JSON.stringify({

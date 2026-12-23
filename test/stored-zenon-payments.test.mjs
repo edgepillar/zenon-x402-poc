@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -10,6 +10,7 @@ import { paymentIntentDigest } from '../src/canonical.js';
 import { readPurchases } from '../src/purchases.js';
 import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
 import { HEADERS, decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
+import { isPrivate } from '../test-support/workspace.mjs';
 
 const url = 'https://seller.example/paid', network = 'zenon:testnet', payer = 'z1qpqc8a473rn25e7fn9qs7eswkdl240d4c742ql';
 const offer = amount => ({
@@ -47,7 +48,7 @@ test('a resource gets the same payment until it has an outcome', async t => {
   const payments = new StoredZenonPayments(wallet, { folder }), pay = (store = payments) => store.createPaymentPayload(challengeOf(offer('1')));
   const first = await pay();
   assert.deepEqual(await pay(new StoredZenonPayments(wallet, { folder })), first);
-  assert.equal(statSync(payments.unfinished(first)).mode & 0o777, 0o600);
+  assert.equal(isPrivate(payments.unfinished(first)), true);
   assert.equal(wallet.signed, 1);
 
   for (const receipt of [
@@ -113,7 +114,7 @@ test('the wallet lists what it has paid for', async t => {
     return rest;
   });
   const file = join(folder, 'purchases.jsonl');
-  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.equal(isPrivate(file), true);
 
   await pay('second', '6', { success: false, errorReason: 'offer_expired' });
   // The disk was full, so this line ends early.
