@@ -31,192 +31,28 @@ Node 24.19.0, SDK 1.0.5 and x402 core 2.23.0. The [retained source profile](qual
 continues to select the [V98 application candidate](qualification/profiles/api-credit-application-source-v98.json)
 and its historical evidence.
 
-**The issued provider runs natively from its first challenge to recovery.**
-The [native application test](test/issued-provider-native-application.test.mjs)
-uses the actual profile decoder, SQLite stores, x402 core and HTTPS listener.
-One synthetic funding buys one grant. The provider serves 100 distinct requests
-and stops. A new process then replays all 100 results without another
-settlement, debit or execution. The facilitator, chain observations and keys
-are synthetic. The [provider command](test/issued-provider-command.test.mjs)
-starts from an installation with only the cataloged files, serves its challenge
-and stops. A [separate workflow](.github/workflows/installed-tests.yml) runs the
-native tests on pull requests and `main`.
+## What works today
 
-**One payment between the operator commands buys 100 results.** The
-[purchase test](test/purchase-commands.test.mjs) starts the commands as their
-operators would. The [buyer](docs/API_CREDIT_OPERATOR_CLI.md) signs one payment.
-The [provider](docs/ISSUED_PROVIDER_OPERATOR_CLI.md) publishes it to a synthetic
-node and waits for three confirmations. The provider's
-[observer](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#observe-the-payment) reads the
-inclusion from the node and signs it. The provider then activates one grant and
-serves 100 requests. All commands stop cleanly. The node and the keys are
-synthetic, so G1 remains open. The buyer command cannot pay on the public testnet
-yet, because it needs a network without Dynamic Plasma.
+All of this runs with a synthetic Zenon node after every change. Nobody has made a payment with
+coins on the public testnet yet, although [one command](docs/PUBLIC_TESTNET_PAYMENT.md) is ready
+for it.
 
-The observer is new. The parts existed, but no command ran them, so an operator
-had no way to activate a grant. On 22 December 2026 it followed the public testnet
-for one minute, from 300 momentums back to the current one, for a payment that does
-not exist there.
+- **Payments with the official x402 packages.** [This list](docs/X402_SUPPORT.md) names each part
+  of x402 and says whether it works with ZNN.
+- **Credits.** [One payment buys many requests](docs/CREDITS.md) from an official x402 server.
+- **A prepaid provider.** The [provider](docs/PREPAID_PROVIDER.md) sells one offer to one
+  [buyer](docs/PREPAID_BUYER.md): one payment, one grant and 100 requests. Both sides can stop at
+  any time and continue without a second payment. The
+  [purchase test](test/purchase-commands.test.mjs) and the
+  [native application test](test/issued-provider-native-application.test.mjs) use synthetic keys
+  and observations, so G1 remains open.
+- **The public testnet.** On 23 December 2026 the commands read the current network. With an empty
+  wallet they stopped at the missing balance.
 
-**Two commands set up a provider and run a whole sale.** A provider needed a
-profile that only the tests could write. The [setup command](docs/PREPAID_PROVIDER.md)
-makes it from eight settings, and the run command waits for the payment, observes
-it, activates the grant and serves the requests. The run command can stop at any
-time and continues from what the provider recorded. The
-[test](test/issued-provider-run.test.mjs) stops it before the payment, during its
-settlement, at the last check of the confirmations and after 60 of 100 requests.
-Before, a stop between the payment and the activation left a paid buyer without a
-grant.
+The [changes of December 2026](docs/CHANGES_DECEMBER_2026.md) explain how each part came to work
+and which faults were found on the way.
 
-**Three commands buy from it.** A buyer had to write code for the grant lookup and
-for every signed request. The [buyer's commands](docs/PREPAID_BUYER.md) make the key,
-pay with the official x402 client and use the requests. They pay only for exactly the
-offer that the provider published, and never twice. The provider now answers the
-grant lookup of any HTTP/1.1 client, such as `fetch`.
-
-**Official x402 servers can take ZNN.** The repository had the client half only. A
-[server scheme and a facilitator](docs/OFFICIAL_X402_SERVER.md) complete the official
-`@x402/core` roles. The [test](test/simple-commands.test.mjs) pays the official
-server with the official client on a synthetic node. Each payment buys one delivery,
-also after a restart of the facilitator. [Another test](test/official-packages.test.mjs)
-runs the programs of the pages for buyers and sellers as they stand, with the official
-Express middleware and `fetch` wrapper. It also runs an [MCP server with a paid
-tool](docs/PAID_MCP_TOOLS.md), an agent that pays for it, and a proxy that pays for an
-ordinary MCP client. Two other agents [trade over A2A](docs/PAID_AGENTS.md), so all three
-transports of x402 work with ZNN. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
-layout of the x402 specifications describes the payment and all checks.
-
-**Programs in any language can pay, and shops in Python and Go can sell.**
-[A small proxy](docs/OFFICIAL_X402_CLIENT.md#from-other-languages) on the same computer has the
-wallet and its limits. A shop with the official package for [Python](docs/PYTHON_X402_SERVER.md)
-or [Go](docs/GO_X402_SERVER.md) needs one small file. Tests run the programs of these pages.
-
-**A test wallet needs no app.** [One command](docs/PUBLIC_TESTNET_PAYMENT.md#your-test-wallet)
-shows its coins, receives what waits for it and locks QSR, so that payments need no proof of
-work. It has read the public testnet, but it has not sent anything there yet.
-
-**ZNN works next to USDC.** Our buyers could not pay a shop that also took USDC, or one that used
-extensions of x402, for example to be listed in the directory Bazaar. The facilitator refused
-such payments too. [Both work now](docs/OFFICIAL_X402_SERVER.md#next-to-usdc), and a test sells to
-buyers of both coins with the official packages.
-
-**A seller needs one program.** The facilitator, which checks the payments, had to run as a
-second one. [`createZenonFacilitator`](docs/OFFICIAL_X402_SERVER.md#the-facilitator) now runs it
-inside of the shop. The command is still there for several shops that share it.
-
-**A stranger can no longer collect what somebody else has paid for.** Everybody can
-read a payment on the network, and the offer is public. That was enough to rebuild the
-payment, send it to the seller and get the goods before the buyer, who was still
-waiting for the momentum. A payment now contains a
-[secret salt](docs/SCHEME_EXACT_ZENON.md#intent-digest-and-salt) that only its buyer
-knows, and the facilitator refuses one without it. The prepaid provider needs no salt,
-because its grant belongs to the key of the buyer.
-
-**A lost reply no longer costs the purchase.** The facilitator lets each payment succeed
-once. If the connection broke after that, the buyer had paid and could never get the
-goods. The [example shop](docs/OFFICIAL_X402_SERVER.md) now keeps its replies, and the
-same payment gets the same one again.
-
-**One command makes the first real payment.** It took a certificate, a settings file, a
-wallet with coins and three terminals. The
-[command](docs/PUBLIC_TESTNET_PAYMENT.md) does all of this and only needs its user to ask
-the public faucet for free test coins. It has not made a real payment yet.
-
-**A wallet has limits.** `npm run buyer` paid whatever a seller asked. It now takes a limit
-for the payment, and the wallet of every buyer can also
-[limit what it spends in 24 hours](docs/OFFICIAL_X402_CLIENT.md). Payments without an outcome
-count as well, also after a restart and in other programs. Payments that one program starts
-at the same time now take turns, and each request has its own. Before, all but one of them
-failed.
-
-**A program pays with one line.** The official `fetch` wrapper leaves lost connections and
-late confirmations to the program. [`createZenonFetch`](docs/OFFICIAL_X402_CLIENT.md) takes
-care of both with the same payment. It also refuses an offer that names another address.
-
-**Credits renew themselves.** With [credits](docs/CREDITS.md), one payment buys many
-requests, which then need no waiting. A program had to buy each credit with code of its own.
-`createZenonCreditFetch` buys one when it is needed, within the limits of the wallet.
-
-**The proof of work no longer stops the buyer's program.** A wallet without fused Plasma
-computes one for each payment. The SDK did this on one processor, and the whole program
-stood still. Now [all processors but one](src/proof-of-work.js) compute it. On a busy
-laptop with six processors the average fell from 80 to 15 seconds.
-
-**The commands say what is wrong.** A missing `.env` file ended in
-`operator_trusted_local_devnet_execution_invalid`, and `npm run buyer` gave no reason at
-all. The usual mistakes now [get a sentence](src/explain-failure.js) that says what to do.
-A wallet without enough coins stops before its proof of work, which can take a minute.
-This includes the next reset of the public testnet, which stops every command. A
-[script](docs/ISSUED_PROVIDER_FUNDING_ROLES.md#public-testnet-epochs) then prints the entry
-for the new network.
-
-**A crash during a request no longer blocks the grant.** The ledger used to keep
-one unit held and refuse every later request, even after a restart. The operator
-can now [resolve the interrupted request](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#resolve-interrupted-requests).
-It keeps its one charge, the original request returns its result, and the other
-units work again. Both provider tests kill the process between the fence and the
-result. This applies only to the receipt product.
-
-**An unauthenticated client can no longer stop the provider for good, if the
-operator sets a start period.** 130 bare TCP connections used up the connection
-budget of a test profile in 0.3 seconds, and the listener stayed closed until a
-restart. The optional [`startPeriodMs`](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#explicit-public-profile)
-renews the budgets after each period. `STATUS` now shows whether the listener
-still accepts connections. The run command also limits how much of it one client can
-take.
-
-**One grant lookup from a stranger no longer stops the provider.** The HTTPS
-listener and the [lookup route](docs/ORIGINAL_FUNDING_GRANT_HTTP.md) disagreed
-about the type of a connection token. Any well-formed lookup, even with a made-up
-proof, made the provider refuse all later requests until a restart. No holder
-could look up a grant either. A made-up proof now gets 401, and the holder gets
-the recorded grant.
-
-**The provider can select the current public testnet.** The network was reset on
-6 December, and none of the pinned profiles matched it any more. The newest one
-could not be selected at all, because its endpoint has no trailing slash. A
-[new epoch profile](docs/ISSUED_PROVIDER_FUNDING_ROLES.md#public-testnet-epochs)
-passes a read-only check at the public endpoint, including a Dynamic Plasma
-quote. No payment has been made on this network.
-
-**The simple server and buyer can use the public testnet too.** `npm run server`
-and `npm run buyer` could not select the current network, and the server had no
-HTTPS, which a live payment needs. [One page](docs/PUBLIC_TESTNET_PAYMENT.md)
-now leads to a real payment. The [test](test/simple-commands.test.mjs) pays once
-on a synthetic node with active Dynamic Plasma. On the real network both commands
-ran with an empty wallet until the server refused it for the missing balance.
-
-**A facilitator serves many buyers.** It could settle only one payment at a time, about
-one in ten seconds, and one late answer of the node stopped it until a restart. The same
-was true for `npm run server`. Now each payment has its own connection. The facilitator
-also keeps a small journal for each payment, because a single one became slower with every
-payment. `npm run server` still has a single one, for at most 256 payments.
-
-**One payment buys many requests from an official server.** A payment needs about ten
-seconds, which is too slow for each request to an API. With [credits](docs/CREDITS.md) a
-buyer pays once and signs each request with a key of its own. The seller charges a request
-once, also when a reply is lost. This serves any number of buyers.
-
-**A stopped buyer does not pay twice.** The simple buyers held their payment only in
-memory. If one stopped after it had paid, the next start paid again. They now keep each
-payment in a file until it has an outcome. The test stops both while the network has the
-payment. Their next start gets the resource for it.
-
-**The buyer and the observer can read the public testnet node.** Their HTTPS
-reader accepted only replies with a declared length. The node sends chunked
-replies, so every read failed. The reader now accepts both kinds of framing with
-the same size limit. Four read-only calls passed on the real node.
-
-**The official x402 client can pay the provider with `fetch`.** Before, only the
-buyer of this project could connect. The HTTPS listener dropped clients without
-ALPN, such as Node's `https` module, and answered `fetch` with 503. It now serves
-[ordinary HTTP/1.1 clients](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#which-clients-can-connect).
-The reply to a settled payment now carries the official `PAYMENT-RESPONSE`, which
-the client expects and the provider used to keep for itself. The native test
-covers the challenge, the payment, its receipt and a metered request. A small
-[Zenon scheme](docs/UPSTREAM_X402.md#proposed-package-api) now connects the wallet
-of this repository to the official client. Its test signs a real block and pays
-the provider command on a synthetic node.
+## Hosted runs and evidence
 
 **All 44 installed runtime tests passed on [ee747dc7](https://github.com/edgepillar/zenon-x402-poc/commit/ee747dc7ca40c8694c75c93b9ec717501123951e).**
 The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51071263454/job/157692157207)
