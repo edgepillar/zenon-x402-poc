@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'nod
 import { get } from 'node:https';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { parseEnv } from 'node:util';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { HTTPFacilitatorClient } from '@x402/core/server';
@@ -45,8 +46,11 @@ for (const script of BUYERS) test(`${script} pays the simple server over HTTPS`,
   const buy = (...args) => start(script, [`https://127.0.0.1:${port}/paid`, ...args], env);
   assert.equal(await buy('0').exit, 1);
   assert.equal(node.published.length, 0);
+  node.answerAfter(() => sleep(50));
   const output = await buy().output();
   assert.equal(output.includes('HTTP status: 200'), true, output.join('\n'));
+  // Neither program waits for the first answer before it asks its other questions.
+  assert.deepEqual(node.rounds().map(([first]) => first.length), [4, 9]);
   // The limit for this day is used up.
   assert.equal(await buy().exit, 1);
   const [{ hash }] = node.published;

@@ -1019,6 +1019,32 @@ function snapshotOperatorTrustedChainProfile(policy) {
   return REFLECT_APPLY(OBJECT_FREEZE, undefined, [cloneChainProfile(profile)]);
 }
 
+// What every session asks about its node.
+const NODE_QUESTIONS = Object.freeze([
+  ['stats.networkInfo', []], ['stats.syncInfo', []], ['ledger.getFrontierMomentum', []], ['ledger.getMomentumsByHeight', [2, 1]],
+]);
+
+/**
+ * Lets a session send questions before it needs their answers. A node can be far away, and
+ * then each question that waits for the answer to the one before costs a fifth of a second.
+ *
+ * The session still asks one after the other and checks each answer, but most of the waiting
+ * is over by then. An answer counts once: whoever asks again, for example to notice a change,
+ * gets a newer one. An answer that nobody asks for changes nothing.
+ */
+function createAskAhead(client) {
+  const early = new Map(), { sendRequest } = client;
+  const send = (method, params) => REFLECT_APPLY(sendRequest, client, [method, params]);
+  client.sendRequest = (method, params) => early.get(JSON.stringify([method, params]))?.shift() ?? send(method, params);
+  return questions => {
+    for (const [method, params] of questions) {
+      const question = JSON.stringify([method, params]), answer = send(method, params);
+      answer.catch(() => {}); // Whoever asks for it sees the failure.
+      early.set(question, [...early.get(question) ?? [], answer]);
+    }
+  };
+}
+
 async function withOwnedZenonSession({
   owner,
   expectedChainProfile,
@@ -1033,6 +1059,8 @@ async function withOwnedZenonSession({
   lifecycleObservations,
   readinessWork,
   entryGuard,
+  asksAhead = false,
+  questions = [],
   work,
 }) {
   if (entryGuard !== undefined && (typeof entryGuard !== 'function' || utilTypes.isProxy(entryGuard) || !Object.isFrozen(entryGuard))) {
@@ -1106,6 +1134,8 @@ async function withOwnedZenonSession({
             error?.code === LIVE_RUNTIME_ERROR_CODES.POISONED) throw error;
         safetyError('node_connection_unavailable', error);
       }
+      const askAhead = asksAhead ? createAskAhead(zenon.client) : undefined;
+      askAhead?.([...NODE_QUESTIONS, ...questions]);
       const readiness = await assertZenonNodeReady(
         zenon,
         sdk,
@@ -1132,7 +1162,7 @@ async function withOwnedZenonSession({
           `${lifecycleRole}_readiness_finished`,
         );
       };
-      const connection = { sdk, ed, zenon, ...readiness, finishReadiness };
+      const connection = { sdk, ed, zenon, ...readiness, finishReadiness, askAhead };
       if (readinessWork !== undefined) {
         checkEntry();
         await readinessWork(connection, scope);
@@ -1952,7 +1982,7 @@ export class ExactZenonClient {
    * older format. Then anybody who sees the block can present the payment as well.
    *
    * With `checksBalance: true`, a wallet without enough money fails before the proof of work,
-   * which can take a minute.
+   * which can take a minute. With `asksAhead: true`, it sends its questions to the node together.
    */
   constructor({
     mnemonic,
@@ -1967,6 +1997,7 @@ export class ExactZenonClient {
     expectedPayer,
     salted = true,
     checksBalance = false,
+    asksAhead = false,
   } = {}) {
     const selectedEnvironment = runtimeEnvironment(environment);
     const chainAuthenticator = authenticateChainProfile ?? authenticateNodeNetwork;
@@ -2054,6 +2085,12 @@ export class ExactZenonClient {
       },
       salted: {
         value: salted,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      },
+      asksAhead: {
+        value: asksAhead,
         writable: false,
         configurable: false,
         enumerable: false,
@@ -2171,7 +2208,8 @@ export class ExactZenonClient {
       lifecycleObserver: this.lifecycleObserver,
       lifecycleRole: 'buyer',
       lifecycleObservations: CLIENT_LIFECYCLE_OBSERVATIONS.get(this),
-      work: async ({ sdk, zenon, chainId, syncInfo, frontierMomentum, finishReadiness }, scope) => {
+      asksAhead: this.asksAhead,
+      work: async ({ sdk, zenon, chainId, syncInfo, frontierMomentum, finishReadiness, askAhead }, scope) => {
         let keyPair;
         try {
           const tokenStandard = offlineTokenStandard;
@@ -2207,6 +2245,11 @@ export class ExactZenonClient {
               keyPair.getAddress().toString() !== offlineExpectedPayer.toString()) {
             safetyError('reset_epoch_wallet_payer_mismatch');
           }
+          const salt = this.salted ? randomBytes(32).toString('hex') : undefined;
+          const intentDigest = paymentIntentDigest(paymentRequired, accepted, salt);
+          askAhead?.(questionsBeforeSigning(keyPair.getAddress().toString(), {
+            blockType: sdk.BlockTypeEnum.UserSend, toAddress: accepted.payTo, data: Buffer.from(intentDigest, 'hex').toString('base64'),
+          }, this.checksBalance));
           if (this.checksBalance) {
             const { balanceInfoMap } = await callRead(
               'ledger.getAccountInfoByAddress', () => zenon.ledger.getAccountInfoByAddress(keyPair.getAddress()),
@@ -2214,8 +2257,6 @@ export class ExactZenonClient {
             const balance = balanceInfoMap[accepted.asset]?.balance ?? 0n;
             if (balance < BigInt(accepted.amount)) safetyError('insufficient_payer_balance');
           }
-          const salt = this.salted ? randomBytes(32).toString('hex') : undefined;
-          const intentDigest = paymentIntentDigest(paymentRequired, accepted, salt);
           const payTo = offlinePayTo;
           if (payTo.toString() !== accepted.payTo || payTo.toString() === sdk.EMPTY_ADDRESS.toString() ||
               payTo.getBytes()[0] !== sdk.Address.userByte) safetyError('unsupported_recipient_address');
@@ -2503,6 +2544,21 @@ function finishMaintenanceResult(result, remainingInCycle) {
   }));
 }
 
+/** What the buyer and its SDK ask about the account that pays. */
+const questionsBeforeSigning = (address, block, checksBalance) => [
+  ...checksBalance ? [['ledger.getAccountInfoByAddress', [address]]] : [],
+  ['ledger.getFrontierAccountBlock', [address]],
+  ['ledger.getFrontierMomentum', []],
+  ['embedded.plasma.getRequiredPoWForAccountBlock', [{ address, ...block }]],
+];
+const questionAboutPayment = ({ transactionHash }) => ['ledger.getAccountBlockByHash', [transactionHash]];
+const questionAboutWaitingBlocks = ({ payer }) => ['ledger.getUnconfirmedBlocksByAddress', [payer, 0, UNCONFIRMED_PAGE_SIZE]];
+const questionsAboutPayer = preflight => [
+  ['ledger.getAccountInfoByAddress', [preflight.payer]],
+  ['ledger.getFrontierAccountBlock', [preflight.payer]],
+  questionAboutWaitingBlocks(preflight),
+];
+
 export class ExactZenonFacilitator {
   #reconciliationMaintenance;
 
@@ -2518,6 +2574,7 @@ export class ExactZenonFacilitator {
     lifecycleObserver,
     expectedPayer,
     separateConnections = false,
+    asksAhead = false,
   } = {}) {
     const selectedEnvironment = runtimeEnvironment(environment);
     const chainAuthenticator = authenticateChainProfile ?? authenticateNodeNetwork;
@@ -2545,6 +2602,12 @@ export class ExactZenonFacilitator {
     Object.defineProperties(this, {
       runtime: {
         value: separateConnections ? new SeparateSdkConnections() : liveSdkRuntime,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      },
+      asksAhead: {
+        value: asksAhead,
         writable: false,
         configurable: false,
         enumerable: false,
@@ -2799,6 +2862,8 @@ export class ExactZenonFacilitator {
         rpcUrl: this.rpcUrl,
         runtime: this.runtime,
         rpcTimeoutMs: this.rpcTimeoutMs,
+        asksAhead: this.asksAhead,
+        questions: questionsAboutPayer(preflight),
         work: async (connection, scope) => {
           await this.#verifyNodeState(preflight, connection, scope, { checkFrontier: true });
           return shieldExactFacilitatorResult({ isValid: true, payer: preflight.payer });
@@ -2981,6 +3046,14 @@ export class ExactZenonFacilitator {
         lifecycleObserver: this.lifecycleObserver,
         lifecycleRole: 'facilitator',
         lifecycleObservations: FACILITATOR_LIFECYCLE_OBSERVATIONS.get(this),
+        asksAhead: this.asksAhead,
+        questions: [
+          questionAboutPayment(preflight),
+          ...record ? [] : [
+            ...questionsAboutPayer(preflight),
+            ['ledger.subscribe', ['accountBlocksByAddress', preflight.payer]],
+          ],
+        ],
         work: async (connection, scope) => this.#settleWithNode(
           preflight,
           requirements,
@@ -3030,7 +3103,7 @@ export class ExactZenonFacilitator {
   async #settleWithNode(preflight, requirements, connection, scope, initialRecord, attempt, requireUnpublished) {
     const terminal = await this.#terminalTombstone(preflight, requirements, attempt);
     if (terminal) return terminal;
-    const { sdk, zenon } = connection;
+    const { sdk, zenon, askAhead } = connection;
     const callRead = (operation, execute) => runRead(scope, zenon, this.rpcTimeoutMs, operation, execute);
     let firstInclusionObservedAt;
     let inclusionObservationAttempted = false;
@@ -3106,6 +3179,7 @@ export class ExactZenonFacilitator {
     }
     if (!initialRecord && observed === null) {
       const accountObservation = await this.#readPayerAccount(preflight, connection, callRead);
+      askAhead?.([questionAboutPayment(preflight), questionAboutWaitingBlocks(preflight)]);
 
       // The extra account lookup widens the exact-hash race. Recheck the
       // signed transaction before using this node-local balance observation.

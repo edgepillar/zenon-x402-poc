@@ -74,6 +74,17 @@ million tries each processor made in a second, next to the program of the SDK:
 These are averages. The search is a matter of luck, so one of twenty takes three times as long.
 A small server with one processor needs about ten seconds. If it pays often, lock some QSR.
 
+## How long a payment takes
+
+The network adds a momentum about every ten seconds, and a shop delivers when one contains the
+payment. A payment that is not on the network by then waits for the next one. So everything before
+that has to be short: the proof of work, and the questions to the node.
+
+The public node can be far away. In our tests each answer took 0.19 seconds, and a buyer and a shop
+ask 22 questions before the payment is on the network. They now send the questions that do not depend
+on each other together, so they wait seven times instead of 22. On a synthetic node with the same
+delay, this brought a payment to the network after 2.0 seconds instead of 5.0.
+
 ## Step by step
 
 These steps run the simple server and buyer of this repository on one computer, each in
@@ -166,7 +177,8 @@ proof of work. It leaves out what your computer does not have, such as Go. The f
 `results.json` then names every transaction.
 
 On 23 December 2026 all 15 ways worked, in eleven minutes on a busy laptop. Most payments took 19
-seconds, which is two momentums. Then the seller received its 16 payments with 16 blocks, of which
+seconds, which is two momentums. That was before buyers and shops asked their
+[questions together](#how-long-a-payment-takes). Then the seller received its 16 payments with 16 blocks, of which
 up to three were in the same momentum. The [record](evidence/public-testnet-2026-12-23.json) has
 every block and what each payment was for.
 

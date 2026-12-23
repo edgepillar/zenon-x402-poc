@@ -124,8 +124,12 @@ test('a provider and a buyer trade 100 requests with their commands', { timeout:
   let provider = run();
   await provider.report(`Waiting for the payment at ${origin}/funding`);
 
+  node.answerAfter(() => sleep(20));
   const bought = buy('buy', wallet, join(shop, 'offer.json'), PRICE);
   while (node.published.length === 0) await sleep(20, undefined, { signal: t.signal });
+  // The buyer does not wait for the first answer before it asks its other questions.
+  const [asked] = node.rounds().filter(rounds => rounds.flat().includes('embedded.plasma.getRequiredPoWForAccountBlock'));
+  assert.equal(asked[0].length, 4);
   // The network adds momentums while both sides wait.
   node.advance(10);
   const serving = await provider.report('Serving ');

@@ -194,18 +194,31 @@ export async function startNode(t, { key, cert }, { requirement, dynamicPlasma =
   const sockets = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await new Promise((resolve, reject) => { sockets.once('error', reject).once('listening', resolve); });
   t.after(() => sockets.close());
-  let paused = false, connections = 0;
+  const rounds = [];
+  let paused = false, wait;
   sockets.on('connection', socket => {
-    connections += 1;
-    socket.on('message', message => {
-      if (paused) socket.terminate();
-      else socket.send(chain.answer(message));
+    const asked = [];
+    let answered = true;
+    rounds.push(asked);
+    socket.on('message', async message => {
+      if (paused) { socket.terminate(); return; }
+      if (answered) asked.push([]);
+      answered = false;
+      asked.at(-1).push(JSON.parse(message).method);
+      const answer = chain.answer(message);
+      if (wait !== undefined) await wait();
+      answered = true;
+      socket.send(answer);
     });
   });
   return {
     ...chain, readPort, rpcUrl: `ws://127.0.0.1:${sockets.address().port}/`,
     pause(value) { paused = value; },
+    /** From now on each answer leaves only after this promise. */
+    answerAfter(value) { wait = value; },
+    /** What each connection has asked. Questions that came before the answer to the first of them stand together. */
+    rounds: () => rounds,
     /** How often a program has connected so far. */
-    connections: () => connections,
+    connections: () => rounds.length,
   };
 }
