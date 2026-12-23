@@ -57,15 +57,15 @@ and shows how to get free test coins.
 ## From other languages
 
 Programs in other languages pay through a small proxy on the same computer. Only the proxy has
-the wallet, so your program never sees its words.
+the wallet, so your program never sees its words. Start it in the folder of this repository:
 
 ```sh
 node examples/paying-proxy.mjs 100000 1000000
 ```
 
 The numbers are the limits for one payment and for 24 hours. The settings are those from above.
-The proxy writes its own address into `.runtime/paying-proxy.txt`. Put it in front of the address
-of the seller, for example in Python:
+The proxy writes its own address into `.runtime/paying-proxy.txt` in the same folder. Your program
+puts it in front of the address of the seller, for example in Python:
 
 ```python
 from urllib.request import urlopen
