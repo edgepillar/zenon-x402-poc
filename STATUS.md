@@ -85,6 +85,10 @@ tool](docs/PAID_MCP_TOOLS.md), an agent that pays for it, and a proxy that pays 
 ordinary MCP client. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
 layout of the x402 specifications describes the payment and all checks.
 
+**Programs in any language can pay.** [A small proxy](docs/OFFICIAL_X402_CLIENT.md#from-other-languages)
+on the same computer has the wallet and its limits. A test buys through it with the Python program
+of the page.
+
 **A test wallet needs no app.** [One command](docs/PUBLIC_TESTNET_PAYMENT.md#your-test-wallet)
 shows its coins, receives what waits for it and locks QSR, so that payments need no proof of
 work. It has read the public testnet, but it has not sent anything there yet.

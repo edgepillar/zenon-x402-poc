@@ -20,11 +20,11 @@ export const network = 'zenon:testnet', asset = sdk.ZNN_ZTS.toString();
 /** The wallet of the buyers, a public test key. */
 export const { mnemonic } = sdk.KeyStore.fromEntropy('42'.repeat(32));
 
-/** The JavaScript programs of a page. `values` replaces what its reader has to fill in. */
-export function programsOf(page, values) {
+/** The programs of a page in one language. `values` replaces what its reader has to fill in. */
+export function programsOf(page, values, language = 'js') {
   const text = readFileSync(join(ROOT, 'docs', page), 'utf8');
   for (const [shown] of values) assert.equal(text.includes(shown), true, shown);
-  return [...text.matchAll(/```js\n([\s\S]*?)```/g)]
+  return [...text.matchAll(new RegExp(`\`\`\`${language}\\n([\\s\\S]*?)\`\`\``, 'g'))]
     .map(([, code]) => values.reduce((program, [shown, value]) => program.replaceAll(shown, value), code));
 }
 

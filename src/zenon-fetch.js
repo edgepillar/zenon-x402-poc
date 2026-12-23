@@ -36,9 +36,11 @@ export function createZenonFetch(options) {
     for (;;) {
       const paid = request.clone(), isLate = performance.now() > deadline;
       for (const [name, value] of Object.entries(client.encodePaymentSignatureHeader(payment))) paid.headers.set(name, value);
-      const reply = await fetch(paid).catch(error => {
-        if (signal.aborted || isLate) throw error;
-        return null;
+      const reply = await fetch(paid).catch(async error => {
+        if (!signal.aborted && !isLate) return null;
+        // This request has ended. The next one can use its payment at once.
+        await wallet.finish(payment);
+        throw error;
       });
       if (reply !== null) {
         const { settleResponse } = await client.processPaymentResult(payment, name => reply.headers.get(name), reply.status);
