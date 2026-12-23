@@ -96,14 +96,50 @@ app.use(paymentMiddleware({
 app.get('/report', (request, response) => { response.json({ report: '...' }); });
 ```
 
+### With Next.js
+
+A route of Next sells with its own package:
+
+```sh
+npm install @x402/next@2.23.0 github:edgepillar/zenon-x402-poc
+```
+
+```js
+// app/report/route.js
+import { withX402, x402ResourceServer } from '@x402/next';
+import { NextResponse } from 'next/server';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
+import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
+
+const server = new x402ResourceServer(createZenonFacilitator())
+  .register('zenon:testnet', new ExactZenonServerScheme());
+
+export const GET = withX402(async () => NextResponse.json({ report: '...' }), {
+  resource: 'https://shop.example/report',
+  accepts: {
+    scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60,
+    price: { amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
+  },
+}, server);
+```
+
+`resource` is [the address that buyers ask for](#behind-a-proxy). The route itself only knows
+`localhost`. Next must not bundle this repository:
+
+```js
+// next.config.mjs
+export default { serverExternalPackages: ['zenon-x402-poc'] };
+```
+
+A platform that runs each route as a function, such as Vercel, keeps no folder for the used
+payments. Let the route use [a facilitator that runs on its own](#several-servers) there.
+
 ### Settings
 
 The environment of your program needs the lines for the current public testnet from
-[.env.example](../.env.example), for example with `node --env-file=.env`.
-
-The offer has to name an HTTPS address. If a proxy in front of Express ends TLS, add
-`app.set('trust proxy', 1)`. The [example](../examples/official-server.mjs) shows a plain Node
-server without a framework.
+[.env.example](../.env.example), for example with `node --env-file=.env`. Next reads `.env`
+itself. The [example](../examples/official-server.mjs) shows a plain Node server without a
+framework.
 
 - **Price.** Name the token and its atomic units, for example
   `{ amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' }` for 0.001 ZNN. A price
@@ -119,10 +155,9 @@ server without a framework.
   [keep their payment](OFFICIAL_X402_CLIENT.md) for this.
 - **Lost replies.** If your reply gets lost, the buyer has paid and has nothing. The
   example therefore keeps each reply with
-  [`PaidReplies`](../src/x402-paid-replies.js) in a SQLite file, which belongs to one
-  process. With `acceptUsedPayments` around the facilitator, the same payment gets
-  the same reply again. Your handler does not run a second time. `forget(before)` removes
-  old replies. Behind a middleware, the id of the payment is
+  [`PaidReplies`](../src/x402-paid-replies.js) in a SQLite file. With `acceptUsedPayments`
+  around the facilitator, the same payment gets the same reply again. Your handler does not
+  run a second time. `forget(before)` removes old replies. Behind a middleware, the id of the payment is
   `decodePaymentSignatureHeader(header).payload.transaction.hash`, with the
   `PAYMENT-SIGNATURE` header and the function from `@x402/core/http`.
 - **Requests with a body.** A payment names the address, not the content of the request. Give
@@ -138,6 +173,31 @@ server without a framework.
 - **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price
   asks for more momentums. The buyer sends the same payment again until they exist,
   as the [example client](../examples/official-client.mjs) does.
+
+### Behind a proxy
+
+Buyers pay only for the address that they asked for, and it has to start with `https://`. If a
+proxy such as nginx or Caddy adds TLS in front of your server, the server does not know this
+address. With Express, add `app.set('trust proxy', 'loopback')`, and with Fastify the option
+`trustProxy: 'loopback'`. If the proxy is not on the same computer, write its address instead of
+`loopback`. The proxy has to pass on the header `Host` and to set `X-Forwarded-Proto`. Caddy does
+both by itself. nginx needs a `proxy_set_header` for each.
+
+Other servers for JavaScript need the address in the route:
+
+```js
+'GET /report': {
+  resource: 'https://shop.example/report',
+  accepts: { /* as above */ },
+},
+```
+
+A payment for this address is good for every query behind it. The pages for
+[Python](PYTHON_X402_SERVER.md#behind-a-proxy) and [Go](GO_X402_SERVER.md#behind-a-proxy) say what
+their servers need.
+
+The proxy should wait about 30 seconds longer than `maxTimeoutSeconds` for a reply. nginx gives
+up after 60 seconds, unless you change `proxy_read_timeout`.
 
 ## The facilitator
 
@@ -214,7 +274,8 @@ and requests at the same moment.
 
 [Another test](../test/official-packages.test.mjs) runs the Express program of this page as
 it stands. Its buyer is the program of the [page for buyers](OFFICIAL_X402_CLIENT.md). It also
-runs shops with the official adapters for Hono and Fastify and a buyer with the one for axios. A
-[third test](../test/official-next.test.mjs) sells with a route of Next. They use version 2.23.0 of
-the official packages. On 23 December 2026 they also passed with 2.35.0. A real payment is not part
-of them.
+runs shops with the official adapters for Hono and Fastify, a buyer with the one for axios, and
+three shops behind a proxy. A [third test](../test/official-next.test.mjs) builds the shop for
+Next.js, starts it behind a proxy, and lets another route of it buy there. They use version 2.23.0
+of the official packages. On 23 December 2026 they also passed with 2.35.0. A real payment is not
+part of them.

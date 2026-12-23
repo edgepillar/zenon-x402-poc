@@ -35,6 +35,9 @@ and shows how to get free test coins.
   wallet signs anything.
 - **Several offers.** If a shop also takes other coins, such as USDC, the wallet chooses the
   offer in a token that you allowed.
+- **Another address.** If the offer is for another address than the one you asked for, the call
+  fails. Only the query may be missing. The shop may be [behind a
+  proxy](OFFICIAL_X402_SERVER.md#behind-a-proxy) and not know its own address.
 - **Waiting.** A payment takes about ten seconds, until the next momentum. A wallet without
   fused Plasma first computes a proof of work. All processors but one do this, so it took
   about 15 seconds on average on a busy laptop with six. Your program goes on meanwhile.
@@ -52,6 +55,9 @@ and shows how to get free test coins.
   the same time. Give each its own with `accountIndex`.
 - **Many requests.** Paying for every single request is slow. If the seller offers
   [credits](CREDITS.md), one payment buys many requests.
+- **Next.js.** The build of Next.js has to [leave this repository
+  out](OFFICIAL_X402_SERVER.md#with-nextjs). It has no wallet, so call `createZenonFetch` only
+  inside of a route.
 - **MCP.** An agent pays for [the tools of an MCP server](PAID_MCP_TOOLS.md) in the same way.
 
 ## From other languages

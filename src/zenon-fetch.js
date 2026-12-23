@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { sha256Hex } from './canonical.js';
+import { isOfferFor } from './offered-address.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
 import { openZenonWallet } from './zenon-wallet.js';
 
@@ -24,6 +25,12 @@ const PaymentIdentifier = {
 };
 
 /**
+ * Lets go of a reply without its content. Nobody waits for the end of this: Next.js hands out
+ * replies whose content it shares, and there it never comes.
+ */
+function discard({ body }) { body?.cancel().catch(() => {}); }
+
+/**
  * A `fetch` that pays when a seller asks for it. It takes the options of `openZenonWallet`,
  * so it never spends more than the `limits` in them.
  *
@@ -43,10 +50,9 @@ export function createZenonFetch(options) {
     const request = new Request(input, init), { signal } = request;
     const unpaid = await fetch(request.clone());
     if (unpaid.status !== 402 || !unpaid.headers.has('PAYMENT-REQUIRED')) return unpaid;
-    await unpaid.body?.cancel();
-    const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(name)), { url } = challenge.resource;
-    // Otherwise this seller could use the payment to get something from another one.
-    if (url !== unpaid.url) throw new Error(`The offer is for ${url}, not for ${unpaid.url}`);
+    discard(unpaid);
+    const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(name)), { resource } = challenge;
+    if (!isOfferFor(unpaid.url, resource)) throw new Error(`The offer is for ${resource.url}, not for ${unpaid.url}`);
     const payment = await client.createPaymentPayload(challenge), deadline = performance.now() + PATIENCE_MS;
 
     for (;;) {
@@ -61,7 +67,7 @@ export function createZenonFetch(options) {
       if (reply !== null) {
         const { settleResponse } = await client.processPaymentResult(payment, name => reply.headers.get(name), reply.status);
         if (settleResponse?.errorReason !== 'settlement_pending' || isLate) return reply;
-        await reply.body?.cancel();
+        discard(reply);
       }
       await sleep(PAUSE_MS);
     }

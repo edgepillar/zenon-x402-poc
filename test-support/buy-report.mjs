@@ -25,22 +25,24 @@ export async function buyReport({ directory, node, settings, tls, waitUntil }, u
   );
   const headerOf = ({ headers }) => name => headers[name.toLowerCase()];
 
-  let offer;
+  let unpaid;
   await waitUntil(async () => {
-    offer = await ask(url).catch(() => undefined);
-    return offer !== undefined;
+    unpaid = await ask(url).catch(() => undefined);
+    return unpaid !== undefined;
   });
-  const payment = client.encodePaymentSignatureHeader(
-    await client.createPaymentPayload(client.getPaymentRequiredResponse(headerOf(offer))),
-  );
+  const offer = client.getPaymentRequiredResponse(headerOf(unpaid)), before = node.published.length;
+  assert.equal(offer.resource.url, url);
+  const payload = await client.createPaymentPayload(offer), payment = client.encodePaymentSignatureHeader(payload);
   assert.equal((await ask(`${url}?of=another-day`, payment)).statusCode, 402);
-  assert.equal(node.published.length, 0);
+  assert.equal(node.published.length, before);
 
   const bought = await ask(url, payment);
   assert.equal(bought.statusCode, 200);
   assert.deepEqual(await json(bought), { report: '...' });
-  const { transaction } = client.getPaymentSettleResponse(headerOf(bought));
-  assert.deepEqual(node.published.map(({ hash, toAddress, amount }) => [hash, toAddress, amount]), [[transaction, PAYEE, price]]);
+  const receipt = client.getPaymentSettleResponse(headerOf(bought)), { transaction } = receipt;
+  await wallet.finish(payload, receipt);
+  const paid = node.published.slice(before).map(({ hash, toAddress, amount }) => [hash, toAddress, amount]);
+  assert.deepEqual(paid, [[transaction, PAYEE, price]]);
 
   const again = await ask(url, payment);
   assert.deepEqual([again.statusCode, client.getPaymentSettleResponse(headerOf(again)).errorReason], [402, 'duplicate_settlement']);

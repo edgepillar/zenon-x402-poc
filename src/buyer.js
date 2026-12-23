@@ -1,4 +1,5 @@
 import { cancelBuyerChallengeBody } from './buyer-challenge-body.js';
+import { isOfferFor } from './offered-address.js';
 import {
   decodeB64Json,
   encodeB64Json,
@@ -189,7 +190,7 @@ export async function paidFetch(url, paymentClient, fetchImpl = fetch, options =
     responseTarget = String(observedResponseUrl || url);
     const advertisedResource = new URL(paymentRequired.resource.url);
     if (advertisedResource.username || advertisedResource.password) throw new Error('payment resource URL must not contain credentials');
-    if (advertisedResource.href !== new URL(responseTarget).href) {
+    if (!isOfferFor(responseTarget, paymentRequired.resource)) {
       throw new Error('payment resource does not match the requested URL');
     }
     accepted = selectPaymentRequirement(

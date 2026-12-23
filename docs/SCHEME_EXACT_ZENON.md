@@ -305,7 +305,8 @@ payment that is already on the network and not in its record. This keeps the sta
 - A lost record never leads to a second delivery. But a payment without an outcome is then
   refused although the client has paid, so the record SHOULD survive a restart.
 - Facilitators that serve the same resource at the same time MUST share the record, because
-  two of them could send the block at the same moment.
+  two of them could send the block at the same moment. Only one of them may then mark the
+  payment as used. Reading the record first and writing it afterwards is not enough.
 
 ### Lost replies
 
@@ -324,7 +325,10 @@ bind its reply to both.
 - **Transport.** Whoever sees a payment on its way to the server can use it first. The
   resource MUST be an HTTPS address or a tool of an MCP server, such as `mcp://tool/report`.
   The name of a tool says nothing about the connection, so the client has to choose a safe one.
-- **Swapped goods.** The digest ties the payment to one offer for one resource.
+- **Swapped goods.** The digest ties the payment to one offer for one resource. The client MUST
+  refuse an offer for another address or tool than the one it asked for. Otherwise a server
+  could pass on the offer of another one and use the payment there. An offer may leave out the
+  query of an address.
 - **Copied payments.** Everybody can read the block on the network, and the offer is
   public. Without a secret, a stranger could rebuild the payment and collect the goods
   while the client still waits for the momentum. The salt is this secret. It also hides

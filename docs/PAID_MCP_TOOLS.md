@@ -64,7 +64,12 @@ const wallet = openZenonWallet({ limits: { [asset]: { payment: '100000', day: '1
 const payer = new x402Client()
   .setSpendControls({ allowedAssets: [{ network, asset }] })
   .register(network, new ExactZenonScheme(wallet));
-const agent = new x402MCPClient(new Client({ name: 'agent', version: '1.0.0' }), payer, { autoPayment: true });
+// With an offer for something else, the server could use the payment there.
+const options = {
+  autoPayment: true,
+  onPaymentRequested: ({ toolName, paymentRequired }) => paymentRequired.resource.url === `mcp://tool/${toolName}`,
+};
+const agent = new x402MCPClient(new Client({ name: 'agent', version: '1.0.0' }), payer, options);
 await agent.connect(new StdioClientTransport({
   command: process.execPath, args: ['--env-file=network.env', 'tools.mjs'],
 }));
@@ -87,8 +92,8 @@ The server gets none of the agent's settings, so it never sees the words of the 
   for one after the other.
 - **Late payments.** If the network needs more time, the reply names `settlement_pending`. Call
   the tool again. The wallet then sends the same payment.
-- **A person in between.** Instead of `autoPayment` alone, give the client a function
-  `onPaymentRequested`. It sees each offer first and returns `false` to refuse it.
+- **A person in between.** `onPaymentRequested` sees each offer first and returns `false` to
+  refuse it. It can also wait for the answer of a person.
 - **Lost replies.** The seller can [keep the replies](OFFICIAL_X402_SERVER.md), with the
   arguments of the call as the third argument of `PaidReplies.serve`. The payment is in
   `context.meta['x402/payment']`, where `context` is the second argument of the tool.
@@ -120,7 +125,12 @@ const wallet = openZenonWallet({ limits: { [asset]: { payment: '100000', day: '1
 const payer = new x402Client()
   .setSpendControls({ allowedAssets: [{ network, asset }] })
   .register(network, new ExactZenonScheme(wallet));
-const buyer = new x402MCPClient(new Client({ name: 'paying-proxy', version: '1.0.0' }), payer, { autoPayment: true });
+// With an offer for something else, the server could use the payment there.
+const options = {
+  autoPayment: true,
+  onPaymentRequested: ({ toolName, paymentRequired }) => paymentRequired.resource.url === `mcp://tool/${toolName}`,
+};
+const buyer = new x402MCPClient(new Client({ name: 'paying-proxy', version: '1.0.0' }), payer, options);
 const [command, ...args] = process.argv.slice(2);
 await buyer.connect(new StdioClientTransport({ command, args }));
 

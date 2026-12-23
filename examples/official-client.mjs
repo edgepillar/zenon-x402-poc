@@ -9,6 +9,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { loadDotEnv } from '../src/env.js';
 import { explainFailures } from '../src/explain-failure.js';
+import { isOfferFor } from '../src/offered-address.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
@@ -29,7 +30,7 @@ const client = new x402HTTPClient(
 
 const unpaid = await fetch(url);
 const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(name));
-if (challenge.resource.url !== url) throw new Error('The offer is for another resource');
+if (!isOfferFor(url, challenge.resource)) throw new Error(`The offer is for ${challenge.resource.url}, not for ${url}`);
 const payment = await client.createPaymentPayload(challenge);
 
 // If the connection breaks or the network needs more time, send the same payment

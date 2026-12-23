@@ -152,3 +152,32 @@ pays [through a proxy](OFFICIAL_X402_CLIENT.md#from-other-languages).
   network to `Schemes`, and add its offer to `Accepts`.
 - **Lost replies.** A payment succeeds once. A buyer who lost the reply and sends the same
   payment again gets 402 with the reason `duplicate_settlement`.
+
+## Behind a proxy
+
+If a proxy adds TLS in front of the shop, the shop has to know
+[the address that buyers ask for](OFFICIAL_X402_SERVER.md#behind-a-proxy). The official package only
+looks whether a request came with TLS. Save this as `proxy.go`:
+
+```go
+package main
+
+import (
+	"crypto/tls"
+	"net/http"
+)
+
+// BehindProxy tells the shop that its buyers use TLS, up to the proxy.
+func BehindProxy(shop http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.TLS = &tls.ConnectionState{}
+		shop.ServeHTTP(w, r)
+	})
+}
+```
+
+The last line of `main` then starts the shop without a certificate:
+
+```go
+	log.Fatal(http.ListenAndServe("127.0.0.1:8402", BehindProxy(CheckResource(pay(shop)))))
+```
