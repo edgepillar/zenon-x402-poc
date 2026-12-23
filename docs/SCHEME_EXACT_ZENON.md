@@ -259,6 +259,9 @@ compare them with those of the first request and refuse another one.
 
 - **Another chain.** The block names the chain identifier, and the intent digest also
   covers the genesis hash. A payment for a chain with the same identifier fails.
+- **Transport.** Whoever sees a payment on its way to the server can use it first. The
+  resource MUST be an HTTPS address or a tool of an MCP server, such as `mcp://tool/report`.
+  The name of a tool says nothing about the connection, so the client has to choose a safe one.
 - **Swapped goods.** The digest ties the payment to one offer for one resource.
 - **Copied payments.** Everybody can read the block on the network, and the offer is
   public. Without a secret, a stranger could rebuild the payment and collect the goods

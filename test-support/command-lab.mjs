@@ -40,9 +40,9 @@ export async function createLab(t, { empty = false, zenonChain = OPERATOR_TRUSTE
   };
   return {
     node, directory, tls, certPath, settings, server: { ZENON_PAY_TO: PAYEE, TLS_CERT_FILE: certPath, TLS_KEY_FILE: keyPath },
-    start(file, args, env) {
+    start(file, args, env, cwd = directory) {
       const child = spawn(process.execPath, [resolve(home, file), ...args], {
-        cwd: directory, env: { PATH: process.env.PATH, ...settings, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+        cwd, env: { PATH: process.env.PATH, ...settings, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
       });
       let errors = '';
       child.stderr.setEncoding('utf8').on('data', text => {

@@ -44,8 +44,9 @@ export class StoredZenonPayments {
     if (capabilities) Object.defineProperty(this, 'paymentCapabilities', capabilities);
   }
 
-  #find({ url }) {
-    const path = join(this.#folder, `${sha256Hex(url)}.json`);
+  #find({ url }, { payTo }) {
+    // Tools of different MCP servers can have the same address.
+    const path = join(this.#folder, `${sha256Hex(url.startsWith('mcp:') ? `${url} ${payTo}` : url)}.json`);
     return { path, stored: existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null };
   }
 
@@ -55,7 +56,7 @@ export class StoredZenonPayments {
   #isInUse(path) { return performance.now() - (this.#inUse.get(path) ?? -Infinity) < WAIT_MS; }
 
   async createPaymentPayload(paymentRequired, accepted = paymentRequired.accepts[0]) {
-    const { path, stored } = this.#find(paymentRequired.resource);
+    const { path, stored } = this.#find(paymentRequired.resource, accepted);
     if (stored !== null && !this.#isInUse(path)) {
       // An earlier request has ended without an outcome. Its payment is still good.
       this.#inUse.set(path, performance.now());
@@ -71,7 +72,7 @@ export class StoredZenonPayments {
 
   /** The unfinished payment for this offer, or null. */
   async #keptFor(paymentRequired, accepted) {
-    const { path, stored } = this.#find(paymentRequired.resource);
+    const { path, stored } = this.#find(paymentRequired.resource, accepted);
     if (stored === null) return null;
     const { intentDigest, salt } = stored.payload;
     if (intentDigest === paymentIntentDigest(paymentRequired, accepted, salt)) return stored;
@@ -85,7 +86,7 @@ export class StoredZenonPayments {
 
   async #create(paymentRequired, accepted) {
     mkdirSync(this.#folder, { recursive: true, mode: 0o700 });
-    const { path } = this.#find(paymentRequired.resource);
+    const { path } = this.#find(paymentRequired.resource, accepted);
     const isRecent = name => name.endsWith('.json')
       && Date.now() - (statSync(join(this.#folder, name), { throwIfNoEntry: false })?.mtimeMs ?? 0) < WAIT_MS;
     const deadline = performance.now() + WAIT_MS;
@@ -121,8 +122,8 @@ export class StoredZenonPayments {
   }
 
   /** The file of a payment that has no outcome yet, or null. */
-  unfinished({ resource, payload: { transaction: { hash } } }) {
-    const { path, stored } = this.#find(resource);
+  unfinished({ resource, accepted, payload: { transaction: { hash } } }) {
+    const { path, stored } = this.#find(resource, accepted);
     return stored?.payload.transaction.hash === hash ? path : null;
   }
 
@@ -133,7 +134,7 @@ export class StoredZenonPayments {
    * same payment.
    */
   async finish(payment, receipt) {
-    this.#inUse.delete(this.#find(payment.resource).path);
+    this.#inUse.delete(this.#find(payment.resource, payment.accepted).path);
     if (receipt?.success !== true) {
       if (receipt?.errorReason === undefined || receipt.retrySamePayment === true) return;
       if (UNDECIDED.includes(receipt.errorReason) || await this.#mayBePublished(payment)) return;

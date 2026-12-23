@@ -66,6 +66,11 @@ test('the facilitator accepts the example, but not with another resource or with
   await assert.rejects(
     preflightZenonPayment({ ...payment, resource: other }, requirements, { ...challenge, resource: other }), { code: 'intent_mismatch' },
   );
+  // Only the names of MCP tools and addresses with TLS come as far as the signature.
+  for (const [url, code] of [['http://api.example.com/weather', 'live_resource_requires_https'], ['mcp://tool/weather', 'intent_mismatch']]) {
+    const renamed = { ...resource, url };
+    await assert.rejects(preflightZenonPayment({ ...payment, resource: renamed }, requirements, { ...challenge, resource: renamed }), { code });
+  }
   const copied = { ...payment, payload: { intentDigest, transaction: block } };
   await assert.rejects(preflightZenonPayment(copied, requirements, challenge), { code: 'intent_mismatch' });
   const malformed = { ...payment, payload: { ...payment.payload, salt: salt.toUpperCase() } };

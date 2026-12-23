@@ -80,7 +80,9 @@ grant lookup of any HTTP/1.1 client, such as `fetch`.
 server with the official client on a synthetic node. Each payment buys one delivery,
 also after a restart of the facilitator. [Another test](test/official-packages.test.mjs)
 runs the programs of the pages for buyers and sellers as they stand, with the official
-Express middleware and `fetch` wrapper. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
+Express middleware and `fetch` wrapper. It also runs an [MCP server with a paid
+tool](docs/PAID_MCP_TOOLS.md), an agent that pays for it, and a proxy that pays for an
+ordinary MCP client. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
 layout of the x402 specifications describes the payment and all checks.
 
 **A stranger can no longer collect what somebody else has paid for.** Everybody can

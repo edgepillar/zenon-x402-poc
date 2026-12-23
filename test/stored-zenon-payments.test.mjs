@@ -97,6 +97,8 @@ test('requests at the same time get a payment each and take turns', async t => {
   const pay = name => payments.createPaymentPayload({ ...challengeOf(offer('1')), resource: { url: `${url}/${name}` } });
   // The first two can have different contents, although their address is the same.
   const attempts = ['a', 'a', 'b'].map(pay), first = await attempts[0];
+  // The first payment exists already, but its request still runs.
+  attempts.push(pay('a'));
   await sleep(700);
   assert.equal(wallet.signed, 1);
   // The network needs more time, so the first request is sent again. It keeps its payment.
@@ -110,8 +112,24 @@ test('requests at the same time get a payment each and take turns', async t => {
   const longAgo = new Date(Date.now() - 100_000);
   utimesSync(payments.unfinished(second), longAgo, longAgo);
   const noticed = performance.now();
-  assert.equal((await attempts[2]).resource.url, `${url}/b`);
+  const third = await attempts[2];
+  assert.equal(third.resource.url, `${url}/b`);
   assert.equal(performance.now() - noticed < 30_000, true);
+  await payments.finish(third, { success: true });
+  // The last request for "a" has the same content as the second one, as far as the wallet knows.
+  await payments.finish(second);
+  assert.deepEqual(await attempts[3], second);
+});
+
+test('tools of two MCP servers can have the same name', async t => {
+  const wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder: createFolder(t) });
+  const pay = payTo => payments.createPaymentPayload({ ...challengeOf({ ...offer('1'), payTo }), resource: { url: 'mcp://tool/report' } });
+  const first = await pay('z1first'), longAgo = new Date(Date.now() - 100_000);
+  // The network has the first payment, but it has no outcome yet.
+  await payments.finish(first, { success: false, errorReason: 'settlement_pending' });
+  utimesSync(payments.unfinished(first), longAgo, longAgo);
+  assert.equal((await pay('z1second')).accepted.payTo, 'z1second');
+  assert.deepEqual(await pay('z1first'), first);
 });
 
 test('two programs cannot pay for the same offer at the same time', async t => {

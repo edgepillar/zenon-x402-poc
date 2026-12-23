@@ -52,6 +52,7 @@ and shows how to get free test coins.
   the same time. Give each its own with `accountIndex`.
 - **Many requests.** Paying for every single request is slow. If the seller offers
   [credits](CREDITS.md), one payment buys many requests.
+- **MCP.** An agent pays for [the tools of an MCP server](PAID_MCP_TOOLS.md) in the same way.
 
 ## From the command line
 

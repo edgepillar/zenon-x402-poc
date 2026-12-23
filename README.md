@@ -29,8 +29,9 @@ It demonstrates three unique requests and exact replay against a mock grant.
 To see a real transaction, [make one payment on the public testnet](docs/PUBLIC_TESTNET_PAYMENT.md)
 with one command and free test coins. Your own program can
 [pay with the official x402 client](docs/OFFICIAL_X402_CLIENT.md), within limits. To take ZNN
-in a server of your own, [use the official x402 server](docs/OFFICIAL_X402_SERVER.md). For
-many requests with one payment, [sell credits](docs/CREDITS.md) there. You can also
+in a server of your own, [use the official x402 server](docs/OFFICIAL_X402_SERVER.md), or
+[sell tools to AI agents](docs/PAID_MCP_TOOLS.md) over MCP. For many requests with one
+payment, [sell credits](docs/CREDITS.md). You can also
 [run a prepaid provider](docs/PREPAID_PROVIDER.md) and [buy from it](docs/PREPAID_BUYER.md).
 
 ## Develop and test

@@ -3039,14 +3039,14 @@
     },
     {
       "path": "src/x402-wire.js",
-      "bytes": 40146,
-      "sha256": "97c12bfc6823a6bff1f314d2507ecb61bf0b9ca3db7c2745e1ae10d9ca4f1246",
+      "bytes": 40250,
+      "sha256": "ab6291be850e2d21c1dd1c05c60758cab7774da52874b6f684eb98a8c5ecf483",
       "format": "module"
     },
     {
       "path": "src/zenon-payment.js",
-      "bytes": 141178,
-      "sha256": "ffa38147143fd44d3c1ebf8c6b20682401c8167503f72a2a254ffe4f7dc4166b",
+      "bytes": 141335,
+      "sha256": "76f4dac59c48dcbd386f0a719822abe33806e02579aab67596ec588c5170f79a",
       "format": "module"
     },
     {
