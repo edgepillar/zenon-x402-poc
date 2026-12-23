@@ -31,8 +31,11 @@ This works only on the testnet.
 
 ## In your own server
 
-Add this repository to your project, for example with
-`npm install github:edgepillar/zenon-x402-poc`.
+Add this repository and the official packages to your project.
+
+```sh
+npm install @x402/core@2.23.0 @x402/express@2.23.0 express github:edgepillar/zenon-x402-poc
+```
 
 ```js
 import { HTTPFacilitatorClient, x402ResourceServer } from '@x402/core/server';
@@ -138,6 +141,7 @@ three confirmations, two buyers at the same time, a node that is away, and a pay
 a stranger copied from the network. The buyer gets the same reply again after a restart of
 both servers. Without its journal, the facilitator refuses the used payment.
 
-It uses `@x402/core` 2.23.0. On 23 December 2026 it also passed with 2.35.0. On the same
-day the official Express and Hono middleware sold on this node to the official `fetch`
-wrapper, in both versions. A real payment is not part of it.
+[Another test](../test/official-packages.test.mjs) runs the Express program of this page as
+it stands. Its buyer is the program of the [page for buyers](OFFICIAL_X402_CLIENT.md). Both
+tests use version 2.23.0 of the official packages. On 23 December 2026 they also passed with
+2.35.0, and the Hono middleware worked as well. A real payment is not part of them.

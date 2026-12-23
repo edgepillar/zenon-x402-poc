@@ -78,7 +78,9 @@ grant lookup of any HTTP/1.1 client, such as `fetch`.
 [server scheme and a facilitator](docs/OFFICIAL_X402_SERVER.md) complete the official
 `@x402/core` roles. The [test](test/simple-commands.test.mjs) pays the official
 server with the official client on a synthetic node. Each payment buys one delivery,
-also after a restart of the facilitator. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
+also after a restart of the facilitator. [Another test](test/official-packages.test.mjs)
+runs the programs of the pages for buyers and sellers as they stand, with the official
+Express middleware and `fetch` wrapper. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
 layout of the x402 specifications describes the payment and all checks.
 
 **A stranger can no longer collect what somebody else has paid for.** Everybody can

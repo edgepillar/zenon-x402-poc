@@ -67,6 +67,8 @@ ZENON_DAILY_LIMIT=1000000 npm run buyer -- https://seller.example/report 100000
 The [limits](../test/spending-limits.test.mjs) and the
 [kept payments](../test/stored-zenon-payments.test.mjs) have their own tests. The
 [command test](../test/simple-commands.test.mjs) pays with both clients on a synthetic node,
-reaches both limits and buys three resources at once with one wallet. The program above also
-ran on that node on 23 December 2026, with version 2.23.0 of the official packages and with
-2.35.0. A real payment is not part of it.
+reaches both limits and buys three resources at once with one wallet.
+[Another test](../test/official-packages.test.mjs) runs the program above as it stands. Its
+seller is the Express program of the [page for sellers](OFFICIAL_X402_SERVER.md). The tests
+use version 2.23.0 of the official packages. On 23 December 2026 they also passed with 2.35.0.
+A real payment is not part of them.
