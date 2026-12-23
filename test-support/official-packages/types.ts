@@ -7,9 +7,6 @@ import {
   HTTPFacilitatorClient, x402HTTPResourceServer, x402ResourceServer, type FacilitatorClient,
 } from '@x402/core/server';
 import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
-import { x402Client as NewerClient } from 'x402-core-newer/client';
-import { x402Facilitator as NewerFacilitator } from 'x402-core-newer/facilitator';
-import { x402HTTPResourceServer as NewerShop, x402ResourceServer as NewerServer } from 'x402-core-newer/server';
 import { readPurchases, type Purchase } from 'zenon-x402-poc/src/purchases.js';
 import { readSales, type Sale } from 'zenon-x402-poc/src/sales.js';
 import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey } from 'zenon-x402-poc/src/x402-credits.js';
@@ -53,15 +50,6 @@ createServer(createListener('https://seller.example', async (request, url) => {
 }));
 const today: Sale[] = readSales().filter(({ at, delivered }) => delivered && Date.now() - Date.parse(at) < 86_400_000);
 const forgotten: number = replies.forget(Date.now()) + credits.forgetReplies(Date.now());
-
-// This repository uses an older official version. The same modules fit a newer one.
-new NewerClient().register(network, new ExactZenonScheme(wallet));
-new NewerFacilitator().register(network, createZenonFacilitatorScheme({ environment: process.env }));
-const newerServer = new NewerServer(acceptUsedPayments(createZenonFacilitator())).register(network, new ExactZenonServerScheme());
-createServer(createListener('https://seller.example', async (request, url) => {
-  const { settlement, reply: refusal } = await takePayment(new NewerShop(newerServer, {}), request, url);
-  return refusal ?? { status: 200, headers: settlement.headers, body: 'a report' };
-}));
 
 // Credits, on both sides.
 const { privateKey } = generateKeyPairSync('ed25519'), key: string | null = new URL('https://seller.example').searchParams.get('key');

@@ -39,9 +39,12 @@ jobs:
       - name: Install the locked packages without lifecycle scripts
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      # One test runs the programs of the pages for buyers and sellers with them.
+      # One test runs the programs of the pages for buyers and sellers with them, and then again
+      # with older ones.
       - name: Install the official x402 packages for that test
-        run: npm ci --ignore-scripts --no-audit --no-fund --prefix test-support/official-packages
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix test-support/official-packages
+          npm ci --ignore-scripts --no-audit --no-fund --prefix test-support/official-packages-2.23
 
       # Another one builds a shop with Next. This package is large, so it has a folder of its own.
       - name: Install Next and its official adapter for that test

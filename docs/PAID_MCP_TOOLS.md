@@ -7,7 +7,7 @@ testnet. To let an agent buy from websites and APIs, [give it a wallet](AGENT_WA
 The programs below need these packages:
 
 ```sh
-npm install @x402/mcp@2.23.0 @x402/core@2.23.0 @modelcontextprotocol/sdk zod@3 github:edgepillar/zenon-x402-poc
+npm install @x402/mcp@2.35.0 @x402/core@2.35.0 @modelcontextprotocol/sdk zod@3 github:edgepillar/zenon-x402-poc
 ```
 
 They also need the settings of the public testnet. This writes them into `network.env`:
@@ -168,5 +168,5 @@ keeps it from spending more, so choose them with care.
 
 The [test](../test/official-packages.test.mjs) runs the three programs as they stand, on a
 synthetic node. An ordinary MCP client buys through the proxy, and a call above the limit of
-the day is refused. It uses version 2.23.0 of the official packages. A real payment is not part
-of it.
+the day is refused. It uses the versions 2.35.0 and 2.23.0 of the official packages. A real
+payment is not part of it. [Another page](X402_SUPPORT.md) lists the payments on the public testnet.

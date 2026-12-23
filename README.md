@@ -93,12 +93,14 @@ to check the expected response to a changed payment hash before opening a task.
 
 Install the locked dependencies, then run every JavaScript test file in its own
 process. This includes each `qualification/*.behavior.mjs` file, except those
-that need an explicit selection. The second line installs the official x402 packages for
-[one test](test/official-packages.test.mjs), which skips itself without them:
+that need an explicit selection. The other lines install the official x402 packages for
+[one test](test/official-packages.test.mjs), once the newest ones and once older ones. It skips
+itself without them:
 
 ```sh
 npm ci --ignore-scripts
 npm ci --ignore-scripts --prefix test-support/official-packages
+npm ci --ignore-scripts --prefix test-support/official-packages-2.23
 node scripts/run-tests.mjs
 ```
 

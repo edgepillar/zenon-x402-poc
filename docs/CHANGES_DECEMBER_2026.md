@@ -55,7 +55,8 @@ runs the programs of the pages for buyers and sellers as they stand, with the of
 Express middleware and `fetch` wrapper. It also runs an [MCP server with a paid
 tool](PAID_MCP_TOOLS.md), an agent that pays for it, and a proxy that pays for an
 ordinary MCP client. Two other agents [trade over A2A](PAID_AGENTS.md), so all three
-transports of x402 work with ZNN. A [draft](SCHEME_EXACT_ZENON.md) in the
+transports of x402 work with ZNN. All of this runs with version 2.35.0 of the official packages,
+and [again](../test/older-official-packages.test.mjs) with 2.23.0. A [draft](SCHEME_EXACT_ZENON.md) in the
 layout of the x402 specifications describes the payment and all checks.
 
 **Programs in any language can pay, and shops in Python and Go can sell.**

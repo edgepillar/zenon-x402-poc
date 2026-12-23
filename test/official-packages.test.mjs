@@ -5,6 +5,8 @@
 // of their own, because this repository does not depend on them:
 //
 //   npm ci --ignore-scripts --prefix test-support/official-packages
+//
+// older-official-packages.test.mjs runs all of this again with older packages.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
@@ -21,7 +23,8 @@ import { PAYEE, createWorkspace, freePort } from '../test-support/workspace.mjs'
 import { LISTEN, SHOW, axiosBuyer, honoAndFastify } from '../test-support/programs.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 
-const FOLDER = join(ROOT, 'test-support', 'official-packages'), PACKAGES = join(FOLDER, 'node_modules');
+const older = new URL(import.meta.url).searchParams.get('older'), TYPES = join(ROOT, 'test-support', 'official-packages', 'types.ts');
+const FOLDER = join(ROOT, 'test-support', older ?? 'official-packages'), PACKAGES = join(FOLDER, 'node_modules');
 const PRICE = '100000', BOUGHT = '200 {"report":"..."}';
 const options = { timeout: 120_000, skip: existsSync(PACKAGES) ? false : 'The official packages are not installed' };
 
@@ -31,7 +34,7 @@ function officialProgramsOf(page, values) {
   const text = readFileSync(join(ROOT, 'docs', page), 'utf8');
   for (const [, name, version] of text.matchAll(/(@x402\/\w+)@([\d.]+)/g)) {
     // The adapter for Next has a test of its own.
-    if (name !== '@x402/next') assert.equal(version, dependencies[name], name);
+    if (older === null && name !== '@x402/next') assert.equal(version, dependencies[name], name);
   }
   return programsOf(page, values);
 }
@@ -326,7 +329,7 @@ test('an ordinary MCP client pays through the proxy until the limit of the day',
 
 test('TypeScript programs can use the same modules', options, async t => {
   const project = createOfficialProject(createWorkspace(t).directory);
-  copyFileSync(join(FOLDER, 'types.ts'), join(project, 'types.ts'));
+  copyFileSync(TYPES, join(project, 'types.ts'));
   writeFileSync(join(project, 'package.json'), '{ "type": "module" }');
   // The links have to count as one installation, where all packages share the official types.
   const { stdout, status } = spawnSync(process.execPath, [
@@ -335,7 +338,7 @@ test('TypeScript programs can use the same modules', options, async t => {
   ], { cwd: project, encoding: 'utf8' });
   assert.deepEqual([stdout, status], ['', 0]);
   // The types name everything that the modules export, and nothing else.
-  const program = readFileSync(join(FOLDER, 'types.ts'), 'utf8');
+  const program = readFileSync(TYPES, 'utf8');
   for (const [, name] of program.matchAll(/zenon-x402-poc\/src\/([\w-]+)\.js/g)) {
     const text = readFileSync(join(ROOT, 'src', `${name}.d.ts`), 'utf8'), module = await load(join(ROOT, 'src', `${name}.js`));
     const declared = [...text.matchAll(/^export (?:class|function) (\w+)/gm)].map(([, exported]) => exported);
