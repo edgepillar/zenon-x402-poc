@@ -1,16 +1,12 @@
 // Runs the simple commands as separate people would and pays over HTTPS: first
-// `npm run server` with two buyers, then the official x402 server with the
-// facilitator command, for single requests and for credits. Only the Zenon node is synthetic. Dynamic Plasma is active on
-// it, as on the public testnet. The wallet is a public test key.
+// `npm run server` with two buyers, then the official x402 server with the facilitator
+// command, for single requests and for credits. Only the Zenon node is synthetic.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { cpSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { readFileSync, readdirSync, rmSync } from 'node:fs';
 import { get } from 'node:https';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { HTTPFacilitatorClient } from '@x402/core/server';
 import * as sdk from 'znn-typescript-sdk';
@@ -19,77 +15,13 @@ import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { ExactZenonClient } from '../src/zenon-payment.js';
 import {
-  OPERATOR_TRUST_ACKNOWLEDGEMENT, OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE,
-  OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, TESTNET_LIVE_ACKNOWLEDGEMENT, selectOperatorTrustedTestnetPolicy,
+  OPERATOR_TRUST_ACKNOWLEDGEMENT, OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, TESTNET_LIVE_ACKNOWLEDGEMENT,
+  selectOperatorTrustedTestnetPolicy,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
-import { PAYEE, createWorkspace, freePort } from '../test-support/issued-provider-native-fixture.mjs';
-import { startNode } from '../test-support/synthetic-zenon-node.mjs';
+import { asset, createLab, mnemonic, network } from '../test-support/command-lab.mjs';
+import { PAYEE, freePort } from '../test-support/issued-provider-native-fixture.mjs';
 
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const network = 'zenon:testnet', asset = sdk.ZNN_ZTS.toString();
-const { mnemonic } = sdk.KeyStore.fromEntropy('42'.repeat(32));
 const payer = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(0).getAddress().toString();
-
-/** A node, a certificate and a copy of the commands below the folder in which they start, like an installed package. */
-async function createLab(t, { empty = false } = {}) {
-  const { directory, certPath, keyPath, tls } = createWorkspace(t);
-  const node = await startNode(t, tls, {
-    requirement: { asset, amount: '1', payTo: PAYEE, extra: { zenonChain: OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } },
-    dynamicPlasma: true,
-    empty,
-  });
-  const home = join(directory, 'package');
-  for (const name of ['src', 'examples']) cpSync(join(ROOT, name), join(home, name), { recursive: true });
-  symlinkSync(join(ROOT, 'node_modules'), join(home, 'node_modules'));
-  const settings = {
-    PAYMENT_MODE: 'zenon',
-    ZENON_CHAIN_PROFILE_NAME: OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME,
-    ZENON_OPERATOR_TRUST_ACK: OPERATOR_TRUST_ACKNOWLEDGEMENT,
-    ZENON_LIVE_ACK: TESTNET_LIVE_ACKNOWLEDGEMENT,
-    ZENON_RPC_URL: node.rpcUrl,
-  };
-  return {
-    node, directory, tls, certPath, settings, server: { ZENON_PAY_TO: PAYEE, TLS_CERT_FILE: certPath, TLS_KEY_FILE: keyPath },
-    start(file, args, env) {
-      const child = spawn(process.execPath, [join(home, file), ...args], {
-        cwd: directory, env: { PATH: process.env.PATH, ...settings, ...env }, stdio: ['ignore', 'pipe', 'inherit'], detached: true,
-      });
-      // It leads a group of its own, with everything that it starts.
-      t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* All of them have ended. */ } });
-      const lines = createInterface({ input: child.stdout }), exit = new Promise(resolve => { child.once('close', resolve); });
-      return {
-        lines, exit,
-        async ready(line) {
-          for await (const text of lines) if (text.startsWith(line)) break;
-          child.stdout.resume();
-        },
-        async stop() {
-          child.kill('SIGTERM');
-          assert.equal(await exit, 0);
-        },
-        async kill() {
-          child.kill('SIGKILL');
-          await exit;
-        },
-        /** Ctrl-C in a terminal also reaches the commands that this one has started. */
-        async interrupt() {
-          process.kill(-child.pid, 'SIGINT');
-          await exit;
-        },
-        /** Everything that it prints until it ends by itself. `onLine` sees each line at once. */
-        async output(onLine = () => {}) {
-          const output = [];
-          for await (const line of lines) {
-            onLine(line);
-            output.push(line);
-          }
-          assert.equal(await exit, 0, output.join('\n'));
-          return output;
-        },
-      };
-    },
-  };
-}
 
 const BUYERS = ['src/buyer-cli.js', 'examples/official-client.mjs'];
 
