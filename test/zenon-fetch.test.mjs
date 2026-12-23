@@ -1,0 +1,79 @@
+// A shop that makes trouble on purpose, and a program that buys there with `createZenonFetch`.
+import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { createServer } from 'node:https';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE as zenonChain } from '../src/zenon/operator-trusted-testnet-profile.js';
+import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
+import { ROOT, asset, createLab, mnemonic, network } from '../test-support/command-lab.mjs';
+import { PAYEE } from '../test-support/issued-provider-native-fixture.mjs';
+
+const accepted = {
+  scheme: 'exact', network, asset, amount: '1', payTo: PAYEE, maxTimeoutSeconds: 60,
+  extra: { paymentFlow: 'upfront', poc: true, settlement: 'account-block', zenonChain },
+};
+const PROGRAM = `
+import { createZenonFetch } from '${ROOT}src/zenon-fetch.js';
+const pay = createZenonFetch({ limits: { '${asset}': { payment: '1' } } });
+for (const [url, init] of JSON.parse(process.argv[2])) {
+  try {
+    const reply = await pay(url, init.abort ? { signal: AbortSignal.timeout(init.abort) } : init);
+    console.log('RESULT', JSON.stringify([reply.status, await reply.text()]));
+  } catch (error) { console.log('RESULT', JSON.stringify([error.name, error.message])); }
+}
+process.exit();
+`;
+
+/** Answers each request with the next step. A step gets the request, its body and its payment. */
+async function openShop(t, { tls }, steps) {
+  const server = createServer(tls, async (request, response) => {
+    const body = (await request.toArray()).join(''), header = request.headers['payment-signature'];
+    const [status, headers = {}, content = ''] = steps.shift()({ body, payment: header && decodeB64Json(header) }) ?? [];
+    if (status === undefined) return request.socket.destroy();
+    response.writeHead(status, headers);
+    return response.end(content);
+  });
+  await new Promise(resolve => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => server.close());
+  return `https://127.0.0.1:${server.address().port}`;
+}
+
+test('a paying fetch buys once, whatever happens to the replies', { timeout: 120_000 }, async t => {
+  const lab = await createLab(t), payments = [], program = join(lab.directory, 'program.mjs');
+  let origin;
+  const offer = (path, url) => () => [402, {
+    'PAYMENT-REQUIRED': encodeB64Json({ x402Version: 2, resource: { url: url ?? origin + path }, accepts: [accepted] }),
+  }];
+  const receipt = fields => ({ 'PAYMENT-RESPONSE': encodeB64Json({ network, transaction: '', ...fields }) });
+  const pending = () => [402, receipt({ success: false, errorReason: 'settlement_pending' })];
+  const take = answer => ({ body, payment }) => {
+    payments.push([body, payment.payload.transaction.hash]);
+    return answer(payment);
+  };
+  const sell = ({ payload: { transaction: { hash, address } } }) => [200, receipt({ success: true, transaction: hash, payer: address }), 'goods'];
+  origin = await openShop(t, lab, [
+    () => [200, {}, 'free'],
+    () => [402, {}, 'not x402'],
+    offer('/other', 'https://other.example/paid'),
+    offer('/paid'), take(() => undefined), take(pending), take(sell),
+    offer('/paid'), take(() => [402, receipt({ success: false, errorReason: 'insufficient_funds' })]),
+    offer('/slow'), ...Array(9).fill(take(pending)),
+  ]);
+  writeFileSync(program, PROGRAM);
+  const buyer = lab.start(program, [JSON.stringify([
+    [`${origin}/free`, {}], [`${origin}/strange`, {}], [`${origin}/other`, {}],
+    [`${origin}/paid`, { method: 'POST', body: 'a question' }], [`${origin}/paid`, {}], [`${origin}/slow`, { abort: 8000 }],
+  ])], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath });
+  const results = (await buyer.output()).filter(line => line.startsWith('RESULT ')).map(line => JSON.parse(line.slice(7)));
+  assert.deepEqual(results, [
+    [200, 'free'], [402, 'not x402'], ['Error', `The offer is for https://other.example/paid, not for ${origin}/other`],
+    [200, 'goods'], [402, ''], ['TimeoutError', 'The operation was aborted due to timeout'],
+  ]);
+  // The first purchase needed three requests with the same content and the same payment.
+  const [[question, first]] = payments;
+  assert.equal(question, 'a question');
+  assert.deepEqual(payments.slice(0, 3), Array(3).fill([question, first]));
+  assert.equal(new Set(payments.map(([, hash]) => hash)).size, 3);
+});

@@ -1,0 +1,46 @@
+import type { KeyObject } from 'node:crypto';
+
+import type { HandlerReply, KeptReply } from './x402-paid-replies.js';
+
+export interface CreditRequest {
+  /** The name of the credit, from the reply to its payment. */
+  credit: string;
+  /** An id of the buyer's choice, new for each request. */
+  request: string;
+  method?: string;
+  url: string;
+  body?: string | Uint8Array;
+}
+
+export interface CreditState {
+  credit: string;
+  requests: number;
+  left: number;
+}
+
+/** The `Authorization` header of one request. */
+export function authorizeCreditRequest(privateKey: KeyObject, request: CreditRequest): string;
+
+/** A `fetch` that pays with a credit. Pass your own `request` id to repeat a request later. */
+export function createCreditFetch(credit: { privateKey: KeyObject; credit: string }): (
+  url: string, init?: Omit<RequestInit, 'body' | 'headers'> & {
+    body?: string | Uint8Array; headers?: Record<string, string>; request?: string;
+  },
+) => Promise<Response>;
+
+/** The public key as it stands in the address of a credit. */
+export function creditKey(privateKey: KeyObject): string;
+
+/** Credits: one payment for many signed requests, in a SQLite file. */
+export class X402Credits {
+  constructor(path: string);
+  static isKey(key: unknown): key is string;
+  open(credit: { transaction: string; key: string; requests: number }): CreditState;
+  serve(
+    request: { authorization: string | undefined; method: string; url: string; body?: string | Uint8Array },
+    handler: () => Promise<HandlerReply>,
+  ): Promise<KeptReply>;
+  /** Forgets the replies of used-up credits to requests before this time in milliseconds. */
+  forgetReplies(before: number): number;
+  close(): void;
+}

@@ -110,6 +110,10 @@ count as well, also after a restart and in other programs. Payments that one pro
 at the same time now take turns, and each request has its own. Before, all but one of them
 failed.
 
+**A program pays with one line.** The official `fetch` wrapper leaves lost connections and
+late confirmations to the program. [`createZenonFetch`](docs/OFFICIAL_X402_CLIENT.md) takes
+care of both with the same payment. It also refuses an offer that names another address.
+
 **The proof of work no longer stops the buyer's program.** A wallet without fused Plasma
 computes one for each payment. The SDK did this on one processor, and the whole program
 stood still. Now [all processors but one](src/proof-of-work.js) compute it. On a busy
