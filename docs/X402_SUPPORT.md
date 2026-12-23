@@ -17,6 +17,7 @@ node. The tests use version 2.23.0 of the official packages for JavaScript, 2.32
 | Buyers with `fetch` | [Yes](OFFICIAL_X402_CLIENT.md) | Test |
 | Buyers with axios | Yes, with the same scheme | Test |
 | Buyers in other languages | [Through a local proxy](OFFICIAL_X402_CLIENT.md#from-other-languages) | Test with Python |
+| AI agents that buy from any shop | [Yes](AGENT_WALLET.md), with an MCP server as their wallet | Test |
 | Paid tools over MCP | [Yes](PAID_MCP_TOOLS.md), also for clients that cannot pay | Test |
 | Paid tasks between agents over A2A | [Yes](PAID_AGENTS.md) | Test |
 | Your own facilitator | [Yes](OFFICIAL_X402_SERVER.md#the-facilitator), in the shop or as a program of its own | Test |

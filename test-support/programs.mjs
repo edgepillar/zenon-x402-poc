@@ -60,16 +60,15 @@ for (const port of process.env.PORTS.split(',')) {
 }
 `;
 
-/** An MCP client that knows nothing about payments. It starts proxy.mjs, which starts tools.mjs. */
-export const ORDINARY_MCP_CLIENT = `
+/** An MCP client that knows nothing about payments. It starts a server with `args` and calls one tool. */
+export const mcpClient = (args, name, input) => `
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const client = new Client({ name: 'ordinary', version: '1.0.0' });
-await client.connect(new StdioClientTransport({
-  command: process.execPath, args: ['proxy.mjs', process.execPath, '--env-file=network.env', 'tools.mjs'], env: process.env,
-}));
-const { content } = await client.callTool({ name: 'report', arguments: { about: 'Zenon' } });
-console.log(content[0].text);
+await client.connect(new StdioClientTransport({ command: process.execPath, args: ${JSON.stringify(args)}, env: process.env }));
+const { content, isError } = await client.callTool({ name: '${name}', arguments: ${JSON.stringify(input)} });
 await client.close();
+if (isError) throw new Error(content[0].text);
+console.log(content[0].text);
 `;

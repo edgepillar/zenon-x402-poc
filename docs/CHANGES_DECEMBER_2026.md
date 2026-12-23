@@ -106,6 +106,10 @@ Windows does not let a program sync a folder, and the proof of work of the SDK d
 work now, and the [tests of these parts](../.github/workflows/installed-tests.yml) run on Windows and
 macOS after every change.
 
+**An AI agent can have a wallet.** Agents could pay for the tools of an MCP server, but not for a
+website or an API. [A small MCP server](AGENT_WALLET.md) now lets any agent buy from every shop that
+takes ZNN, within the limits of its owner.
+
 **One command writes the settings.** Every guide asked its reader to copy seven lines out of a file
 and to remove a sign in front of each. [The command](../examples/settings.mjs) writes them. A program
 still never chooses a network by itself.

@@ -27,7 +27,7 @@ import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trus
 import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 import { ROOT, createProject, createStarter, programsOf } from '../test-support/command-lab.mjs';
 import { freePort } from '../test-support/workspace.mjs';
-import { LISTEN, ORDINARY_MCP_CLIENT, SHOW, axiosBuyer, honoAndFastify } from '../test-support/programs.mjs';
+import { LISTEN, SHOW, axiosBuyer, honoAndFastify, mcpClient } from '../test-support/programs.mjs';
 
 const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/';
 const PRICE = '100000', ENOUGH_QSR = 1_200_000_000n; // The Plasma of one payment.
@@ -226,8 +226,14 @@ try {
   await attempt('An ordinary MCP client buys one through the proxy', 'PAID_MCP_TOOLS.md', async () => {
     write('tools.mjs', tools);
     write('proxy.mjs', proxy);
-    write('ordinary.mjs', ORDINARY_MCP_CLIENT);
+    write('ordinary.mjs', mcpClient(['proxy.mjs', process.execPath, '--env-file=network.env', 'tools.mjs'], 'report', { about: 'Zenon' }));
     assert((await start(inProject('ordinary.mjs'), [], { ...network, ...WALLET }).output()).includes('All about Zenon'));
+  });
+  await attempt('An AI agent with a wallet buys from an Express shop', 'AGENT_WALLET.md', async () => {
+    write('agent-wallet.mjs', programsOf('AGENT_WALLET.md', [])[0]);
+    write('agent.mjs', mcpClient(['agent-wallet.mjs'], 'fetch_and_pay', { url: `${await startExpress()}/report` }));
+    const output = await start(inProject('agent.mjs'), [], { ...network, ...WALLET }).output();
+    assert(output.includes('Status 200') && output.includes('{"report":"..."}'), output.join('\n'));
   });
   await attempt('An agent pays another one for a task over A2A', 'PAID_AGENTS.md', async () => {
     const PORT = String(await freePort());

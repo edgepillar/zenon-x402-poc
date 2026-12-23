@@ -140,9 +140,9 @@ every payment has an outcome.
 ## Pay in every other way
 
 One more command pays in every way that this repository offers, with the wallet from above. It
-buys from shops with Express, Hono, Fastify, Flask, FastAPI and Go. It pays for MCP tools, for the
-work of another agent, for credits and for a prepaid grant with 100 requests. The programs are
-the ones of the pages, as they stand there.
+buys from shops with Express, Hono, Fastify, Flask, FastAPI and Go, also as an AI agent. It pays
+for MCP tools, for the work of another agent, for credits and for a prepaid grant with 100
+requests. The programs are the ones of the pages, as they stand there.
 
 ```sh
 npm ci --ignore-scripts --prefix test-support/official-packages

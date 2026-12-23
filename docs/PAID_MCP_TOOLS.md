@@ -2,7 +2,7 @@
 
 An MCP server gives tools to AI agents. With the official x402 package for MCP it can ask for
 a payment for each call, and an agent can pay in ZNN without a person. This works only on the
-testnet.
+testnet. To let an agent buy from websites and APIs, [give it a wallet](AGENT_WALLET.md).
 
 The programs below need these packages:
 

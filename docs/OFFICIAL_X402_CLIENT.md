@@ -61,7 +61,8 @@ node node_modules/zenon-x402-poc/examples/settings.mjs .env
 - **Next.js.** The build of Next.js has to [leave this repository
   out](OFFICIAL_X402_SERVER.md#with-nextjs). It has no wallet, so call `createZenonFetch` only
   inside of a route.
-- **MCP.** An agent pays for [the tools of an MCP server](PAID_MCP_TOOLS.md) in the same way.
+- **AI agents.** They can buy with [a wallet of their own](AGENT_WALLET.md), and pay for [the tools
+  of an MCP server](PAID_MCP_TOOLS.md) in the same way.
 
 ## What your program has bought
 
