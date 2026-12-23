@@ -15,7 +15,7 @@ Everything here works only on the testnet.
 
 | You want to | Read |
 | --- | --- |
-| see a real payment | [One command](docs/PUBLIC_TESTNET_PAYMENT.md) makes one with free test coins |
+| see a real payment | [One command](docs/PUBLIC_TESTNET_PAYMENT.md) makes one with free test coins, like [this first one](https://explorer.testnet.zenon.info/transaction/0283ee71f1b0085e73935a237857bd647a39591f859bcaf4d65267c49e78af8f) |
 | pay from your own program | [A `fetch` that pays](docs/OFFICIAL_X402_CLIENT.md), within limits that you set, and [a proxy for other languages](docs/OFFICIAL_X402_CLIENT.md#from-other-languages) |
 | take ZNN in your server | [The official x402 server](docs/OFFICIAL_X402_SERVER.md), for example with Express or [Next.js](docs/OFFICIAL_X402_SERVER.md#with-nextjs), also [next to USDC](docs/OFFICIAL_X402_SERVER.md#next-to-usdc), from [Python](docs/PYTHON_X402_SERVER.md) or from [Go](docs/GO_X402_SERVER.md) |
 | sell tools to AI agents, or buy them | [Paid MCP tools](docs/PAID_MCP_TOOLS.md), with a proxy for clients that cannot pay, and [paid tasks](docs/PAID_AGENTS.md) between agents over A2A |

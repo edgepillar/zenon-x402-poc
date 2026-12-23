@@ -104,7 +104,9 @@ same payment gets the same one again.
 **One command makes the first real payment.** It took a certificate, a settings file, a
 wallet with coins and three terminals. The
 [command](PUBLIC_TESTNET_PAYMENT.md) does all of this and only needs its user to ask
-the public faucet for free test coins. It has not made a real payment yet.
+the public faucet for free test coins. On 23 December 2026 it made the
+[first payment](https://explorer.testnet.zenon.info/transaction/0283ee71f1b0085e73935a237857bd647a39591f859bcaf4d65267c49e78af8f)
+in two and a half minutes, including the faucet.
 
 **A wallet has limits.** `npm run buyer` paid whatever a seller asked. It now takes a limit
 for the payment, and the wallet of every buyer can also
@@ -161,7 +163,7 @@ the recorded grant.
 could not be selected at all, because its endpoint has no trailing slash. A
 [new epoch profile](ISSUED_PROVIDER_FUNDING_ROLES.md#public-testnet-epochs)
 passes a read-only check at the public endpoint, including a Dynamic Plasma
-quote. No payment has been made on this network.
+quote. No prepaid credit has been bought on this network.
 
 **The simple server and buyer can use the public testnet too.** `npm run server`
 and `npm run buyer` could not select the current network, and the server had no

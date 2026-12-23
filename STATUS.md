@@ -33,9 +33,10 @@ and its historical evidence.
 
 ## What works today
 
-All of this runs with a synthetic Zenon node after every change. Nobody has made a payment with
-coins on the public testnet yet, although [one command](docs/PUBLIC_TESTNET_PAYMENT.md) is ready
-for it.
+All of this runs with a synthetic Zenon node after every change. On 23 December 2026
+[one command](docs/PUBLIC_TESTNET_PAYMENT.md) made the [first payment](https://explorer.testnet.zenon.info/transaction/0283ee71f1b0085e73935a237857bd647a39591f859bcaf4d65267c49e78af8f)
+with coins on the current public testnet, from the official x402 client to an official x402 server.
+The [record](docs/evidence/first-payment-2026-12-23.json) has its block and receipt.
 
 - **Payments with the official x402 packages.** [This list](docs/X402_SUPPORT.md) names each part
   of x402 and says whether it works with ZNN.
@@ -46,8 +47,8 @@ for it.
   [purchase test](test/purchase-commands.test.mjs) and the
   [native application test](test/issued-provider-native-application.test.mjs) use synthetic keys
   and observations, so G1 remains open.
-- **The public testnet.** On 23 December 2026 the commands read the current network. With an empty
-  wallet they stopped at the missing balance.
+- **The public testnet.** One payment went through. The other commands read the current network, and
+  with an empty wallet they stopped at the missing balance.
 
 The [changes of December 2026](docs/CHANGES_DECEMBER_2026.md) explain how each part came to work
 and which faults were found on the way.
