@@ -5,10 +5,11 @@ import { createHash, createPublicKey, verify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { ExactZenonFacilitatorScheme } from '../src/x402-exact-zenon-facilitator-scheme.js';
 import { preflightZenonPayment } from '../src/zenon-payment.js';
 
 const page = readFileSync(new URL('../docs/SCHEME_EXACT_ZENON.md', import.meta.url), 'utf8');
-const [requirements, payment] = [...page.matchAll(/```json\n([\s\S]*?)```/g)].map(([, text]) => JSON.parse(text));
+const [requirements, payment, kind, receipt, pending] = [...page.matchAll(/```json\n([\s\S]*?)```/g)].map(([, text]) => JSON.parse(text));
 const { x402Version, resource, accepted, payload: { salt, intentDigest, transaction: block } } = payment;
 
 const sha3 = (...parts) => createHash('sha3-256').update(Buffer.concat(parts)).digest();
@@ -34,6 +35,11 @@ function bech32(prefix, text) {
 
 test('the example of the draft follows the rules of the draft', () => {
   assert.deepEqual(accepted, requirements);
+  const { scheme, network, extra } = requirements;
+  assert.deepEqual(kind, { x402Version, scheme, network, extra });
+  assert.deepEqual(new ExactZenonFacilitatorScheme({ chainProfile: extra.zenonChain }).getExtra(), extra);
+  assert.deepEqual(receipt, { success: true, payer: block.address, transaction: block.hash, network });
+  assert.deepEqual(pending, { success: false, errorReason: 'settlement_pending', transaction: block.hash, network });
   assert.deepEqual([x402Version, block.version, block.blockType, block.fromBlockHash], [2, 1, 2, '0'.repeat(64)]);
   assert.equal(String(block.chainIdentifier), accepted.extra.zenonChain.chainIdentifier);
   assert.deepEqual([block.toAddress, block.tokenStandard, block.amount], [accepted.payTo, accepted.asset, accepted.amount]);

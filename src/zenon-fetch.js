@@ -1,12 +1,27 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
+import { sha256Hex } from './canonical.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
 import { openZenonWallet } from './zenon-wallet.js';
 
 const NETWORK = 'zenon:testnet';
 const PAUSE_MS = 3_000;
 const PATIENCE_MS = 10 * 60_000;
+
+/**
+ * With this extension of x402, a shop gives the same reply again to the same payment and its
+ * identifier. The identifier follows from the secret of the payment. So it is still the same
+ * after a restart, and nobody else can guess it.
+ */
+const PaymentIdentifier = {
+  key: 'payment-identifier',
+  async enrichPaymentPayload(payment, { extensions }) {
+    if (extensions?.[this.key] === undefined) return payment;
+    const id = `pay_${sha256Hex(`${this.key} ${payment.payload.salt}`)}`;
+    return { ...payment, extensions: { [this.key]: { info: { id } } } };
+  },
+};
 
 /**
  * A `fetch` that pays when a seller asks for it. It takes the options of `openZenonWallet`,
@@ -20,7 +35,8 @@ export function createZenonFetch(options) {
   const wallet = openZenonWallet(options);
   const allowedAssets = Object.keys(options.limits).map(asset => ({ network: NETWORK, asset }));
   const client = new x402HTTPClient(
-    new x402Client().setSpendControls({ allowedAssets }).register(NETWORK, new ExactZenonScheme(wallet)),
+    new x402Client().setSpendControls({ allowedAssets }).register(NETWORK, new ExactZenonScheme(wallet))
+      .registerExtension(PaymentIdentifier),
   );
 
   return async (input, init) => {

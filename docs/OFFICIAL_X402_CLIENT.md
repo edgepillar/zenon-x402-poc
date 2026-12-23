@@ -37,6 +37,8 @@ and shows how to get free test coins.
   fused Plasma first computes a proof of work. All processors but one do this, so it took
   about 15 seconds on average on a busy laptop with six. Your program goes on meanwhile.
   [Fused QSR](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet) makes this work unnecessary.
+- **Lost replies.** If a shop uses the extension `payment-identifier` of x402, each payment gets
+  an identifier. The shop can then repeat its reply, also after a restart of your program.
 - **Status 402 after a payment.** The seller refused the payment. Read the reason in the
   `PAYMENT-RESPONSE` header.
 - **Stops.** The wallet keeps each payment in `.runtime/payments` until it has an outcome.

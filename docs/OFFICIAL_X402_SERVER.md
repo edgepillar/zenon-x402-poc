@@ -189,4 +189,5 @@ both servers. Without its journal, the facilitator refuses the used payment.
 [Another test](../test/official-packages.test.mjs) runs the Express program of this page as
 it stands. Its buyer is the program of the [page for buyers](OFFICIAL_X402_CLIENT.md). Both
 tests use version 2.23.0 of the official packages. On 23 December 2026 they also passed with
-2.35.0, and the Hono middleware worked as well. A real payment is not part of them.
+2.35.0. Shops with the official adapters for Hono, Fastify and Next and a buyer with the one
+for axios worked as well. A real payment is not part of them.
