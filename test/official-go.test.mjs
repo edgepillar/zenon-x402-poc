@@ -1,0 +1,47 @@
+// Builds the shop of docs/GO_X402_SERVER.md with the official Go package and sells with it. The
+// package has a folder of its own. This downloads it:
+//
+//   cd test-support/official-go && go mod download
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { buyReport } from '../test-support/buy-report.mjs';
+import { ROOT, createLab, programsOf } from '../test-support/command-lab.mjs';
+import { PAYEE, freePort } from '../test-support/issued-provider-native-fixture.mjs';
+
+const FOLDER = join(ROOT, 'test-support', 'official-go'), PAGE = 'GO_X402_SERVER.md', PRICE = '100000';
+/** Go never downloads anything during the test. */
+const go = (cwd, ...args) => spawnSync('go', args, {
+  cwd, encoding: 'utf8', env: { ...process.env, GOPROXY: 'off', GOTOOLCHAIN: 'local', GOFLAGS: '-mod=readonly' },
+});
+
+test('the page and the test use the same version of the official Go package', () => {
+  const page = readFileSync(join(ROOT, 'docs', PAGE), 'utf8'), [, version] = /x402\/go\/v2 (v\S+)/.exec(readFileSync(join(FOLDER, 'go.mod'), 'utf8'));
+  assert.deepEqual([...page.matchAll(/x402\/go\/v2@(v[\d.]+)/g)].map(([, shown]) => shown), [version]);
+});
+
+test('a shop with the official Go package sells for ZNN', {
+  timeout: 300_000, skip: go(FOLDER, 'mod', 'download').status === 0 ? false : 'The official Go package is not there',
+}, async t => {
+  const lab = await createLab(t), [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String);
+  lab.node.setBalance(10n * BigInt(PRICE));
+  const folder = join(lab.directory, 'go');
+  mkdirSync(folder);
+  const programs = programsOf(PAGE, [
+    ['127.0.0.1:8403', `127.0.0.1:${FACILITATOR_PORT}`], ['127.0.0.1:8402', `127.0.0.1:${PORT}`], ['z1...', PAYEE],
+  ], 'go');
+  for (const [index, name] of ['zenon.go', 'main.go'].entries()) writeFileSync(join(folder, name), programs[index]);
+  for (const name of ['go.mod', 'go.sum']) copyFileSync(join(FOLDER, name), join(folder, name));
+  copyFileSync(lab.certPath, join(folder, 'tls-cert.pem'));
+  copyFileSync(lab.server.TLS_KEY_FILE, join(folder, 'tls-key.pem'));
+  const { status, stderr } = go(folder, 'build', '-o', 'shop', '.');
+  assert.equal(status, 0, stderr);
+
+  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
+  const shop = spawn('./shop', { cwd: folder, stdio: 'inherit' });
+  t.after(() => shop.kill());
+  await buyReport(lab, `https://127.0.0.1:${PORT}/report`, PRICE);
+});
