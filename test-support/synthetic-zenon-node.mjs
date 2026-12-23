@@ -1,6 +1,7 @@
-// A synthetic Zenon node for the native tests. Every account has one deposit, or none
-// if the chain is `empty`. The node takes the transactions and includes each in the next
-// momentum. It checks no signature, and nothing leaves this computer.
+// A synthetic Zenon node for the native tests. Every account has one deposit and Plasma.
+// On an `empty` chain it has neither, so each block needs a small proof of work. The node
+// takes the transactions and includes each in the next momentum. It checks no signature,
+// and nothing leaves this computer.
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:https';
 import { WebSocketServer } from 'ws';
@@ -95,9 +96,9 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
       return height === undefined ? null : momentum(height);
     },
     'embedded.spork.getAll': () => ({ count: sporks.length, list: sporks }),
-    'embedded.plasma.getRequiredPoWForAccountBlock': () => (
-      { availablePlasma: 84_000, basePlasma: 21_000, requiredDifficulty: 0 }
-    ),
+    'embedded.plasma.getRequiredPoWForAccountBlock': () => (empty
+      ? { availablePlasma: 0, basePlasma: 100, requiredDifficulty: 150_000 }
+      : { availablePlasma: 84_000, basePlasma: 21_000, requiredDifficulty: 0 }),
     'ledger.getFrontierAccountBlock': ([account]) => published.findLast(({ address }) => address === account)
       ?? (empty ? null : deposit(account)),
     'ledger.getAccountInfoByAddress': ([account]) => ({

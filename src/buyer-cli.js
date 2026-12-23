@@ -50,9 +50,10 @@ export async function prepareBuyerCli({
 
 /** Pays once. The payment stays in a file until it has an outcome, so a restart sends the same one. */
 async function payOnce({ client, paidFetch, reconcilePayment }, url, limits, onOutput) {
-  const [{ StoredZenonPayments }, { resolveZenonAsset }] = await Promise.all([
-    import('./stored-zenon-payments.js'), import('./zenon-payment.js'),
+  const [{ StoredZenonPayments }, { resolveZenonAsset }, { useAllProcessors }] = await Promise.all([
+    import('./stored-zenon-payments.js'), import('./zenon-payment.js'), import('./proof-of-work.js'),
   ]);
+  useAllProcessors();
   const { asset, ...limit } = limits;
   const wallet = new StoredZenonPayments(client, { limits: { [await resolveZenonAsset(asset)]: limit } });
   try {

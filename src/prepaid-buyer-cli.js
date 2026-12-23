@@ -8,6 +8,7 @@ import { KeyStore } from 'znn-typescript-sdk';
 import { createApiCreditServicePacing } from './api-credit-service-pacing.js';
 import { envInt, loadDotEnv } from './env.js';
 import { PrepaidBuyer, capabilityPublicKey } from './prepaid-buyer.js';
+import { useAllProcessors } from './proof-of-work.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
 import { ExactZenonClient } from './zenon-payment.js';
 import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-execution-policy-selector.js';
@@ -29,6 +30,7 @@ const save = (name, text) => writeFileSync(path(name), text, { mode: 0o600, flag
  */
 function openWallet() {
   const { env } = process, { policy, rpcUrl } = selectOperatorTrustedExecutionPolicy(env);
+  useAllProcessors();
   return new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment: env, salted: false });
 }
 
