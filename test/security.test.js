@@ -1777,6 +1777,19 @@ test('buyer refuses to sign for a different advertised resource URL', async () =
   assert.equal(signed, false);
 });
 
+test('buyer accepts an offer that leaves out the query, but not one for another query', async () => {
+  for (const [advertised, outcome] of [
+    ['https://expected.example/paid', /signed/], ['https://expected.example/paid?day=2', /does not match/],
+  ]) {
+    const required = paymentRequired(requirement());
+    required.resource.url = advertised;
+    const headers = new Headers({ [HEADERS.PAYMENT_REQUIRED]: encodeB64Json(required) });
+    await assert.rejects(paidFetch('https://expected.example/paid?day=1', {
+      createPaymentPayload: async () => { throw new Error('signed'); },
+    }, async url => ({ status: 402, url, headers })), outcome);
+  }
+});
+
 test('buyer rejects every non-upfront flow before payment construction or retry', async () => {
   const variants = [
     { label: 'missing', value: undefined },
