@@ -157,8 +157,8 @@ framework.
   example therefore keeps each reply with
   [`PaidReplies`](../src/x402-paid-replies.js) in a SQLite file. With `acceptUsedPayments`
   around the facilitator, the same payment gets the same reply again. Your handler does not
-  run a second time. `forget(before)` removes old replies. Behind a middleware, the id of the payment is
-  `decodePaymentSignatureHeader(header).payload.transaction.hash`, with the
+  run a second time. `forget(before)` removes old replies. Behind a middleware, the id of the
+  payment is `decodePaymentSignatureHeader(header).payload.transaction.hash`, with the
   `PAYMENT-SIGNATURE` header and the function from `@x402/core/http`.
 - **Requests with a body.** A payment names the address, not the content of the request. Give
   `PaidReplies.serve` the hash of the body as its third argument. The same payment with
