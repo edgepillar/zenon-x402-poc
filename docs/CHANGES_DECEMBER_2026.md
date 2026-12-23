@@ -76,6 +76,12 @@ buyers of both coins with the official packages.
 second one. [`createZenonFacilitator`](OFFICIAL_X402_SERVER.md#the-facilitator) now runs it
 inside of the shop. The command is still there for several shops that share it.
 
+**Shops work behind a proxy and with Next.js.** A shop behind nginx or Caddy took itself for
+`http://`, and buyers refused its offers. [The page for sellers](OFFICIAL_X402_SERVER.md#behind-a-proxy)
+now says what each server needs. Next.js could not build a shop, because it tried to bundle the SDK
+of Zenon. One line in its settings prevents this. A server with Next.js that wanted to buy waited
+forever, because Next.js replaces `fetch`. A test now does all of this with a real build.
+
 **Several copies of a shop can run at the same time.** Copies that shared their folder, as in PM2,
 could each deliver for the same payment if it reached them at the same moment. In a trial with three
 copies, 52 of 60 payments succeeded twice. Now [each payment succeeds once](OFFICIAL_X402_SERVER.md#several-servers),

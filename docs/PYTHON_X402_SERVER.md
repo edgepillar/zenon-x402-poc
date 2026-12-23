@@ -149,3 +149,16 @@ Start it with
 ```sh
 uvicorn shop:app --port 8402 --ssl-certfile tls-cert.pem --ssl-keyfile tls-key.pem
 ```
+
+## Behind a proxy
+
+If a proxy adds TLS in front of the shop, the shop has to know
+[the address that buyers ask for](OFFICIAL_X402_SERVER.md#behind-a-proxy). Start it without the
+certificate then. uvicorn believes a proxy on the same computer by itself. For another one, name
+its address with `--forwarded-allow-ips`. Flask needs two more lines at the end of `shop.py`:
+
+```python
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+app.wsgi_app = ProxyFix(app.wsgi_app)
+```

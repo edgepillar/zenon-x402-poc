@@ -43,9 +43,9 @@ jobs:
       - name: Install the official x402 packages for that test
         run: npm ci --ignore-scripts --no-audit --no-fund --prefix test-support/official-packages
 
-      # The adapter for Next needs a large package, so it has a folder of its own.
-      - name: Install the official adapter for Next for another test
-        run: npm ci --ignore-scripts --omit=optional --no-audit --no-fund --prefix test-support/official-next
+      # Another one builds a shop with Next. This package is large, so it has a folder of its own.
+      - name: Install Next and its official adapter for that test
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix test-support/official-next
 
       # Another one runs the shops of the page for Python.
       - name: Install the official Python package for that test

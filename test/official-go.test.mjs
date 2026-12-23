@@ -4,6 +4,7 @@
 //   cd test-support/official-go && go mod download
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -11,6 +12,7 @@ import test from 'node:test';
 import { buyReport } from '../test-support/buy-report.mjs';
 import { ROOT, createLab, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort } from '../test-support/issued-provider-native-fixture.mjs';
+import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 
 const FOLDER = join(ROOT, 'test-support', 'official-go'), PAGE = 'GO_X402_SERVER.md', PRICE = '100000';
 /** Go never downloads anything during the test. */
@@ -33,15 +35,26 @@ test('a shop with the official Go package sells for ZNN', {
   const programs = programsOf(PAGE, [
     ['127.0.0.1:8403', `127.0.0.1:${FACILITATOR_PORT}`], ['127.0.0.1:8402', `127.0.0.1:${PORT}`], ['z1...', PAYEE],
   ], 'go');
-  for (const [index, name] of ['zenon.go', 'main.go'].entries()) writeFileSync(join(folder, name), programs[index]);
+  for (const [index, name] of ['zenon.go', 'main.go', 'proxy.go'].entries()) writeFileSync(join(folder, name), programs[index]);
   for (const name of ['go.mod', 'go.sum']) copyFileSync(join(FOLDER, name), join(folder, name));
   copyFileSync(lab.certPath, join(folder, 'tls-cert.pem'));
   copyFileSync(lab.server.TLS_KEY_FILE, join(folder, 'tls-key.pem'));
-  const { status, stderr } = go(folder, 'build', '-o', 'shop', '.');
-  assert.equal(status, 0, stderr);
-
+  function start() {
+    const { status, stderr } = go(folder, 'build', '-o', 'shop', '.');
+    assert.equal(status, 0, stderr);
+    const shop = spawn('./shop', { cwd: folder, stdio: 'inherit' });
+    t.after(() => shop.kill());
+    return shop;
+  }
   await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
-  const shop = spawn('./shop', { cwd: folder, stdio: 'inherit' });
-  t.after(() => shop.kill());
+  const shop = start();
   await buyReport(lab, `https://127.0.0.1:${PORT}/report`, PRICE);
+
+  // A proxy adds TLS to the same shop. The page shows another last line for it.
+  shop.kill();
+  await once(shop, 'exit');
+  const [, main, , lastLine] = programs;
+  writeFileSync(join(folder, 'main.go'), main.replace(/\tlog\.Fatal\(.*\n/, lastLine));
+  start();
+  await buyReport(lab, `${await startTlsProxy(t, lab.tls, Number(PORT))}/report`, PRICE);
 });

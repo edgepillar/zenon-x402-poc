@@ -58,6 +58,7 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
     () => [200, {}, 'free'],
     () => [402, {}, 'not x402'],
     offer('/other', { url: 'https://other.example/paid' }),
+    offer('/other?day=2'),
     offer('/paid'), take(() => undefined), take(pending), take(sell),
     offer('/paid'), take(() => [402, receipt({ success: false, errorReason: 'insufficient_funds' })]),
     offer('/slow', identified), ...Array(9).fill(take(pending)),
@@ -70,9 +71,12 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
     return (await buyer.output()).filter(line => line.startsWith('RESULT ')).map(line => JSON.parse(line.slice(7)));
   }
   assert.deepEqual(await buy([
-    ['/free'], ['/strange'], ['/other'], ['/paid', { method: 'POST', body: 'a question' }], ['/paid'], ['/slow', { abort: 8000 }],
+    ['/free'], ['/strange'], ['/other'], ['/other?day=1'],
+    // The offer may leave out the query.
+    ['/paid?day=1', { method: 'POST', body: 'a question' }], ['/paid'], ['/slow', { abort: 8000 }],
   ]), [
     [200, 'free'], [402, 'not x402'], ['Error', `The offer is for https://other.example/paid, not for ${origin}/other`],
+    ['Error', `The offer is for ${origin}/other?day=2, not for ${origin}/other?day=1`],
     [200, 'goods'], [402, ''], ['TimeoutError', 'The operation was aborted due to timeout'],
   ]);
   // The first purchase needed three requests with the same content and the same payment.

@@ -189,7 +189,10 @@ export async function paidFetch(url, paymentClient, fetchImpl = fetch, options =
     responseTarget = String(observedResponseUrl || url);
     const advertisedResource = new URL(paymentRequired.resource.url);
     if (advertisedResource.username || advertisedResource.password) throw new Error('payment resource URL must not contain credentials');
-    if (advertisedResource.href !== new URL(responseTarget).href) {
+    const askedFor = new URL(responseTarget);
+    // An offer may leave out the query of its address.
+    if (advertisedResource.search === '') askedFor.search = '';
+    if (advertisedResource.href !== askedFor.href) {
       throw new Error('payment resource does not match the requested URL');
     }
     accepted = selectPaymentRequirement(

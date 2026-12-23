@@ -10,7 +10,8 @@ node. The tests use version 2.23.0 of the official packages for JavaScript, 2.32
 | Part of x402 | Works with ZNN | Proof |
 | --- | --- | --- |
 | Shops with Express or plain Node | [Yes](OFFICIAL_X402_SERVER.md) | Test |
-| Shops with Hono, Fastify or Next | Yes, with the same scheme and facilitator | Test |
+| Shops with Hono or Fastify | Yes, with the same scheme and facilitator | Test |
+| Shops with Next.js | [Yes](OFFICIAL_X402_SERVER.md#with-nextjs) | Test |
 | Shops in Python with Flask or FastAPI | [Yes](PYTHON_X402_SERVER.md) | Test |
 | Shops in Go | [Yes](GO_X402_SERVER.md) | Test |
 | Buyers with `fetch` | [Yes](OFFICIAL_X402_CLIENT.md) | Test |
