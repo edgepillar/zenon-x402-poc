@@ -114,5 +114,7 @@ test('the seller hears of an offer that no buyer could pay', async () => {
   await assert.rejects(sell({ price: '$0.01' }), /exact_zenon_price_needs_amount_and_asset/);
   await assert.rejects(sell({ price, payTo: 'z1...' }), /exact_zenon_pay_to_needs_an_address/);
   await assert.rejects(sell({ price, maxTimeoutSeconds: 600 }), /maxTimeoutSeconds must be between 1 and 300/);
+  // A network without splits has to refuse them. Otherwise one recipient would get everything.
+  await assert.rejects(sell({ price, extra: { splits: [{ payTo: PAYEE, amount: '1' }] } }), /extra contains an unexpected field/);
   await assert.rejects(sell({ price }, {}), /the facilitator names no chain for zenon:testnet/);
 });
