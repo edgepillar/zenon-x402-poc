@@ -1,0 +1,66 @@
+// The other tests pay on a synthetic node. These check our rules against payments that the public
+// testnet accepted: the first one with coins, and one or two for each way to pay.
+import assert from 'node:assert/strict';
+import { createHash, createPublicKey, verify } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import * as sdk from 'znn-typescript-sdk';
+
+import { paymentIntentDigest } from '../src/canonical.js';
+import { computeBlockHash, validateAccountBlockJson } from '../src/zenon-payment.js';
+
+const read = name => JSON.parse(readFileSync(new URL(`../docs/evidence/${name}`, import.meta.url), 'utf8'));
+const sha3 = (...parts) => createHash('sha3-256').update(Buffer.concat(parts)).digest();
+
+/** A block that the network accepted has to pass every rule that we apply before we publish one. */
+function checkPayment({ block, momentum }, { payer, payTo, amount, asset, chain }, digest) {
+  const { data, publicKey, signature } = validateAccountBlockJson(block);
+  assert.equal(computeBlockHash(sdk.AccountBlockTemplate.fromJson(block), sdk).toString(), block.hash);
+  // The buyer signed exactly this block, and its data names exactly this purchase.
+  const key = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: publicKey.toString('base64url') }, format: 'jwk' });
+  assert(verify(null, Buffer.from(block.hash, 'hex'), key, signature));
+  assert.equal(sdk.Address.fromPublicKey(publicKey).toString(), payer);
+  assert.equal(data.toString('hex'), digest);
+  assert.deepEqual(
+    [block.address, block.toAddress, block.amount, block.tokenStandard, String(block.chainIdentifier)],
+    [payer, payTo, amount, asset, chain.chainIdentifier],
+  );
+  // It has the proof of work that it claims, or enough fused Plasma.
+  const account = sha3(sdk.Address.parse(block.address).getBytes(), Buffer.from(block.previousHash, 'hex'));
+  const work = sha3(Buffer.from(block.nonce, 'hex'), account).readBigUInt64LE();
+  assert(block.difficulty === 0 ? block.fusedPlasma >= 23_176 : work >= 2n ** 64n - 2n ** 64n / BigInt(block.difficulty));
+  // A momentum after the one that it names included it.
+  assert(momentum.height > block.momentumAcknowledged.height);
+}
+
+test('our rules agree with the first payment on the public testnet', () => {
+  const { receipt, intentDigest, ...payment } = read('first-payment-2026-12-23.json');
+  checkPayment(payment, receipt, intentDigest);
+  assert.equal(payment.block.hash, receipt.transaction);
+  assert(Date.parse(receipt.paidAt) >= payment.momentum.timestamp * 1000);
+});
+
+test('our rules agree with a payment in each way on the public testnet', () => {
+  const { ways, payments, received, ...record } = read('public-testnet-2026-12-23.json');
+  assert.equal(ways.length, 15);
+  for (const payment of payments) {
+    const { x402Version, resource, accepted, salt } = payment.purchase;
+    // Whoever knows the offer and the salt can compute what the network has.
+    checkPayment(payment, record, paymentIntentDigest({ x402Version, resource }, accepted, salt));
+    assert.deepEqual([accepted.payTo, accepted.amount, accepted.asset], [record.payTo, record.amount, record.asset]);
+  }
+  const hashes = payments.map(({ block }) => block.hash), paid = ways.slice(0, -1).flatMap(({ transactions }) => transactions);
+  assert.deepEqual([...paid].sort(), [...hashes].sort());
+
+  // One payment bought 100 requests, also after a restart, and one payment needed no proof of work.
+  const { facts } = ways.find(way => way.facts !== undefined);
+  assert.deepEqual(facts, { grants: [{ consumedUnits: 100, heldUnits: 0 }], differentResults: 100, restartedAfter: 60, repeated: 100 });
+  assert.equal(payments.at(-1).block.difficulty, 0);
+
+  // The seller received all of them and the first payment. Each block builds on the one before it, and
+  // several are in one momentum.
+  const first = read('first-payment-2026-12-23.json').receipt.transaction;
+  assert.deepEqual(received.map(({ fromBlockHash }) => fromBlockHash).sort(), [first, ...hashes].sort());
+  for (const [index, { previousHash }] of received.entries()) if (index > 0) assert.equal(previousHash, received[index - 1].hash);
+  assert.equal(new Set(received.map(({ momentum }) => momentum)).size < received.length, true);
+});

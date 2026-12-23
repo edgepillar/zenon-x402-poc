@@ -65,7 +65,7 @@ or [Go](GO_X402_SERVER.md) needs one small file. Tests run the programs of these
 
 **A test wallet needs no app.** [One command](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet)
 shows its coins, receives what waits for it and locks QSR, so that payments need no proof of
-work. It has read the public testnet, but it has not sent anything there yet.
+work. On the public testnet, this wallet has received 16 payments of a shop and locked 12 QSR.
 
 **ZNN works next to USDC.** Our buyers could not pay a shop that also took USDC, or one that used
 extensions of x402, for example to be listed in the directory Bazaar. The facilitator refused
@@ -147,7 +147,8 @@ in two and a half minutes, including the faucet.
 the first payment, [this command](PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) runs the
 programs of all pages with coins. Writing it showed that the
 [proxy for MCP clients](PAID_MCP_TOOLS.md#let-any-mcp-client-pay) stayed open with its wallet after
-its client had crashed. It now ends with its client.
+its client had crashed. It now ends with its client. On 23 December 2026 all 15 ways worked on the
+public testnet, and the [list of what works](X402_SUPPORT.md) links the transactions.
 
 **A wallet has limits.** `npm run buyer` paid whatever a seller asked. It now takes a limit
 for the payment, and the wallet of every buyer can also

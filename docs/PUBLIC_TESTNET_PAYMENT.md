@@ -165,6 +165,11 @@ and takes about ten minutes. If the wallet has QSR, it locks 12 of them for a pa
 proof of work. It leaves out what your computer does not have, such as Go. The file
 `results.json` then names every transaction.
 
+On 23 December 2026 all 15 ways worked, in eleven minutes on a busy laptop. Most payments took 19
+seconds, which is two momentums. Then the seller received its 16 payments with 16 blocks, of which
+up to three were in the same momentum. The [record](evidence/public-testnet-2026-12-23.json) has
+every block and what each payment was for.
+
 ## When the network was reset
 
 The public testnet is wiped from time to time. Every command then stops and says that the
@@ -184,9 +189,10 @@ On 23 December 2026 the first command made
 with coins from the faucet. It took two and a half minutes from an empty folder to the
 receipt. The shop delivered 1.9 seconds after its facilitator had received the payment,
 because the next momentum was near. That can take ten seconds. The
-[record](evidence/first-payment-2026-12-23.json) has the block, and a
-[test](../test/first-payment-record.test.mjs) checks our rules against it.
+[record](evidence/first-payment-2026-12-23.json) has the block. A
+[test](../test/testnet-records.test.mjs) checks our rules against this payment and against the
+ones of [every other way](#pay-in-every-other-way).
 
-One person owned both sides, and test coins have no value. So the payment shows that the
-software works on the real network, not that somebody bought something. It is also not the
+One person owned both sides, and test coins have no value. So the payments show that the
+software works on the real network, not that somebody bought something. They are also not the
 G1 acceptance of the prepaid API credit product. See the [roadmap](ROADMAP.md).

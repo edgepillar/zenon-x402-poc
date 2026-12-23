@@ -107,7 +107,7 @@ jobs:
         run: >-
           node --test --test-concurrency=2 --test-timeout=600000
           test/explain-failure.test.mjs
-          test/first-payment-record.test.mjs
+          test/testnet-records.test.mjs
           test/local-certificate.test.mjs
           test/official-packages.test.mjs
           test/paying-proxy.test.mjs
