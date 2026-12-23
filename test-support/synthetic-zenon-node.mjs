@@ -70,10 +70,12 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     ...deposit(recipient), blockType: 2, hash: sha256(`synthetic gift ${gifts.length} to ${recipient}`), amount: value, tokenStandard,
   });
   const isReceived = ({ hash }) => published.some(({ fromBlockHash }) => fromBlockHash === hash);
-  const giftsTo = account => gifts.filter(({ toAddress }) => toAddress === account);
+  /** From the faucet and from other accounts. A transfer waits from the momentum that includes it. */
+  const transfersTo = account => [...gifts, ...published.filter(({ blockType, hash }) => blockType === 2 && included.get(hash) <= frontier)]
+    .filter(({ toAddress }) => toAddress === account);
   const sum = blocks => blocks.reduce((total, { amount: value }) => total + BigInt(value), 0n);
   const sentBy = account => published.filter(({ address, blockType }) => address === account && blockType === 2);
-  const balanceOf = (account, coin) => (empty ? sum(giftsTo(account).filter(isReceived).filter(({ tokenStandard }) => tokenStandard === coin))
+  const balanceOf = (account, coin) => (empty ? sum(transfersTo(account).filter(isReceived).filter(({ tokenStandard }) => tokenStandard === coin))
     - sum(sentBy(account).filter(({ tokenStandard }) => tokenStandard === coin)) : balance);
   /** The contract takes the QSR one momentum after the block that sends it. */
   const fusedBy = account => sum(sentBy(account).filter(({ toAddress, hash }) => toAddress === PLASMA_CONTRACT && included.get(hash) < frontier));
@@ -121,7 +123,7 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
       )),
     }),
     'ledger.getUnreceivedBlocksByAddress': ([account]) => {
-      const list = giftsTo(account).filter(transfer => !isReceived(transfer));
+      const list = empty ? transfersTo(account).filter(transfer => !isReceived(transfer)) : [];
       return { count: list.length, list, more: false };
     },
     'ledger.getUnconfirmedBlocksByAddress': () => ({ count: 0, list: [], more: false }),

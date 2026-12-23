@@ -142,10 +142,13 @@ proxy.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   const receipt = paymentResponse?.success ? [{ type: 'text', text: `Paid with ${paymentResponse.transaction}` }] : [];
   return { content: [...content, ...receipt], isError };
 });
+// Without its client, this program and the paid server would otherwise run on.
+process.stdin.once('end', () => buyer.close());
 await proxy.connect(new StdioServerTransport());
 ```
 
-Give your client this command instead of the one of the paid server, for example in Claude Code:
+It ends with its client. Give your client this command instead of the one of the paid server, for
+example in Claude Code:
 
 ```sh
 claude mcp add reports -- node --env-file=network.env --env-file=wallet.env paying-proxy.mjs node --env-file=network.env tools.mjs

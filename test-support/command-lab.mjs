@@ -38,6 +38,65 @@ export function createProject(directory, packages = []) {
   return project;
 }
 
+/**
+ * Starts programs. A file of this repository has its place below `home`, and a program starts in
+ * `directory` with these `settings`. `atEnd` takes what has to happen when nobody needs it any
+ * more, and `onError` what the programs write to their error output.
+ */
+export const createStarter = ({
+  home, directory, settings, atEnd, onError = text => process.stderr.write(text),
+}) => (file, args, env, cwd = directory) => {
+  const child = spawn(process.execPath, [resolve(home, file), ...args], {
+    cwd, env: { PATH: process.env.PATH, ...settings, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+  });
+  let errors = '';
+  child.stderr.setEncoding('utf8').on('data', text => {
+    errors += text;
+    onError(text);
+  });
+  // It leads a group of its own, with everything that it starts.
+  atEnd(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* All of them have ended. */ } });
+  const lines = createInterface({ input: child.stdout }), exit = new Promise(resolve => { child.once('close', resolve); });
+  return {
+    lines, exit,
+    /** What a command that fails has written to its error output. */
+    async failure() {
+      child.stdout.resume();
+      assert.equal(await exit, 1);
+      return errors;
+    },
+    async ready(line) {
+      for await (const text of lines) {
+        if (text.startsWith(line)) return void child.stdout.resume();
+      }
+      assert.fail(`${file} ended early. ${errors}`);
+    },
+    async stop() {
+      child.kill('SIGTERM');
+      assert.equal(await exit, 0);
+    },
+    async kill() {
+      child.kill('SIGKILL');
+      await exit;
+    },
+    /** Ctrl-C in a terminal also reaches the commands that this one has started. */
+    async interrupt() {
+      process.kill(-child.pid, 'SIGINT');
+      await exit;
+    },
+    /** Everything that it prints until it ends by itself. `onLine` sees each line at once. */
+    async output(onLine = () => {}) {
+      const output = [];
+      for await (const line of lines) {
+        onLine(line);
+        output.push(line);
+      }
+      assert.equal(await exit, 0, [...output, errors].join('\n'));
+      return output;
+    },
+  };
+};
+
 /** A node, a certificate and a copy of the commands below the folder in which they start, like an installed package. */
 export async function createLab(t, { empty = false, zenonChain = OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } = {}) {
   const { directory, certPath, keyPath, tls } = createWorkspace(t);
@@ -60,54 +119,6 @@ export async function createLab(t, { empty = false, zenonChain = OPERATOR_TRUSTE
     node, directory, tls, certPath, settings, server: { ZENON_PAY_TO: PAYEE, TLS_CERT_FILE: certPath, TLS_KEY_FILE: keyPath },
     /** Waits until `isDone()`. If the test takes too long, this ends with it. */
     async waitUntil(isDone) { while (!await isDone()) await sleep(20, undefined, { signal: t.signal }); },
-    start(file, args, env, cwd = directory) {
-      const child = spawn(process.execPath, [resolve(home, file), ...args], {
-        cwd, env: { PATH: process.env.PATH, ...settings, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
-      });
-      let errors = '';
-      child.stderr.setEncoding('utf8').on('data', text => {
-        errors += text;
-        process.stderr.write(text);
-      });
-      // It leads a group of its own, with everything that it starts.
-      t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* All of them have ended. */ } });
-      const lines = createInterface({ input: child.stdout }), exit = new Promise(resolve => { child.once('close', resolve); });
-      return {
-        lines, exit,
-        /** What a command that fails has written to its error output. */
-        async failure() {
-          child.stdout.resume();
-          assert.equal(await exit, 1);
-          return errors;
-        },
-        async ready(line) {
-          for await (const text of lines) if (text.startsWith(line)) break;
-          child.stdout.resume();
-        },
-        async stop() {
-          child.kill('SIGTERM');
-          assert.equal(await exit, 0);
-        },
-        async kill() {
-          child.kill('SIGKILL');
-          await exit;
-        },
-        /** Ctrl-C in a terminal also reaches the commands that this one has started. */
-        async interrupt() {
-          process.kill(-child.pid, 'SIGINT');
-          await exit;
-        },
-        /** Everything that it prints until it ends by itself. `onLine` sees each line at once. */
-        async output(onLine = () => {}) {
-          const output = [];
-          for await (const line of lines) {
-            onLine(line);
-            output.push(line);
-          }
-          assert.equal(await exit, 0, output.join('\n'));
-          return output;
-        },
-      };
-    },
+    start: createStarter({ home, directory, settings, atEnd: end => t.after(end) }),
   };
 }

@@ -108,6 +108,12 @@ the public faucet for free test coins. On 23 December 2026 it made the
 [first payment](https://explorer.testnet.zenon.info/transaction/0283ee71f1b0085e73935a237857bd647a39591f859bcaf4d65267c49e78af8f)
 in two and a half minutes, including the faucet.
 
+**One command tries every way to pay on the real network.** The tests use a synthetic node. After
+the first payment, [this command](PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) runs the
+programs of all pages with coins. Writing it showed that the
+[proxy for MCP clients](PAID_MCP_TOOLS.md#let-any-mcp-client-pay) stayed open with its wallet after
+its client had crashed. It now ends with its client.
+
 **A wallet has limits.** `npm run buyer` paid whatever a seller asked. It now takes a limit
 for the payment, and the wallet of every buyer can also
 [limit what it spends in 24 hours](OFFICIAL_X402_CLIENT.md). Payments without an outcome

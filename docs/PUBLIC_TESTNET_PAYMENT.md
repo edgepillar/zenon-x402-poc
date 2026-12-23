@@ -129,12 +129,33 @@ after the address. `ZENON_DAILY_LIMIT` in `.env` limits what they spend in 24 ho
 The server keeps its settlement journal in `.runtime/`. Keep that folder until
 every payment has an outcome.
 
+## Pay in every other way
+
+One more command pays in every way that this repository offers, with the wallet from above. It
+buys from shops with Express, Hono, Fastify, Flask, FastAPI and Go. It pays for MCP tools, for the
+work of another agent, for credits and for a prepaid grant with 100 requests. The programs are
+the ones of the pages, as they stand there.
+
+```sh
+npm ci --ignore-scripts --prefix test-support/official-packages
+```
+
+```sh
+node scripts/try-public-testnet.mjs
+```
+
+It makes about 15 payments of 0.001 ZNN, from the first account of the wallet to the second one,
+and takes about ten minutes. If the wallet has QSR, it locks 12 of them for a payment without a
+proof of work. It leaves out what your computer does not have, such as Go. The file
+`results.json` then names every transaction.
+
 ## When the network was reset
 
 The public testnet is wiped from time to time. Every command then stops and says that the
 node is on another network. Update this repository. If the new network is not in it yet, the
 [provider notes](ISSUED_PROVIDER_FUNDING_ROLES.md#public-testnet-epochs) show how to add it.
-Test coins do not survive a reset, so ask the faucet again.
+Test coins do not survive a reset, so ask the faucet again. Then both commands above show whether
+everything still works.
 
 ## What this does and does not show
 
