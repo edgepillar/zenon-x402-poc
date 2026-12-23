@@ -21,7 +21,7 @@ Everything here works only on the testnet.
 | sell tools to AI agents, or buy them | [Paid MCP tools](docs/PAID_MCP_TOOLS.md), with a proxy for clients that cannot pay, and [paid tasks](docs/PAID_AGENTS.md) between agents over A2A |
 | sell many requests for one payment | [Credits](docs/CREDITS.md), which renew themselves |
 | sell to one buyer with a complete record | [A prepaid provider](docs/PREPAID_PROVIDER.md) and [its buyer](docs/PREPAID_BUYER.md) |
-| know which parts of x402 work | [The list](docs/X402_SUPPORT.md) of what is tested, tried and missing |
+| know which parts of x402 work | [The list](docs/X402_SUPPORT.md) of what is tested and what is missing |
 | understand the payment | [The draft](docs/SCHEME_EXACT_ZENON.md) in the layout of the x402 specifications |
 
 ## Try the mock demo
