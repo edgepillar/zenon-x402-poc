@@ -67,7 +67,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
 const client = new Client({ name: 'ordinary', version: '1.0.0' });
 await client.connect(new StdioClientTransport({ command: process.execPath, args: ${JSON.stringify(args)}, env: process.env }));
-const { content, isError } = await client.callTool({ name: '${name}', arguments: ${JSON.stringify(input)} });
+// A payment can take longer than the minute that this client waits by itself.
+const options = { timeout: 240_000 }, { content, isError } = await client.callTool({ name: '${name}', arguments: ${JSON.stringify(input)} }, undefined, options);
 await client.close();
 if (isError) throw new Error(content[0].text);
 console.log(content[0].text);

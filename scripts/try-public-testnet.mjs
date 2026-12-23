@@ -31,7 +31,7 @@ import { LISTEN, SHOW, axiosBuyer, honoAndFastify, mcpClient } from '../test-sup
 
 const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/';
 const PRICE = '100000', ENOUGH_QSR = 1_200_000_000n; // The Plasma of one payment.
-const PATIENCE_MS = 5 * 60_000; // One way to pay has to work in this time.
+const PATIENCE_MS = 8 * 60_000; // One way to pay has to work in this time.
 const PACKAGES = join(ROOT, 'test-support', 'official-packages', 'node_modules');
 const PYTHON = join(ROOT, 'test-support', 'official-python', '.venv', 'bin', 'python');
 const GO = join(ROOT, 'test-support', 'official-go');
