@@ -6,11 +6,11 @@ import { readFileSync, statSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
-import { json, text } from 'node:stream/consumers';
+import { buffer, json } from 'node:stream/consumers';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
 import { createLab, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { freePort } from '../test-support/issued-provider-native-fixture.mjs';
@@ -39,17 +39,22 @@ test('programs in any language pay through the proxy', { timeout: 120_000 }, asy
 
   // Everything goes to the seller and comes back, but nothing that belongs to one connection.
   const echo = createServer(tls, async (incoming, response) => {
-    const { method, url, headers: { host, 'x-question': question } } = incoming;
+    const { method, url, headers: { host, 'x-question': question, 'content-encoding': encoding } } = incoming;
+    const body = gunzipSync(await buffer(incoming)).toString();
     response.writeHead(201, { 'Content-Encoding': 'gzip', 'Set-Cookie': ['a=1', 'b=2'], 'X-Answer': 'yes' });
-    response.end(gzipSync(JSON.stringify({ method, url, host, question, body: await text(incoming) })));
+    response.end(gzipSync(JSON.stringify({ method, url, host, question, encoding, body })));
   });
   await new Promise(resolve => { echo.listen(0, '127.0.0.1', resolve); });
   t.after(() => echo.close());
   const host = `127.0.0.1:${echo.address().port}`;
-  const reply = await ask(`${address}https://${host}/ask?a=1&b=2`, { method: 'POST', headers: { 'X-Question': 'why' }, body: 'content' });
+  const reply = await ask(`${address}https://${host}/ask?a=1&b=2`, {
+    method: 'POST', headers: { 'X-Question': 'why', 'Content-Encoding': 'gzip' }, body: gzipSync('content'),
+  });
   assert.deepEqual([reply.statusCode, reply.headers['set-cookie'], reply.headers['x-answer']], [201, ['a=1', 'b=2'], 'yes']);
   assert.equal(reply.headers['content-encoding'], undefined);
-  assert.deepEqual(await json(reply), { method: 'POST', url: '/ask?a=1&b=2', host, question: 'why', body: 'content' });
+  assert.deepEqual(await json(reply), {
+    method: 'POST', url: '/ask?a=1&b=2', host, question: 'why', encoding: 'gzip', body: 'content',
+  });
 
   // Without the secret nobody can spend.
   assert.equal((await ask(`http://127.0.0.1:${PAYING_PROXY_PORT}/${'0'.repeat(32)}/${shop}`)).statusCode, 404);
