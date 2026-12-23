@@ -1,0 +1,58 @@
+{
+  "description": "The first payment that examples/first-payment.mjs made with coins on the public Zenon testnet. The official x402 client of this repository paid its official x402 server on the same computer.",
+  "limits": "Both accounts belong to one test wallet, and the coins have no value. The block and the momentum are what the public node wss://rpc.testnet.zenon.info/ returned after the payment. Anyone can ask it, or the explorer, until the testnet is reset.",
+  "software": {
+    "commit": "126ff755e3977455767d99ff4ef8da3f8b132a53",
+    "node": "26.15.0",
+    "x402Core": "2.23.0",
+    "sdk": "1.0.5"
+  },
+  "receipt": {
+    "network": "zenon:testnet",
+    "chain": {
+      "version": 1,
+      "chainIdentifier": "73404",
+      "genesisMomentumHash": "e4dbf88a917a8c3c283b854ff5e378a860b5c9949ab495f4ddf8d7fa58dd0a47"
+    },
+    "transaction": "0283ee71f1b0085e73935a237857bd647a39591f859bcaf4d65267c49e78af8f",
+    "payer": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+    "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+    "amount": "100000",
+    "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+    "paidAt": "2026-12-23T12:25:00.898Z"
+  },
+  "intentDigest": "1597dac8331104ab91fc21afd33cff30ab9bc60a097f5e690556fc24c518340f",
+  "block": {
+    "version": 1,
+    "chainIdentifier": 73404,
+    "blockType": 2,
+    "hash": "0283ee71f1b0085e73935a237857bd647a39591f859bcaf4d65267c49e78af8f",
+    "previousHash": "d0f8b5df96c49bf5279c5452efb170efcdc92d56f28b644f015ba3a2594d57cc",
+    "height": 2,
+    "momentumAcknowledged": {
+      "hash": "70cbd60ecc0f46e8ca05ea5f969a0d52146986fd1e45c3b31120987cb52639e0",
+      "height": 127475
+    },
+    "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+    "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+    "amount": "100000",
+    "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+    "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "data": "FZfayDMRBKuR/CGv0zz/MKubxgoJf15pBVb8JMUYNA8=",
+    "fusedPlasma": 0,
+    "difficulty": 34764000,
+    "nonce": "82780fe65e4be269",
+    "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+    "signature": "S0X8kPIVhmCT5DBYBUrYGMys3CzRND7KaI1xRAo6zCi5et8hbMKpiSgGs9whnRFY59gAhLI/Jm2czaJnEuUsBw=="
+  },
+  "momentum": {
+    "height": 127482,
+    "hash": "52d8272081539a5c92735115f6c3bd6ed5cbc78d4c102baa8e1cd2a02c6b90ec",
+    "timestamp": 1798028700
+  },
+  "times": {
+    "facilitatorReceivedThePayment": "2026-12-23T12:24:58.924Z",
+    "facilitatorSawItInTheMomentum": "2026-12-23T12:25:00.548Z",
+    "shopDelivered": "2026-12-23T12:25:00.837Z"
+  }
+}

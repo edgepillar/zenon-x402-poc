@@ -123,7 +123,16 @@ Test coins do not survive a reset, so ask the faucet again.
 
 The [test](../test/simple-commands.test.mjs) runs the first command, the server and both
 buyers against a synthetic node, which also plays the faucet. It interrupts the first
-command during a payment and starts it again. On 22 December 2026 the server and both
-buyers also ran on the public testnet with an empty wallet and with publishing blocked.
-The server refused the payments because of the missing balance. A successful payment is
-not the G1 acceptance of the prepaid API credit product. See the [roadmap](ROADMAP.md).
+command during a payment and starts it again.
+
+On 23 December 2026 the first command made
+[this payment](https://explorer.testnet.zenon.info/transaction/0283ee71f1b0085e73935a237857bd647a39591f859bcaf4d65267c49e78af8f)
+with coins from the faucet. It took two and a half minutes from an empty folder to the
+receipt. The shop delivered 1.9 seconds after its facilitator had received the payment,
+because the next momentum was near. That can take ten seconds. The
+[record](evidence/first-payment-2026-12-23.json) has the block, and a
+[test](../test/first-payment-record.test.mjs) checks our rules against it.
+
+One person owned both sides, and test coins have no value. So the payment shows that the
+software works on the real network, not that somebody bought something. It is also not the
+G1 acceptance of the prepaid API credit product. See the [roadmap](ROADMAP.md).

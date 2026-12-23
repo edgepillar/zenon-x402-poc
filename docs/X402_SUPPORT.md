@@ -31,9 +31,9 @@ node. The tests use version 2.23.0 of the official packages for JavaScript, 2.32
 | Public facilitators, such as the one of x402.org | No, none of them has added it | |
 | Shops in Java | No. The official Java package speaks only version 1 of x402 | |
 
-Two things are missing outside of the code:
+On 23 December 2026 the official client also paid an official server with coins, on the public
+testnet: [this transaction](https://explorer.testnet.zenon.info/transaction/0283ee71f1b0085e73935a237857bd647a39591f859bcaf4d65267c49e78af8f).
+[One command](PUBLIC_TESTNET_PAYMENT.md) does the same for you.
 
-- **A real payment.** [One command](PUBLIC_TESTNET_PAYMENT.md) makes one on the public testnet. So
-  far, nobody has run it with coins.
-- **A place in the specification.** The [draft](SCHEME_EXACT_ZENON.md) is complete, but nobody has
-  proposed it to the x402 project.
+One thing is missing outside of the code: a place in the specification. The
+[draft](SCHEME_EXACT_ZENON.md) is complete, but nobody has proposed it to the x402 project.
