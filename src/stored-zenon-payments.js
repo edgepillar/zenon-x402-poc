@@ -44,9 +44,9 @@ export class StoredZenonPayments {
     if (capabilities) Object.defineProperty(this, 'paymentCapabilities', capabilities);
   }
 
-  #find({ url }, { payTo }) {
+  #find({ url }, offer) {
     // Tools of different MCP servers can have the same address.
-    const path = join(this.#folder, `${sha256Hex(url.startsWith('mcp:') ? `${url} ${payTo}` : url)}.json`);
+    const path = join(this.#folder, `${sha256Hex(url.startsWith('mcp:') ? `${url} ${offer.payTo}` : url)}.json`);
     return { path, stored: existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null };
   }
 
