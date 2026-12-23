@@ -1,10 +1,11 @@
 import { createHash, createPublicKey, sign } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { canonicalJson } from './canonical.js';
 import {
   createServiceCreditCapabilitySigningBytes, deriveServiceCreditCapabilityCommitment,
 } from './service-credit-capability.js';
-import { SERVICE_CREDIT_HTTP_PATH, SERVICE_CREDIT_HTTP_ROUTE_ID } from './service-credit-http.js';
+import { REQUEST_START_WINDOW_MS, SERVICE_CREDIT_HTTP_PATH, SERVICE_CREDIT_HTTP_ROUTE_ID } from './service-credit-http.js';
 import { captureServiceCreditOriginalFundingGrantQuery } from './service-credit-original-funding-grant.js';
 import {
   captureOriginalFundingGrantHttpResponse, captureOriginalFundingGrantRoute, createOriginalFundingGrantWireRequest,
@@ -15,6 +16,7 @@ import {
   parseZenonFundingProviderAttestationAuthorityRecord,
 } from './service-credit-zenon-funding-provider-attestation.js';
 
+const ATTEMPTS = 3;
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 const digest = (domain, value) => `sha256:${sha256(`${domain}\0${canonicalJson(value)}`)}`;
 
@@ -148,12 +150,23 @@ export class PrepaidBuyer {
     return record;
   }
 
+  /**
+   * Uses one request and returns its result. A request counts once, however often it is sent. So
+   * this sends it again while the provider is busy, for example with too many in one second.
+   */
   async request(grantId, requestId) {
     const url = new URL(SERVICE_CREDIT_HTTP_PATH, this.#offer.resourceUrl);
-    const reply = await fetch(url, {
-      method: 'POST', headers: { Authorization: authorizeServiceRequest(this.#capabilityKey, grantId, requestId) },
-    });
-    if (reply.status !== 200) throw new Error(`the provider did not serve ${requestId} (${reply.status})`);
-    return reply.json();
+    for (let attempt = 1; ; attempt += 1) {
+      const reply = await fetch(url, {
+        method: 'POST', headers: { Authorization: authorizeServiceRequest(this.#capabilityKey, grantId, requestId) },
+      });
+      if (reply.status === 200) return reply.json();
+      await reply.body?.cancel();
+      const { status } = reply;
+      if (status !== 503 || attempt === ATTEMPTS) {
+        throw Object.assign(new Error(`the provider did not serve ${requestId} (${status})`), { status });
+      }
+      await sleep(REQUEST_START_WINDOW_MS + 100);
+    }
   }
 }
