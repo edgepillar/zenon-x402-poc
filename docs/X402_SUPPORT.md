@@ -3,15 +3,14 @@
 x402 has a specification and official packages. This list says which parts of them work with ZNN
 today. Everything here is limited to the testnet.
 
-**Test** means that a test of this repository runs it after every change. **Tried** means that it
-ran once, on 23 December 2026, with version 2.35.0 of the official packages. Both use a synthetic
-Zenon node.
+**Test** means that a test of this repository runs it after every change, with a synthetic Zenon
+node. The tests use version 2.23.0 of the official packages for JavaScript, 2.32.0 for Python and
+2.35.0 for Go. On 23 December 2026 the programs also ran with 2.35.0 for JavaScript.
 
 | Part of x402 | Works with ZNN | Proof |
 | --- | --- | --- |
 | Shops with Express or plain Node | [Yes](OFFICIAL_X402_SERVER.md) | Test |
-| Shops with Hono or Fastify | Yes, with the same scheme and facilitator | Test |
-| Shops with Next | Yes, in the same way | Tried |
+| Shops with Hono, Fastify or Next | Yes, with the same scheme and facilitator | Test |
 | Shops in Python with Flask or FastAPI | [Yes](PYTHON_X402_SERVER.md) | Test |
 | Shops in Go | [Yes](GO_X402_SERVER.md) | Test |
 | Buyers with `fetch` | [Yes](OFFICIAL_X402_CLIENT.md) | Test |
