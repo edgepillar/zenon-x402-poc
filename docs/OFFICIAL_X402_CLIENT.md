@@ -43,7 +43,8 @@ node node_modules/zenon-x402-poc/examples/settings.mjs .env
   proxy](OFFICIAL_X402_SERVER.md#behind-a-proxy) and not know its own address.
 - **Waiting.** A payment takes about ten seconds, until the next momentum. A wallet without
   fused Plasma first computes a [proof of work](PUBLIC_TESTNET_PAYMENT.md#the-proof-of-work).
-  That takes a few seconds on a laptop, and your program goes on meanwhile.
+  That takes a few seconds on a laptop, and your program goes on meanwhile. After each payment,
+  the wallet prepares the work for the next one.
   [Fused QSR](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet) makes this work unnecessary.
 - **Lost replies.** If a shop uses the extension `payment-identifier` of x402, each payment gets
   an identifier. The shop can then repeat its reply, also after a restart of your program.
