@@ -47,8 +47,11 @@ test('each program finds the first good nonce, as the sha3 of Node does', t => {
   for (const [name, program] of Object.entries(programs)) {
     const search = open(program);
     for (let round = 0; round < 30; round += 1) {
-      // The third start goes past the end of the numbers of 8 bytes.
-      const hash = randomBytes(32), target = targetOf(50);
+      const target = targetOf(50);
+      let hash;
+      // The last number of 8 bytes also means that there is no good nonce, so it must not be one here.
+      do hash = randomBytes(32); while (sha3(toBytes(-1n), hash).readBigUInt64LE() >= target);
+      // The third start goes past the end of these numbers.
       const start = round === 2 ? 2n ** 64n - 4n : randomBytes(8).readBigUInt64LE();
       let expected = start;
       while (sha3(toBytes(expected), hash).readBigUInt64LE() < target) expected += 1n;
