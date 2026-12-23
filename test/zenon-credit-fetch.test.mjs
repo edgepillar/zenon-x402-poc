@@ -16,7 +16,6 @@ const replies = await Promise.all(process.argv.slice(2).map(async about => {
   } catch (error) { return [error.message]; }
 }));
 console.log('RESULT', JSON.stringify(replies));
-process.exit();
 `;
 
 test('the program of the page buys credits when it needs them, within its limits', { timeout: 120_000 }, async t => {

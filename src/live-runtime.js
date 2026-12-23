@@ -273,6 +273,22 @@ export class SeparateSdkConnections {
   }
 }
 
+/**
+ * Calls the SDK's `initialize`. The SDK starts a timer for its timeout and never clears it,
+ * which would keep every program alive for some seconds after its last connection. Callers
+ * have a deadline of their own, so nothing needs this timer. It starts before `connect`
+ * returns, and so nothing else can start one here.
+ */
+export function connectSdk(connect) {
+  const start = globalThis.setTimeout;
+  globalThis.setTimeout = (...call) => {
+    const timer = start(...call);
+    timer.unref?.();
+    return timer;
+  };
+  try { return connect(); } finally { globalThis.setTimeout = start; }
+}
+
 // The only runtime application code should use for the process-global SDK.
 export const liveSdkRuntime = new LiveSdkRuntime();
 

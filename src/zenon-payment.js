@@ -15,6 +15,7 @@ import {
   validateZenonChainProfile,
 } from './x402-wire.js';
 import {
+  connectSdk,
   LIVE_RPC_OUTCOMES,
   LIVE_RUNTIME_ERROR_CODES,
   liveSdkRuntime,
@@ -1097,9 +1098,7 @@ async function withOwnedZenonSession({
       try {
         await runRead(scope, zenon, rpcTimeoutMs, 'zenon.initialize', () => {
           checkEntry();
-          // The SDK never clears its connection timer, which keeps the process
-          // alive. Let it end soon after our own deadline, not after 30 seconds.
-          return zenon.initialize(rpcUrl, rpcTimeoutMs + 1_000, runtime.socketOptions);
+          return connectSdk(() => zenon.initialize(rpcUrl, rpcTimeoutMs + 1_000, runtime.socketOptions));
         });
         checkEntry();
       } catch (error) {

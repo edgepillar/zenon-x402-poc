@@ -3,8 +3,9 @@
 //   node examples/first-payment.mjs
 //
 // It makes a test wallet, waits for free test coins and receives them. Then it starts a shop
-// on this computer and buys from it with the official x402 client. All its files are in `.runtime/first-payment`. Started again, it continues or
-// pays once more. See docs/PUBLIC_TESTNET_PAYMENT.md.
+// on this computer and buys from it with the official x402 client. All its files are in
+// `.runtime/first-payment`. Started again, it continues or pays once more. See
+// docs/PUBLIC_TESTNET_PAYMENT.md.
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -153,7 +154,4 @@ try {
 } catch (error) {
   console.error(`Stopped: ${messageOf(error)}. Start the command again to continue. It does not pay twice for one purchase.`);
   process.exitCode = 1;
-} finally {
-  // A connection of the SDK would keep the process alive for some more seconds.
-  process.exit();
 }

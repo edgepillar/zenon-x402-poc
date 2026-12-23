@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  connectSdk,
   LIVE_RPC_OUTCOMES,
   LIVE_RUNTIME_ERROR_CODES,
   LiveSdkRuntime,
@@ -221,4 +222,17 @@ test('no new live SDK session begins after poisoning', async () => {
     },
   );
   assert.equal(began, false);
+});
+
+test('a timer that the SDK forgets does not keep a program alive', () => {
+  const start = globalThis.setTimeout;
+  let timer;
+  assert.equal(connectSdk(() => {
+    timer = setTimeout(() => {}, 60_000);
+    return 'connected';
+  }), 'connected');
+  assert.deepEqual([timer.hasRef(), globalThis.setTimeout], [false, start]);
+  clearTimeout(timer);
+  assert.throws(() => connectSdk(() => { throw new Error('refused'); }), { message: 'refused' });
+  assert.equal(globalThis.setTimeout, start);
 });

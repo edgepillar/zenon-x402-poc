@@ -23,7 +23,6 @@ for (const [url, init] of JSON.parse(process.argv[2])) {
     console.log('RESULT', JSON.stringify([reply.status, await reply.text()]));
   } catch (error) { console.log('RESULT', JSON.stringify([error.name, error.message])); }
 }
-process.exit();
 `;
 
 /** Answers each request with the next step. A step gets the request, its body and its payment. */
