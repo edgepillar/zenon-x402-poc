@@ -2,17 +2,24 @@
   "description": "The official packages that the pages about x402 use. Only test/official-packages.test.mjs needs them.",
   "private": true,
   "dependencies": {
+    "@hono/node-server": "2.1.13",
     "@modelcontextprotocol/sdk": "1.32.3",
     "@types/node": "24.19.5",
+    "@x402/axios": "2.23.0",
     "@x402/core": "2.23.0",
     "@x402/evm": "2.23.0",
     "@x402/express": "2.23.0",
+    "@x402/fastify": "2.23.0",
     "@x402/fetch": "2.23.0",
+    "@x402/hono": "2.23.0",
     "@x402/mcp": "2.23.0",
+    "axios": "1.23.0",
     "express": "5.3.0",
+    "fastify": "5.12.10",
+    "hono": "4.13.28",
     "typescript": "7.1.2",
     "viem": "2.48.11",
-    "zod": "3.25.76",
-    "x402-core-newer": "npm:@x402/core@2.35.0"
+    "x402-core-newer": "npm:@x402/core@2.35.0",
+    "zod": "3.25.76"
   }
 }
