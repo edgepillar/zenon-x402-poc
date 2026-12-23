@@ -66,7 +66,7 @@ export class StoredZenonPayments {
     if (await this.#mayBePublished(stored)) {
       throw new Error(`The offer has changed since the payment in ${path}. Ask the seller before you delete it to pay anew`);
     }
-    await this.#limits?.finish(path, { success: false });
+    await this.#limits?.finish(path);
     rmSync(path);
     return null;
   }
@@ -120,7 +120,7 @@ export class StoredZenonPayments {
     }
     const path = this.unfinished(payment);
     if (path === null) return;
-    await this.#limits?.finish(path, receipt);
+    await this.#limits?.finish(path);
     rmSync(path);
   }
 }
