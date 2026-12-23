@@ -4,6 +4,8 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { request } from 'node:https';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
@@ -299,11 +301,37 @@ test('a provider stops when its offer expires without a payment', { timeout: 120
   const { shop, setUp, run } = await createShop(t), file = join(shop, 'provider.json');
   await setUp();
   const profile = JSON.parse(readFileSync(file, 'utf8'));
-  profile.funding.terms.expiresAt = Date.now() + 4_000;
-  writeFileSync(file, canonicalJson(profile));
   const expired = [1, 'Provider stopped: the offer expired without a payment. Set up a new provider\n'];
+  // Before the start, during it, while the provider waits, and at the next start.
+  for (const milliseconds of [0, 300, 8_000]) {
+    profile.funding.terms.expiresAt = Date.now() + milliseconds;
+    writeFileSync(file, canonicalJson(profile));
+    assert.deepEqual(await run().exit, expired, String(milliseconds));
+  }
   assert.deepEqual(await run().exit, expired);
-  assert.deepEqual(await run().exit, expired);
+});
+
+test('without a proxy, one visitor gets only a few connections', { timeout: 120_000 }, async t => {
+  const { origin, port, cert, setUp, run } = await createShop(t);
+  // As on a public address, but nobody else can connect.
+  await setUp({ behindProxy: false });
+  const provider = run();
+  await provider.report('Waiting for the payment');
+  const ask = () => new Promise(resolve => {
+    request(`${origin}/funding`, { method: 'POST', ca: cert, agent: false }, reply => resolve(reply.resume().statusCode))
+      .once('error', ({ code }) => resolve(code)).end();
+  });
+  const idle = Array.from({ length: 8 }, () => connect({ host: '127.0.0.1', port }));
+  await Promise.all(idle.map(socket => new Promise(resolve => { socket.once('connect', resolve).on('error', () => {}); })));
+  assert.equal(await ask(), 'ECONNRESET');
+  idle[0].destroy();
+  let status;
+  while ((status = await ask()) === 'ECONNRESET') await sleep(50);
+  assert.equal(status, 402);
+  for (const socket of idle) socket.destroy();
+  provider.kill('SIGTERM');
+  await provider.report('Closed');
+  assert.deepEqual(await provider.exit, [0, '']);
 });
 
 test('mistakes in the settings are explained', { timeout: 120_000 }, async t => {
@@ -312,6 +340,8 @@ test('mistakes in the settings are explained', { timeout: 120_000 }, async t => 
   await assert.rejects(setUp({ payTo: `${PAYEE.slice(0, -1)}7` }), refused('The setting "payTo" must be a Zenon address'));
   await assert.rejects(setUp({ requests: 10 }), refused('The setting "requests" must be a number from 100 to 10000'));
   await assert.rejects(setUp({ confirmations: 1 }), refused('The setting "confirmations" must be a number from 2 to 30'));
+  await assert.rejects(setUp({ listen: 'localhost' }), refused('The setting "listen" must be an IP address of this computer'));
+  await assert.rejects(setUp({ behindProxy: 'no' }), refused('The setting "behindProxy" must be true or false'));
   await assert.rejects(setUp({ discount: 1 }), refused('Unknown setting "discount"'));
   await setUp();
   const provider = run();

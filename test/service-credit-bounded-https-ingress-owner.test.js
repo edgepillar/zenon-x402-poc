@@ -41,6 +41,7 @@ const RENEWABLE_LIMITS = Object.freeze({
   metricsCounterLimit: Number.MAX_SAFE_INTEGER,
   startPeriodMs: START_PERIOD_MS,
 });
+const CLIENT_LIMITS = Object.freeze({ maxSocketsPerClient: 1, maxConnectionStartsPerClient: 2 });
 
 const INVALID_CONFIGURATION =
   'SERVICE_CREDIT_BOUNDED_HTTPS_INGRESS_OWNER_INVALID_CONFIGURATION';
@@ -580,12 +581,21 @@ test('all operating bounds are explicit and invalid defensive or cross-layer rel
     { ...RENEWABLE_LIMITS, startPeriodMs: 1_000.5 },
     { ...RENEWABLE_LIMITS, startPeriodMs: undefined },
     { ...RENEWABLE_LIMITS, extra: 1 },
+    // The limits of one client come together, need a period and fit into those of all clients.
+    { ...LIMITS, ...CLIENT_LIMITS },
+    { ...RENEWABLE_LIMITS, maxSocketsPerClient: 1 },
+    { ...RENEWABLE_LIMITS, maxConnectionStartsPerClient: 1 },
+    { ...RENEWABLE_LIMITS, ...CLIENT_LIMITS, maxSocketsPerClient: 0 },
+    { ...RENEWABLE_LIMITS, ...CLIENT_LIMITS, maxSocketsPerClient: 2 },
+    { ...RENEWABLE_LIMITS, maxConcurrentSockets: 2, maxSocketsPerClient: 2, maxConnectionStartsPerClient: 1 },
+    { ...RENEWABLE_LIMITS, ...CLIENT_LIMITS, maxConnectionStartsPerClient: 3 },
   ]) {
     assert.throws(
       () => createServiceCreditBoundedHttpsIngressOwner({ ...base, limits }),
       error => exactError(error, INVALID_CONFIGURATION),
     );
   }
+  createServiceCreditBoundedHttpsIngressOwner({ ...base, limits: { ...RENEWABLE_LIMITS, ...CLIENT_LIMITS } });
 });
 
 test('input mutation after construction cannot alter the captured origin, targets or limits', async () => {

@@ -1229,6 +1229,15 @@ function createBoundedHttpsIngressOwner(options, officialProfile, originalGrantR
     setAdd(allowedTargets, requestTargets[index]);
   }
 
+  const clientLimits = OBJECT_HAS_OWN(limits, 'maxSocketsPerClient')
+    ? {
+      clientLimits: OBJECT_FREEZE({
+        maxSockets: limits.maxSocketsPerClient,
+        maxConnectionStarts: limits.maxConnectionStartsPerClient,
+        periodMs: limits.startPeriodMs,
+      }),
+    }
+    : {};
   const serverOptions = OBJECT_FREEZE({
     minVersion: 'TLSv1.3',
     maxVersion: 'TLSv1.3',
@@ -1247,6 +1256,7 @@ function createBoundedHttpsIngressOwner(options, officialProfile, originalGrantR
     maxRequestsPerSocket: 1,
     maxConnections: limits.maxConcurrentSockets,
     timeout: limits.idleSocketDeadlineMs,
+    ...clientLimits,
   });
 
   let phase = PHASE.DORMANT;

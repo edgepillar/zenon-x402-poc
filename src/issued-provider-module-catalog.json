@@ -2715,20 +2715,20 @@
     },
     {
       "path": "src/service-credit-bounded-https-ingress-limits.js",
-      "bytes": 3041,
-      "sha256": "2a2ea36a3c62b6b1c12aa745395c0b99e3c2fdb762843b2651ca72d2e199ca81",
+      "bytes": 3593,
+      "sha256": "d1c2ec259d819c32251ecf4717f2b867c7cd778f411baf283cafbf11e2e17174",
       "format": "module"
     },
     {
       "path": "src/service-credit-bounded-https-ingress-owner.js",
-      "bytes": 144910,
-      "sha256": "1901a2bbb8618818dc9e30c3a0e17ae71032084c0584a4fe51094ad1593fc93a",
+      "bytes": 145224,
+      "sha256": "b25b6a239863eb1423e7401602753bc0f4fc14a50b15466b9452ce3dea2d438e",
       "format": "module"
     },
     {
       "path": "src/service-credit-bounded-node-https-server-factory.js",
-      "bytes": 28395,
-      "sha256": "34c0cc6213993953421b71e582cf5ac3d59ae7443a8bb9895f35cde4f3441919",
+      "bytes": 31869,
+      "sha256": "1789ee780c1bd04450b6a068a0fb6f958024e0a421689610c3e586e5015f9497",
       "format": "module"
     },
     {

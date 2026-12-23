@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Address, ZNN_ZTS } from 'znn-typescript-sdk';
 
@@ -17,7 +18,8 @@ import { SettlementJournal } from './settlement-journal.js';
  * reply to a payment has a minute for the settlement and its first momentum.
  */
 export function createIssuedProviderProfile({
-  directory, name, origin, listen = '127.0.0.1', payTo, amount, requests, expiresAt, confirmations,
+  directory, name, origin, listen = '127.0.0.1', behindProxy = listen === '127.0.0.1', payTo, amount, requests, expiresAt,
+  confirmations,
   buyer: { address, capabilityPublicKey },
   chain: { chainProfile, selection, rpcUrl, rpcTimeoutMs },
   authorityRecord,
@@ -95,6 +97,8 @@ export function createIssuedProviderProfile({
         maxConcurrentRequests: 8,
         maxRequestStarts: 1_000,
         startPeriodMs: 60_000,
+        // Behind a proxy, all clients have the same address.
+        ...behindProxy ? {} : { maxSocketsPerClient: 8, maxConnectionStartsPerClient: 500 },
         tlsHandshakeDeadlineMs: 10_000,
         headerDeadlineMs: 10_000,
         requestResponseDeadlineMs: 60_000,
@@ -134,18 +138,22 @@ const RULES = {
   amount: [value => /^[1-9][0-9]{0,76}$/.test(value), 'the price as a string of atomic units'],
   requests: [integer(100, 10_000), 'a number from 100 to 10000'],
   hours: [integer(1, 24 * 365), 'a number of hours'],
-  confirmations: [integer(2, 30), 'a number from 2 to 30'],
   buyer: [value => address(value?.address) && /^[\w-]{43}$/.test(value?.capabilityPublicKey), 'the "address" and "capabilityPublicKey" of the buyer'],
 };
-const DEFAULTS = { confirmations: 3 };
+const OPTIONAL = {
+  confirmations: [integer(2, 30), 'a number from 2 to 30'],
+  listen: [value => isIP(value) !== 0, 'an IP address of this computer'],
+  behindProxy: [value => typeof value === 'boolean', 'true or false'],
+};
 
 function checkSettings(input) {
-  const settings = { ...DEFAULTS, ...input };
-  for (const key of Object.keys(settings)) if (!Object.hasOwn(RULES, key)) throw new Error(`Unknown setting "${key}"`);
-  for (const [key, [accepts, expected]] of Object.entries(RULES)) {
-    if (!accepts(settings[key])) throw new Error(`The setting "${key}" must be ${expected}`);
+  const rules = { ...RULES, ...OPTIONAL };
+  for (const key of Object.keys(input)) if (!Object.hasOwn(rules, key)) throw new Error(`Unknown setting "${key}"`);
+  for (const [key, [accepts, expected]] of Object.entries(rules)) {
+    if (!Object.hasOwn(input, key) && Object.hasOwn(OPTIONAL, key)) continue;
+    if (!accepts(input[key])) throw new Error(`The setting "${key}" must be ${expected}`);
   }
-  return settings;
+  return { confirmations: 3, ...input };
 }
 
 /**

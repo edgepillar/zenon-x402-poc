@@ -323,6 +323,11 @@ All top-level fields are required:
   flood can still delay other clients, but the listener serves them again in the
   next period. It requires `metricsCounterLimit` 9007199254740991, because the
   counters cover the whole process. Set it for a provider that others can reach.
+  With a period, `maxSocketsPerClient` and `maxConnectionStartsPerClient` keep one
+  client from using up what all clients share. A client is an IPv4 address or an
+  IPv6 network of 64 bits. A refused connection ends before TLS and does not count
+  against the budgets. Leave both out behind a proxy, where all clients have the
+  same address. They do not help against an attack from many addresses.
   FRESH needs room for four headers on the funding POST and five on
   the subsequent grant lookup. Before reading TLS material the provider
   checks both header sets against the per-request byte limit. The estimate

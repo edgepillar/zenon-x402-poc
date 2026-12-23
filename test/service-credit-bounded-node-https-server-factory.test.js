@@ -13,11 +13,12 @@ import {
 import { Server as HttpsServer } from 'node:https';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { connect as connectTcp, createServer as createNetServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect as connectTls } from 'node:tls';
 
 import {
+  clientOf,
   createServiceCreditBoundedNodeHttpsServerFactory,
 } from '../src/service-credit-bounded-node-https-server-factory.js';
 import {
@@ -322,7 +323,7 @@ function waitForObservedEvent(setup) {
 
 function tlsHttpExchange(port, cert, requestText = (
   'GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n'
-), responseDeadlineMs = null) {
+), responseDeadlineMs = null, localAddress = undefined) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let socket;
@@ -338,6 +339,7 @@ function tlsHttpExchange(port, cert, requestText = (
       socket = connectTls({
         host: '127.0.0.1',
         port,
+        localAddress,
         ca: cert,
         rejectUnauthorized: true,
         ALPNProtocols: ['http/1.1'],
@@ -1010,6 +1012,102 @@ test('listener-stop at the connection-start budget preserves accepted TLS progre
   assert.deepEqual(closeResult, { status: 'CLOSED' });
   assert.deepEqual(downstreamEvents, ['handle', 'close']);
   assert.equal(owner.snapshotMetrics().closeClean, 1);
+});
+
+// Another address from which this computer can reach itself.
+const OTHER_ADDRESS = process.platform === 'linux'
+  ? '127.0.0.2'
+  : Object.values(networkInterfaces()).flat().find(({ family, internal }) => family === 'IPv4' && !internal)?.address;
+
+test('an IPv6 network counts as one client', () => {
+  for (const [client, ...addresses] of [
+    ['192.0.2.7', '192.0.2.7', '::ffff:192.0.2.7'],
+    ['2001:db8:1:2', '2001:db8:1:2:3:4:5:6', '2001:db8:1:2::1', '2001:db8:1:2:ffff::'],
+    ['2001:db8:0:0', '2001:db8::1', '2001:db8::1:2:3:4'],
+    ['2001:0:5:6', '2001::5:6:7:8:9:a'],
+    ['0:0:0:0', '::1', '::'],
+    ['fe80:0:0:0', 'fe80::1%en0'],
+    ['', undefined, ''],
+  ]) for (const address of addresses) assert.equal(clientOf(address), client, address);
+});
+
+test('one client cannot keep another one out', { timeout: 20_000, skip: OTHER_ADDRESS === undefined }, async t => {
+  const port = await reservePort();
+  const clientCert = Buffer.from(material.cert);
+  const owner = createServiceCreditBoundedHttpsIngressOwner({
+    origin: 'https://127.0.0.1',
+    requestTargets: Object.freeze(['/service']),
+    generation: Object.freeze({ generationId: 'focused.native.client.limit', generationVersion: 1 }),
+    limits: Object.freeze({
+      maxHeaderBytes: 4096,
+      maxHeaderCount: 32,
+      maxConcurrentSockets: 8,
+      maxConnectionStarts: 1_000,
+      maxConcurrentRequests: 8,
+      maxRequestStarts: 1_000,
+      startPeriodMs: 3_000,
+      maxSocketsPerClient: 2,
+      maxConnectionStartsPerClient: 4,
+      tlsHandshakeDeadlineMs: 15_000,
+      headerDeadlineMs: 15_000,
+      requestResponseDeadlineMs: 15_000,
+      idleSocketDeadlineMs: 15_000,
+      startDeadlineMs: 1_000,
+      closeGraceMs: 15_000,
+      metricsCounterLimit: Number.MAX_SAFE_INTEGER,
+    }),
+    downstream: Object.freeze({
+      handle: Object.freeze((_request, response, _context, completion) => {
+        response.statusCode = 204;
+        response.end();
+        completion.success();
+      }),
+      close: Object.freeze(completion => { completion.success(); }),
+    }),
+    deadlineRuntime: Object.freeze({
+      schedule: Object.freeze((callback, milliseconds) => setTimeout(callback, milliseconds)),
+      cancel: Object.freeze(handle => {
+        clearTimeout(handle);
+        return true;
+      }),
+    }),
+    httpsServerFactory: createServiceCreditBoundedNodeHttpsServerFactory(factoryConfiguration(port, material)),
+  });
+  assert.deepEqual(await owner.start(), { status: 'LISTENING' });
+  const ask = localAddress => tlsHttpExchange(
+    port, clientCert, 'POST /service HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n', 5_000, localAddress,
+  ).then(reply => reply.subarray(0, 12).toString('ascii'), () => 'refused');
+  /** A connection that never starts TLS. Resolves once the server has closed it. */
+  const hold = () => {
+    const socket = connectTcp({ host: '127.0.0.1', port });
+    t.after(() => socket.destroy());
+    socket.on('error', () => {});
+    return { socket, closed: new Promise(resolve => { socket.once('close', resolve); }) };
+  };
+
+  // The first client takes all that it can get, and keeps on trying.
+  const held = [hold(), hold()];
+  await Promise.all(held.map(({ socket }) => new Promise(resolve => { socket.once('connect', resolve); })));
+  const flood = async () => { for (let round = 0; round < 40; round += 1) await hold().closed; };
+  const visits = async () => { for (let round = 0; round < 3; round += 1) assert.equal(await ask(OTHER_ADDRESS), 'HTTP/1.1 204'); };
+  await Promise.all([flood(), flood(), visits()]);
+  assert.equal(await ask('127.0.0.1'), 'refused');
+  assert.equal(owner.snapshotMetrics().connectionsRejected, 81);
+  assert.equal(owner.snapshotMetrics().tlsRejected, 0);
+
+  // It may come back with fewer connections, but not more often than its share of a period.
+  for (const { socket } of held) socket.destroy();
+  while (owner.snapshotMetrics().tlsRejected < 2) await new Promise(resolve => { setTimeout(resolve, 20); });
+  const replies = [];
+  while (!replies.includes('refused')) replies.push(await ask('127.0.0.1'));
+  assert.equal(replies.slice(0, -1).every(reply => reply === 'HTTP/1.1 204'), true, String(replies));
+  assert.equal(replies.length <= 5, true, String(replies));
+  assert.equal(await ask(OTHER_ADDRESS), 'HTTP/1.1 204');
+  while (await ask('127.0.0.1') === 'refused') await new Promise(resolve => { setTimeout(resolve, 200); });
+
+  assert.deepEqual(await owner.close(), { status: 'CLOSED' });
+  assert.equal(owner.snapshotMetrics().closeClean, 1);
+  clientCert.fill(0);
 });
 
 test('occupied fixed bind yields bounded ingress uncertainty without fabricated terminal evidence', async t => {

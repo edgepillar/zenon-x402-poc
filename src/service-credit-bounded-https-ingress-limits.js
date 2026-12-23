@@ -11,13 +11,15 @@ const FIELDS = F([
   'requestResponseDeadlineMs', 'idleSocketDeadlineMs', 'startDeadlineMs', 'closeGraceMs',
   'metricsCounterLimit',
 ]);
-// The only optional field. It renews both start budgets after each period.
+// Optional. The period renews both start budgets. The other two belong together and need
+// a period. They keep a single client from using up what all clients share.
 const PERIOD = 'startPeriodMs', PERIODIC_FIELDS = F([...FIELDS, PERIOD]);
+const CLIENT = 'maxSocketsPerClient', CLIENT_FIELDS = F([...PERIODIC_FIELDS, CLIENT, 'maxConnectionStartsPerClient']);
 const BOUNDS = F([
   F([512, 65536]), F([1, 256]), F([1, 10000]), F([1, 1000000]),
   F([1, 10000]), F([1, 1000000]), F([1, 60000]), F([1, 60000]),
   F([1, 60000]), F([1, 60000]), F([1, 60000]), F([1, 60000]), F([1, MAX_INTEGER]),
-  F([1000, 86400000]),
+  F([1000, 86400000]), F([1, 10000]), F([1, 1000000]),
 ]);
 
 /**
@@ -34,7 +36,8 @@ export function captureServiceCreditBoundedHttpsIngressLimits(value) {
   if (arguments.length !== 1) return null;
   try {
     if (value === null || typeof value !== 'object' || PROXY(value) || P(value) !== OBJECT) return null;
-    const periodic = O(value, PERIOD), fields = periodic ? PERIODIC_FIELDS : FIELDS;
+    const shared = O(value, CLIENT), periodic = shared || O(value, PERIOD);
+    const fields = shared ? CLIENT_FIELDS : periodic ? PERIODIC_FIELDS : FIELDS;
     if (K(value).length !== fields.length) return null;
     const result = {};
     for (let i = 0; i < fields.length; i++) {
@@ -51,6 +54,9 @@ export function captureServiceCreditBoundedHttpsIngressLimits(value) {
         || result.requestResponseDeadlineMs > result.closeGraceMs
         || result.tlsHandshakeDeadlineMs > result.idleSocketDeadlineMs
         || (periodic && result.metricsCounterLimit !== MAX_INTEGER)
+        || (shared && (result.maxSocketsPerClient > result.maxConcurrentSockets
+          || result.maxConnectionStartsPerClient < result.maxSocketsPerClient
+          || result.maxConnectionStartsPerClient > result.maxConnectionStarts))
         || result.metricsCounterLimit < result.maxConnectionStarts + result.maxRequestStarts + 32) return null;
     return F(result);
   } catch { return null; }
