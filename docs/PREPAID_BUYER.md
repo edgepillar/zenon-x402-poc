@@ -34,7 +34,8 @@ node src/prepaid-buyer-cli.js buy my-purchase offer.json 100000
 
 The command pays only if the provider asks for exactly this offer: the price, the
 payee, the number of requests and the expiry. A wallet without fused Plasma first
-computes a proof of work, which takes about 15 seconds on average and sometimes a minute.
+computes a [proof of work](PUBLIC_TESTNET_PAYMENT.md#the-proof-of-work), which takes a few
+seconds on a laptop.
 After the payment the command waits about a minute until the provider activates the grant.
 
 If the command stops, start it again. It keeps the signed payment in the directory

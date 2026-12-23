@@ -123,10 +123,16 @@ care of both with the same payment. It also refuses an offer that names another 
 requests, which then need no waiting. A program had to buy each credit with code of its own.
 `createZenonCreditFetch` buys one when it is needed, within the limits of the wallet.
 
-**The proof of work no longer stops the buyer's program.** A wallet without fused Plasma
-computes one for each payment. The SDK did this on one processor, and the whole program
+**The proof of work takes seconds, and the buyer's program goes on.** A wallet without fused
+Plasma computes one for each payment. The SDK did this on one processor, and the whole program
 stood still. Now [all processors but one](../src/proof-of-work.js) compute it. On a busy
 laptop with six processors the average fell from 80 to 15 seconds.
+
+The first payment with coins took 75 seconds, and about one minute of that was still this work. So
+the search now has a [program of our own](../src/proof-of-work-program.js), which makes two or three
+tries at the same time. Depending on the
+[processor](PUBLIC_TESTNET_PAYMENT.md#the-proof-of-work), it is two to six times as fast as the one
+of the SDK.
 
 **The commands say what is wrong.** A missing `.env` file ended in
 `operator_trusted_local_devnet_execution_invalid`, and `npm run buyer` gave no reason at

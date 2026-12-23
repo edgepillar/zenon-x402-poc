@@ -17,10 +17,9 @@ else happens by itself: the command receives the coins, starts a shop on your co
 0.001 ZNN with the official x402 client and prints a link to the transaction in the public
 explorer. Both accounts belong to the same wallet, so the coins stay yours.
 
-Each block of a wallet without fused Plasma needs a proof of work. All processors but one
-compute it. That took about 15 seconds on average on a busy laptop with six, and the time
-varies a lot. If the command stops, start it again. It continues and does not pay twice for
-one purchase.
+Each block of a wallet without fused Plasma needs a [proof of work](#the-proof-of-work). It
+takes a few seconds on a laptop, and longer on a busy or small computer. If the command stops,
+start it again. It continues and does not pay twice for one purchase.
 
 The wallet, the certificate and the receipt are in `.runtime/first-payment`. Use this wallet
 only for tests, because its words are in a plain file there. The other guides can use it too:
@@ -47,6 +46,24 @@ of work and leave at once. 12 QSR are enough for one payment at a time:
 ```sh
 node examples/wallet.mjs fuse 12
 ```
+
+## The proof of work
+
+A payment without fused Plasma needs about 35 million tries on average. All processors but one
+make them, with a [program of our own](../src/proof-of-work-program.js). This is how many
+million tries each processor made in a second, next to the program of the SDK:
+
+| Processor | SDK | Ours | One payment with five free processors |
+| --- | --- | --- | --- |
+| Apple M1 | 1.2 | 5.7 | 1.2 seconds |
+| Apple M2 | 0.8 | 5.0 | 1.4 seconds |
+| ARM server | 0.8 | 4.4 | 1.6 seconds |
+| Intel Xeon 8573C | 1.6 | 3.4 | 2.1 seconds |
+| AMD EPYC 9V74 | 0.8 | 3.3 | 2.1 seconds |
+| Intel Core i7-8700B | 0.4 | 1.7 | 4.1 seconds |
+
+These are averages. The search is a matter of luck, so one of twenty takes three times as long.
+A small server with one processor needs about ten seconds. If it pays often, lock some QSR.
 
 ## Step by step
 

@@ -39,8 +39,8 @@ and shows how to get free test coins.
   fails. Only the query may be missing. The shop may be [behind a
   proxy](OFFICIAL_X402_SERVER.md#behind-a-proxy) and not know its own address.
 - **Waiting.** A payment takes about ten seconds, until the next momentum. A wallet without
-  fused Plasma first computes a proof of work. All processors but one do this, so it took
-  about 15 seconds on average on a busy laptop with six. Your program goes on meanwhile.
+  fused Plasma first computes a [proof of work](PUBLIC_TESTNET_PAYMENT.md#the-proof-of-work).
+  That takes a few seconds on a laptop, and your program goes on meanwhile.
   [Fused QSR](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet) makes this work unnecessary.
 - **Lost replies.** If a shop uses the extension `payment-identifier` of x402, each payment gets
   an identifier. The shop can then repeat its reply, also after a restart of your program.
