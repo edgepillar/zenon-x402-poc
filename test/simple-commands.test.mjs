@@ -139,7 +139,7 @@ test('payments do not wait for each other, and a node that is away stops none fo
     return pay();
   }));
   assert.deepEqual(outcomes.map(({ status }) => status), [200, 200, 200]);
-  assert.deepEqual(outcomes.map(({ transaction }) => transaction), node.published.slice(2).map(({ hash }) => hash));
+  assert.deepEqual(outcomes.map(({ transaction }) => transaction).sort(), node.published.slice(2).map(({ hash }) => hash).sort());
   await seller.stop();
   await facilitator.stop();
 });

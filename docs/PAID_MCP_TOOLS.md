@@ -4,11 +4,14 @@ An MCP server gives tools to AI agents. With the official x402 package for MCP i
 a payment for each call, and an agent can pay in ZNN without a person. This works only on the
 testnet.
 
-Both programs below need these packages:
+The programs below need these packages:
 
 ```sh
 npm install @x402/mcp@2.23.0 @x402/core@2.23.0 @modelcontextprotocol/sdk zod@3 github:edgepillar/zenon-x402-poc
 ```
+
+They also need the lines for the current public testnet from [.env.example](../.env.example).
+Save them as `network.env`.
 
 ## Sell a tool
 
@@ -17,13 +20,15 @@ Save this as `tools.mjs`, and write the address that receives the money into `pa
 ```js
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { HTTPFacilitatorClient } from '@x402/core/server';
 import { createPaymentWrapper, x402ResourceServer } from '@x402/mcp';
 import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
+import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
 import { z } from 'zod';
 
-const facilitator = new HTTPFacilitatorClient({ url: 'http://127.0.0.1:8403', timeoutMs: 90_000 });
-const payments = new x402ResourceServer(facilitator)
+// The standard output belongs to the protocol.
+console.log = console.error;
+
+const payments = new x402ResourceServer(createZenonFacilitator())
   .register('zenon:testnet', new ExactZenonServerScheme());
 await payments.initialize();
 const accepts = await payments.buildPaymentRequirements({
@@ -39,13 +44,8 @@ server.tool('report', 'Writes a report. Costs 0.001 ZNN.', { about: z.string() }
 await server.connect(new StdioServerTransport());
 ```
 
-The tool needs [the facilitator](OFFICIAL_X402_SERVER.md#the-facilitator), which checks the
-payments and sends them to the network. The facilitator takes its settings from
-[`.env`](PUBLIC_TESTNET_PAYMENT.md#step-by-step).
-
-```sh
-node node_modules/zenon-x402-poc/src/facilitator-cli.js
-```
+[The facilitator](OFFICIAL_X402_SERVER.md#the-facilitator) inside of this program checks the
+payments and sends them to the network.
 
 ## Buy it as an agent
 
@@ -65,20 +65,23 @@ const payer = new x402Client()
   .setSpendControls({ allowedAssets: [{ network, asset }] })
   .register(network, new ExactZenonScheme(wallet));
 const agent = new x402MCPClient(new Client({ name: 'agent', version: '1.0.0' }), payer, { autoPayment: true });
-await agent.connect(new StdioClientTransport({ command: process.execPath, args: ['tools.mjs'] }));
+await agent.connect(new StdioClientTransport({
+  command: process.execPath, args: ['--env-file=network.env', 'tools.mjs'],
+}));
 
 const { content } = await agent.callTool('report', { about: 'Zenon' }, { timeout: 120_000 });
 console.log(content[0].text);
 await agent.close();
 ```
 
-The wallet, its limits and its settings are those of the
-[page for buyers](OFFICIAL_X402_CLIENT.md). Give the words of a test wallet in
-`ZENON_MNEMONIC`:
+The wallet and its limits are those of the [page for buyers](OFFICIAL_X402_CLIENT.md). Give the
+words of a test wallet in `ZENON_MNEMONIC`:
 
 ```sh
-node --env-file=.env agent.mjs
+node --env-file=network.env agent.mjs
 ```
+
+The server gets none of the agent's settings, so it never sees the words of the wallet.
 
 - **Several calls at once.** Each call gets its own payment and its own reply. The wallet pays
   for one after the other.
@@ -134,11 +137,11 @@ await proxy.connect(new StdioServerTransport());
 Give your client this command instead of the one of the paid server, for example in Claude Code:
 
 ```sh
-claude mcp add reports -- node --env-file=.env paying-proxy.mjs node tools.mjs
+claude mcp add reports -- node --env-file=network.env --env-file=wallet.env paying-proxy.mjs node --env-file=network.env tools.mjs
 ```
 
-The client starts the program, so `ZENON_MNEMONIC` has to be in the `.env` file too. Use a
-wallet that has nothing but test coins.
+The client starts the program, so `ZENON_MNEMONIC` has to be in a file, here `wallet.env`. Use
+a wallet that has nothing but test coins.
 
 The model behind the client decides which tools it calls. The limits of the wallet are what
 keeps it from spending more, so choose them with care.

@@ -1,9 +1,9 @@
 // Sells credits with the official x402 server: one payment for many requests.
 //
-//   node src/facilitator-cli.js
 //   node examples/credits-server.mjs
 //
-// The settings are those of `npm run server`. See docs/CREDITS.md.
+// The settings are those of `npm run server`. With `FACILITATOR_PORT` it uses the facilitator
+// of `node src/facilitator-cli.js` instead of its own. See docs/CREDITS.md.
 import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { HTTPFacilitatorClient, x402HTTPResourceServer, x402ResourceServer } from '@x402/core/server';
@@ -15,6 +15,7 @@ import { X402Credits } from '../src/x402-credits.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { createListener, takePayment } from '../src/x402-node-http.js';
 import { acceptUsedPayments } from '../src/x402-paid-replies.js';
+import { createZenonFacilitator } from '../src/zenon-facilitator.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 
 explainFailures();
@@ -24,10 +25,11 @@ const requests = envInt('CREDIT_REQUESTS', 100);
 
 mkdirSync('.runtime', { recursive: true, mode: 0o700 });
 const credits = new X402Credits('.runtime/credits.sqlite');
-// The facilitator waits this long for a momentum. Its answer needs a little more.
+// The facilitator waits this long for a momentum. If it is another program, its answer
+// needs a little more.
 const maxTimeoutSeconds = envInt('ZENON_MAX_TIMEOUT_SECONDS', 60);
-const facilitator = new HTTPFacilitatorClient({
-  url: `http://127.0.0.1:${envInt('FACILITATOR_PORT', 8403)}`, timeoutMs: (maxTimeoutSeconds + 30) * 1000,
+const facilitator = env.FACILITATOR_PORT === undefined ? createZenonFacilitator() : new HTTPFacilitatorClient({
+  url: `http://127.0.0.1:${env.FACILITATOR_PORT}`, timeoutMs: (maxTimeoutSeconds + 30) * 1000,
 });
 const shop = new x402HTTPResourceServer(
   // The same payment always opens the same credit, so it may come again.
