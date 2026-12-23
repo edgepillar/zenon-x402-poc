@@ -144,6 +144,7 @@ laptop with six processors the average fell from 80 to 15 seconds.
 **The commands say what is wrong.** A missing `.env` file ended in
 `operator_trusted_local_devnet_execution_invalid`, and `npm run buyer` gave no reason at
 all. The usual mistakes now [get a sentence](src/explain-failure.js) that says what to do.
+A wallet without enough coins stops before its proof of work, which can take a minute.
 This includes the next reset of the public testnet, which stops every command. A
 [script](docs/ISSUED_PROVIDER_FUNDING_ROLES.md#public-testnet-epochs) then prints the entry
 for the new network.

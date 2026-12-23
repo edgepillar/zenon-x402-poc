@@ -54,10 +54,9 @@ for (const script of BUYERS) test(`${script} never pays twice, also when it is s
   const buy = () => start(script, [`https://127.0.0.1:${port}/paid`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath });
   const unfinished = () => readdirSync(join(directory, '.runtime', 'payments'));
 
-  // Nobody took the first payment, so the next start may sign another one.
+  // Without the money there is no payment, and no proof of work for one.
   node.setBalance(0n);
-  const refused = await buy().output();
-  assert.equal(refused.includes('HTTP status: 402'), true, refused.join('\n'));
+  assert.match(await buy().failure(), /The wallet does not have enough coins/);
   assert.deepEqual([node.published.length, unfinished()], [0, []]);
   node.setBalance(1n);
 
