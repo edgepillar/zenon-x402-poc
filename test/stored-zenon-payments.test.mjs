@@ -79,6 +79,7 @@ test('a refused payment, or one for an old offer, stays if the network may have 
     await assert.rejects(pay('2'), /^Error: The offer has changed since the payment in .*Ask the seller/);
     assert.deepEqual(await pay('1'), first);
   }
+  await payments.finish(first);
   wallet.isPublished = async payment => {
     assert.deepEqual(payment, first);
     return false;
@@ -91,25 +92,44 @@ test('a refused payment, or one for an old offer, stays if the network may have 
   assert.deepEqual(readdirSync(folder), []);
 });
 
-test('payments for several resources wait for each other', async t => {
+test('requests at the same time get a payment each and take turns', async t => {
   const wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder: createFolder(t) });
   const pay = name => payments.createPaymentPayload({ ...challengeOf(offer('1')), resource: { url: `${url}/${name}` } });
-  const attempts = ['a', 'a', 'b', 'c'].map(pay);
-  const first = await attempts[0];
-  assert.deepEqual(await attempts[1], first);
+  // The first two can have different contents, although their address is the same.
+  const attempts = ['a', 'a', 'b'].map(pay), first = await attempts[0];
+  // The first payment exists already, but its request still runs.
+  attempts.push(pay('a'));
   await sleep(700);
   assert.equal(wallet.signed, 1);
-  // The first one can be sent again meanwhile.
+  // The network needs more time, so the first request is sent again. It keeps its payment.
+  await payments.finish(first, { success: false, errorReason: 'settlement_pending' });
   assert.deepEqual(await pay('a'), first);
   await payments.finish(first, { success: true });
-  const second = await attempts[2];
-  assert.equal(wallet.signed, 2);
+  const second = await attempts[1];
+  assert.deepEqual([second.resource, wallet.signed], [first.resource, 2]);
+  assert.notDeepEqual(second.payload, first.payload);
   // Nobody learns the outcome of the second one. After a while the third one takes its place.
   const longAgo = new Date(Date.now() - 100_000);
   utimesSync(payments.unfinished(second), longAgo, longAgo);
   const noticed = performance.now();
-  assert.equal((await attempts[3]).resource.url, `${url}/c`);
+  const third = await attempts[2];
+  assert.equal(third.resource.url, `${url}/b`);
   assert.equal(performance.now() - noticed < 30_000, true);
+  await payments.finish(third, { success: true });
+  // The last request for "a" has the same content as the second one, as far as the wallet knows.
+  await payments.finish(second);
+  assert.deepEqual(await attempts[3], second);
+});
+
+test('tools of two MCP servers can have the same name', async t => {
+  const wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder: createFolder(t) });
+  const pay = payTo => payments.createPaymentPayload({ ...challengeOf({ ...offer('1'), payTo }), resource: { url: 'mcp://tool/report' } });
+  const first = await pay('z1first'), longAgo = new Date(Date.now() - 100_000);
+  // The network has the first payment, but it has no outcome yet.
+  await payments.finish(first, { success: false, errorReason: 'settlement_pending' });
+  utimesSync(payments.unfinished(first), longAgo, longAgo);
+  assert.equal((await pay('z1second')).accepted.payTo, 'z1second');
+  assert.deepEqual(await pay('z1first'), first);
 });
 
 test('two programs cannot pay for the same offer at the same time', async t => {

@@ -96,6 +96,9 @@ node node_modules/zenon-x402-poc/src/facilitator-cli.js
   old replies. Behind a middleware, the id of the payment is
   `decodePaymentSignatureHeader(header).payload.transaction.hash`, with the
   `PAYMENT-SIGNATURE` header and the function from `@x402/core/http`.
+- **Requests with a body.** A payment names the address, not the content of the request. Give
+  `PaidReplies.serve` the hash of the body as its third argument. The same payment with
+  another body then gets 409, not the reply to the first one.
 - **Your money.** On Zenon a transfer waits until its recipient receives it. Wallet apps
   usually do this by themselves while they are open. Until then the balance does not show it.
 - **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price

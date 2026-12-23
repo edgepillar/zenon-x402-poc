@@ -21,8 +21,9 @@ const PAUSE_MS = 500;
  * `ExactZenonClient`. The files belong to the folder in which the program starts, not to
  * this package, because a new installation would delete them.
  *
- * Each block of a Zenon account builds on the one before it. If a program pays for several
- * resources at once, each payment therefore waits for the outcome of the one before.
+ * Requests at the same time get a payment each, also for the same address, because they can
+ * have different contents. They take turns: each block of a Zenon account builds on the one
+ * before it, so a payment waits for the outcome of the one before.
  *
  * `limits` says what the wallet may spend, as `SpendingLimits` describes. Without it, the
  * wallet pays whatever a seller asks.
@@ -32,6 +33,8 @@ export class StoredZenonPayments {
   #folder;
   #limits;
   #turn = Promise.resolve();
+  // Payments of requests that have no answer yet, with the time at which they started.
+  #inUse = new Map();
 
   constructor(client, { folder = resolve('.runtime', 'payments'), limits } = {}) {
     this.#client = client;
@@ -41,17 +44,27 @@ export class StoredZenonPayments {
     if (capabilities) Object.defineProperty(this, 'paymentCapabilities', capabilities);
   }
 
-  #find({ url }) {
-    const path = join(this.#folder, `${sha256Hex(url)}.json`);
+  #find({ url }, offer) {
+    // Tools of different MCP servers can have the same address.
+    const path = join(this.#folder, `${sha256Hex(url.startsWith('mcp:') ? `${url} ${offer.payTo}` : url)}.json`);
     return { path, stored: existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null };
   }
 
   /** Without an answer of the node, a payment counts as published. */
   async #mayBePublished(payment) { return this.#client.isPublished(payment).catch(() => true); }
 
+  #isInUse(path) { return performance.now() - (this.#inUse.get(path) ?? -Infinity) < WAIT_MS; }
+
   async createPaymentPayload(paymentRequired, accepted = paymentRequired.accepts[0]) {
-    const payment = await this.#keptFor(paymentRequired, accepted);
-    if (payment !== null) return payment;
+    const { path, stored } = this.#find(paymentRequired.resource, accepted);
+    if (stored !== null && !this.#isInUse(path)) {
+      // An earlier request has ended without an outcome. Its payment is still good.
+      this.#inUse.set(path, performance.now());
+      let payment = null;
+      try { payment = await this.#keptFor(paymentRequired, accepted); }
+      finally { if (payment === null) this.#inUse.delete(path); }
+      if (payment !== null) return payment;
+    }
     const turn = this.#turn.then(() => this.#create(paymentRequired, accepted));
     this.#turn = turn.catch(() => {});
     return turn;
@@ -59,7 +72,7 @@ export class StoredZenonPayments {
 
   /** The unfinished payment for this offer, or null. */
   async #keptFor(paymentRequired, accepted) {
-    const { path, stored } = this.#find(paymentRequired.resource);
+    const { path, stored } = this.#find(paymentRequired.resource, accepted);
     if (stored === null) return null;
     const { intentDigest, salt } = stored.payload;
     if (intentDigest === paymentIntentDigest(paymentRequired, accepted, salt)) return stored;
@@ -72,19 +85,24 @@ export class StoredZenonPayments {
   }
 
   async #create(paymentRequired, accepted) {
-    const payment = await this.#keptFor(paymentRequired, accepted), { path } = this.#find(paymentRequired.resource);
-    if (payment !== null) return payment;
     mkdirSync(this.#folder, { recursive: true, mode: 0o700 });
+    const { path } = this.#find(paymentRequired.resource, accepted);
     const isRecent = name => name.endsWith('.json')
       && Date.now() - (statSync(join(this.#folder, name), { throwIfNoEntry: false })?.mtimeMs ?? 0) < WAIT_MS;
     const deadline = performance.now() + WAIT_MS;
-    while (performance.now() < deadline && readdirSync(this.#folder).some(isRecent)) await sleep(PAUSE_MS);
+    while (performance.now() < deadline && (this.#isInUse(path) || readdirSync(this.#folder).some(isRecent))) await sleep(PAUSE_MS);
+    const payment = await this.#keptFor(paymentRequired, accepted) ?? await this.#sign(path, paymentRequired, accepted);
+    this.#inUse.set(path, performance.now());
+    return payment;
+  }
+
+  async #sign(path, paymentRequired, accepted) {
     const reservation = await this.#limits?.reserve(accepted) ?? null;
     try {
-      const created = await this.#client.createPaymentPayload(paymentRequired, accepted);
+      const payment = await this.#client.createPaymentPayload(paymentRequired, accepted);
       this.#limits?.sign(reservation, path);
-      this.#keep(path, created);
-      return created;
+      this.#keep(path, payment);
+      return payment;
     } catch (error) {
       this.#limits?.cancel(reservation);
       throw error;
@@ -104,16 +122,19 @@ export class StoredZenonPayments {
   }
 
   /** The file of a payment that has no outcome yet, or null. */
-  unfinished({ resource, payload: { transaction: { hash } } }) {
-    const { path, stored } = this.#find(resource);
+  unfinished({ resource, accepted, payload: { transaction: { hash } } }) {
+    const { path, stored } = this.#find(resource, accepted);
     return stored?.payload.transaction.hash === hash ? path : null;
   }
 
   /**
-   * Takes the receipt of the server. The file goes if the payment succeeded, or if the
-   * server refused it and the network does not have it. Then the resource can be paid again.
+   * The request with this payment has ended, with the receipt of the server if there is one.
+   * The file goes if the payment succeeded, or if the server refused it and the network does
+   * not have it. Then the resource can be paid again. Otherwise the next request uses the
+   * same payment.
    */
   async finish(payment, receipt) {
+    this.#inUse.delete(this.#find(payment.resource, payment.accepted).path);
     if (receipt?.success !== true) {
       if (receipt?.errorReason === undefined || receipt.retrySamePayment === true) return;
       if (UNDECIDED.includes(receipt.errorReason) || await this.#mayBePublished(payment)) return;

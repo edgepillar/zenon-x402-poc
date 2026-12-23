@@ -7,12 +7,12 @@ replay and recovery using the original payment and request.
 ## Current source and evidence
 
 The [source observation manifest](qualification/acceptance/api-credit-current.source-observation.json)
-pins the buyer and provider catalog inputs at `a9c3a401e2f60a8d1cc11d17c1930fe8a2328d53`.
+pins the buyer and provider catalog inputs at `59bffeeb53d9631fc3dc28c9272c43d8c4c8eedf`.
 Verify the catalogs and their selected source files with the reviewed manifest digest.
 
 ```sh
 node scripts/report-current-api-credit-profile.mjs \
-  --source-only-sha256 2ede951d17fa8c731a0880bd1a81539a82e45d7db90c84907509aeae7a03c003
+  --source-only-sha256 44591ce6e96efab6903e9365978d203b232fdf5e046497324b36c3d2614ff541
 ```
 
 To verify the manifest in a committed revision against its named Git baseline,
@@ -80,7 +80,9 @@ grant lookup of any HTTP/1.1 client, such as `fetch`.
 server with the official client on a synthetic node. Each payment buys one delivery,
 also after a restart of the facilitator. [Another test](test/official-packages.test.mjs)
 runs the programs of the pages for buyers and sellers as they stand, with the official
-Express middleware and `fetch` wrapper. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
+Express middleware and `fetch` wrapper. It also runs an [MCP server with a paid
+tool](docs/PAID_MCP_TOOLS.md), an agent that pays for it, and a proxy that pays for an
+ordinary MCP client. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
 layout of the x402 specifications describes the payment and all checks.
 
 **A stranger can no longer collect what somebody else has paid for.** Everybody can
@@ -105,7 +107,8 @@ the public faucet for free test coins. It has not made a real payment yet.
 for the payment, and the wallet of every buyer can also
 [limit what it spends in 24 hours](docs/OFFICIAL_X402_CLIENT.md). Payments without an outcome
 count as well, also after a restart and in other programs. Payments that one program starts
-at the same time now take turns. Before, all but one of them failed.
+at the same time now take turns, and each request has its own. Before, all but one of them
+failed.
 
 **The proof of work no longer stops the buyer's program.** A wallet without fused Plasma
 computes one for each payment. The SDK did this on one processor, and the whole program

@@ -815,8 +815,9 @@ function snapshotValidatedResource(resource) {
   } catch {
     throw new Error('ResourceInfo.url must be an absolute URL');
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error('ResourceInfo.url must use HTTP or HTTPS');
+  // The official MCP package names a paid tool "mcp://tool/<name>".
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'mcp:') {
+    throw new Error('ResourceInfo.url must use HTTP, HTTPS or MCP');
   }
   if (parsed.username || parsed.password) throw new Error('ResourceInfo.url must not contain credentials');
   if (mimeType.present && /[\r\n]/.test(mimeType.value)) throw new Error('ResourceInfo.mimeType is invalid');

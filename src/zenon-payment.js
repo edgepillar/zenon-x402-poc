@@ -69,6 +69,8 @@ const NONCE_HEX = /^[0-9a-f]{16}$/;
 const CANONICAL_DECIMAL = /^(0|[1-9]\d*)$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const LOCAL_BOUND_RPC_URL = /^ws:\/\/(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{0,4})\/$/;
+/** An address with TLS, or a tool of an MCP server, whose address says nothing about the connection. */
+const isLiveResource = ({ url }) => ['https:', 'mcp:'].includes(new URL(url).protocol);
 const CREATE_OBJECT = Object.create;
 const DEFINE_PROPERTY = Object.defineProperty;
 const GET_OWN_PROPERTY_DESCRIPTOR = Object.getOwnPropertyDescriptor;
@@ -1876,7 +1878,7 @@ export async function preflightZenonPayment(paymentPayload, requirements, paymen
     safetyError('malformed_payment', error);
   }
   if (requirements.network !== EXPERIMENTAL_LIVE_NETWORK) safetyError('unsupported_network');
-  if (new URL(paymentRequired.resource.url).protocol !== 'https:') safetyError('live_resource_requires_https');
+  if (!isLiveResource(paymentRequired.resource)) safetyError('live_resource_requires_https');
   if (paymentPayload.x402Version !== paymentRequired.x402Version) safetyError('unsupported_version');
   if (!sameRequirements(paymentPayload.accepted, requirements) ||
       !paymentRequired.accepts.some(candidate => sameRequirements(candidate, requirements))) {
@@ -2116,7 +2118,7 @@ export class ExactZenonClient {
       safetyError('operator_trusted_profile_mismatch');
     }
     if (accepted.network !== EXPERIMENTAL_LIVE_NETWORK) safetyError('unsupported_network');
-    if (new URL(paymentRequired.resource.url).protocol !== 'https:') safetyError('live_resource_requires_https');
+    if (!isLiveResource(paymentRequired.resource)) safetyError('live_resource_requires_https');
     if (accepted.asset === 'ZNN' || accepted.asset === 'QSR') safetyError('unresolved_asset');
     if (typeof this.mnemonic !== 'string' || !this.mnemonic || this.mnemonic.startsWith('replace ')) {
       safetyError('mnemonic_not_configured');
