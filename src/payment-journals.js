@@ -1,7 +1,19 @@
 import { existsSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { SettlementJournal, SettlementJournalError } from './settlement-journal.js';
+
+/** Creates a file. Of several processes that try it at the same moment, only one gets `true`. */
+async function isFirst(path) {
+  try {
+    await (await open(path, 'wx', 0o600)).close();
+    return true;
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  }
+}
 
 /**
  * A settlement journal that gives each payment its own small journal.
@@ -11,6 +23,7 @@ import { SettlementJournal, SettlementJournalError } from './settlement-journal.
  * payments there are, and nothing limits their number.
  *
  * The facilitator always asks for one transaction, so there is no list of all payments.
+ * Several processes of one computer can share the directory.
  */
 export class PaymentJournals extends SettlementJournal {
   #of(transactionHash) {
@@ -39,7 +52,14 @@ export class PaymentJournals extends SettlementJournal {
 
   async updateEvidence(key, hash, ...evidence) { return this.#of(hash).updateEvidence(key, hash, ...evidence); }
 
-  async markDeliveryPending(key, hash, ...claim) { return this.#of(hash).markDeliveryPending(key, hash, ...claim); }
+  /**
+   * Two processes can both read that nobody has used the payment, and then both write that they
+   * did. The file decides which of them was the first, so a payment never counts twice.
+   */
+  async markDeliveryPending(key, hash, ...claim) {
+    const journal = this.#of(hash), record = await journal.markDeliveryPending(key, hash, ...claim);
+    return { ...record, deliveryClaimed: record.deliveryClaimed && await isFirst(join(journal.directory, 'claimed')) };
+  }
 
   async markDelivered(key, hash, response) { return this.#of(hash).markDelivered(key, hash, response); }
 

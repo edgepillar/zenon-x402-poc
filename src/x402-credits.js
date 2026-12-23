@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, randomUUID, sign, verify } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+
+import { openSharedDatabase } from './shared-database.js';
 
 const SPKI_ED25519_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const KEY = /^[\w-]{43}$/;
@@ -44,7 +45,9 @@ export function creditKey(privateKey) {
  * address, so only the owner of the key can use the credit. Every request has an id and is
  * charged once. If its reply is lost, the same request gets the same reply again.
  *
- * One process owns the file. It keeps every credit, because a payment must never open two.
+ * Several processes of one computer can share the file. If the same request arrives at two of
+ * them at the same moment, both do the work, but it is charged once and the first reply counts.
+ * The file keeps every credit, because a payment must never open two.
  * `acceptUsedPayments` lets a buyer whose purchase got no reply send the same payment again.
  */
 export class X402Credits {
@@ -58,10 +61,7 @@ export class X402Credits {
   #finishRequest;
 
   constructor(path) {
-    const database = new DatabaseSync(path);
-    database.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
+    const database = openSharedDatabase(path, `
       CREATE TABLE IF NOT EXISTS credits (
         id TEXT PRIMARY KEY, key TEXT NOT NULL, granted INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0,
         CHECK (used <= granted)
@@ -77,7 +77,9 @@ export class X402Credits {
     this.#charge = database.prepare('UPDATE credits SET used = used + 1 WHERE id = ? AND used < granted');
     this.#request = database.prepare('SELECT signed, status, type, body FROM requests WHERE credit = ? AND id = ?');
     this.#insertRequest = database.prepare('INSERT INTO requests (credit, id, signed, at) VALUES (?, ?, ?, ?)');
-    this.#finishRequest = database.prepare('UPDATE requests SET status = ?, type = ?, body = ? WHERE credit = ? AND id = ?');
+    this.#finishRequest = database.prepare(`
+      UPDATE requests SET status = ?, type = ?, body = ? WHERE credit = ? AND id = ? AND status IS NULL
+    `);
   }
 
   /** Check this before the payment. Nobody could use a credit for a malformed key. */
@@ -136,8 +138,10 @@ export class X402Credits {
   async #run(credit, request, handler) {
     const { status = 200, type = TYPE, body } = await handler();
     const reply = { status, type, body: Buffer.from(body) };
-    if (status < 500) this.#finishRequest.run(status, type, reply.body, credit, request);
-    return reply;
+    if (status >= 500 || this.#finishRequest.run(status, type, reply.body, credit, request).changes === 1) return reply;
+    // Another process was faster.
+    const first = this.#request.get(credit, request) ?? reply;
+    return { status: first.status, type: first.type, body: Buffer.from(first.body) };
   }
 
   /** Forgets the replies of used-up credits to requests before this time in milliseconds. */

@@ -79,7 +79,8 @@ Other programs can sign their requests with `createCreditFetch({ privateKey, cre
   only for the address of the credits. Then a buyer whose purchase got no reply can send
   the same payment again.
 - Keep the file. It knows every credit. `forgetReplies(before)` removes only old replies of
-  used-up credits.
+  used-up credits. [Several copies](OFFICIAL_X402_SERVER.md#several-servers) of your server on one
+  computer can share it.
 
 ## Which one to use
 

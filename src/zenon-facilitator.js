@@ -11,7 +11,7 @@ import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-e
  * Zenon for an `x402Facilitator` that also serves other networks. It needs no wallet.
  *
  * The settings of the network come from `environment`, as for `npm run server`. `folder`
- * remembers the used payments, and only one program may use it.
+ * remembers the used payments. Copies of a program on one computer have to share it.
  */
 export function createZenonFacilitatorScheme({
   environment = process.env, folder = resolve('.runtime', 'facilitator'),

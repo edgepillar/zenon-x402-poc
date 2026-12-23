@@ -32,18 +32,14 @@ export class SpendingLimits {
 
   async #open() {
     if (this.#database !== undefined) return this.#database;
-    const { DatabaseSync } = await import('node:sqlite');
+    const { openSharedDatabase } = await import('./shared-database.js');
     mkdirSync(dirname(this.#path), { recursive: true, mode: 0o700 });
-    const database = new DatabaseSync(this.#path, { timeout: 10_000 });
-    database.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
+    this.#database = openSharedDatabase(this.#path, `
       CREATE TABLE IF NOT EXISTS payments (
         id INTEGER PRIMARY KEY, asset TEXT NOT NULL, amount INTEGER NOT NULL, until INTEGER NOT NULL, file TEXT
       ) STRICT;
     `);
-    this.#database = database;
-    return database;
+    return this.#database;
   }
 
   /** Reserves the price of an offer before the payment is signed. Throws if a limit forbids it. */

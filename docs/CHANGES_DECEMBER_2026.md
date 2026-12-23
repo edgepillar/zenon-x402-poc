@@ -76,6 +76,12 @@ buyers of both coins with the official packages.
 second one. [`createZenonFacilitator`](OFFICIAL_X402_SERVER.md#the-facilitator) now runs it
 inside of the shop. The command is still there for several shops that share it.
 
+**Several copies of a shop can run at the same time.** Copies that shared their folder, as in PM2,
+could each deliver for the same payment if it reached them at the same moment. In a trial with three
+copies, 52 of 60 payments succeeded twice. Now [each payment succeeds once](OFFICIAL_X402_SERVER.md#several-servers),
+and the copies share their replies and credits too. Copies that started together could also stop
+with "database is locked". They now wait for each other.
+
 **A stranger can no longer collect what somebody else has paid for.** Everybody can
 read a payment on the network, and the offer is public. That was enough to rebuild the
 payment, send it to the seller and get the goods before the buyer, who was still

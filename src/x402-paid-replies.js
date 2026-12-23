@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
+import { openSharedDatabase } from './shared-database.js';
 
 const TYPE = 'application/json';
 
@@ -30,7 +30,9 @@ const problem = (status, error) => ({ status, type: TYPE, body: Buffer.from(JSON
  * A payment names the address, not the content of a request. If your resource takes a body,
  * pass its hash as `request`. The payment of one request then never gets the reply to another.
  *
- * One process owns the file. Without the file, every old payment could buy once more.
+ * Several processes of one computer can share the file. If the same payment arrives at two of
+ * them at the same moment, both do the work, but only the first reply counts. Without the file,
+ * every old payment could buy once more.
  */
 export class PaidReplies {
   #database;
@@ -39,10 +41,7 @@ export class PaidReplies {
   #keep;
 
   constructor(path) {
-    const database = new DatabaseSync(path);
-    database.exec(`
-      PRAGMA journal_mode = WAL;
-      PRAGMA synchronous = FULL;
+    const database = openSharedDatabase(path, `
       CREATE TABLE IF NOT EXISTS paid_replies (
         payment TEXT PRIMARY KEY, request TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, type TEXT NOT NULL,
         body BLOB
@@ -50,7 +49,9 @@ export class PaidReplies {
     `);
     this.#database = database;
     this.#find = database.prepare('SELECT request, status, type, body FROM paid_replies WHERE payment = ?');
-    this.#keep = database.prepare('INSERT INTO paid_replies (payment, request, at, status, type, body) VALUES (?, ?, ?, ?, ?, ?)');
+    this.#keep = database.prepare(`
+      INSERT INTO paid_replies (payment, request, at, status, type, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+    `);
   }
 
   /**
@@ -59,21 +60,24 @@ export class PaidReplies {
    */
   async serve(payment, handler, request = '') {
     const known = this.#find.get(payment) ?? this.#running.get(payment);
-    if (known !== undefined && known.request !== request) return problem(409, 'payment_used_for_another_request');
-    if (known?.body === null) return problem(410, 'reply_expired');
-    if (known?.body !== undefined) return { status: known.status, type: known.type, body: Buffer.from(known.body) };
     if (known === undefined) {
       const reply = this.#run(payment, handler, request).finally(() => this.#running.delete(payment));
       this.#running.set(payment, { request, reply });
+      return reply;
     }
-    return this.#running.get(payment).reply;
+    if (known.request !== request) return problem(409, 'payment_used_for_another_request');
+    if (known.reply !== undefined) return known.reply;
+    if (known.body === null) return problem(410, 'reply_expired');
+    return { status: known.status, type: known.type, body: Buffer.from(known.body) };
   }
 
   async #run(payment, handler, request) {
     const { status = 200, type = TYPE, body } = await handler();
     const reply = { status, type, body: Buffer.from(body) };
-    if (status < 500) this.#keep.run(payment, request, Date.now(), status, type, reply.body);
-    return reply;
+    if (status >= 500 || this.#keep.run(payment, request, Date.now(), status, type, reply.body).changes === 1) return reply;
+    // Another process was faster.
+    this.#running.delete(payment);
+    return this.serve(payment, handler, request);
   }
 
   /** Forgets the content of replies before this time in milliseconds. Their payments stay used. */
