@@ -8,25 +8,35 @@ import { ExactZenonFacilitator } from './zenon-payment.js';
 import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-execution-policy-selector.js';
 
 /**
- * Checks payments and sends them to the network. Give it to an `x402ResourceServer` in the
- * same program, in the place of an `HTTPFacilitatorClient`. It needs no wallet.
+ * Zenon for an `x402Facilitator` that also serves other networks. It needs no wallet.
  *
  * The settings of the network come from `environment`, as for `npm run server`. `folder`
- * remembers the used payments, and only one program may use it. If several programs sell the
- * same resource, let them share the facilitator of `src/facilitator-cli.js`.
+ * remembers the used payments, and only one program may use it.
  */
-export function createZenonFacilitator({ environment = process.env, folder = resolve('.runtime', 'facilitator') } = {}) {
+export function createZenonFacilitatorScheme({
+  environment = process.env, folder = resolve('.runtime', 'facilitator'),
+} = {}) {
   const { chainProfile, policy, rpcUrl, warning } = selectOperatorTrustedExecutionPolicy(environment);
   process.emitWarning(warning.replace(/^Warning: /, ''));
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const directory = realpathSync(folder);
-  const facilitator = new x402Facilitator().register('zenon:testnet', new ExactZenonFacilitatorScheme({
+  return new ExactZenonFacilitatorScheme({
     chainProfile,
     facilitator: new ExactZenonFacilitator({
       operatorTrustedChainPolicy: policy, rpcUrl, environment, separateConnections: true,
       journal: new PaymentJournals({ directory, allowedRoot: directory }),
     }),
-  }));
+  });
+}
+
+/**
+ * Checks payments and sends them to the network. Give it to an `x402ResourceServer` in the
+ * same program, in the place of an `HTTPFacilitatorClient`. It takes the options of
+ * `createZenonFacilitatorScheme`. If several programs sell the same resource, let them share
+ * the facilitator of `src/facilitator-cli.js`.
+ */
+export function createZenonFacilitator(options) {
+  const facilitator = new x402Facilitator().register('zenon:testnet', createZenonFacilitatorScheme(options));
   return {
     getSupported: async () => facilitator.getSupported(),
     verify: (payment, requirements) => facilitator.verify(payment, requirements),

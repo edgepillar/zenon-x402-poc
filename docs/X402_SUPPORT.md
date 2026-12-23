@@ -27,7 +27,8 @@ Zenon node.
 | Payment flow `authorization` | No, for [these reasons](SCHEME_EXACT_ZENON.md#open-questions) | |
 | Splits between several recipients | No. Such an offer is refused, as the specification demands | Test |
 | Schemes other than `exact` | No. For many small requests there are [credits](CREDITS.md) | |
-| Public facilitators, such as the one of x402.org | No, they do not know Zenon | |
+| Facilitators for several networks | [Yes](OFFICIAL_X402_SERVER.md#the-facilitator), one line adds Zenon | Test |
+| Public facilitators, such as the one of x402.org | No, none of them has added it | |
 | Shops in Java | No. The official Java package speaks only version 1 of x402 | |
 
 Two things are missing outside of the code:

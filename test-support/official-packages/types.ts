@@ -2,11 +2,13 @@
 // official packages. test/official-packages.test.mjs only checks the types. Nothing runs.
 import { generateKeyPairSync } from 'node:crypto';
 import { createServer } from 'node:http';
+import { x402Facilitator } from '@x402/core/facilitator';
 import {
   HTTPFacilitatorClient, x402HTTPResourceServer, x402ResourceServer, type FacilitatorClient,
 } from '@x402/core/server';
 import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
 import { x402Client as NewerClient } from 'x402-core-newer/client';
+import { x402Facilitator as NewerFacilitator } from 'x402-core-newer/facilitator';
 import { x402HTTPResourceServer as NewerShop, x402ResourceServer as NewerServer } from 'x402-core-newer/server';
 import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey } from 'zenon-x402-poc/src/x402-credits.js';
 import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
@@ -14,7 +16,7 @@ import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-serv
 import { createListener, takePayment } from 'zenon-x402-poc/src/x402-node-http.js';
 import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/src/x402-paid-replies.js';
 import { createZenonCreditFetch } from 'zenon-x402-poc/src/zenon-credit-fetch.js';
-import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
+import { createZenonFacilitator, createZenonFacilitatorScheme } from 'zenon-x402-poc/src/zenon-facilitator.js';
 import { createZenonFetch } from 'zenon-x402-poc/src/zenon-fetch.js';
 import { openZenonWallet, type ZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
 
@@ -34,6 +36,7 @@ createZenonFetch({ limits: { [ZNN]: { payment: 100000 } } });
 // A seller.
 const facilitator: FacilitatorClient = acceptUsedPayments(createZenonFacilitator({ folder: 'used-payments' }));
 const another = acceptUsedPayments(new HTTPFacilitatorClient(), url => url.pathname === '/report');
+new x402Facilitator().register(network, createZenonFacilitatorScheme());
 const server = new x402ResourceServer([facilitator, another]).register(network, new ExactZenonServerScheme());
 const shop = new x402HTTPResourceServer(server, {
   'GET /report': { accepts: { scheme: 'exact', network, payTo: 'z1', price: { amount: '100000', asset: ZNN } } },
@@ -49,6 +52,7 @@ const forgotten: number = replies.forget(Date.now()) + credits.forgetReplies(Dat
 
 // This repository uses an older official version. The same modules fit a newer one.
 new NewerClient().register(network, new ExactZenonScheme(wallet));
+new NewerFacilitator().register(network, createZenonFacilitatorScheme({ environment: process.env }));
 const newerServer = new NewerServer(acceptUsedPayments(createZenonFacilitator())).register(network, new ExactZenonServerScheme());
 createServer(createListener('https://seller.example', async (request, url) => {
   const { settlement, reply: refusal } = await takePayment(new NewerShop(newerServer, {}), request, url);

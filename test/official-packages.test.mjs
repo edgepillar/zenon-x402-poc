@@ -164,6 +164,31 @@ test('a shop can take USDC and ZNN, and use extensions of x402', options, async 
   assert.deepEqual(Object.keys(usdc.settled[0].extensions), ['bazaar', 'payment-identifier', 'offer-receipt']);
 });
 
+/** An official facilitator for another network, with the endpoints that shops call. */
+const OTHER_FACILITATOR = `
+import { x402Facilitator } from '@x402/core/facilitator';
+import express from 'express';
+
+const facilitator = new x402Facilitator().register('eip155:84532', {
+  scheme: 'exact', caipFamily: 'eip155:*', getExtra: () => undefined, getSigners: () => [], verify: async () => ({}), settle: async () => ({}),
+});
+const app = express().use(express.json());
+app.get('/supported', (request, response) => { response.json(facilitator.getSupported()); });
+for (const name of ['verify', 'settle']) app.post('/' + name, async ({ body }, response) => {
+  response.json(await facilitator[name](body.paymentPayload, body.paymentRequirements));
+});
+`;
+
+test('a facilitator for another network adds ZNN with one line', options, async t => {
+  const project = await openProject(t), PORT = String(await freePort());
+  const [, , shop, addition] = serverPrograms(['0x...', `0x${'2'.repeat(40)}`]);
+  project.write('facilitator.mjs', OTHER_FACILITATOR, addition, LISTEN);
+  await project.start('facilitator.mjs', { PORT, ...project.server }).ready('Selling');
+  const [before, after] = ["{ url: 'https://x402.org/facilitator' }), createZenonFacilitator(),", `{ url: 'https://127.0.0.1:${PORT}' }),`];
+  assert.equal(shop.includes(before), true);
+  await sellReports(project, { NODE_EXTRA_CA_CERTS: project.certPath }, shop.replace(before, after));
+});
+
 const HONO_AND_FASTIFY = `
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:https';

@@ -157,6 +157,14 @@ the servers. `FACILITATOR_PORT` changes its port, 8403. In your servers, replace
 `@x402/core/server`. Let `timeoutMs` be about 30 seconds longer than the `maxTimeoutSeconds` of
 your offers.
 
+If you already run an official `x402Facilitator` for other networks, this adds Zenon to it:
+
+```js
+import { createZenonFacilitatorScheme } from 'zenon-x402-poc/src/zenon-facilitator.js';
+
+facilitator.register('zenon:testnet', createZenonFacilitatorScheme());
+```
+
 It settles up to 16 payments at the same time, each with its own connection to the
 node. Others wait for their turn. If the node does not answer in time, only that
 payment fails, and the buyer can send it again. A worthless payment also occupies a
