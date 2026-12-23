@@ -10,7 +10,6 @@
 // this folder have paid for. It needs no words and no network.
 import { loadDotEnv } from '../src/env.js';
 import { explainFailure } from '../src/explain-failure.js';
-import { useAllProcessors } from '../src/proof-of-work.js';
 import { readPurchases } from '../src/purchases.js';
 import { ZenonTestWallet, showAmount, showCoins } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
@@ -56,7 +55,6 @@ async function showWallet(amount) {
   const wallet = new ZenonTestWallet({
     mnemonic: env.ZENON_MNEMONIC, accountIndex: Number(env.ZENON_ACCOUNT_INDEX ?? 0), policy, chainProfile, rpcUrl,
   });
-  useAllProcessors();
   print(`Address: ${wallet.address}`);
 
   let status = await wallet.status();

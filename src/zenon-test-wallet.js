@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import * as sdk from 'znn-typescript-sdk';
 
 import { SeparateSdkConnections, connectSdk, liveSdkRuntime } from './live-runtime.js';
+import { useAllProcessors } from './proof-of-work.js';
 import { assertZenonNodeReady } from './zenon-payment.js';
 
 const PREPARE_MS = 10 * 60_000; // It contains the proof of work.
@@ -36,6 +37,7 @@ export class ZenonTestWallet {
       this.#keyPair = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(accountIndex);
     } catch { throw new Error('mnemonic_invalid'); }
     this.#network = { policy, chainProfile, rpcUrl, rpcTimeoutMs };
+    useAllProcessors();
   }
 
   static createMnemonic() { return sdk.KeyStore.newRandom().mnemonic; }

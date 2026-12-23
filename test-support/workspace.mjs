@@ -1,0 +1,45 @@
+// What a test needs to run the programs of this repository: a private folder with a certificate, a
+// free port and the address of a seller. It works on every system that the programs work on.
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as sdk from 'znn-typescript-sdk';
+
+import { createLocalCertificate } from '../src/local-certificate.js';
+
+const isWindows = process.platform === 'win32';
+const sellerKey = sdk.KeyPair.fromPrivateKey(Buffer.alloc(32, 18));
+export const PAYEE = sellerKey.getAddress().toString();
+sellerKey.clear();
+
+/** Windows keeps a folder as long as a program has one of its files open. There it can stay. */
+export function removeFolder(path) {
+  try { rmSync(path, { recursive: true, force: true }); } catch (error) { if (!isWindows) throw error; }
+}
+
+/** Only its owner can read the file. Windows has other rights, which its folder decides. */
+export const isPrivate = path => isWindows || (statSync(path).mode & 0o777) === 0o600;
+
+export function createWorkspace(t) {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'issued-provider-')));
+  t.after(() => removeFolder(directory));
+  chmodSync(directory, 0o700);
+  mkdirSync(join(directory, 'observers'), { mode: 0o700 });
+  const [keyPath, certPath] = ['tls-key.pem', 'tls-cert.pem'].map(name => join(directory, name)), { cert, key } = createLocalCertificate();
+  writeFileSync(keyPath, key, { mode: 0o600 });
+  writeFileSync(certPath, cert, { mode: 0o600 });
+  return Object.freeze({ directory, keyPath, certPath, tls: readTls({ keyPath, certPath }) });
+}
+
+export function readTls({ keyPath, certPath }) {
+  return Object.freeze({ key: readFileSync(keyPath), cert: readFileSync(certPath) });
+}
+
+export async function freePort() {
+  const server = createServer();
+  await new Promise((resolve, reject) => { server.once('error', reject).listen(0, '127.0.0.1', resolve); });
+  const { port } = server.address();
+  await new Promise(resolve => { server.close(resolve); });
+  return port;
+}

@@ -8,7 +8,7 @@ import {
   OPERATOR_TRUST_ACKNOWLEDGEMENT, OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE as chainProfile,
   OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, TESTNET_LIVE_ACKNOWLEDGEMENT, selectOperatorTrustedTestnetPolicy,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
-import { PAYEE, createWorkspace } from '../test-support/issued-provider-native-fixture.mjs';
+import { PAYEE, createWorkspace } from '../test-support/workspace.mjs';
 import { startNode } from '../test-support/synthetic-zenon-node.mjs';
 
 test('the test wallet receives transfers of its token and gives up on a silent node', { timeout: 60_000 }, async t => {

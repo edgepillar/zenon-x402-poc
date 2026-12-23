@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -15,7 +15,7 @@ import { X402Credits, authorizeCreditRequest, creditKey } from '../src/x402-cred
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
 import { ROOT, asset, createLab, mnemonic, network } from '../test-support/command-lab.mjs';
-import { PAYEE, freePort } from '../test-support/issued-provider-native-fixture.mjs';
+import { PAYEE, freePort, removeFolder } from '../test-support/workspace.mjs';
 
 const COPIES = ['one', 'two', 'three'];
 
@@ -50,7 +50,7 @@ test('copies of a shop give one reply for each payment, and charge each request 
   const children = COPIES.map(name => fork(join(ROOT, 'test-support/shop-copy.mjs'), [folder, name]));
   t.after(() => {
     for (const child of children) child.kill('SIGKILL');
-    rmSync(folder, { recursive: true });
+    removeFolder(folder);
   });
   const answer = child => new Promise((resolve, reject) => {
     child.once('message', resolve).once('exit', code => reject(new Error(`A copy ended with ${code}`)));

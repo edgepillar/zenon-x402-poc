@@ -2,7 +2,7 @@
 // program of docs/OFFICIAL_X402_CLIENT.md.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
@@ -13,7 +13,7 @@ import { promisify } from 'node:util';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
 import { createLab, mnemonic, programsOf } from '../test-support/command-lab.mjs';
-import { freePort } from '../test-support/issued-provider-native-fixture.mjs';
+import { freePort, isPrivate } from '../test-support/workspace.mjs';
 
 /** One request as any program would send it. */
 const ask = (url, { body, ...options } = {}) => new Promise((resolve, reject) => {
@@ -29,7 +29,7 @@ test('programs in any language pay through the proxy', { timeout: 120_000 }, asy
   const proxy = open('1', '2'), file = join(directory, '.runtime', 'paying-proxy.txt');
   await proxy.ready('Paying at ');
   const address = readFileSync(file, 'utf8').trim();
-  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.equal(isPrivate(file), true);
 
   // The program of the page.
   const [program] = programsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/report', shop]], 'python');

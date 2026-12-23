@@ -79,7 +79,10 @@ const FORBIDDEN_PERSISTED_KEYS = new Set([
   'secret', 'rpccredentials', 'accesstoken', 'refreshtoken',
 ]);
 const WRITER_QUEUES = new Map();
-const UNSUPPORTED_DIRECTORY_SYNC_ERRORS = new Set(['EINVAL', 'ENOTSUP', 'EBADF', 'EISDIR']);
+// Windows cannot sync a directory and says that it is not permitted.
+const UNSUPPORTED_DIRECTORY_SYNC_ERRORS = new Set([
+  'EINVAL', 'ENOTSUP', 'EBADF', 'EISDIR', ...(process.platform === 'win32' ? ['EPERM'] : []),
+]);
 const ARRAY_IS_ARRAY = Array.isArray;
 const DEFINE_PROPERTY = Object.defineProperty;
 const GET_OWN_PROPERTY_DESCRIPTOR = Object.getOwnPropertyDescriptor;

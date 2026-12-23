@@ -10,7 +10,7 @@ import { text } from 'node:stream/consumers';
 import test from 'node:test';
 
 import { ROOT, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
-import { PAYEE, freePort } from '../test-support/issued-provider-native-fixture.mjs';
+import { PAYEE, freePort } from '../test-support/workspace.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 
 const FOLDER = join(ROOT, 'test-support', 'official-next'), PACKAGES = join(FOLDER, 'node_modules'), PAGE = 'OFFICIAL_X402_SERVER.md';

@@ -14,9 +14,10 @@ import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 
 import { ROOT, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
-import { PAYEE, createWorkspace, freePort } from '../test-support/issued-provider-native-fixture.mjs';
+import { PAYEE, createWorkspace, freePort } from '../test-support/workspace.mjs';
 import { LISTEN, SHOW, axiosBuyer, honoAndFastify } from '../test-support/programs.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 
@@ -39,9 +40,12 @@ const createOfficialProject = directory => createProject(
   directory, readdirSync(PACKAGES).filter(name => !name.startsWith('.')).map(name => join(PACKAGES, name)),
 );
 
+/** Windows needs the address of a module, not its path. */
+const load = path => import(pathToFileURL(path).href);
+
 async function officialMcp() {
-  const load = path => import(join(PACKAGES, '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'client', path));
-  return { ...await load('index.js'), ...await load('stdio.js') };
+  const folder = join(PACKAGES, '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'client');
+  return { ...await load(join(folder, 'index.js')), ...await load(join(folder, 'stdio.js')) };
 }
 
 /** Such a project with the settings of a synthetic network. */
@@ -291,7 +295,7 @@ test('TypeScript programs can use the same modules', options, async t => {
   // The types name everything that the modules export, and nothing else.
   const program = readFileSync(join(FOLDER, 'types.ts'), 'utf8');
   for (const [, name] of program.matchAll(/zenon-x402-poc\/src\/([\w-]+)\.js/g)) {
-    const text = readFileSync(join(ROOT, 'src', `${name}.d.ts`), 'utf8'), module = await import(join(ROOT, 'src', `${name}.js`));
+    const text = readFileSync(join(ROOT, 'src', `${name}.d.ts`), 'utf8'), module = await load(join(ROOT, 'src', `${name}.js`));
     const declared = [...text.matchAll(/^export (?:class|function) (\w+)/gm)].map(([, exported]) => exported);
     assert.deepEqual(declared.sort(), Object.keys(module).sort(), name);
   }

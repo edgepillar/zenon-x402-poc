@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
-import { PAYEE, freePort } from '../test-support/issued-provider-native-fixture.mjs';
+import { PAYEE, freePort } from '../test-support/workspace.mjs';
 
 const PRICE = '100000';
 // After the request of the page, it asks about several topics at once and prints the replies.

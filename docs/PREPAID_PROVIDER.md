@@ -8,7 +8,7 @@ request returns the same code without another charge.
 This works only on the testnet. It is not the acceptance of the product, which
 the [roadmap](ROADMAP.md) describes.
 
-You need Node.js 24, `openssl` and the network lines in `.env`. Steps 1 and 3 of
+You need Node.js 24 on Linux or macOS and the network lines in `.env`. Steps 1 and 3 of
 [the first payment](PUBLIC_TESTNET_PAYMENT.md) show how to get them.
 
 ## Set up
@@ -53,7 +53,7 @@ You need Node.js 24, `openssl` and the network lines in `.env`. Steps 1 and 3 of
    provider on your own computer:
 
    ```sh
-   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -days 30 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout my-shop/tls-key.pem -out my-shop/tls-cert.pem
+   node examples/certificate.mjs my-shop
    ```
 
 4. Give the buyer `my-shop/offer.json` and, for your own certificate,

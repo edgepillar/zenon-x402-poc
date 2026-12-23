@@ -67,3 +67,61 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: node scripts/run-tests.mjs --shard "$PART/4"
+
+  # The parts that people use on their own computers. The strict commands and the prepaid
+  # provider need Linux or macOS.
+  systems:
+    name: Programs on ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Windows, runner: windows-2025 }
+          - { name: macOS, runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out the selected revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # actions/setup-node v7.0.0
+        with:
+          node-version: '24.19.0'
+          check-latest: false
+          package-manager-cache: false
+
+      - name: Install the locked packages without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install the official x402 packages
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix test-support/official-packages
+
+      # Two files at a time, because they start several programs each.
+      - name: Run the tests of these parts
+        shell: bash
+        run: >-
+          node --test --test-concurrency=2 --test-timeout=600000
+          test/explain-failure.test.mjs
+          test/first-payment-record.test.mjs
+          test/local-certificate.test.mjs
+          test/official-packages.test.mjs
+          test/paying-proxy.test.mjs
+          test/payment-journals.test.mjs
+          test/proof-of-work.test.mjs
+          test/scheme-exact-zenon-draft.test.mjs
+          test/several-copies.test.mjs
+          test/simple-commands.test.mjs
+          test/spending-limits.test.mjs
+          test/stored-zenon-payments.test.mjs
+          test/try-public-testnet.test.mjs
+          test/x402-credits.test.mjs
+          test/x402-exact-zenon-server-schemes.test.mjs
+          test/x402-node-http.test.mjs
+          test/x402-paid-replies.test.mjs
+          test/zenon-credit-fetch.test.mjs
+          test/zenon-fetch.test.mjs
+          test/zenon-test-wallet.test.mjs

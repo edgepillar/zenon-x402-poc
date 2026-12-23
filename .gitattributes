@@ -1,0 +1,3 @@
+# Every system gets exactly the bytes of the repository. Many files are pinned by their hash, and
+# the tests read the programs in the pages, so Windows must not change the ends of the lines.
+* -text
