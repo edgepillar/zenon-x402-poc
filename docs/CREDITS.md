@@ -22,18 +22,38 @@ can come. This works only on the testnet.
    ```
 
 3. Type the mnemonic of the test wallet in a third terminal, as in step 5 of the first
-   payment. Buy a credit, then use it.
+   payment. Then ask for a report. The first request buys a credit.
 
    ```sh
-   NODE_EXTRA_CA_CERTS=tls-cert.pem node examples/credits-client.mjs buy https://127.0.0.1:8402/credits .runtime/credit.json
+   NODE_EXTRA_CA_CERTS=tls-cert.pem node examples/credits-client.mjs https://127.0.0.1:8402/credits "https://127.0.0.1:8402/report?about=zenon"
    ```
 
-   ```sh
-   NODE_EXTRA_CA_CERTS=tls-cert.pem node examples/credits-client.mjs use .runtime/credit.json "https://127.0.0.1:8402/report?about=zenon"
-   ```
+   Ask again, and the reply comes at once, without a payment.
 
 `.runtime/credit.json` contains the private key of the credit. Whoever has it can use the
 remaining requests, but it cannot touch the wallet.
+
+## In your own program
+
+```sh
+npm install github:edgepillar/zenon-x402-poc
+```
+
+```js
+import { createZenonCreditFetch } from 'zenon-x402-poc/src/zenon-credit-fetch.js';
+
+const ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx';
+const fetchWithCredit = createZenonCreditFetch({
+  credits: 'https://seller.example/credits', file: 'credit.json',
+  limits: { [ZNN]: { payment: '100000', day: '1000000' } },
+});
+
+const reply = await fetchWithCredit('https://seller.example/report?about=zenon');
+```
+
+It works like `fetch`. It buys a credit, signs each request with it, and buys the next credit
+when this one is used up. The limits hold for all purchases together. The wallet and its
+settings are those of the [page for buyers](OFFICIAL_X402_CLIENT.md).
 
 ## How it works
 
@@ -51,9 +71,8 @@ remaining requests, but it cannot touch the wallet.
 - **The end.** A used-up credit gets 402 with `no_requests_left`. The buyer then buys a new
   one with a new key.
 
-A program uses a credit with `createCreditFetch({ privateKey, credit })` from
-[the same module](../src/x402-credits.js). The result works like `fetch` and signs every
-request.
+Other programs can sign their requests with `createCreditFetch({ privateKey, credit })` from
+[the module for credits](../src/x402-credits.js).
 
 ## In your own server
 
@@ -77,5 +96,7 @@ are for a seller with many buyers who trusts their own facilitator and server.
 
 The [unit test](../test/x402-credits.test.mjs) covers foreign keys, changed requests, parallel
 requests, restarts and forgotten replies. The [command test](../test/simple-commands.test.mjs)
-stops the seller while the network has the payment. The buyer still gets the credit with the
-same payment, uses it up and then gets 402. A real payment is not part of it.
+stops the seller and the buyer while the network has the payment. The buyer still gets the
+credit with the same payment. [Another test](../test/zenon-credit-fetch.test.mjs) runs the
+program above as it stands. It buys three credits for five requests and stops at the limit of
+the day. A real payment is not part of them.

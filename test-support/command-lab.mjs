@@ -2,8 +2,8 @@
 // synthetic. Dynamic Plasma is active on it, as on the public testnet.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cpSync, symlinkSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { cpSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import * as sdk from 'znn-typescript-sdk';
@@ -19,6 +19,23 @@ export const ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const network = 'zenon:testnet', asset = sdk.ZNN_ZTS.toString();
 /** The wallet of the buyers, a public test key. */
 export const { mnemonic } = sdk.KeyStore.fromEntropy('42'.repeat(32));
+
+/** The JavaScript programs of a page. `values` replaces what its reader has to fill in. */
+export function programsOf(page, values) {
+  const text = readFileSync(join(ROOT, 'docs', page), 'utf8');
+  for (const [shown] of values) assert.equal(text.includes(shown), true, shown);
+  return [...text.matchAll(/```js\n([\s\S]*?)```/g)]
+    .map(([, code]) => values.reduce((program, [shown, value]) => program.replaceAll(shown, value), code));
+}
+
+/** The folder of a reader who has installed this repository and other packages. */
+export function createProject(directory, packages = []) {
+  const project = join(directory, 'project'), modules = join(project, 'node_modules');
+  mkdirSync(modules, { recursive: true });
+  for (const path of packages) symlinkSync(path, join(modules, basename(path)));
+  symlinkSync(ROOT, join(modules, 'zenon-x402-poc'));
+  return project;
+}
 
 /** A node, a certificate and a copy of the commands below the folder in which they start, like an installed package. */
 export async function createLab(t, { empty = false, zenonChain = OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } = {}) {
