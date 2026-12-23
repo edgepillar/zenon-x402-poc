@@ -85,6 +85,10 @@ tool](docs/PAID_MCP_TOOLS.md), an agent that pays for it, and a proxy that pays 
 ordinary MCP client. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
 layout of the x402 specifications describes the payment and all checks.
 
+**A test wallet needs no app.** [One command](docs/PUBLIC_TESTNET_PAYMENT.md#your-test-wallet)
+shows its coins, receives what waits for it and locks QSR, so that payments need no proof of
+work. It has read the public testnet, but it has not sent anything there yet.
+
 **ZNN works next to USDC.** Our buyers could not pay a shop that also took USDC, or one that used
 extensions of x402, for example to be listed in the directory Bazaar. The facilitator refused
 such payments too. [Both work now](docs/OFFICIAL_X402_SERVER.md#next-to-usdc), and a test sells to

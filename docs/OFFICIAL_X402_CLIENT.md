@@ -36,6 +36,7 @@ and shows how to get free test coins.
 - **Waiting.** A payment takes about ten seconds, until the next momentum. A wallet without
   fused Plasma first computes a proof of work. All processors but one do this, so it took
   about 15 seconds on average on a busy laptop with six. Your program goes on meanwhile.
+  [Fused QSR](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet) makes this work unnecessary.
 - **Status 402 after a payment.** The seller refused the payment. Read the reason in the
   `PAYMENT-RESPONSE` header.
 - **Stops.** The wallet keeps each payment in `.runtime/payments` until it has an outcome.

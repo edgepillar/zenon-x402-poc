@@ -17,12 +17,9 @@ import { fileURLToPath } from 'node:url';
 import { explainFailure } from '../src/explain-failure.js';
 import { useAllProcessors } from '../src/proof-of-work.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
-import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
+import { ZenonTestWallet, showCoins } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
-import {
-  PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_OPERATOR_TRUST_ACKNOWLEDGEMENT,
-  PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ACKNOWLEDGEMENT, PUBLIC_TESTNET_EPOCHS, TESTNET_LIVE_ACKNOWLEDGEMENT,
-} from '../src/zenon/operator-trusted-testnet-profile.js';
+import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 
 const FAUCET = 'https://faucet.zenonhub.io/', EXPLORER = 'https://explorer.testnet.zenon.info';
 const PRICE = 100_000n; // 0.001 ZNN
@@ -33,20 +30,10 @@ const ATTEMPTS = 5;
 const print = console.log.bind(console);
 console.log = () => {};
 
-const { profileName, eventId, rpcEndpoint } = PUBLIC_TESTNET_EPOCHS.at(-1);
-const env = process.env.ZENON_CHAIN_PROFILE_NAME ? { ...process.env } : {
-  ...process.env,
-  PAYMENT_MODE: 'zenon',
-  ZENON_CHAIN_PROFILE_NAME: profileName,
-  ZENON_DYNAMIC_PLASMA_EPOCH_EVENT_ID: eventId,
-  ZENON_RPC_URL: rpcEndpoint,
-  ZENON_OPERATOR_TRUST_ACK: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_OPERATOR_TRUST_ACKNOWLEDGEMENT,
-  ZENON_DYNAMIC_PLASMA_WSS_ACK: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WSS_ACKNOWLEDGEMENT,
-  ZENON_LIVE_ACK: TESTNET_LIVE_ACKNOWLEDGEMENT,
-};
+const env = publicTestnetSettings(process.env);
 const { policy, chainProfile, rpcUrl = env.ZENON_RPC_URL } = selectOperatorTrustedExecutionPolicy(env);
 const messageOf = error => explainFailure(error) ?? (error.message || error.code);
-const znn = amount => `${(Number(amount) / 1e8).toFixed(8).replace(/\.?0+$/, '')} ZNN`;
+const znn = amount => showCoins(amount, 'ZNN');
 
 const folder = resolve('.runtime', 'first-payment'), file = name => join(folder, name);
 mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -61,7 +48,7 @@ useAllProcessors();
 async function getCoins() {
   for (let asked = false, failures = 0; ;) {
     try {
-      const { balance, waiting: [transfer] } = await buyer.status();
+      const { balance: { ZNN: balance }, waiting } = await buyer.status(), transfer = waiting.find(({ coin }) => coin === 'ZNN');
       failures = 0;
       if (balance >= PRICE) return print(`The wallet has ${znn(balance)}`);
       if (transfer !== undefined) {

@@ -19,16 +19,18 @@ test('the test wallet receives transfers of its token and gives up on a silent n
       OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, OPERATOR_TRUST_ACKNOWLEDGEMENT, TESTNET_LIVE_ACKNOWLEDGEMENT,
     ),
   };
+  assert.throws(() => new ZenonTestWallet({ ...settings, mnemonic: 'no words' }), { message: 'mnemonic_invalid' });
   const wallet = new ZenonTestWallet(settings);
-  assert.deepEqual(await wallet.status(), { balance: 0n, waiting: [] });
+  assert.deepEqual(await wallet.status(), { balance: { ZNN: 0n, QSR: 0n }, waiting: [], fused: 0n });
 
   node.pause(true);
   await assert.rejects(wallet.status(), { code: 'live_rpc_read_timeout' });
   node.pause(false);
   node.give(wallet.address, '7');
-  const { waiting: [{ hash, amount }] } = await wallet.status();
-  assert.equal(amount, 7n);
-  assert.deepEqual(await new ZenonTestWallet({ ...settings, token: sdk.QSR_ZTS.toString() }).status(), { balance: 0n, waiting: [] });
+  // Anyone can make another token.
+  node.give(wallet.address, '9', sdk.TokenStandard.fromCore(Buffer.alloc(10, 7)).toString());
+  const { waiting: [{ hash, ...transfer }, ...others] } = await wallet.status();
+  assert.deepEqual([transfer, others], [{ amount: 7n, coin: 'ZNN' }, []]);
   // The network has the block, but the wallet waits for the momentum.
   node.hold(true);
   let received = false;
@@ -38,5 +40,5 @@ test('the test wallet receives transfers of its token and gives up on a silent n
   assert.equal(received, false);
   node.hold(false);
   await receiving;
-  assert.deepEqual(await wallet.status(), { balance: 7n, waiting: [] });
+  assert.deepEqual(await wallet.status(), { balance: { ZNN: 7n, QSR: 0n }, waiting: [], fused: 0n });
 });

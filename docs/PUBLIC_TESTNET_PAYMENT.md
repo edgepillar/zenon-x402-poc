@@ -29,6 +29,25 @@ only for tests, because its words are in a plain file there. The other guides ca
 export ZENON_MNEMONIC="$(cat .runtime/first-payment/wallet.txt)"
 ```
 
+## Your test wallet
+
+This shows the address and the coins of the wallet in `ZENON_MNEMONIC`:
+
+```sh
+node examples/wallet.mjs
+```
+
+It also receives the coins that wait for the wallet. On Zenon, a transfer counts only after
+its recipient has received it. Run it after the faucet has sent more coins, or to collect
+what a shop has earned.
+
+The faucet also gives QSR. If you lock some of it for the wallet, its payments need no proof
+of work and leave at once. 12 QSR are enough for one payment at a time:
+
+```sh
+node examples/wallet.mjs fuse 12
+```
+
 ## Step by step
 
 These steps run the simple server and buyer of this repository on one computer, each in
@@ -88,8 +107,6 @@ delete it to pay anew.
 
 Both commands pay at most 1 atomic unit, 0.00000001 ZNN. For a higher price, add your limit
 after the address. `ZENON_DAILY_LIMIT` in `.env` limits what they spend in 24 hours.
-
-With 12 QSR fused for the wallet, one payment at a time needs no proof of work.
 
 The server keeps its settlement journal in `.runtime/`. Keep that folder until
 every payment has an outcome.

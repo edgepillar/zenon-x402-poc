@@ -128,6 +128,8 @@ server without a framework.
   another body then gets 409, not the reply to the first one.
 - **Your money.** On Zenon a transfer waits until its recipient receives it. Wallet apps
   usually do this by themselves while they are open. Until then the balance does not show it.
+  For a test wallet without an app, [one command](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet)
+  does it.
 - **Time.** `maxTimeoutSeconds` can be 300 at most for an offer in ZNN.
 - **Extensions.** Extensions of x402, for example the directory Bazaar or payment identifiers,
   work as on other networks.
