@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import * as sdk from 'znn-typescript-sdk';
 
@@ -57,6 +58,8 @@ export async function createLab(t, { empty = false, zenonChain = OPERATOR_TRUSTE
   };
   return {
     node, directory, tls, certPath, settings, server: { ZENON_PAY_TO: PAYEE, TLS_CERT_FILE: certPath, TLS_KEY_FILE: keyPath },
+    /** Waits until `isDone()`. If the test takes too long, this ends with it. */
+    async waitUntil(isDone) { while (!await isDone()) await sleep(20, undefined, { signal: t.signal }); },
     start(file, args, env, cwd = directory) {
       const child = spawn(process.execPath, [resolve(home, file), ...args], {
         cwd, env: { PATH: process.env.PATH, ...settings, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
