@@ -70,7 +70,7 @@ test('the programs for buyers and sellers trade with each other', options, async
   const buyers = officialProgramsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/', `https://127.0.0.1:${PORT}/`]]);
   assert.equal(buyers.length, 2);
   for (const [index, buyer] of buyers.entries()) {
-    project.write(`buyer-${index}.mjs`, buyer, 'console.log(reply.status, await reply.text());\nprocess.exit();');
+    project.write(`buyer-${index}.mjs`, buyer, 'console.log(reply.status, await reply.text());');
     assert.equal((await project.purchase(`buyer-${index}.mjs`)).includes('200 {"report":"..."}'), true);
   }
 });

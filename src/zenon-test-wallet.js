@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as sdk from 'znn-typescript-sdk';
 
-import { SeparateSdkConnections, liveSdkRuntime } from './live-runtime.js';
+import { SeparateSdkConnections, connectSdk, liveSdkRuntime } from './live-runtime.js';
 import { assertZenonNodeReady } from './zenon-payment.js';
 
 const PREPARE_MS = 10 * 60_000; // It contains the proof of work.
@@ -44,7 +44,7 @@ export class ZenonTestWallet {
         scope.runRpcWithDeadline({ category: 'read', operation, timeoutMs, execute })
       );
       try {
-        await ask('initialize', () => zenon.initialize(rpcUrl, rpcTimeoutMs, runtime.socketOptions));
+        await ask('initialize', () => connectSdk(() => zenon.initialize(rpcUrl, rpcTimeoutMs, runtime.socketOptions)));
         const { chainId } = await assertZenonNodeReady(zenon, sdk, undefined, chainProfile, {
           callRead: ask, operatorTrustedChainPolicy: policy,
         });

@@ -24,7 +24,4 @@ try {
 } catch (error) {
   console.error(`Stopped: ${explainFailure(error) ?? error.message}. The same command continues, and it does not pay twice.`);
   process.exitCode = 1;
-} finally {
-  // A connection of the SDK would keep the process alive for some more seconds.
-  process.exit();
 }
