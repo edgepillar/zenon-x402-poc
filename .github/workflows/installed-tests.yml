@@ -113,6 +113,7 @@ jobs:
           test/payment-journals.test.mjs
           test/proof-of-work.test.mjs
           test/scheme-exact-zenon-draft.test.mjs
+          test/settings-command.test.mjs
           test/several-copies.test.mjs
           test/simple-commands.test.mjs
           test/spending-limits.test.mjs

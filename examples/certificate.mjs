@@ -17,6 +17,6 @@ try {
   writeFileSync(certPath, cert, { flag: 'wx' });
   console.log(`The certificate is in ${certPath}, and its secret key in ${keyPath}`);
 } catch (error) {
-  console.error(`Stopped: ${error.code === 'EEXIST' ? `The file ${error.path} exists already` : explainFailure(error) ?? error.message}`);
+  console.error(`Stopped: ${explainFailure(error) ?? error.message}`);
   process.exitCode = 1;
 }

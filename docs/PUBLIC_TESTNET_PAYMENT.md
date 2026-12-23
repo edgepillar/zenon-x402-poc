@@ -84,9 +84,16 @@ wallet with a little ZNN, for example the one from above.
    node examples/certificate.mjs
    ```
 
-3. Create a `.env` file with the lines for the current public testnet from
-   [.env.example](../.env.example). Remove the `#` at the start of each line. Set
-   `ZENON_PAY_TO` to the testnet address that receives the payment.
+3. Write the settings into `.env`, with the testnet address that receives the payment. It can
+   be the second account of your wallet. `ZENON_ACCOUNT_INDEX=1 node examples/wallet.mjs` shows
+   it.
+
+   ```sh
+   node examples/settings.mjs .env z1...
+   ```
+
+   This project never chooses a network by itself. The lines with `ACK` say in your name that
+   this is only a testnet, and that nothing proves which network its node is on.
 
 4. Start the server.
 

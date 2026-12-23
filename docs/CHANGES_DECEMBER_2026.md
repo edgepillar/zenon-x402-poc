@@ -106,6 +106,10 @@ Windows does not let a program sync a folder, and the proof of work of the SDK d
 work now, and the [tests of these parts](../.github/workflows/installed-tests.yml) run on Windows and
 macOS after every change.
 
+**One command writes the settings.** Every guide asked its reader to copy seven lines out of a file
+and to remove a sign in front of each. [The command](../examples/settings.mjs) writes them. A program
+still never chooses a network by itself.
+
 **A certificate needs no `openssl`.** Small Linux systems and Windows often do not have it, and its
 command line was the longest one of the guides. The one of macOS also made keys that everybody on
 the computer could read. Now [one short command](../examples/certificate.mjs) makes the certificate.

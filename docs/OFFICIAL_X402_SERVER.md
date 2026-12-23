@@ -136,10 +136,14 @@ payments. Let the route use [a facilitator that runs on its own](#several-server
 
 ### Settings
 
-The environment of your program needs the lines for the current public testnet from
-[.env.example](../.env.example), for example with `node --env-file=.env`. Next reads `.env`
-itself. The [example](../examples/official-server.mjs) shows a plain Node server without a
-framework.
+Your program needs the settings of the public testnet. This writes them into a file for
+`node --env-file=.env`, which Next also reads by itself:
+
+```sh
+node node_modules/zenon-x402-poc/examples/settings.mjs .env
+```
+
+The [example](../examples/official-server.mjs) shows a plain Node server without a framework.
 
 - **Price.** Name the token and its atomic units, for example
   `{ amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' }` for 0.001 ZNN. A price
