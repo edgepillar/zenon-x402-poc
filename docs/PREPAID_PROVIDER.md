@@ -53,7 +53,7 @@ You need Node.js 24, `openssl` and the network lines in `.env`. Steps 1 and 3 of
    provider on your own computer:
 
    ```sh
-   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout my-shop/tls-key.pem -out my-shop/tls-cert.pem
+   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_param_enc:named_curve -nodes -days 30 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout my-shop/tls-key.pem -out my-shop/tls-cert.pem
    ```
 
 4. Give the buyer `my-shop/offer.json` and, for your own certificate,

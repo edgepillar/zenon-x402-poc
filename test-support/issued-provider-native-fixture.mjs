@@ -141,8 +141,8 @@ export function createWorkspace(t) {
     '[v3]', 'subjectAltName=IP:127.0.0.1,DNS:localhost', 'basicConstraints=CA:FALSE', 'extendedKeyUsage=serverAuth', '',
   ].join('\n'), { mode: 0o600 });
   const generated = spawnSync('/usr/bin/openssl', [
-    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-sha256', '-nodes',
-    '-days', '1', '-keyout', keyPath, '-out', certPath, '-config', config, '-extensions', 'v3',
+    'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-pkeyopt', 'ec_param_enc:named_curve',
+    '-sha256', '-nodes', '-days', '1', '-keyout', keyPath, '-out', certPath, '-config', config, '-extensions', 'v3',
   ], { env: {}, encoding: 'utf8', timeout: 15_000 });
   assert.equal(generated.status, 0, generated.stderr);
   return F({ directory, keyPath, certPath, tls: readTls({ keyPath, certPath }) });
