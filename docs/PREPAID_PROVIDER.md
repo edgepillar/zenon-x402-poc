@@ -39,6 +39,8 @@ You need Node.js 24, `openssl` and the network lines in `.env`. Steps 1 and 3 of
    | `hours` | how long the offer and the requests are valid |
    | `buyer` | the only buyer who can pay |
    | `confirmations` | optional, 2 to 30, 3 by default |
+   | `listen` | optional, the IP address of this computer to listen on; with the default `127.0.0.1`, only this computer and a proxy on it can connect |
+   | `behindProxy` | optional, whether visitors come through a proxy; `true` by default for `127.0.0.1`, otherwise `false` |
 
 2. Create the provider. The command reads the newest momentum of the network and
    writes everything into a new private directory.
@@ -85,6 +87,11 @@ payment that it had accepted, or serves the rest of the grant. The payment is
 never taken twice. If the command ends by itself, for example because the node
 did not answer, start it again. It also ends when the offer expires before anybody
 paid.
+
+Anyone who can reach the port can connect. Without a proxy, one address may therefore
+hold only 8 connections and start 500 in a minute. Otherwise a single visitor could keep
+the buyer out. Behind a proxy all visitors have the same address, so the proxy has to
+limit them. It must pass TLS through, because the provider has the certificate.
 
 ## What runs behind it
 

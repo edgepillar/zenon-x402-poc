@@ -41,6 +41,9 @@ const SET_FOR_EACH = NATIVE_SET.prototype.forEach;
 const REGEXP_EXEC = NATIVE_REGEXP.prototype.exec;
 const NATIVE_TYPE_ERROR = TypeError;
 const IS_PROXY = utilTypes.isProxy;
+const NATIVE_MAP = Map;
+const NOW = performance.now.bind(performance);
+const EVENT_EMITTER_LISTENERS = EventEmitter.prototype.listeners;
 const EVENT_EMITTER_ON = EventEmitter.prototype.on;
 const EVENT_EMITTER_REMOVE_LISTENER = EventEmitter.prototype.removeListener;
 const CREATE_NATIVE_HTTPS_SERVER = createNativeHttpsServer;
@@ -73,6 +76,8 @@ const SERVER_OPTION_KEYS = OBJECT_FREEZE([
   'maxConnections',
   'timeout',
 ]);
+const SERVER_OPTION_KEYS_WITH_CLIENTS = OBJECT_FREEZE([...SERVER_OPTION_KEYS, 'clientLimits']);
+const CLIENT_LIMIT_KEYS = OBJECT_FREEZE(['maxSockets', 'maxConnectionStarts', 'periodMs']);
 const SERVER_CALLBACK_KEYS = OBJECT_FREEZE([
   'connection',
   'secureConnection',
@@ -102,7 +107,9 @@ const MAX_TLS_MATERIAL_BYTES = 1024 * 1024;
 const MAX_HEADER_BYTES = 65_536;
 const MAX_HEADER_COUNT = 256;
 const MAX_CONCURRENT_CONNECTIONS = 10_000;
+const MAX_CONNECTION_STARTS = 1_000_000;
 const MAX_DEADLINE_MS = 60_000;
+const MAX_PERIOD_MS = 86_400_000;
 const MAX_PROTOTYPE_DEPTH = 32;
 
 const CODE = OBJECT_FREEZE({
@@ -356,9 +363,62 @@ function captureAlpnProtocols(value) {
   }
 }
 
+function captureClientLimits(value) {
+  const captured = exactDataObject(value, CLIENT_LIMIT_KEYS, true);
+  if (
+    captured === null
+    || !boundedInteger(captured.maxSockets, 1, MAX_CONCURRENT_CONNECTIONS)
+    || !boundedInteger(captured.maxConnectionStarts, 1, MAX_CONNECTION_STARTS)
+    || !boundedInteger(captured.periodMs, 1, MAX_PERIOD_MS)
+  ) return null;
+  return captured;
+}
+
+/**
+ * One client is an IPv4 address, or an IPv6 network of 64 bits, because that is what a
+ * single customer of a provider usually has.
+ */
+export function clientOf(address = '') {
+  const mapped = /^::ffff:([\d.]+)$/i.exec(address);
+  if (mapped !== null) return mapped[1];
+  if (!address.includes(':')) return address;
+  const [head, tail] = address.split('::').map(part => part.split(':').filter(Boolean));
+  const groups = tail === undefined ? head : [...head, ...NATIVE_ARRAY(8 - head.length - tail.length).fill('0'), ...tail];
+  return groups.slice(0, 4).join(':');
+}
+
+/** Decides about each connection. A client that has reached a limit does not affect others. */
+function createClientAdmission({ maxSockets, maxConnectionStarts, periodMs }) {
+  const clients = new NATIVE_MAP();
+  let periodEnds = 0;
+  return function admitClient(socket) {
+    const now = NOW();
+    if (now >= periodEnds) {
+      periodEnds = now + periodMs;
+      for (const [name, client] of clients) {
+        if (client.open === 0) clients.delete(name);
+        else client.starts = 0;
+      }
+    }
+    const name = clientOf(socket.remoteAddress);
+    if (!clients.has(name)) clients.set(name, { open: 0, starts: 0 });
+    const client = clients.get(name);
+    if (client.open >= maxSockets || client.starts >= maxConnectionStarts) return false;
+    client.open += 1;
+    client.starts += 1;
+    REFLECT_APPLY(EVENT_EMITTER_ON, socket, ['close', () => { client.open -= 1; }]);
+    return true;
+  };
+}
+
 function captureServerOptions(value) {
-  const captured = exactDataObject(value, SERVER_OPTION_KEYS, true);
+  const captured = exactDataObject(value, SERVER_OPTION_KEYS, true)
+    ?? exactDataObject(value, SERVER_OPTION_KEYS_WITH_CLIENTS, true);
   if (captured === null) return null;
+  const clientLimits = OBJECT_HAS_OWN(captured, 'clientLimits')
+    ? captureClientLimits(captured.clientLimits)
+    : undefined;
+  if (clientLimits === null) return null;
   const protocols = captureAlpnProtocols(captured.ALPNProtocols);
   if (
     protocols === null
@@ -404,6 +464,7 @@ function captureServerOptions(value) {
     maxRequestsPerSocket: captured.maxRequestsPerSocket,
     maxConnections: captured.maxConnections,
     timeout: captured.timeout,
+    clientLimits,
   });
 }
 
@@ -513,6 +574,10 @@ export function createServiceCreditBoundedNodeHttpsServerFactory(...args) {
     const serverCell = { server: null };
     const installed = [];
     const openConnections = new NATIVE_SET();
+    const admitClient = capturedOptions.clientLimits === undefined
+      ? null
+      : createClientAdmission(capturedOptions.clientLimits);
+    let startTls = null;
     let closeRequested = false;
 
     function forward(name, forwardedArgs) {
@@ -562,6 +627,14 @@ export function createServiceCreditBoundedNodeHttpsServerFactory(...args) {
 
     const forwarders = OBJECT_FREEZE({
       connection: OBJECT_FREEZE(function boundedNodeHttpsConnection(socket) {
+        if (admitClient !== null) {
+          if (!admitClient(socket)) {
+            REFLECT_APPLY(SOCKET_DESTROY, socket, []);
+            forward('drop', [undefined]);
+            return;
+          }
+          REFLECT_APPLY(startTls, serverCell.server, [socket]);
+        }
         trackConnection(socket);
         forward('connection', [socket]);
       }),
@@ -733,6 +806,14 @@ export function createServiceCreditBoundedNodeHttpsServerFactory(...args) {
           !== server
       ) throw failure(CODE.setupFailed);
       register('timeout', forwarders.timeout, false);
+      if (admitClient !== null) {
+        // TLS starts only for an admitted client. For a refused one it would report a failed
+        // handshake, which the owner could not tell from that of another client.
+        const listeners = REFLECT_APPLY(EVENT_EMITTER_LISTENERS, server, ['connection']);
+        if (listeners.length !== 1) throw failure(CODE.setupFailed);
+        startTls = listeners[0];
+        REFLECT_APPLY(EVENT_EMITTER_REMOVE_LISTENER, server, ['connection', startTls]);
+      }
       register('connection', forwarders.connection, false);
       register('secureConnection', forwarders.secureConnection, false);
       register('checkContinue', forwarders.checkContinue, false);
