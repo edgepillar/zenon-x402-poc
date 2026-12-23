@@ -263,6 +263,8 @@ else can ask for it, because only the client knows the salt.
   what the client bought.
 - **Parallel payments.** Each payment builds on the block before it. An account pays
   one offer at a time.
+- **Refused payments.** A server that refuses a payment still has it, and the block stays
+  valid until the account makes another one. A client that limits its spending counts it.
 - **No refund.** Nobody can take back a block. If the handler fails after the
   settlement, the seller has to return the amount with a new transaction.
 - **Receiving.** The amount leaves the client with the momentum. The recipient spends

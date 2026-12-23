@@ -67,6 +67,8 @@ proof and bounded results.
   requirement, chain profile, payer, recipient, concrete asset, and canonical
   positive amount. Verify the reconstructed block hash and bind the signing key
   to the payer address before publication.
+- Keep the salt of a payment private, like the complete payment header. The block is
+  public, and only the salt shows that a payment comes from its buyer.
 - Bind one retained funding original to its stored challenge and selected
   grant. A `BOUND` response acknowledges retained intake. Grant activation
   requires authenticated inclusion under the selected provider policy.
@@ -85,6 +87,23 @@ proof and bounded results.
 - Treat SDK timeout, process termination, and descriptor closure as separate
   observations. Declare a clean close only when the selected owner and its
   required resources have reached their documented terminal states.
+
+## What `npm audit` reports
+
+On 23 December 2026 it names ten packages because of four advisories.
+
+- `ws` 8.21.3 ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr))
+  connects the SDK to the node. The node that you choose could exhaust the memory of the
+  program. Outside the tests, no server here uses this package.
+- `zod` 3.25.76 ([GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5))
+  checks payment headers in `@x402/core`. Node limits the headers of a message to 16 KB,
+  so nobody can send the oversized lists that an attack needs. `@x402/core` 2.35.0 uses a
+  repaired version.
+- `elliptic` and `pbkdf2` belong to `crypto-browserify`, which the SDK needs only in a
+  browser. Node does not load them.
+
+These versions belong to the pinned profile of the acceptance runs. Read the report again
+before you use this code for anything else.
 
 ## Known limits
 

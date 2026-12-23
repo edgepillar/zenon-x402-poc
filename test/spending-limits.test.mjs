@@ -65,22 +65,21 @@ test('the payments of 24 hours stay below the limit, also after a restart', asyn
   assert.equal(client.signed, 4);
 });
 
-test('a payment that the network never got does not count', async t => {
+test('only a payment that nobody has seen does not count', async t => {
   const { client, pay, finish } = openWallet(t, { [ZNN]: { day: '10' } });
   client.broken = true;
   await assert.rejects(pay('a', '10'), { message: 'the node is away' });
   client.broken = false;
-  const refused = await pay('a', '10');
-  for (const receipt of [undefined, { success: false, errorReason: 'settlement_pending' }]) await finish(refused, receipt);
-  client.published = true;
-  await finish(refused, { success: false, errorReason: 'duplicate_settlement' });
-  await assert.rejects(pay('b', '1'), spent(1, 10, 10));
-  client.published = false;
-  await finish(refused, { success: false, errorReason: 'insufficient_funds' });
-  const old = await pay('b', '10');
-  // The seller has changed the price. The old payment goes, because the network does not have it.
-  assert.notDeepEqual(await pay('b', '9'), old);
-  await pay('c', '1');
+  // The seller says no. It still has the payment and could send it to the network later.
+  await finish(await pay('a', '4'), { success: false, errorReason: 'insufficient_funds' });
+  await assert.rejects(pay('a', '7'), spent(7, 4, 10));
+  await pay('a', '3');
+  // The price is another one now, so the wallet drops its unfinished payment.
+  await assert.rejects(pay('a', '4'), spent(4, 7, 10));
+  await pay('a', '2');
+  t.mock.timers.tick(24 * HOUR);
+  // The last payment has no outcome yet.
+  await assert.rejects(pay('b', '9'), spent(9, 2, 10));
 });
 
 test('a payment counts for one more day after somebody has deleted its file', async t => {

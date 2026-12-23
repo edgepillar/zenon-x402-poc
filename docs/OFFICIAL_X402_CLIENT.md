@@ -28,13 +28,14 @@ const reply = await fetchWithPayment('https://seller.example/report');
 ```
 
 The environment needs the lines for the current public testnet from
-[.env.example](../.env.example) and the words of a test wallet in `ZENON_MNEMONIC`.
-[One command](PUBLIC_TESTNET_PAYMENT.md) makes such a wallet and shows how to get free test
-coins.
+[.env.example](../.env.example), for example with `node --env-file=.env`, and the words of a
+test wallet in `ZENON_MNEMONIC`. [One command](PUBLIC_TESTNET_PAYMENT.md) makes such a wallet
+and shows how to get free test coins.
 
 - **Limits.** The wallet never spends more than `limits` allows, in atomic units: here
   0.001 ZNN for one payment and 0.01 ZNN in 24 hours. It refuses every token without an
-  entry. Programs that start in the same folder share the limits.
+  entry. A payment that the seller refused counts too, because the seller could still send
+  it to the network. Programs that start in the same folder share the limits.
 - **Waiting.** A payment takes about ten seconds, until the next momentum. A wallet without
   fused Plasma first computes a proof of work. All processors but one do this, so it took
   about 15 seconds on average on a busy laptop with six. Your program goes on meanwhile.

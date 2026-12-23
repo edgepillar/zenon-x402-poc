@@ -16,7 +16,9 @@ function refuse(message) {
  * counts the payments of the last 24 hours.
  *
  * A payment counts from before its signature. While it has no outcome, it has a file and
- * counts for as long as that exists. Programs that use the same database share the limits.
+ * counts for as long as that exists. After that it counts for one more day, even if the
+ * seller refused it: a dishonest seller could still send it to the network. Programs that
+ * use the same database share the limits.
  */
 export class SpendingLimits {
   #limits;
@@ -86,11 +88,10 @@ export class SpendingLimits {
     this.#database.prepare('DELETE FROM payments WHERE id = ?').run(reservation);
   }
 
-  /** The payment succeeded, or the network never got it. Call this before its file goes. */
-  async finish(file, { success }) {
+  /** The payment has an outcome. Call this before its file goes. */
+  async finish(file) {
     if (!existsSync(this.#path)) return;
     const database = await this.#open();
-    if (success) database.prepare('UPDATE payments SET until = ? WHERE file = ? AND until = ?').run(Date.now() + DAY_MS, file, OPEN);
-    else database.prepare('DELETE FROM payments WHERE file = ? AND until = ?').run(file, OPEN);
+    database.prepare('UPDATE payments SET until = ? WHERE file = ? AND until = ?').run(Date.now() + DAY_MS, file, OPEN);
   }
 }

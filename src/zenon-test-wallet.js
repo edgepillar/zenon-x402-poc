@@ -5,6 +5,7 @@ import { SeparateSdkConnections, liveSdkRuntime } from './live-runtime.js';
 import { assertZenonNodeReady } from './zenon-payment.js';
 
 const PREPARE_MS = 10 * 60_000; // It contains the proof of work.
+const INCLUDE_MS = 3 * 60_000; // Usually the next momentum does it, after ten seconds.
 const PAUSE_MS = 3_000;
 const WAITING_TRANSFERS = 50;
 const connections = new SeparateSdkConnections();
@@ -81,7 +82,11 @@ export class ZenonTestWallet {
     const find = () => this.#connect(
       ({ ledger }, ask) => ask('getAccountBlockByHash', () => ledger.getAccountBlockByHash(block.hash)),
     );
-    while ((await find())?.confirmationDetail == null) await sleep(PAUSE_MS);
+    const deadline = performance.now() + INCLUDE_MS;
+    while ((await find())?.confirmationDetail == null) {
+      if (performance.now() > deadline) throw new Error('no momentum has included the block');
+      await sleep(PAUSE_MS);
+    }
     return block.hash.toString();
   }
 }
