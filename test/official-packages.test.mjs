@@ -16,17 +16,15 @@ const FOLDER = join(ROOT, 'test-support', 'official-packages'), PACKAGES = join(
 const PRICE = '100000';
 const options = { timeout: 120_000, skip: existsSync(PACKAGES) ? false : 'The official packages are not installed' };
 
-/** The programs of a page. `values` replaces what its reader has to fill in, once each. */
+/** The programs of a page. `values` replaces what its reader has to fill in. */
 function programsOf(page, values) {
-  let text = readFileSync(join(ROOT, 'docs', page), 'utf8');
+  const text = readFileSync(join(ROOT, 'docs', page), 'utf8');
   // The page tells its reader to install the versions that this test uses.
   const { dependencies } = JSON.parse(readFileSync(join(FOLDER, 'package.json'), 'utf8'));
   for (const [, name, version] of text.matchAll(/(@x402\/\w+)@([\d.]+)/g)) assert.equal(version, dependencies[name], name);
-  for (const [shown, value] of values) {
-    assert.equal(text.split(shown).length, 2, shown);
-    text = text.replace(shown, value);
-  }
-  return [...text.matchAll(/```js\n([\s\S]*?)```/g)].map(([, code]) => code);
+  for (const [shown] of values) assert.equal(text.includes(shown), true, shown);
+  return [...text.matchAll(/```js\n([\s\S]*?)```/g)]
+    .map(([, code]) => values.reduce((program, [shown, value]) => program.replaceAll(shown, value), code));
 }
 
 async function officialMcp() {
@@ -37,7 +35,7 @@ async function officialMcp() {
 /** A facilitator, and a project with the packages of a reader. */
 async function openProject(t) {
   const lab = await createLab(t), FACILITATOR_PORT = String(await freePort());
-  lab.node.setBalance(BigInt(PRICE));
+  lab.node.setBalance(10n * BigInt(PRICE));
   await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
   const project = join(lab.directory, 'project'), modules = join(project, 'node_modules');
   mkdirSync(modules, { recursive: true });
@@ -52,8 +50,8 @@ async function openProject(t) {
     /** What an agent or a buyer prints. It paid the price of the page once. */
     async purchase(name) {
       const buyer = lab.start(join(project, name), [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath }, project);
-      const output = await buyer.output();
-      assert.deepEqual(lab.node.published.map(({ toAddress, amount }) => [toAddress, amount]), [[PAYEE, PRICE]]);
+      const before = lab.node.published.length, output = await buyer.output();
+      assert.deepEqual(lab.node.published.slice(before).map(({ toAddress, amount }) => [toAddress, amount]), [[PAYEE, PRICE]]);
       return output;
     },
   };
@@ -70,11 +68,13 @@ createServer({ cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE
 test('the programs for buyers and sellers trade with each other', options, async t => {
   const project = await openProject(t), PORT = String(await freePort());
   project.write('shop.mjs', ...programsOf('OFFICIAL_X402_SERVER.md', [project.facilitator, ['z1...', PAYEE]]), LISTEN);
-  project.write('buyer.mjs', ...programsOf('OFFICIAL_X402_CLIENT.md', [
-    ["fetchWithPayment('https://seller.example/", `fetchWithPayment('https://127.0.0.1:${PORT}/`],
-  ]), 'console.log(reply.status, await reply.text());');
   await project.start('shop.mjs', { PORT, ...project.server }).ready('Selling');
-  assert.equal((await project.purchase('buyer.mjs')).includes('200 {"report":"..."}'), true);
+  const buyers = programsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/', `https://127.0.0.1:${PORT}/`]]);
+  assert.equal(buyers.length, 2);
+  for (const [index, buyer] of buyers.entries()) {
+    project.write(`buyer-${index}.mjs`, buyer, 'console.log(reply.status, await reply.text());\nprocess.exit();');
+    assert.equal((await project.purchase(`buyer-${index}.mjs`)).includes('200 {"report":"..."}'), true);
+  }
 });
 
 test('the agent buys a call of the paid tool', options, async t => {
@@ -92,7 +92,6 @@ test('an ordinary MCP client pays through the proxy until the limit of the day',
   project.write('tools.mjs', tools);
   // The wallet may buy two calls a day.
   project.write('proxy.mjs', proxy.replace("day: '1000000'", "day: '200000'"));
-  project.node.setBalance(10n * BigInt(PRICE));
   const client = new Client({ name: 'ordinary', version: '1.0.0' }), disturbances = [];
   client.onerror = error => { disturbances.push(error.message); };
   t.after(() => client.close());
