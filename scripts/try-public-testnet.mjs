@@ -108,8 +108,8 @@ function reasonOf(error) {
 const chosen = process.argv.slice(2).map(Number), results = [];
 let number = 0;
 /**
- * Tries one way to pay. `run` can return the transactions, or a reason why this way has to wait.
- * `check` sees what the network has.
+ * Tries one way to pay. `run` can return the transactions, or a reason why this way has to wait,
+ * and add facts to the result. `check` sees what the network has.
  */
 async function attempt(way, page, run, check = () => {}) {
   number += 1;
@@ -119,7 +119,7 @@ async function attempt(way, page, run, check = () => {}) {
   print(`${number}. ${way}`);
   openProject(String(number));
   try {
-    const outcome = await Promise.race([run(), sleep(PATIENCE_MS, null, { ref: false }).then(() => {
+    const outcome = await Promise.race([run(result), sleep(PATIENCE_MS, null, { ref: false }).then(() => {
       throw new Error('It took too long');
     })]);
     if (typeof outcome === 'string') {
@@ -296,7 +296,7 @@ try {
     await buyReport(`https://127.0.0.1:${port}`);
   });
 
-  await attempt('One payment buys 100 requests from a prepaid provider', 'PREPAID_PROVIDER.md', async () => {
+  await attempt('One payment buys 100 requests from a prepaid provider', 'PREPAID_PROVIDER.md', async result => {
     if (process.platform === 'win32' || process.versions.node.split('.')[0] !== '24') return 'The provider needs Node.js 24 on Linux or macOS';
     const [shop, purchase, settings] = ['my-shop', 'my-purchase', 'settings.json'].map(inProject), port = await freePort();
     const buy = (...args) => start('src/prepaid-buyer-cli.js', args, WALLET).output();
@@ -310,10 +310,26 @@ try {
     const provider = start('src/issued-provider-run-cli.js', [shop]);
     await provider.ready('Waiting for the payment');
     await buy('buy', purchase, join(shop, 'offer.json'), PRICE);
+    await buy('use', purchase, '60');
+
+    // Another process serves the rest of the grant. It also repeats every result for nothing.
+    await provider.kill();
+    const successor = start('src/issued-provider-run-cli.js', [shop]);
+    await successor.ready('Serving ');
+    await buy('use', purchase, '40');
+    const path = join(purchase, 'results.jsonl'), results = readFileSync(path, 'utf8');
+    writeFileSync(path, '');
     await buy('use', purchase, '100');
-    const lines = readFileSync(join(purchase, 'results.jsonl'), 'utf8').trim().split('\n');
-    assert.equal(new Set(lines.map(line => JSON.stringify(JSON.parse(line).result))).size, 100);
-    await provider.stop();
+    assert.equal(readFileSync(path, 'utf8'), results);
+    await successor.stop();
+    const { readLedger } = await import('../test-support/issued-provider-native-fixture.mjs');
+    const { grants } = readLedger(JSON.parse(readFileSync(join(shop, 'provider.json'), 'utf8'))).ledger.state;
+    result.facts = {
+      grants: grants.map(({ consumedUnits, heldUnits }) => ({ consumedUnits, heldUnits })),
+      differentResults: new Set(results.trim().split('\n').map(line => JSON.stringify(JSON.parse(line).result))).size,
+      restartedAfter: 60, repeated: 100,
+    };
+    assert.deepEqual([result.facts.grants, result.facts.differentResults], [[{ consumedUnits: 100, heldUnits: 0 }], 100]);
     return [JSON.parse(readFileSync(join(purchase, 'payment.json'), 'utf8')).payload.transaction.hash];
   });
 

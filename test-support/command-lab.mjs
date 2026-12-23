@@ -42,9 +42,10 @@ export function createProject(directory, packages = []) {
 }
 
 /** Ends a program and everything that it has started. */
-function endAll({ pid }) {
-  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore' });
-  else try { process.kill(-pid, 'SIGKILL'); } catch { /* All of them have ended. */ }
+function endAll({ pid, exitCode, signalCode }) {
+  if (process.platform !== 'win32') try { process.kill(-pid, 'SIGKILL'); } catch { /* All of them have ended. */ }
+  // Windows soon gives the number of a program that has ended to another one.
+  else if (exitCode === null && signalCode === null) spawnSync('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore' });
 }
 
 /**

@@ -115,8 +115,8 @@ website or an API. [A small MCP server](AGENT_WALLET.md) now lets any agent buy 
 takes ZNN, within the limits of its owner.
 
 **One command writes the settings.** Every guide asked its reader to copy seven lines out of a file
-and to remove a sign in front of each. [The command](../examples/settings.mjs) writes them. A program
-still never chooses a network by itself.
+and to remove a sign in front of each. [The command](../examples/settings.mjs) writes them. Shops and
+buyers still never choose a network by themselves.
 
 **A certificate needs no `openssl`.** Small Linux systems and Windows often do not have it, and its
 command line was the longest one of the guides. The one of macOS also made keys that everybody on

@@ -3,9 +3,9 @@
 //   node examples/settings.mjs .env
 //   node examples/settings.mjs .env z1...
 //
-// The address is the one that receives the money of a shop. Buyers need none. This project never
-// chooses a network by itself. So the file contains statements in your name: that this is only a
-// testnet, and that nothing proves which network its node is on.
+// The address is the one that receives the money of a shop. Buyers need none. Shops and buyers
+// never choose a network by themselves. So the file contains statements in your name: that this is
+// only a testnet, and that nothing proves which network its node is on.
 import { writeFileSync } from 'node:fs';
 import * as sdk from 'znn-typescript-sdk';
 

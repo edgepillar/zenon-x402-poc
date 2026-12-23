@@ -93,7 +93,7 @@ wallet with a little ZNN, for example the one from above.
    node examples/settings.mjs .env z1...
    ```
 
-   This project never chooses a network by itself. The lines with `ACK` say in your name that
+   Shops and buyers never choose a network by themselves. The lines with `ACK` say in your name that
    this is only a testnet, and that nothing proves which network its node is on.
 
 4. Start the server.
