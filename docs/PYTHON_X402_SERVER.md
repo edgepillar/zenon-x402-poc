@@ -1,0 +1,110 @@
+# Sell for ZNN from Python
+
+A shop with the official Python package [`x402`](https://pypi.org/project/x402/) can take ZNN.
+It needs one small class. [The facilitator](OFFICIAL_X402_SERVER.md#the-facilitator), which
+checks the payments, is a Node.js program of this repository and runs next to the shop. This
+works only on the testnet.
+
+1. Follow steps 1 to 3 of [the first payment](PUBLIC_TESTNET_PAYMENT.md#step-by-step). They
+   install this repository, make a certificate and fill `.env`. Then start the facilitator.
+
+   ```sh
+   node src/facilitator-cli.js
+   ```
+
+2. Install the packages of the shop.
+
+   ```sh
+   pip install "x402[flask,httpx]==2.32.0"
+   ```
+
+3. Save this as `zenon_x402.py`.
+
+```python
+"""Zenon for the official x402 server in Python."""
+
+import logging
+import re
+
+from x402.schemas import AssetAmount
+from x402.schemas.hooks import AbortResult
+
+
+def refuse(problem):
+    # The official package only answers with 500. This tells the seller why.
+    logging.getLogger("zenon_x402").error(problem)
+    raise ValueError(problem)
+
+
+class ExactZenonServerScheme:
+    scheme = "exact"
+    default_asset_transfer_method = "default"
+    payment_flows = {"default": {"supported": ("upfront",), "default": "upfront"}}
+
+    def parse_price(self, price, network):
+        """A price names the token and its atomic units, because ZNN has no fixed value in dollars."""
+        if isinstance(price, dict):
+            price = AssetAmount(**price)
+        return price if isinstance(price, AssetAmount) else refuse("The price needs an amount and an asset")
+
+    def enhance_payment_requirements(self, offer, facilitator, extensions):
+        """The facilitator names the chain."""
+        if not re.fullmatch("z1[0-9a-z]{38}", offer.pay_to):
+            refuse("pay_to has to be the address that receives the money")
+        offer.extra = {**facilitator.extra, **(offer.extra or {})}
+        return offer
+
+    def before_settle(self, context):
+        """The buyer signs the address of the resource. A payment for another one is not for us."""
+        paid = context.payment_payload.resource
+        if paid is None or paid.url != context.transport_context.request.adapter.get_url():
+            return AbortResult("invalid_exact_zenon_resource_mismatch")
+```
+
+4. Save this as `shop.py`, and write the address that receives the money into `pay_to`.
+
+```python
+from flask import Flask
+from x402 import x402ResourceServerSync
+from x402.http import FacilitatorConfig, HTTPFacilitatorClientSync
+from x402.http.middleware.flask import payment_middleware
+
+from zenon_x402 import ExactZenonServerScheme
+
+# The facilitator waits up to 60 seconds for the network. Its answer needs a little more.
+facilitator = HTTPFacilitatorClientSync(FacilitatorConfig(url="http://127.0.0.1:8403", timeout=90))
+server = x402ResourceServerSync(facilitator).register("zenon:testnet", ExactZenonServerScheme())
+
+app = Flask(__name__)
+payment_middleware(app, {
+    "GET /report": {
+        "accepts": {
+            "scheme": "exact", "network": "zenon:testnet", "pay_to": "z1...", "max_timeout_seconds": 60,
+            "price": {"amount": "100000", "asset": "zts1znnxxxxxxxxxxxxx9z4ulx"},
+        },
+    },
+}, server)
+
+
+@app.get("/report")
+def report():
+    return {"report": "..."}
+```
+
+5. Start the shop, in the folder with the two files and the certificate.
+
+   ```sh
+   flask --app shop run --port 8402 --cert tls-cert.pem --key tls-key.pem
+   ```
+
+Then [buy the report](OFFICIAL_X402_CLIENT.md) from `https://127.0.0.1:8402/report`. The buyer
+can be a Python program too. It pays [through a proxy](OFFICIAL_X402_CLIENT.md#from-other-languages).
+
+- **FastAPI.** The class works there too, with `x402ResourceServer`, `HTTPFacilitatorClient` and
+  the middleware from `x402.http.middleware.fastapi`.
+- **Next to USDC.** Give the server both facilitators and both schemes, as in
+  [this shop](OFFICIAL_X402_SERVER.md#next-to-usdc).
+- **Status 500.** The offer has a mistake. The log says which one.
+- **Lost replies.** A payment succeeds once. A buyer who lost the reply and sends the same
+  payment again gets 402 with the reason `duplicate_settlement`. Keep your replies by the hash of
+  the payment, `payload["transaction"]["hash"]`, if you want to send them again.
