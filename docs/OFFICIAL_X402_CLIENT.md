@@ -31,6 +31,8 @@ and shows how to get free test coins.
   0.001 ZNN for one payment and 0.01 ZNN in 24 hours. It refuses every token without an
   entry. A payment that the seller refused counts too, because the seller could still send
   it to the network. Programs that start in the same folder share the limits.
+- **Several offers.** If a shop also takes other coins, such as USDC, the wallet chooses the
+  offer in a token that you allowed.
 - **Waiting.** A payment takes about ten seconds, until the next momentum. A wallet without
   fused Plasma first computes a proof of work. All processors but one do this, so it took
   about 15 seconds on average on a busy laptop with six. Your program goes on meanwhile.

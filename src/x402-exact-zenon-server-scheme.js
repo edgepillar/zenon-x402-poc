@@ -1,4 +1,6 @@
-import { sameResource } from './x402-wire.js';
+import { sameResource, validateActiveUpfrontRequirement } from './x402-wire.js';
+
+const ADDRESS = /^z1[0-9a-z]{38}$/;
 
 /**
  * Zenon for the official x402 resource server (`@x402/core`).
@@ -35,8 +37,12 @@ export class ExactZenonServerScheme {
     return extra?.zenonChain === undefined ? `the facilitator names no chain for ${network}` : undefined;
   }
 
+  /** Completes an offer. The seller hears of a mistake at once, because buyers could only refuse it. */
   async enhancePaymentRequirements(requirements, { extra }) {
-    return { ...requirements, extra: { ...extra, ...requirements.extra } };
+    const offer = { ...requirements, extra: { ...extra, ...requirements.extra } };
+    if (!ADDRESS.test(offer.payTo)) throw new Error('exact_zenon_pay_to_needs_an_address');
+    validateActiveUpfrontRequirement(offer);
+    return offer;
   }
 
   /** Remembers which resource each offer of a request belongs to. */

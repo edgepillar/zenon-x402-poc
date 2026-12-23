@@ -33,6 +33,9 @@ function nameOf(reason, unexpected) {
 
 const isCopyable = ({ payload }) => payload?.salt === undefined;
 
+/** Extensions are for the server. They change nothing about the payment. */
+const withoutExtensions = ({ extensions, ...payment }) => payment;
+
 /** The official facilitator hands over only the chosen offer. The payment names its resource. */
 const challengeOf = ({ x402Version, resource }, requirements) => ({ x402Version, resource, accepts: [requirements] });
 
@@ -62,7 +65,8 @@ export class ExactZenonFacilitatorScheme {
 
   getSigners() { return []; }
 
-  async verify(payload, requirements) {
+  async verify(paymentPayload, requirements) {
+    const payload = withoutExtensions(paymentPayload);
     const { isValid, payer, invalidReason } = isCopyable(payload)
       ? { isValid: false, invalidReason: 'malformed_payment_without_salt' }
       : await this.#facilitator.verify(payload, requirements, challengeOf(payload, requirements));
@@ -70,8 +74,8 @@ export class ExactZenonFacilitatorScheme {
     return { isValid, invalidReason: nameOf(invalidReason, 'unexpected_verify_error'), invalidMessage: invalidReason };
   }
 
-  async settle(payload, requirements) {
-    const { network } = requirements;
+  async settle(paymentPayload, requirements) {
+    const payload = withoutExtensions(paymentPayload), { network } = requirements;
     const failed = (errorReason, errorMessage, transaction = '') => (
       { success: false, transaction, network, errorReason, errorMessage }
     );

@@ -21,6 +21,9 @@ const SENTENCES = new Map([
   [CERTIFICATE, ['DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE']],
   ['ZENON_PAY_TO has to be the address that receives the money', ['ZENON_PAY_TO must be configured for live mode']],
   ['A payment needs an address that starts with https', ['live_resource_requires_https']],
+  ['The shop uses extensions of x402, which this command does not know. Buy with examples/official-client.mjs', [
+    'PaymentRequired.extensions is unsupported',
+  ]],
   [({ address, port }) => `Nothing answers at ${address}:${port}. Start that program first`, ['ECONNREFUSED']],
   [({ port }) => `Another program uses the port ${port}. Stop it, or choose another port`, ['EADDRINUSE']],
   [({ path }) => `The file ${path} is missing`, ['ENOENT']],

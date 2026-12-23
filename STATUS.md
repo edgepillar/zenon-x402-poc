@@ -85,6 +85,11 @@ tool](docs/PAID_MCP_TOOLS.md), an agent that pays for it, and a proxy that pays 
 ordinary MCP client. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
 layout of the x402 specifications describes the payment and all checks.
 
+**ZNN works next to USDC.** Our buyers could not pay a shop that also took USDC, or one that used
+extensions of x402, for example to be listed in the directory Bazaar. The facilitator refused
+such payments too. [Both work now](docs/OFFICIAL_X402_SERVER.md#next-to-usdc), and a test sells to
+buyers of both coins with the official packages.
+
 **A seller needs one program.** The facilitator, which checks the payments, had to run as a
 second one. [`createZenonFacilitator`](docs/OFFICIAL_X402_SERVER.md#the-facilitator) now runs it
 inside of the shop. The command is still there for several shops that share it.

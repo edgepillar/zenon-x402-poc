@@ -4,7 +4,8 @@ const PAID = Symbol('paid');
  * Zenon for the official x402 client (`@x402/core`).
  *
  * The official client hands a scheme only the chosen offer, but a Zenon payment
- * also signs the resource. The hook below keeps the whole challenge until then.
+ * also signs the resource. The hook below keeps the resource until then. Offers for other
+ * networks and extensions of x402 are the business of the official client.
  *
  * A challenge is paid once. After an unclear reply, send the same payment again:
  * a second one would spend twice. `StoredZenonPayments` does this also after a
@@ -22,7 +23,8 @@ export class ExactZenonScheme {
       if (this.#challenges.get(selectedRequirements) === PAID) {
         throw new Error('exact_zenon_challenge_already_paid');
       }
-      this.#challenges.set(selectedRequirements, paymentRequired);
+      const { x402Version, resource } = paymentRequired;
+      this.#challenges.set(selectedRequirements, { x402Version, resource, accepts: [selectedRequirements] });
     },
     onPaymentResponse: async ({ paymentPayload, settleResponse }) => {
       await this.#zenonClient.finish?.(paymentPayload, settleResponse);
@@ -35,13 +37,13 @@ export class ExactZenonScheme {
   }
 
   async createPaymentPayload(x402Version, requirements) {
-    const paymentRequired = this.#challenges.get(requirements);
-    if (paymentRequired === undefined || paymentRequired === PAID) {
+    const challenge = this.#challenges.get(requirements);
+    if (challenge === undefined || challenge === PAID) {
       throw new Error('exact_zenon_challenge_missing');
     }
     this.#challenges.set(requirements, PAID);
     try {
-      const { payload } = await this.#zenonClient.createPaymentPayload(paymentRequired, requirements);
+      const { payload } = await this.#zenonClient.createPaymentPayload(challenge, requirements);
       return { x402Version, payload };
     } catch (error) {
       // Nothing left this process, so the caller may try again.

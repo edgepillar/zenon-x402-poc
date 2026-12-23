@@ -40,16 +40,17 @@ function createClient(spendControls = { allowedAssets }) {
   return { client, wallet, asked };
 }
 
-test('the wallet gets the whole challenge with the offer that the client chose', async () => {
+test('the wallet gets the resource and only the offer that the client chose', async () => {
   const { client, asked } = createClient(), challenges = ['first', 'second'].map(challengeFor);
-  challenges[0].accepts.unshift({ ...structuredClone(requirement), network: 'other:network' });
+  challenges[0].accepts.unshift({ ...structuredClone(requirement), network: 'other:network', extra: { name: 'Other' } });
+  challenges[0].extensions = { example: { info: {}, schema: {} } };
   const payments = await Promise.all(challenges.map(challenge => client.createPaymentPayload(challenge)));
   challenges.forEach((challenge, index) => {
-    const accepted = challenge.accepts.at(-1), { resource } = challenge;
-    assert.equal(asked[index].paymentRequired, challenge);
+    const accepted = challenge.accepts.at(-1), { resource, extensions } = challenge;
+    assert.deepEqual(asked[index].paymentRequired, { x402Version: 2, resource, accepts: [accepted] });
     assert.equal(asked[index].accepted, accepted);
     assert.deepEqual(payments[index], {
-      x402Version: 2, resource, accepted, payload: { transaction: resource.url }, extensions: undefined,
+      x402Version: 2, resource, accepted, payload: { transaction: resource.url }, extensions,
     });
   });
 });

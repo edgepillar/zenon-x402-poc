@@ -60,6 +60,42 @@ app.use(paymentMiddleware({
 app.get('/report', (request, response) => { response.json({ report: '...' }); });
 ```
 
+### Next to USDC
+
+If your shop already takes USDC, add ZNN as a second offer. Each buyer pays with what their
+wallet has. This shop offers both on their testnets. It also needs the package `@x402/evm`.
+
+```js
+import express from 'express';
+import { HTTPFacilitatorClient, x402ResourceServer } from '@x402/core/server';
+import { ExactEvmScheme } from '@x402/evm/exact/server';
+import { paymentMiddleware } from '@x402/express';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
+import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
+
+const server = new x402ResourceServer([
+  new HTTPFacilitatorClient({ url: 'https://x402.org/facilitator' }), createZenonFacilitator(),
+])
+  .register('eip155:84532', new ExactEvmScheme())
+  .register('zenon:testnet', new ExactZenonServerScheme());
+
+const app = express();
+app.use(paymentMiddleware({
+  'GET /report': {
+    accepts: [
+      { scheme: 'exact', network: 'eip155:84532', payTo: '0x...', price: '$0.001' },
+      {
+        scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60,
+        price: { amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
+      },
+    ],
+  },
+}, server));
+app.get('/report', (request, response) => { response.json({ report: '...' }); });
+```
+
+### Settings
+
 The environment of your program needs the lines for the current public testnet from
 [.env.example](../.env.example), for example with `node --env-file=.env`.
 
@@ -92,6 +128,9 @@ server without a framework.
   another body then gets 409, not the reply to the first one.
 - **Your money.** On Zenon a transfer waits until its recipient receives it. Wallet apps
   usually do this by themselves while they are open. Until then the balance does not show it.
+- **Time.** `maxTimeoutSeconds` can be 300 at most for an offer in ZNN.
+- **Extensions.** Extensions of x402, for example the directory Bazaar or payment identifiers,
+  work as on other networks.
 - **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price
   asks for more momentums. The buyer sends the same payment again until they exist,
   as the [example client](../examples/official-client.mjs) does.
