@@ -1,8 +1,8 @@
 // Runs the programs of the pages about x402 as they stand there: the Express shop of
-// docs/OFFICIAL_X402_SERVER.md with the buyer of docs/OFFICIAL_X402_CLIENT.md, and the paid
-// tool of docs/PAID_MCP_TOOLS.md with its agent. It also checks our types with theirs. The
-// official packages have a folder of their own, because this repository does not depend on
-// them:
+// docs/OFFICIAL_X402_SERVER.md with the buyer of docs/OFFICIAL_X402_CLIENT.md, the paid tool of
+// docs/PAID_MCP_TOOLS.md with its agent, and both agents of docs/PAID_AGENTS.md. It also checks
+// our types with theirs. The official packages have a folder of their own, because this
+// repository does not depend on them:
 //
 //   npm ci --ignore-scripts --prefix test-support/official-packages
 import assert from 'node:assert/strict';
@@ -12,6 +12,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { ROOT, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, createWorkspace, freePort } from '../test-support/issued-provider-native-fixture.mjs';
@@ -198,6 +199,23 @@ test('the agent buys a call of the paid tool', options, async t => {
   project.write('tools.mjs', tools, CHECK);
   project.write('agent.mjs', agent);
   assert.equal((await project.purchase('agent.mjs')).includes('All about Zenon'), true);
+});
+
+test('an agent pays another one for a task', options, async t => {
+  const project = await openProject(t), PORT = String(await freePort());
+  // The facilitator gives up after one second, so the buyer has to send its payment again.
+  const [seller, buyer] = officialProgramsOf('PAID_AGENTS.md', [
+    ['https://agent.example', `https://127.0.0.1:${PORT}`], ['z1...', PAYEE], ['maxTimeoutSeconds: 60', 'maxTimeoutSeconds: 1'],
+  ]);
+  project.write('seller.mjs', seller, CHECK, LISTEN);
+  project.write('buyer.mjs', buyer);
+  await project.start('seller.mjs', { PORT, ...project.server }).ready('Selling');
+  project.node.hold(true);
+  const purchase = project.purchase('buyer.mjs');
+  await project.waitUntil(() => project.node.published.length > 0);
+  await sleep(3_000);
+  project.node.hold(false);
+  assert.equal((await purchase).includes('payment-completed All about Zenon'), true);
 });
 
 test('an ordinary MCP client pays through the proxy until the limit of the day', options, async t => {
