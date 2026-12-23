@@ -30,7 +30,7 @@ This works only on the testnet.
 Add this repository and the official packages to your project.
 
 ```sh
-npm install @x402/core@2.23.0 @x402/express@2.23.0 express github:edgepillar/zenon-x402-poc
+npm install @x402/core@2.35.0 @x402/express@2.35.0 express github:edgepillar/zenon-x402-poc
 ```
 
 ```js
@@ -64,8 +64,8 @@ app.get('/report', (request, response) => { response.json({ report: '...' }); })
 
 If your shop already takes USDC, add ZNN as a second offer. Each buyer pays with what their
 wallet has. This shop offers both on their testnets. It also needs the package `@x402/evm`.
-You can keep a newer version of the official packages. On 23 December 2026 the programs of
-these pages also ran with 2.35.0, and the types of this repository fit both.
+You can keep an older version of the official packages. The tests run the programs of these
+pages with 2.35.0 and again with 2.23.0, and the types of this repository fit both.
 
 ```js
 import express from 'express';
@@ -101,7 +101,7 @@ app.get('/report', (request, response) => { response.json({ report: '...' }); })
 A route of Next sells with its own package:
 
 ```sh
-npm install @x402/next@2.23.0 github:edgepillar/zenon-x402-poc
+npm install @x402/next@2.35.0 github:edgepillar/zenon-x402-poc
 ```
 
 ```js
@@ -302,6 +302,7 @@ and requests at the same moment.
 it stands. Its buyer is the program of the [page for buyers](OFFICIAL_X402_CLIENT.md). It also
 runs shops with the official adapters for Hono and Fastify, a buyer with the one for axios, and
 three shops behind a proxy. A [third test](../test/official-next.test.mjs) builds the shop for
-Next.js, starts it behind a proxy, and lets another route of it buy there. They use version 2.23.0
-of the official packages. On 23 December 2026 they also passed with 2.35.0. A real payment is not
-part of them.
+Next.js, starts it behind a proxy, and lets another route of it buy there. They use version 2.35.0
+of the official packages. All of this except Next.js
+[runs again](../test/older-official-packages.test.mjs) with 2.23.0. A real payment is not part of
+the tests. [Another page](X402_SUPPORT.md) lists the payments on the public testnet.

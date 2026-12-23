@@ -10,7 +10,7 @@ To sell tools to a language model, [MCP](PAID_MCP_TOOLS.md) is the usual way.
 Both programs need these packages:
 
 ```sh
-npm install @a2a-js/sdk@1.3.0 @x402/core@2.23.0 express github:edgepillar/zenon-x402-poc
+npm install @a2a-js/sdk@1.3.0 @x402/core@2.35.0 express github:edgepillar/zenon-x402-poc
 ```
 
 They also need the settings of the public testnet. This writes them into a file for

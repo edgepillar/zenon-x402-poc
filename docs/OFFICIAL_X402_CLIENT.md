@@ -124,7 +124,7 @@ The official client can pay on several networks. Add Zenon to it, for example wi
 `fetch` wrapper:
 
 ```sh
-npm install @x402/fetch@2.23.0 github:edgepillar/zenon-x402-poc
+npm install @x402/fetch@2.35.0 github:edgepillar/zenon-x402-poc
 ```
 
 ```js
@@ -169,5 +169,6 @@ reaches both limits and buys three resources at once with one wallet.
 [Another test](../test/official-packages.test.mjs) runs both programs above as they stand.
 Their seller is the Express program of the [page for sellers](OFFICIAL_X402_SERVER.md). The
 [first program](../test/zenon-fetch.test.mjs) also meets a shop that loses connections, needs
-more time or offers something else. The tests use version 2.23.0 of the official packages. On
-23 December 2026 they also passed with 2.35.0. A real payment is not part of them.
+more time or offers something else. The tests use the versions 2.35.0 and 2.23.0 of the official
+packages. A real payment is not part of them. [Another page](X402_SUPPORT.md) lists the payments on
+the public testnet.

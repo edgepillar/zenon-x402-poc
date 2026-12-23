@@ -4,8 +4,8 @@ x402 has a specification and official packages. This list says which parts of th
 today. Everything here is limited to the testnet.
 
 **Test** means that a test of this repository runs it after every change, with a synthetic Zenon
-node. The tests use version 2.23.0 of the official packages for JavaScript, 2.32.0 for Python and
-2.35.0 for Go. On 23 December 2026 the programs also ran with 2.35.0 for JavaScript.
+node. The tests use the versions 2.35.0 and 2.23.0 of the official packages for JavaScript, 2.32.0
+for Python and 2.35.0 for Go. The payments on the public testnet used 2.23.0 for JavaScript.
 
 **Paid** leads to a transaction on the public testnet, made with free coins on 23 December 2026.
 
