@@ -114,6 +114,10 @@ failed.
 late confirmations to the program. [`createZenonFetch`](docs/OFFICIAL_X402_CLIENT.md) takes
 care of both with the same payment. It also refuses an offer that names another address.
 
+**Credits renew themselves.** With [credits](docs/CREDITS.md), one payment buys many
+requests, which then need no waiting. A program had to buy each credit with code of its own.
+`createZenonCreditFetch` buys one when it is needed, within the limits of the wallet.
+
 **The proof of work no longer stops the buyer's program.** A wallet without fused Plasma
 computes one for each payment. The SDK did this on one processor, and the whole program
 stood still. Now [all processors but one](src/proof-of-work.js) compute it. On a busy

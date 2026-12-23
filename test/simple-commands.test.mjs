@@ -239,27 +239,29 @@ test('one payment buys many requests, also when its first reply is lost', { time
     await shop.ready('Selling ');
     return shop;
   };
-  const run = (...args) => start('examples/credits-client.mjs', args, { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath });
-  const buy = () => run('buy', `${origin}/credits`, 'credit.json'), use = about => run('use', 'credit.json', `${origin}/report?about=${about}`).output();
+  const ask = (about, limits) => start(
+    'examples/credits-client.mjs', [`${origin}/credits`, `${origin}/report?about=${about}`],
+    { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath, ...limits },
+  );
+  const about = async (...values) => assert.match((await ask(...values).output()).at(-1), new RegExp(`^200 {"about":"${values[0]}",`));
 
-  // The seller stops after the network has the payment.
+  // The seller stops after the network has the payment, and the buyer is stopped too.
   let shop = await openShop();
   node.hold(true);
-  const buyer = buy();
+  const buyer = ask('one');
   while (node.published.length === 0) await sleep(50);
-  await shop.kill();
+  await Promise.all([shop.kill(), buyer.kill()]);
   node.hold(false);
-  assert.equal(await buyer.exit, 1);
   shop = await openShop();
-  assert.deepEqual((await buy().output()).slice(-1), ['Bought 2 requests. 2 are left']);
+  await about('one');
+  await about('two');
   assert.equal(node.published.length, 1);
   assert.deepEqual(readdirSync(join(directory, '.runtime', 'payments')), []);
 
-  for (const about of ['one', 'two']) {
-    const [line] = await use(about);
-    assert.equal(line.startsWith(`200 {"about":"${about}",`), true, line);
-  }
-  assert.deepEqual(await use('three'), ['402 {"error":"no_requests_left"}']);
+  // The credit is used up. The next request buys another one, but only within the limits.
+  assert.match(await ask('three', { ZENON_DAILY_LIMIT: '0' }).failure(), /Stopped: The price is 1, and 0 of the 0 for 24 hours/);
+  await about('three');
+  assert.equal(node.published.length, 2);
   await shop.stop();
   await facilitator.stop();
 });

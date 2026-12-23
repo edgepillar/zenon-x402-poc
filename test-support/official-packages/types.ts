@@ -11,6 +11,7 @@ import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-sch
 import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
 import { createListener, takePayment } from 'zenon-x402-poc/src/x402-node-http.js';
 import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/src/x402-paid-replies.js';
+import { createZenonCreditFetch } from 'zenon-x402-poc/src/zenon-credit-fetch.js';
 import { createZenonFetch } from 'zenon-x402-poc/src/zenon-fetch.js';
 import { openZenonWallet, type ZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
 
@@ -49,5 +50,7 @@ if (X402Credits.isKey(key)) {
   const authorization = authorizeCreditRequest(privateKey, { credit, request: '1', url: 'https://seller.example/report' });
   const { status } = await credits.serve({ authorization, method: 'GET', url: 'https://seller.example/report' }, async () => ({ body: `${left}` }));
   const answer: Response = await createCreditFetch({ privateKey, credit })('https://seller.example/report', { request: '1' });
-  console.log(creditKey(privateKey), status, answer.ok, reply.ok, payToo, forgotten);
+  const ask = createZenonCreditFetch({ credits: 'https://seller.example/credits', file: 'credit.json', limits: { [ZNN]: { day: '1000000' } } });
+  const report: Response = await ask('https://seller.example/report', { headers: { Accept: 'application/json' } });
+  console.log(creditKey(privateKey), status, answer.ok, reply.ok, report.ok, payToo, forgotten);
 }

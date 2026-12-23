@@ -7,40 +7,32 @@
 //   npm ci --ignore-scripts --prefix test-support/official-packages
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { ROOT, createLab, mnemonic } from '../test-support/command-lab.mjs';
+import { ROOT, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, createWorkspace, freePort } from '../test-support/issued-provider-native-fixture.mjs';
 
 const FOLDER = join(ROOT, 'test-support', 'official-packages'), PACKAGES = join(FOLDER, 'node_modules');
 const PRICE = '100000';
 const options = { timeout: 120_000, skip: existsSync(PACKAGES) ? false : 'The official packages are not installed' };
 
-/** The programs of a page. `values` replaces what its reader has to fill in. */
-function programsOf(page, values) {
-  const text = readFileSync(join(ROOT, 'docs', page), 'utf8');
-  // The page tells its reader to install the versions that this test uses.
+/** The programs of a page. It tells its reader to install the versions that this test uses. */
+function officialProgramsOf(page, values) {
   const { dependencies } = JSON.parse(readFileSync(join(FOLDER, 'package.json'), 'utf8'));
+  const text = readFileSync(join(ROOT, 'docs', page), 'utf8');
   for (const [, name, version] of text.matchAll(/(@x402\/\w+)@([\d.]+)/g)) assert.equal(version, dependencies[name], name);
-  for (const [shown] of values) assert.equal(text.includes(shown), true, shown);
-  return [...text.matchAll(/```js\n([\s\S]*?)```/g)]
-    .map(([, code]) => values.reduce((program, [shown, value]) => program.replaceAll(shown, value), code));
+  return programsOf(page, values);
 }
+
+const createOfficialProject = directory => createProject(
+  directory, readdirSync(PACKAGES).filter(name => !name.startsWith('.')).map(name => join(PACKAGES, name)),
+);
 
 async function officialMcp() {
   const load = path => import(join(PACKAGES, '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'client', path));
   return { ...await load('index.js'), ...await load('stdio.js') };
-}
-
-/** The project of a reader, with all packages. */
-function createProject(directory) {
-  const project = join(directory, 'project'), modules = join(project, 'node_modules');
-  mkdirSync(modules, { recursive: true });
-  for (const name of readdirSync(PACKAGES)) if (!name.startsWith('.')) symlinkSync(join(PACKAGES, name), join(modules, name));
-  symlinkSync(ROOT, join(modules, 'zenon-x402-poc'));
-  return project;
 }
 
 /** Such a project next to a facilitator. */
@@ -48,7 +40,7 @@ async function openProject(t) {
   const lab = await createLab(t), FACILITATOR_PORT = String(await freePort());
   lab.node.setBalance(10n * BigInt(PRICE));
   await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
-  const project = createProject(lab.directory);
+  const project = createOfficialProject(lab.directory);
   return {
     ...lab,
     folder: project,
@@ -75,9 +67,9 @@ createServer({ cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE
 
 test('the programs for buyers and sellers trade with each other', options, async t => {
   const project = await openProject(t), PORT = String(await freePort());
-  project.write('shop.mjs', ...programsOf('OFFICIAL_X402_SERVER.md', [project.facilitator, ['z1...', PAYEE]]), LISTEN);
+  project.write('shop.mjs', ...officialProgramsOf('OFFICIAL_X402_SERVER.md', [project.facilitator, ['z1...', PAYEE]]), LISTEN);
   await project.start('shop.mjs', { PORT, ...project.server }).ready('Selling');
-  const buyers = programsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/', `https://127.0.0.1:${PORT}/`]]);
+  const buyers = officialProgramsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/', `https://127.0.0.1:${PORT}/`]]);
   assert.equal(buyers.length, 2);
   for (const [index, buyer] of buyers.entries()) {
     project.write(`buyer-${index}.mjs`, buyer, 'console.log(reply.status, await reply.text());\nprocess.exit();');
@@ -87,7 +79,7 @@ test('the programs for buyers and sellers trade with each other', options, async
 
 test('the agent buys a call of the paid tool', options, async t => {
   const project = await openProject(t);
-  const [tools, agent] = programsOf('PAID_MCP_TOOLS.md', [project.facilitator, ["'z1...'", `'${PAYEE}'`]]);
+  const [tools, agent] = officialProgramsOf('PAID_MCP_TOOLS.md', [project.facilitator, ["'z1...'", `'${PAYEE}'`]]);
   project.write('tools.mjs', tools);
   project.write('agent.mjs', agent);
   assert.equal((await project.purchase('agent.mjs')).includes('All about Zenon'), true);
@@ -96,7 +88,7 @@ test('the agent buys a call of the paid tool', options, async t => {
 test('an ordinary MCP client pays through the proxy until the limit of the day', options, async t => {
   const { Client, StdioClientTransport } = await officialMcp();
   const project = await openProject(t);
-  const [tools, , proxy] = programsOf('PAID_MCP_TOOLS.md', [project.facilitator, ["'z1...'", `'${PAYEE}'`]]);
+  const [tools, , proxy] = officialProgramsOf('PAID_MCP_TOOLS.md', [project.facilitator, ["'z1...'", `'${PAYEE}'`]]);
   project.write('tools.mjs', tools);
   // The wallet may buy two calls a day.
   project.write('proxy.mjs', proxy.replace("day: '1000000'", "day: '200000'"));
@@ -118,7 +110,7 @@ test('an ordinary MCP client pays through the proxy until the limit of the day',
 });
 
 test('TypeScript programs can use the same modules', options, async t => {
-  const project = createProject(createWorkspace(t).directory);
+  const project = createOfficialProject(createWorkspace(t).directory);
   copyFileSync(join(FOLDER, 'types.ts'), join(project, 'types.ts'));
   writeFileSync(join(project, 'package.json'), '{ "type": "module" }');
   // The links have to count as one installation, where all packages share the official types.
