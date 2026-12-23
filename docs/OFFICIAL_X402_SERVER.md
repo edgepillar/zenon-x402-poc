@@ -203,6 +203,28 @@ their servers need.
 The proxy should wait about 30 seconds longer than `maxTimeoutSeconds` for a reply. nginx gives
 up after 60 seconds, unless you change `proxy_read_timeout`.
 
+## What you have sold
+
+This shows the sales of each day. Start it in the folder of your shop:
+
+```sh
+node node_modules/zenon-x402-poc/examples/sales.mjs
+```
+
+```text
+2026-12-22  0.012 ZNN from 12 payments of 3 buyers
+2026-12-23  0.003 ZNN from 3 payments of 2 buyers
+Sum: 0.015 ZNN from 15 payments of 4 buyers
+```
+
+With a day behind it, such as `2026-12-23`, it lists every payment of this day with its buyer, the
+address that was paid for and the transaction. A program gets the same list from `readSales()` of
+`zenon-x402-poc/src/sales.js`. Both read what the facilitator has kept in `.runtime/facilitator`.
+
+On Zenon, money waits until its recipient receives it. `examples/wallet.mjs` does that with
+the words of the wallet that your shop is paid to, and shows its balance. The shop itself never
+needs these words.
+
 ## The facilitator
 
 It has no wallet and only sends blocks that buyers have signed. `createZenonFacilitator` runs it

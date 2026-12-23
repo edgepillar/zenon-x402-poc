@@ -10,6 +10,7 @@
 // this folder have paid for. It needs no words and no network.
 import { loadDotEnv } from '../src/env.js';
 import { explainFailure } from '../src/explain-failure.js';
+import { plainText } from '../src/plain-text.js';
 import { readPurchases } from '../src/purchases.js';
 import { ZenonTestWallet, showAmount, showCoins } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
@@ -31,15 +32,12 @@ function readFuse([command, value, ...rest]) {
   return BigInt(value) * 100_000_000n;
 }
 
-/** Sellers wrote these texts. They must not control the terminal. */
-const plain = text => String(text).replace(/\p{C}/gu, '?');
-
 function showPurchases(folder) {
   const sums = { paid: new Map(), open: new Map() };
   for (const { at, outcome, reason, url, description, amount, asset, transaction } of readPurchases(folder)) {
-    const time = new Date(at).toLocaleString('sv'), why = reason === undefined ? '' : `: ${plain(reason)}`;
-    print(`${time}  ${outcome} ${showAmount(amount, asset)} for ${plain(url)}${why}`);
-    if (description !== undefined) print(`  ${plain(description)}`);
+    const time = new Date(at).toLocaleString('sv'), why = reason === undefined ? '' : `: ${plainText(reason)}`;
+    print(`${time}  ${outcome} ${showAmount(amount, asset)} for ${plainText(url)}${why}`);
+    if (description !== undefined) print(`  ${plainText(description)}`);
     if (outcome === 'paid') print(`  ${EXPLORER}${transaction}`);
     sums[outcome]?.set(asset, (sums[outcome].get(asset) ?? 0n) + BigInt(amount));
   }

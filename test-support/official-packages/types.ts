@@ -11,6 +11,7 @@ import { x402Client as NewerClient } from 'x402-core-newer/client';
 import { x402Facilitator as NewerFacilitator } from 'x402-core-newer/facilitator';
 import { x402HTTPResourceServer as NewerShop, x402ResourceServer as NewerServer } from 'x402-core-newer/server';
 import { readPurchases, type Purchase } from 'zenon-x402-poc/src/purchases.js';
+import { readSales, type Sale } from 'zenon-x402-poc/src/sales.js';
 import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey } from 'zenon-x402-poc/src/x402-credits.js';
 import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
 import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
@@ -50,6 +51,7 @@ createServer(createListener('https://seller.example', async (request, url) => {
   const kept = await replies.serve(settlement.transaction, async () => ({ body: 'a report' }), url.search);
   return { ...kept, headers: settlement.headers };
 }));
+const today: Sale[] = readSales().filter(({ at, delivered }) => delivered && Date.now() - Date.parse(at) < 86_400_000);
 const forgotten: number = replies.forget(Date.now()) + credits.forgetReplies(Date.now());
 
 // This repository uses an older official version. The same modules fit a newer one.

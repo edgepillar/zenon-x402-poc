@@ -142,7 +142,8 @@ failed.
 and the network shows only a hash of the offer. So the owner of an agent could see that it had
 paid, but not for what. The wallet now
 [keeps a line for each payment](OFFICIAL_X402_CLIENT.md#what-your-program-has-bought), which also
-proves what the transaction paid for.
+proves what the transaction paid for. A shop sees
+[what it has sold](OFFICIAL_X402_SERVER.md#what-you-have-sold) on each day.
 
 **A program pays with one line.** The official `fetch` wrapper leaves lost connections and
 late confirmations to the program. [`createZenonFetch`](OFFICIAL_X402_CLIENT.md) takes
