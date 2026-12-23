@@ -93,6 +93,8 @@ node node_modules/zenon-x402-poc/src/facilitator-cli.js
   old replies. Behind a middleware, the id of the payment is
   `decodePaymentSignatureHeader(header).payload.transaction.hash`, with the
   `PAYMENT-SIGNATURE` header and the function from `@x402/core/http`.
+- **Your money.** On Zenon a transfer waits until its recipient receives it. Wallet apps
+  usually do this by themselves while they are open. Until then the balance does not show it.
 - **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price
   asks for more momentums. The buyer sends the same payment again until they exist,
   as the [example client](../examples/official-client.mjs) does.
@@ -106,7 +108,9 @@ computer as the servers. `FACILITATOR_PORT` changes its port.
 
 It settles up to 16 payments at the same time, each with its own connection to the
 node. Others wait for their turn. If the node does not answer in time, only that
-payment fails, and the buyer can send it again.
+payment fails, and the buyer can send it again. A worthless payment also occupies a
+connection for a few seconds until it is refused. If your server is public, limit the
+requests of each visitor in front of it.
 
 Each payment succeeds once. After that, the facilitator answers `duplicate_settlement`. It
 remembers used payments in `.runtime/facilitator`, with one small folder for each. Their

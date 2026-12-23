@@ -11,19 +11,16 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { loadDotEnv } from '../src/env.js';
-import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
 import { createCreditFetch, creditKey } from '../src/x402-credits.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
-import { ExactZenonClient, resolveZenonAsset } from '../src/zenon-payment.js';
-import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
+import { resolveZenonAsset } from '../src/zenon-payment.js';
+import { openZenonWallet } from '../src/zenon-wallet.js';
 
 const [command, ...values] = process.argv.slice(2), network = 'zenon:testnet';
 const save = (file, content) => writeFileSync(file, JSON.stringify(content), { mode: 0o600 });
 
 async function buy(address, file, limit = '1') {
   loadDotEnv();
-  const { env } = process, { policy, rpcUrl, warning } = selectOperatorTrustedExecutionPolicy(env);
-  console.error(warning);
   // The payment is for this key, so keep the key before paying.
   if (!existsSync(file)) {
     const { privateKey } = generateKeyPairSync('ed25519');
@@ -34,10 +31,7 @@ async function buy(address, file, limit = '1') {
   url.searchParams.set('key', creditKey(createPrivateKey(kept.privateKey)));
 
   const asset = await resolveZenonAsset('ZNN'), allowedAssets = [{ network, asset, maxAmountPerPayment: limit }];
-  const wallet = new StoredZenonPayments(
-    new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment: env }),
-    { limits: { [asset]: { day: env.ZENON_DAILY_LIMIT || undefined } } },
-  );
+  const wallet = openZenonWallet({ limits: { [asset]: { payment: limit, day: process.env.ZENON_DAILY_LIMIT || undefined } } });
   const client = new x402HTTPClient(
     new x402Client().setSpendControls({ allowedAssets }).register(network, new ExactZenonScheme(wallet)),
   );

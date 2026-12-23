@@ -18,9 +18,10 @@ your computer, pays 0.001 ZNN with the official x402 client and prints a link to
 transaction in the public explorer. Both accounts belong to the same wallet, so the coins
 stay yours.
 
-Each block of a wallet without fused Plasma needs a proof of work, about half a minute on
-average on a recent laptop. Allow a few minutes for everything. If the command stops, start
-it again. It continues and does not pay twice for one purchase.
+Each block of a wallet without fused Plasma needs a proof of work. All processors but one
+compute it. That took about 15 seconds on average on a busy laptop with six, and the time
+varies a lot. If the command stops, start it again. It continues and does not pay twice for
+one purchase.
 
 The wallet, the certificate and the receipt are in `.runtime/first-payment`. Use this wallet
 only for tests, because its words are in a plain file there. The other guides can use it too:

@@ -14,6 +14,7 @@ import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import { useAllProcessors } from '../src/proof-of-work.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
@@ -52,6 +53,7 @@ const mnemonic = readFileSync(file('wallet.txt'), 'utf8').trim();
 const open = accountIndex => new ZenonTestWallet({ mnemonic, accountIndex, policy, chainProfile, rpcUrl });
 // Both belong to you: the first account buys, the second one sells.
 const buyer = open(0), seller = open(1);
+useAllProcessors();
 
 /** Waits until the buyer can pay. A transfer from the faucet has to be received first. */
 async function getCoins() {

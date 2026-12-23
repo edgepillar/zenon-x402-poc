@@ -9,24 +9,18 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { loadDotEnv } from '../src/env.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
-import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
-import { ExactZenonClient, resolveZenonAsset } from '../src/zenon-payment.js';
-import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
+import { resolveZenonAsset } from '../src/zenon-payment.js';
+import { openZenonWallet } from '../src/zenon-wallet.js';
 
 loadDotEnv();
 const { env } = process, network = 'zenon:testnet';
 const url = new URL(process.argv[2]).href, limit = process.argv[3] ?? '1';
-const { policy, rpcUrl, warning } = selectOperatorTrustedExecutionPolicy(env);
-console.error(warning);
 
 // The official client pays only in the tokens listed here, up to the limit.
 const asset = await resolveZenonAsset('ZNN'), allowedAssets = [{ network, asset, maxAmountPerPayment: limit }];
 // Until a payment has an outcome, it stays in `.runtime/payments`, and the next start
 // sends the same one again. The wallet can also limit what it spends in 24 hours.
-const wallet = new StoredZenonPayments(
-  new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment: env }),
-  { limits: { [asset]: { day: env.ZENON_DAILY_LIMIT || undefined } } },
-);
+const wallet = openZenonWallet({ limits: { [asset]: { payment: limit, day: env.ZENON_DAILY_LIMIT || undefined } } });
 const client = new x402HTTPClient(
   new x402Client().setSpendControls({ allowedAssets }).register(network, new ExactZenonScheme(wallet)),
 );

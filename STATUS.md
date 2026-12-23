@@ -105,6 +105,11 @@ for the payment, and the wallet of every buyer can also
 count as well, also after a restart and in other programs. Payments that one program starts
 at the same time now take turns. Before, all but one of them failed.
 
+**The proof of work no longer stops the buyer's program.** A wallet without fused Plasma
+computes one for each payment. The SDK did this on one processor, and the whole program
+stood still. Now [all processors but one](src/proof-of-work.js) compute it. On a busy
+laptop with six processors the average fell from 80 to 15 seconds.
+
 **A crash during a request no longer blocks the grant.** The ledger used to keep
 one unit held and refuse every later request, even after a restart. The operator
 can now [resolve the interrupted request](docs/ISSUED_PROVIDER_OPERATOR_CLI.md#resolve-interrupted-requests).

@@ -14,17 +14,11 @@ npm install @x402/fetch@2.23.0 github:edgepillar/zenon-x402-poc
 
 ```js
 import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
-import { StoredZenonPayments } from 'zenon-x402-poc/src/stored-zenon-payments.js';
 import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
-import { ExactZenonClient } from 'zenon-x402-poc/src/zenon-payment.js';
-import { selectOperatorTrustedExecutionPolicy } from 'zenon-x402-poc/src/zenon/operator-trusted-execution-policy-selector.js';
+import { openZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
 
-const { env } = process, network = 'zenon:testnet', asset = 'zts1znnxxxxxxxxxxxxx9z4ulx';
-const { policy, rpcUrl } = selectOperatorTrustedExecutionPolicy(env);
-const wallet = new StoredZenonPayments(
-  new ExactZenonClient({ operatorTrustedChainPolicy: policy, rpcUrl, environment: env }),
-  { limits: { [asset]: { payment: '100000', day: '1000000' } } },
-);
+const network = 'zenon:testnet', asset = 'zts1znnxxxxxxxxxxxxx9z4ulx';
+const wallet = openZenonWallet({ limits: { [asset]: { payment: '100000', day: '1000000' } } });
 const client = new x402Client()
   .setSpendControls({ allowedAssets: [{ network, asset }] })
   .register(network, new ExactZenonScheme(wallet));
@@ -40,10 +34,10 @@ coins.
 
 - **Limits.** The wallet never spends more than `limits` allows, in atomic units: here
   0.001 ZNN for one payment and 0.01 ZNN in 24 hours. It refuses every token without an
-  entry. Programs that start in the same folder share the limits. Without `limits`, a seller
-  can ask for everything that the wallet owns.
+  entry. Programs that start in the same folder share the limits.
 - **Waiting.** A payment takes about ten seconds, until the next momentum. A wallet without
-  fused Plasma first computes a proof of work, which takes about half a minute on average.
+  fused Plasma first computes a proof of work. All processors but one do this, so it took
+  about 15 seconds on average on a busy laptop with six. Your program goes on meanwhile.
 - **Status 402 after a payment.** The seller refused the payment, or the network needs more
   time. Read the reason in the `PAYMENT-RESPONSE` header. After `settlement_pending`, call
   the same address again a few seconds later. The wallet then sends the same payment.
