@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { Address, Zenon } from 'znn-typescript-sdk';
 
-import { findProofOfWork, useAllProcessors } from '../src/proof-of-work.js';
+import { findProofOfWork, prepareProofOfWork, useAllProcessors } from '../src/proof-of-work.js';
 import { searchProgram } from '../src/proof-of-work-program.js';
 
 const sha3 = (...parts) => createHash('sha3-256').update(Buffer.concat(parts)).digest();
@@ -75,4 +78,60 @@ test('the program agrees with the public testnet about a real block', () => {
 
 test('a proof of work that cannot start fails', async () => {
   await assert.rejects(findProofOfWork(null, 1));
+  // The next attempt starts again.
+  const place = randomBytes(32).toString('hex');
+  await assert.rejects(findProofOfWork(place, 1.5));
+  assert.match(await findProofOfWork(place, 1), /^[0-9a-f]{16}$/);
+});
+
+test('two blocks for the same place use the same work', async () => {
+  // Two searches start at random, so they would find different nonces.
+  const [place, other] = [32, 32].map(length => randomBytes(length).toString('hex')), nonce = await findProofOfWork(place, 1_000);
+  assert.deepEqual([await findProofOfWork(place, 1_000), await findProofOfWork(place, 10)], [nonce, nonce]);
+  const harder = await findProofOfWork(place, 100_000);
+  assert.equal(sha3(Buffer.from(harder, 'hex'), Buffer.from(place, 'hex')).readBigUInt64LE() >= targetOf(100_000), true);
+  const both = [findProofOfWork(other, 1_000), findProofOfWork(other, 1_000)];
+  assert.equal(await both[0], await both[1]);
+});
+
+const { address, hash, previousHash, difficulty, nonce } = JSON.parse(
+  readFileSync(new URL('../docs/evidence/first-payment-2026-12-23.json', import.meta.url), 'utf8'),
+).block;
+
+test('the work for the next payment is ready before somebody asks for it', async () => {
+  const time = async () => {
+    const from = performance.now();
+    await findProofOfWork(sha3(Address.parse(address).getBytes(), Buffer.from(hash, 'hex')).toString('hex'), 1_000_000);
+    return performance.now() - from;
+  };
+  prepareProofOfWork({ address, hash, difficulty: 0 });
+  prepareProofOfWork({ address, hash, difficulty: 1_000_000 });
+  await sleep(3_000);
+  const prepared = await time();
+  await findProofOfWork(randomBytes(32).toString('hex'), 1);
+  // A search has to start its programs first.
+  assert.equal(prepared < await time() / 4, true);
+});
+
+test('a preparation ends when it is in vain, and with its program', { timeout: 60_000 }, async () => {
+  const program = `
+    import { setTimeout as sleep } from 'node:timers/promises';
+    import { findProofOfWork, prepareProofOfWork } from '${new URL('../src/proof-of-work.js', import.meta.url).href}';
+    const isBusy = async () => {
+      await sleep(800);
+      const before = process.cpuUsage();
+      await sleep(600);
+      return process.cpuUsage(before).user > 200_000;
+    };
+    // Nobody finds a nonce for this.
+    const prepare = () => prepareProofOfWork({ address: '${address}', hash: '${hash}', difficulty: 2 ** 52 });
+    prepare();
+    const prepared = await isBusy();
+    // Something else has used the account, so the work is needed for another place.
+    const { length } = await findProofOfWork('${hash}', 1_000), needed = await isBusy();
+    prepare();
+    console.log(prepared, length, needed, await isBusy());
+  `;
+  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', program], { timeout: 20_000 });
+  assert.equal(stdout, 'true 16 false true\n');
 });

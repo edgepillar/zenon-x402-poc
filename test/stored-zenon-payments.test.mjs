@@ -71,6 +71,17 @@ test('a resource gets the same payment until it has an outcome', async t => {
   assert.deepEqual(await pay(), second);
 });
 
+test('only a payment that succeeded leads to work for the next one', async t => {
+  const paid = [], wallet = createWallet();
+  const payments = new StoredZenonPayments(wallet, { folder: createFolder(t), onPaid: block => { paid.push(block.hash); } });
+  const refused = await payments.createPaymentPayload(challengeOf(offer('1')));
+  await payments.finish(refused, { success: false, errorReason: 'insufficient_funds' });
+  assert.deepEqual(paid, []);
+  const payment = await payments.createPaymentPayload(challengeOf(offer('1')));
+  for (let index = 0; index < 2; index += 1) await payments.finish(payment, { success: true });
+  assert.deepEqual(paid, [payment.payload.transaction.hash]);
+});
+
 test('a refused payment, or one for an old offer, stays if the network may have it', async t => {
   const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder });
   const pay = amount => payments.createPaymentPayload(challengeOf(offer(amount)));

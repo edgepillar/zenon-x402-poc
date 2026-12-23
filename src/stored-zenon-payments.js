@@ -44,20 +44,22 @@ function isFirst(path) {
  * folder take turns as well.
  *
  * `limits` says what the wallet may spend, as `SpendingLimits` describes. Without it, the
- * wallet pays whatever a seller asks.
+ * wallet pays whatever a seller asks. `onPaid` gets the block of each payment that succeeded.
  */
 export class StoredZenonPayments {
   #client;
   #folder;
   #limits;
+  #onPaid;
   #turn = Promise.resolve();
   // Payments of requests that have no answer yet, with the time at which they started.
   #inUse = new Map();
   #replaced = new Set();
 
-  constructor(client, { folder = resolve('.runtime', 'payments'), limits } = {}) {
+  constructor(client, { folder = resolve('.runtime', 'payments'), limits, onPaid = () => {} } = {}) {
     this.#client = client;
     this.#folder = folder;
+    this.#onPaid = onPaid;
     if (limits !== undefined) this.#limits = new SpendingLimits(limits, join(folder, 'spending.sqlite'));
     const capabilities = Object.getOwnPropertyDescriptor(client, 'paymentCapabilities');
     if (capabilities) Object.defineProperty(this, 'paymentCapabilities', capabilities);
@@ -203,6 +205,7 @@ export class StoredZenonPayments {
       await this.#release(path, place);
       keepPurchase(this.#folder, JSON.parse(readFileSync(path, 'utf8')), receipt);
       rmSync(path);
+      if (receipt.success === true) this.#onPaid(payment.payload.transaction);
     } finally { this.#inUse.delete(path); }
   }
 }

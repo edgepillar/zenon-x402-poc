@@ -1,4 +1,4 @@
-import { useAllProcessors } from './proof-of-work.js';
+import { prepareProofOfWork, useAllProcessors } from './proof-of-work.js';
 import { StoredZenonPayments } from './stored-zenon-payments.js';
 import { ExactZenonClient } from './zenon-payment.js';
 import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-execution-policy-selector.js';
@@ -8,7 +8,8 @@ import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-e
  *
  * The network and the words of the wallet come from `environment`, as for `npm run buyer`.
  * `limits` says what the program may spend, as `SpendingLimits` describes. The wallet keeps
- * its payments in `folder`, as `StoredZenonPayments` describes.
+ * its payments in `folder`, as `StoredZenonPayments` describes. After each payment, it prepares
+ * the proof of work of the next one.
  */
 export function openZenonWallet({ limits, environment = process.env, accountIndex, folder } = {}) {
   if (limits === undefined) throw new Error('Name what this wallet may spend in "limits"');
@@ -18,5 +19,5 @@ export function openZenonWallet({ limits, environment = process.env, accountInde
   const client = new ExactZenonClient({
     operatorTrustedChainPolicy: policy, rpcUrl, environment, accountIndex, checksBalance: true, asksAhead: true,
   });
-  return new StoredZenonPayments(client, { folder, limits });
+  return new StoredZenonPayments(client, { folder, limits, onPaid: prepareProofOfWork });
 }

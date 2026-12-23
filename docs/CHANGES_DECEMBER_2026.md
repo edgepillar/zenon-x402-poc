@@ -240,6 +240,11 @@ public node, that took about four seconds of the ten between two momentums. They
 the questions that do not depend on each other [together](PUBLIC_TESTNET_PAYMENT.md#how-long-a-payment-takes).
 Every check is still made, and a check for a change still asks the node again.
 
+**The next payment does not wait for its proof of work.** This work takes seconds, and much longer on
+a busy computer. It depends only on the last block of the account, so an agent or another program
+that keeps running now does it right after each payment. See [the proof of
+work](PUBLIC_TESTNET_PAYMENT.md#the-proof-of-work).
+
 **One payment buys many requests from an official server.** A payment needs about ten
 seconds, which is too slow for each request to an API. With [credits](CREDITS.md) a
 buyer pays once and signs each request with a key of its own. The seller charges a request

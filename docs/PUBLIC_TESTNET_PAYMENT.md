@@ -74,6 +74,10 @@ million tries each processor made in a second, next to the program of the SDK:
 These are averages. The search is a matter of luck, so one of twenty takes three times as long.
 A small server with one processor needs about ten seconds. If it pays often, lock some QSR.
 
+The work depends only on the account and its last block, not on the payment. A program that goes on
+after a payment therefore prepares the work for the next one at once. Only its first payment has to
+wait for the work, unless something else uses the account in between.
+
 ## How long a payment takes
 
 The network adds a momentum about every ten seconds, and a shop delivers when one contains the
