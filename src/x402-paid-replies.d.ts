@@ -1,6 +1,11 @@
 import type { Buffer } from 'node:buffer';
 
-import type { FacilitatorClient } from '@x402/core/server';
+/** The client of a facilitator from any version of the official packages. */
+export interface Facilitator {
+  getSupported(): Promise<object>;
+  verify(...values: never[]): Promise<object>;
+  settle(...values: never[]): Promise<object>;
+}
 
 /** What a handler returns. Without a `status` it is 200, without a `type` it is JSON. */
 export interface HandlerReply {
@@ -16,7 +21,9 @@ export interface KeptReply {
 }
 
 /** Lets a used payment count as paid again. Use it only where the same payment gets the same thing. */
-export function acceptUsedPayments(client: FacilitatorClient, isRepeatable?: (url: URL) => boolean): FacilitatorClient;
+export function acceptUsedPayments<Client extends Facilitator>(
+  client: Client, isRepeatable?: (url: URL) => boolean,
+): Pick<Client, 'getSupported' | 'verify' | 'settle'>;
 
 /** Keeps the reply to each payment in a SQLite file. */
 export class PaidReplies {

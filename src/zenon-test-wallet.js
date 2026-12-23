@@ -8,7 +8,11 @@ const PREPARE_MS = 10 * 60_000; // It contains the proof of work.
 const INCLUDE_MS = 3 * 60_000; // Usually the next momentum does it, after ten seconds.
 const PAUSE_MS = 3_000;
 const WAITING_TRANSFERS = 50;
+const COINS = { ZNN: sdk.ZNN_ZTS.toString(), QSR: sdk.QSR_ZTS.toString() };
 const connections = new SeparateSdkConnections();
+
+/** Both coins have eight decimals. */
+export const showCoins = (amount, coin) => `${(Number(amount) / 1e8).toFixed(8).replace(/\.?0+$/, '')} ${coin}`;
 
 /**
  * A small wallet for test coins.
@@ -19,15 +23,13 @@ const connections = new SeparateSdkConnections();
  */
 export class ZenonTestWallet {
   #keyPair;
-  #token;
   #network;
 
   /** `policy`, `chainProfile` and `rpcUrl` come from `selectOperatorTrustedExecutionPolicy`. */
-  constructor({
-    mnemonic, accountIndex = 0, token = sdk.ZNN_ZTS.toString(), policy, chainProfile, rpcUrl, rpcTimeoutMs = 15_000,
-  }) {
-    this.#keyPair = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(accountIndex);
-    this.#token = token;
+  constructor({ mnemonic, accountIndex = 0, policy, chainProfile, rpcUrl, rpcTimeoutMs = 15_000 }) {
+    try {
+      this.#keyPair = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(accountIndex);
+    } catch { throw new Error('mnemonic_invalid'); }
     this.#network = { policy, chainProfile, rpcUrl, rpcTimeoutMs };
   }
 
@@ -54,39 +56,61 @@ export class ZenonTestWallet {
     });
   }
 
-  /** What the wallet can spend, and the transfers that still wait. */
+  /**
+   * What the wallet can spend, the QSR that is fused for it, and the transfers of these two
+   * coins that still wait. Anyone can make another token and send it, so those do not count.
+   */
   status() {
-    return this.#connect(async ({ ledger }, ask) => {
+    return this.#connect(async ({ ledger, embedded }, ask) => {
       const address = this.#keyPair.getAddress();
       const { balanceInfoMap } = await ask('getAccountInfoByAddress', () => ledger.getAccountInfoByAddress(address));
       const { list } = await ask(
         'getUnreceivedBlocksByAddress', () => ledger.getUnreceivedBlocksByAddress(address, 0, WAITING_TRANSFERS),
       );
-      const waiting = list.filter(({ tokenStandard }) => tokenStandard.toString() === this.#token);
-      return {
-        balance: balanceInfoMap[this.#token]?.balance ?? 0n,
-        waiting: waiting.map(({ hash, amount }) => ({ hash: hash.toString(), amount })),
-      };
+      const { qsrAmount } = await ask('getPlasma', () => embedded.plasma.get(address));
+      const balance = {}, waiting = [];
+      for (const [name, token] of Object.entries(COINS)) {
+        balance[name] = balanceInfoMap[token]?.balance ?? 0n;
+        for (const { hash, amount, tokenStandard } of list) {
+          if (tokenStandard.toString() === token) waiting.push({ hash: hash.toString(), amount, coin: name });
+        }
+      }
+      return { balance, waiting, fused: qsrAmount };
     });
   }
 
-  /** Receives one transfer. Returns when a momentum includes it, usually after a proof of work. */
-  async receive(transfer) {
-    const template = sdk.AccountBlockTemplate.receive(sdk.Hash.parse(transfer));
+  /** Receives one transfer. */
+  receive(transfer) { return this.#send(() => sdk.AccountBlockTemplate.receive(sdk.Hash.parse(transfer))); }
+
+  /** Locks QSR for this wallet. Its blocks then need less proof of work, or none. */
+  async fuse(amount) {
+    const { fused } = await this.status();
+    const hash = await this.#send(({ embedded }) => embedded.plasma.fuse(this.#keyPair.getAddress(), amount));
+    // A contract of the network takes the QSR one or two momentums later.
+    await this.#until(async () => (await this.status()).fused > fused, 'the network has not fused the QSR yet');
+    return hash;
+  }
+
+  async #until(condition, message) {
+    const deadline = performance.now() + INCLUDE_MS;
+    while (!await condition()) {
+      if (performance.now() > deadline) throw new Error(message);
+      await sleep(PAUSE_MS);
+    }
+  }
+
+  /** Sends a block. Returns when a momentum includes it, usually after a proof of work. */
+  async #send(create) {
     // The SDK prepares blocks only with its shared connection.
     const block = await this.#connect(
-      (zenon, ask) => ask('prepareBlock', () => zenon.prepareBlock(template, this.#keyPair), PREPARE_MS), liveSdkRuntime,
+      (zenon, ask) => ask('prepareBlock', () => zenon.prepareBlock(create(zenon), this.#keyPair), PREPARE_MS), liveSdkRuntime,
     );
     // The proof of work can take minutes. The node may have closed the connection meanwhile.
     await this.#connect(({ ledger }, ask) => ask('publishRawTransaction', () => ledger.publishRawTransaction(block)));
     const find = () => this.#connect(
       ({ ledger }, ask) => ask('getAccountBlockByHash', () => ledger.getAccountBlockByHash(block.hash)),
     );
-    const deadline = performance.now() + INCLUDE_MS;
-    while ((await find())?.confirmationDetail == null) {
-      if (performance.now() > deadline) throw new Error('no momentum has included the block');
-      await sleep(PAUSE_MS);
-    }
+    await this.#until(async () => (await find())?.confirmationDetail != null, 'no momentum has included the block yet');
     return block.hash.toString();
   }
 }

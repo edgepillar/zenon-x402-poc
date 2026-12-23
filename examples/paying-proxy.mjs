@@ -1,0 +1,67 @@
+// Pays for programs in any language. They ask this proxy instead of the seller, and they never
+// see the wallet.
+//
+//   node examples/paying-proxy.mjs <limit for one payment> <limit for 24 hours>
+//
+// The limits are in atomic units: 100000 is 0.001 ZNN. The settings and the wallet are those of
+// `npm run buyer`. The proxy writes its address into `.runtime/paying-proxy.txt`. Put it in
+// front of the address of the seller. See docs/OFFICIAL_X402_CLIENT.md.
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { Readable } from 'node:stream';
+import { buffer } from 'node:stream/consumers';
+import { pipeline } from 'node:stream/promises';
+
+import { envInt, loadDotEnv } from '../src/env.js';
+import { explainFailure, explainFailures } from '../src/explain-failure.js';
+import { resolveZenonAsset } from '../src/zenon-payment.js';
+import { createZenonFetch } from '../src/zenon-fetch.js';
+
+const FILE = '.runtime/paying-proxy.txt';
+// These belong to one connection, or to a compression that `fetch` has already undone.
+const SKIPPED = new Set([
+  'host', 'connection', 'keep-alive', 'transfer-encoding', 'te', 'trailer', 'upgrade', 'expect',
+  'content-length', 'content-encoding', 'accept-encoding',
+]);
+const passOn = headers => [...headers].filter(([name]) => !SKIPPED.has(name.toLowerCase()));
+
+explainFailures();
+loadDotEnv();
+const [payment, day] = process.argv.slice(2), port = envInt('PAYING_PROXY_PORT', 8405);
+if (![payment, day].every(limit => /^\d+$/.test(limit))) {
+  console.error('Usage: node examples/paying-proxy.mjs <limit for one payment> <limit for 24 hours>');
+  process.exit(1);
+}
+const pay = createZenonFetch({ limits: { [await resolveZenonAsset(process.env.ZENON_ASSET || 'ZNN')]: { payment, day } } });
+
+// Whoever knows the address can spend, up to the limits. Pages in a browser can also reach this
+// computer, so they must not be able to guess it. It stays the same after a restart.
+const known = existsSync(FILE) ? /[0-9a-f]{32}/.exec(readFileSync(FILE, 'utf8')) : null;
+const path = `/${known?.[0] ?? randomBytes(16).toString('hex')}/`, address = `http://127.0.0.1:${port}${path}`;
+
+const server = createServer(async (request, response) => {
+  const { method, url } = request, gone = new AbortController();
+  // If the program gives up, its payment waits for the next request to the same address.
+  response.once('close', () => gone.abort());
+  try {
+    if (!url.startsWith(path)) return response.writeHead(404).end();
+    const reply = await pay(url.slice(path.length), {
+      method, headers: passOn(Object.entries(request.headers)), signal: gone.signal,
+      body: ['GET', 'HEAD'].includes(method) ? undefined : await buffer(request),
+    });
+    response.statusCode = reply.status;
+    for (const [name, value] of passOn(reply.headers)) response.appendHeader(name, value);
+    return reply.body === null ? response.end() : await pipeline(Readable.fromWeb(reply.body), response);
+  } catch (error) {
+    if (response.headersSent || gone.signal.aborted) return response.destroy();
+    const message = explainFailure(error) ?? error.message;
+    console.error(`${url.slice(path.length)}: ${message}`);
+    return response.writeHead(502, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: message }));
+  }
+});
+server.listen(port, '127.0.0.1', () => {
+  mkdirSync('.runtime', { recursive: true, mode: 0o700 });
+  writeFileSync(FILE, `${address}\n`, { mode: 0o600 });
+  console.log(`Paying at ${address}`);
+});

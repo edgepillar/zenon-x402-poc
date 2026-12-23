@@ -43,6 +43,13 @@ jobs:
       - name: Install the official x402 packages for that test
         run: npm ci --ignore-scripts --no-audit --no-fund --prefix test-support/official-packages
 
+      # Another one runs the shop of the page for Python.
+      - name: Install the official Python package for that test
+        run: |
+          python3 -m venv test-support/official-python/.venv
+          test-support/official-python/.venv/bin/pip install --require-hashes --only-binary :all: \
+            -r test-support/official-python/requirements.txt
+
       # No test uses a live node or a real key. Python tests run in the
       # service credit integration workflow.
       - name: Run one part of the test files

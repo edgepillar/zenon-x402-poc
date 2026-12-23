@@ -294,3 +294,26 @@ test('the first payment needs only coins from the faucet', { timeout: 120_000 },
   assert.equal((await pay()).includes(`  https://explorer.testnet.zenon.info/transaction/${next}`), true);
   assert.equal(node.published.length, 4);
 });
+
+test('the wallet command receives coins, and fused QSR replaces the proof of work', { timeout: 120_000 }, async t => {
+  const { node, start, certPath, server } = await createLab(t, { empty: true }), PORT = String(await freePort());
+  const wallet = (...args) => start('examples/wallet.mjs', args, { ZENON_MNEMONIC: mnemonic });
+  const wait = 'This can take a few minutes', advice = 'With 12 fused QSR, one payment at a time needs no proof of work';
+  assert.match(await wallet('fuse', '9').failure(), /^Stopped: Usage: /m);
+  assert.deepEqual(await wallet().output(), [`Address: ${payer}`, 'Balance: 0 ZNN and 0 QSR', 'Fused: 0 QSR', advice]);
+
+  node.give(payer, '150000000');
+  node.give(payer, '2000000000', sdk.QSR_ZTS.toString());
+  assert.deepEqual((await wallet('fuse', '12').output()).slice(1), [
+    `Receiving 1.5 ZNN. ${wait}`, `Receiving 20 QSR. ${wait}`, `Fusing 12 QSR. ${wait}`, 'Balance: 1.5 ZNN and 8 QSR', 'Fused: 12 QSR',
+  ]);
+  // The Plasma is for this wallet, not for another one.
+  assert.deepEqual(Buffer.from(node.published[2].data, 'base64').subarray(-20), sdk.Address.parse(payer).getBytes());
+  assert.match(await wallet('fuse', '10').failure(), /^Stopped: The wallet has only 8 QSR$/m);
+
+  const shop = start('examples/official-server.mjs', [], { PORT, ...server });
+  await shop.ready('Selling ');
+  await start('src/buyer-cli.js', [`https://127.0.0.1:${PORT}/paid`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath }).output();
+  await shop.stop();
+  assert.deepEqual(node.published.map(({ difficulty }) => difficulty > 0), [true, true, true, false]);
+});

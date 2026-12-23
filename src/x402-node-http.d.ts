@@ -1,7 +1,5 @@
 import type { IncomingMessage, RequestListener } from 'node:http';
 
-import type { ProcessSettleResultResponse, x402HTTPResourceServer } from '@x402/core/server';
-
 export interface ServerReply {
   status: number;
   headers?: Record<string, string>;
@@ -14,7 +12,13 @@ export function createListener(
   origin: string, answer: (request: IncomingMessage, url: URL) => ServerReply | Promise<ServerReply>,
 ): RequestListener;
 
+/** The official `x402HTTPResourceServer`, in any version. */
+export interface PaidShop {
+  processHTTPRequest(...values: never[]): Promise<object>;
+  processSettlement(...values: never[]): Promise<object>;
+}
+
 /** Asks for the payment of a request. Returns its settlement, or the reply that the buyer has to get. */
-export function takePayment(shop: x402HTTPResourceServer, request: IncomingMessage, url: URL): Promise<
-  { settlement: ProcessSettleResultResponse; reply?: undefined } | { settlement?: undefined; reply: ServerReply }
+export function takePayment<Shop extends PaidShop>(shop: Shop, request: IncomingMessage, url: URL): Promise<
+  { settlement: Awaited<ReturnType<Shop['processSettlement']>>; reply?: undefined } | { settlement?: undefined; reply: ServerReply }
 >;

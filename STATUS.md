@@ -85,6 +85,15 @@ tool](docs/PAID_MCP_TOOLS.md), an agent that pays for it, and a proxy that pays 
 ordinary MCP client. A [draft](docs/SCHEME_EXACT_ZENON.md) in the
 layout of the x402 specifications describes the payment and all checks.
 
+**Programs in any language can pay, and Python shops can sell.**
+[A small proxy](docs/OFFICIAL_X402_CLIENT.md#from-other-languages) on the same computer has the
+wallet and its limits. A shop with the official Python package needs
+[one small class](docs/PYTHON_X402_SERVER.md). Tests run the Python programs of both pages.
+
+**A test wallet needs no app.** [One command](docs/PUBLIC_TESTNET_PAYMENT.md#your-test-wallet)
+shows its coins, receives what waits for it and locks QSR, so that payments need no proof of
+work. It has read the public testnet, but it has not sent anything there yet.
+
 **ZNN works next to USDC.** Our buyers could not pay a shop that also took USDC, or one that used
 extensions of x402, for example to be listed in the directory Bazaar. The facilitator refused
 such payments too. [Both work now](docs/OFFICIAL_X402_SERVER.md#next-to-usdc), and a test sells to

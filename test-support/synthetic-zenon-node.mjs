@@ -10,6 +10,8 @@ import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operato
 
 const ZERO_HASH = '0'.repeat(64);
 const PRICES_FROM = 10;
+const QSR = 'zts1qsrxxxxxxxxxxxxxmrhjll', PLASMA_CONTRACT = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp';
+const PLASMA_OF_A_BLOCK = 10n * 100_000_000n; // QSR
 export const SPORKS = { libp2pId: '01'.repeat(32), dynamicPlasmaId: '02'.repeat(32) };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 
@@ -64,19 +66,23 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     signature: '',
   });
   /** An incoming transfer. It counts as money only once its recipient has received it. */
-  const gift = (recipient, value) => block({
-    ...deposit(recipient), blockType: 2, hash: sha256(`synthetic gift ${gifts.length} to ${recipient}`), amount: value,
+  const gift = (recipient, value, tokenStandard) => block({
+    ...deposit(recipient), blockType: 2, hash: sha256(`synthetic gift ${gifts.length} to ${recipient}`), amount: value, tokenStandard,
   });
   const isReceived = ({ hash }) => published.some(({ fromBlockHash }) => fromBlockHash === hash);
   const giftsTo = account => gifts.filter(({ toAddress }) => toAddress === account);
-  const balanceOf = account => (empty ? giftsTo(account).filter(isReceived).map(({ amount: value }) => BigInt(value))
-    .concat(published.filter(({ address, blockType }) => address === account && blockType === 2).map(({ amount: value }) => -BigInt(value)))
-    .reduce((sum, value) => sum + value, 0n) : balance);
+  const sum = blocks => blocks.reduce((total, { amount: value }) => total + BigInt(value), 0n);
+  const sentBy = account => published.filter(({ address, blockType }) => address === account && blockType === 2);
+  const balanceOf = (account, coin) => (empty ? sum(giftsTo(account).filter(isReceived).filter(({ tokenStandard }) => tokenStandard === coin))
+    - sum(sentBy(account).filter(({ tokenStandard }) => tokenStandard === coin)) : balance);
+  /** The contract takes the QSR one momentum after the block that sends it. */
+  const fusedBy = account => sum(sentBy(account).filter(({ toAddress, hash }) => toAddress === PLASMA_CONTRACT && included.get(hash) < frontier));
   const heightOf = account => (empty ? 0 : 1) + published.filter(({ address }) => address === account).length;
   const token = {
     name: 'Zenon', symbol: 'ZNN', domain: 'zenon.network', totalSupply: '1000', maxSupply: '1000', decimals: 8,
     owner: payee, tokenStandard: asset, isBurnable: true, isMintable: true, isUtility: true,
   };
+  const tokens = empty ? [token, { ...token, name: 'Quasar', symbol: 'QSR', tokenStandard: QSR }] : [token];
   const sporks = [
     { id: SPORKS.libp2pId, name: 'libp2p', description: '', activated: true, enforcementHeight: 1 },
     {
@@ -96,7 +102,13 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
       return height === undefined ? null : momentum(height);
     },
     'embedded.spork.getAll': () => ({ count: sporks.length, list: sporks }),
-    'embedded.plasma.getRequiredPoWForAccountBlock': () => (empty
+    // A momentum passes until the next question.
+    'embedded.plasma.get': ([account]) => {
+      const qsrAmount = String(fusedBy(account));
+      frontier += 1;
+      return { currentPlasma: 0, maxPlasma: 0, qsrAmount };
+    },
+    'embedded.plasma.getRequiredPoWForAccountBlock': ([{ address }]) => (empty && fusedBy(address) < PLASMA_OF_A_BLOCK
       ? { availablePlasma: 0, basePlasma: 100, requiredDifficulty: 150_000 }
       : { availablePlasma: 84_000, basePlasma: 21_000, requiredDifficulty: 0 }),
     'ledger.getFrontierAccountBlock': ([account]) => published.findLast(({ address }) => address === account)
@@ -104,7 +116,9 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     'ledger.getAccountInfoByAddress': ([account]) => ({
       address: account,
       accountHeight: heightOf(account),
-      balanceInfoMap: heightOf(account) === 0 ? null : { [asset]: { token, balance: String(balanceOf(account)) } },
+      balanceInfoMap: heightOf(account) === 0 ? null : Object.fromEntries(tokens.map(
+        known => [known.tokenStandard, { token: known, balance: String(balanceOf(account, known.tokenStandard)) }],
+      )),
     }),
     'ledger.getUnreceivedBlocksByAddress': ([account]) => {
       const list = giftsTo(account).filter(transfer => !isReceived(transfer));
@@ -131,7 +145,7 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
   return {
     published,
     /** Sends coins to an account, as a faucet does. */
-    give(recipient, value) { gifts.push(gift(recipient, value)); },
+    give(recipient, value, tokenStandard = asset) { gifts.push(gift(recipient, value, tokenStandard)); },
     advance(momentums) { frontier += momentums; },
     setBalance(value) { balance = value; },
     /** While it holds payments, no momentum includes them. */

@@ -36,6 +36,7 @@ and shows how to get free test coins.
 - **Waiting.** A payment takes about ten seconds, until the next momentum. A wallet without
   fused Plasma first computes a proof of work. All processors but one do this, so it took
   about 15 seconds on average on a busy laptop with six. Your program goes on meanwhile.
+  [Fused QSR](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet) makes this work unnecessary.
 - **Status 402 after a payment.** The seller refused the payment. Read the reason in the
   `PAYMENT-RESPONSE` header.
 - **Stops.** The wallet keeps each payment in `.runtime/payments` until it has an outcome.
@@ -48,6 +49,35 @@ and shows how to get free test coins.
 - **Many requests.** Paying for every single request is slow. If the seller offers
   [credits](CREDITS.md), one payment buys many requests.
 - **MCP.** An agent pays for [the tools of an MCP server](PAID_MCP_TOOLS.md) in the same way.
+
+## From other languages
+
+Programs in other languages pay through a small proxy on the same computer. Only the proxy has
+the wallet, so your program never sees its words.
+
+```sh
+node examples/paying-proxy.mjs 100000 1000000
+```
+
+The numbers are the limits for one payment and for 24 hours. The settings are those from above.
+The proxy writes its own address into `.runtime/paying-proxy.txt`. Put it in front of the address
+of the seller, for example in Python:
+
+```python
+from urllib.request import urlopen
+
+proxy = open('.runtime/paying-proxy.txt').read().strip()
+print(urlopen(proxy + 'https://seller.example/report').read().decode())
+```
+
+The method, the headers and the content of the request go to the seller, and the reply comes
+back with the receipt in its `PAYMENT-RESPONSE` header. If the proxy cannot pay, it answers with
+502 and the reason.
+
+- **Time.** A payment can take a minute or more. If your program gives up earlier, the payment
+  waits for its next request to the same address.
+- **Secret.** Whoever knows the address of the proxy can spend up to the limits. The random part
+  in it keeps web pages in your browser from guessing it.
 
 ## With the official x402 client
 
