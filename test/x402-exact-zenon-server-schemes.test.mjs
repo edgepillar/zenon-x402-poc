@@ -7,10 +7,11 @@ import { x402HTTPResourceServer, x402ResourceServer } from '@x402/core/server';
 import { ExactZenonFacilitatorScheme } from '../src/x402-exact-zenon-facilitator-scheme.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 
-const network = 'zenon:testnet';
+const network = 'zenon:testnet', transaction = 'a'.repeat(64), salt = 'b'.repeat(64);
+const payment = { x402Version: 2, resource: {}, payload: { salt, transaction: { hash: transaction } } };
 
 test('two settlements of one payment at the same time deliver once', async () => {
-  const receipt = { success: true, payer: 'z1payer', transaction: 'a'.repeat(64), network };
+  const receipt = { success: true, payer: 'z1payer', transaction, network };
   let claims = 0;
   const scheme = new ExactZenonFacilitatorScheme({
     chainProfile: {},
@@ -20,27 +21,37 @@ test('two settlements of one payment at the same time deliver once', async () =>
         assert.deepEqual(values[3], { requireUnpublished: true });
         return { ...receipt, state: 'MOMENTUM_INCLUDED' };
       },
-      markDeliveryPending: async () => ({ deliveryClaimed: (claims += 1) === 1 }),
+      async markDeliveryPending(...values) {
+        assert.equal(values[2], salt);
+        return { deliveryClaimed: (claims += 1) === 1 };
+      },
     },
   });
-  const payment = { x402Version: 2, resource: {}, payload: { transaction: { hash: receipt.transaction } } };
   const settle = () => scheme.settle(payment, { network });
   assert.deepEqual(await Promise.all([settle(), settle()]), [
     receipt, {
-      success: false, transaction: receipt.transaction, network, errorReason: 'duplicate_settlement',
+      success: false, transaction, network, errorReason: 'duplicate_settlement',
       errorMessage: 'the payment was already used',
     },
   ]);
 });
 
+test('a payment that everybody could copy from the network is refused', async () => {
+  const scheme = new ExactZenonFacilitatorScheme({ chainProfile: {}, facilitator: {} });
+  const copied = { ...payment, payload: { transaction: { hash: transaction } } }, reason = 'malformed_payment_without_salt';
+  assert.deepEqual(await scheme.verify(copied, { network }), { isValid: false, invalidReason: 'invalid_payload', invalidMessage: reason });
+  assert.deepEqual(await scheme.settle(copied, { network }), {
+    success: false, transaction: '', network, errorReason: 'invalid_payload', errorMessage: reason,
+  });
+});
+
 test('problems get the names that the x402 specification shares', async () => {
-  const payment = { x402Version: 2, resource: {}, payload: { transaction: { hash: 'a'.repeat(64) } } };
   let outcome;
   const scheme = new ExactZenonFacilitatorScheme({
     chainProfile: {},
     facilitator: {
       verify: async () => ({ isValid: false, invalidReason: outcome.reason }),
-      settle: async () => ({ success: false, transaction: 'a'.repeat(64), errorReason: outcome.reason, state: outcome.state }),
+      settle: async () => ({ success: false, transaction, errorReason: outcome.reason, state: outcome.state }),
     },
   });
   for (const [reason, name] of [
@@ -55,15 +66,17 @@ test('problems get the names that the x402 specification shares', async () => {
     assert.deepEqual(await scheme.verify(payment, { network }), { isValid: false, invalidReason: name, invalidMessage: reason });
   }
   // A payment that may be on the network stays open. Only then the reply names the transaction.
-  for (const [reason, state, errorReason, transaction] of [
-    ['momentum_inclusion_timeout', 'SUBMISSION_ACKNOWLEDGED', 'settlement_pending', 'a'.repeat(64)],
-    ['account_lookup_failed', 'MOMENTUM_INCLUDED', 'settlement_pending', 'a'.repeat(64)],
-    ['submission_outcome_unknown', 'SUBMISSION_OUTCOME_UNKNOWN', 'settlement_pending', 'a'.repeat(64)],
+  for (const [reason, state, errorReason, named] of [
+    ['momentum_inclusion_timeout', 'SUBMISSION_ACKNOWLEDGED', 'settlement_pending', transaction],
+    ['account_lookup_failed', 'MOMENTUM_INCLUDED', 'settlement_pending', transaction],
+    ['submission_outcome_unknown', 'SUBMISSION_OUTCOME_UNKNOWN', 'settlement_pending', transaction],
     ['account_lookup_failed', 'VALIDATED', 'unexpected_settle_error', ''],
     ['insufficient_payer_balance', 'VALIDATED', 'insufficient_funds', ''],
   ]) {
     outcome = { reason, state };
-    assert.deepEqual(await scheme.settle(payment, { network }), { success: false, transaction, network, errorReason, errorMessage: reason });
+    assert.deepEqual(await scheme.settle(payment, { network }), {
+      success: false, transaction: named, network, errorReason, errorMessage: reason,
+    });
   }
 });
 
