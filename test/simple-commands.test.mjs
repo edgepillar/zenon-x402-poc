@@ -2,7 +2,7 @@
 // `npm run server` with two buyers, then the official x402 server with the facilitator
 // command, for single requests and for credits. Only the Zenon node is synthetic.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:https';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -10,6 +10,8 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { HTTPFacilitatorClient } from '@x402/core/server';
 import * as sdk from 'znn-typescript-sdk';
 
+import { paymentIntentDigest } from '../src/canonical.js';
+import { readPurchases } from '../src/purchases.js';
 import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { ExactZenonClient } from '../src/zenon-payment.js';
@@ -23,6 +25,15 @@ import { PAYEE, freePort } from '../test-support/issued-provider-native-fixture.
 const payer = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(0).getAddress().toString();
 
 const BUYERS = ['src/buyer-cli.js', 'examples/official-client.mjs'];
+/** What a wallet has paid for. The line that it keeps proves which offer each block on the network pays for. */
+function purchasesOf(node, folder) {
+  const lines = readFileSync(join(folder, 'purchases.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line).payment);
+  assert.deepEqual(
+    lines.map(({ x402Version, resource, accepted, payload: { salt } }) => paymentIntentDigest({ x402Version, resource }, accepted, salt)),
+    node.published.map(({ data }) => Buffer.from(data, 'base64').toString('hex')),
+  );
+  return readPurchases(folder).map(({ outcome, transaction }) => [outcome, transaction]);
+}
 
 for (const script of BUYERS) test(`${script} pays the simple server over HTTPS`, { timeout: 120_000 }, async t => {
   const { node, certPath, server: settings, start } = await createLab(t), port = await freePort();
@@ -51,7 +62,8 @@ for (const script of BUYERS) test(`${script} never pays twice, also when it is s
   const server = start('src/server-cli.js', [], { PORT: String(port), ...settings });
   await server.ready('Zenon resource server listening.');
   const buy = () => start(script, [`https://127.0.0.1:${port}/paid`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath });
-  const unfinished = () => readdirSync(join(directory, '.runtime', 'payments'));
+  const folder = join(directory, '.runtime', 'payments');
+  const unfinished = () => readdirSync(folder).filter(name => name.endsWith('.json'));
 
   // Without the money there is no payment, and no proof of work for one.
   node.setBalance(0n);
@@ -65,11 +77,13 @@ for (const script of BUYERS) test(`${script} never pays twice, also when it is s
   await waitUntil(() => node.published.length > 0);
   await stopped.kill();
   assert.equal(unfinished().length, 1);
+  assert.deepEqual(readPurchases(folder).map(({ outcome }) => outcome), ['open']);
   node.hold(false);
   const output = await buy().output();
   assert.equal(output.includes('HTTP status: 200'), true, output.join('\n'));
   assert.equal(node.published.length, 1);
   assert.deepEqual(unfinished(), []);
+  assert.deepEqual(purchasesOf(node, folder), [['paid', node.published[0].hash]]);
   await server.stop();
 });
 
@@ -254,7 +268,7 @@ test('one payment buys many requests, also when its first reply is lost', { time
   await about('one');
   await about('two');
   assert.equal(node.published.length, 1);
-  assert.deepEqual(readdirSync(join(directory, '.runtime', 'payments')), []);
+  assert.deepEqual(purchasesOf(node, join(directory, '.runtime', 'payments')), [['paid', node.published[0].hash]]);
 
   // The credit is used up. The next request buys another one, but only within the limits.
   assert.match(await ask('three', { ZENON_DAILY_LIMIT: '0' }).failure(), /Stopped: The price is 1, and 0 of the 0 for 24 hours/);
@@ -294,7 +308,7 @@ test('the first payment needs only coins from the faucet', { timeout: 120_000 },
 });
 
 test('the wallet command receives coins, and fused QSR replaces the proof of work', { timeout: 120_000 }, async t => {
-  const { node, start, certPath, server } = await createLab(t, { empty: true }), PORT = String(await freePort());
+  const { node, directory, start, certPath, server } = await createLab(t, { empty: true }), PORT = String(await freePort());
   const wallet = (...args) => start('examples/wallet.mjs', args, { ZENON_MNEMONIC: mnemonic });
   const wait = 'This can take a minute', advice = 'With 12 fused QSR, one payment at a time needs no proof of work';
   assert.match(await wallet('fuse', '9').failure(), /^Stopped: Usage: /m);
@@ -314,4 +328,19 @@ test('the wallet command receives coins, and fused QSR replaces the proof of wor
   await start('src/buyer-cli.js', [`https://127.0.0.1:${PORT}/paid`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath }).output();
   await shop.stop();
   assert.deepEqual(node.published.map(({ difficulty }) => difficulty > 0), [true, true, true, false]);
+
+  const [first, ...rest] = await wallet('purchases').output();
+  assert.match(first, new RegExp(`^20\\d\\d-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d  paid 0.00000001 ZNN for https://127.0.0.1:${PORT}/paid$`));
+  assert.deepEqual(rest, [
+    '  One JSON document', `  https://explorer.testnet.zenon.info/transaction/${node.published[3].hash}`, 'Paid: 0.00000001 ZNN',
+  ]);
+  // A seller chooses the texts of an offer. They do not control the terminal.
+  const other = join(directory, 'other'), accepted = { amount: '7', asset: 'zts1other', payTo: PAYEE };
+  const payment = { resource: { url: 'mcp://tool/a\u001b[2J', description: '\u202egnp.exe' }, accepted, payload: { transaction: { hash: '1' } } };
+  mkdirSync(other);
+  writeFileSync(join(other, 'unfinished.json'), JSON.stringify(payment));
+  assert.deepEqual((await wallet('purchases', other).output()).map(line => line.replace(/^20.{17}/, 'time')), [
+    'time  open 7 of zts1other for mcp://tool/a?[2J', '  ?gnp.exe', 'Nothing is paid yet',
+    'Open: 7 of zts1other. The next request to the same address uses this payment',
+  ]);
 });

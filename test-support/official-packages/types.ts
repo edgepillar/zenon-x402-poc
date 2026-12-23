@@ -10,6 +10,7 @@ import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
 import { x402Client as NewerClient } from 'x402-core-newer/client';
 import { x402Facilitator as NewerFacilitator } from 'x402-core-newer/facilitator';
 import { x402HTTPResourceServer as NewerShop, x402ResourceServer as NewerServer } from 'x402-core-newer/server';
+import { readPurchases, type Purchase } from 'zenon-x402-poc/src/purchases.js';
 import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey } from 'zenon-x402-poc/src/x402-credits.js';
 import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
 import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
@@ -28,6 +29,7 @@ const reply: Response = await pay('https://seller.example/report', { method: 'PO
 const wallet: ZenonWallet = openZenonWallet({ limits: { [ZNN]: {} }, environment: process.env, accountIndex: 1, folder: 'payments' });
 const client = new x402Client().register(network, new ExactZenonScheme(wallet));
 const payToo: typeof fetch = wrapFetchWithPayment(fetch, client);
+const refused: Purchase[] = readPurchases('payments').filter(({ outcome, reason }) => outcome === 'refused' && reason !== undefined);
 // @ts-expect-error A wallet without limits would pay any price.
 openZenonWallet({});
 // @ts-expect-error Amounts are texts, because they can be larger than a safe integer.

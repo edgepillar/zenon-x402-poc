@@ -13,6 +13,11 @@ const connections = new SeparateSdkConnections();
 
 /** Both coins have eight decimals. */
 export const showCoins = (amount, coin) => `${(Number(amount) / 1e8).toFixed(8).replace(/\.?0+$/, '')} ${coin}`;
+/** The same for any token. Only the coins of the network have a name. */
+export function showAmount(amount, asset) {
+  const coin = Object.keys(COINS).find(name => COINS[name] === asset);
+  return coin === undefined ? `${amount} of ${asset}` : showCoins(amount, coin);
+}
 
 /**
  * A small wallet for test coins.

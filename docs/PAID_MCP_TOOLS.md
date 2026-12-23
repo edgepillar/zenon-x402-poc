@@ -79,7 +79,8 @@ console.log(content[0].text);
 await agent.close();
 ```
 
-The wallet and its limits are those of the [page for buyers](OFFICIAL_X402_CLIENT.md). Give the
+The wallet and its limits are those of the [page for buyers](OFFICIAL_X402_CLIENT.md). It also
+[lists what the agent has bought](OFFICIAL_X402_CLIENT.md#what-your-program-has-bought). Give the
 words of a test wallet in `ZENON_MNEMONIC`:
 
 ```sh

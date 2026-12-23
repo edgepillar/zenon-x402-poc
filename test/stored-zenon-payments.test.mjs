@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { paidFetch, reconcilePayment } from '../src/buyer.js';
 import { paymentIntentDigest } from '../src/canonical.js';
+import { readPurchases } from '../src/purchases.js';
 import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
 import { HEADERS, decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 
@@ -60,7 +61,7 @@ test('a resource gets the same payment until it has an outcome', async t => {
   }
 
   await payments.finish(first, { success: true });
-  assert.deepEqual(readdirSync(folder), []);
+  assert.equal(payments.unfinished(first), null);
   const second = await pay();
   assert.notDeepEqual(second.payload, first.payload);
   // A late reply to the first payment does not touch the second one.
@@ -89,7 +90,44 @@ test('a refused payment, or one for an old offer, stays if the network may have 
   assert.equal(payments.unfinished(first), null);
   wallet.isPublished = async () => false;
   await refuse(second);
-  assert.deepEqual(readdirSync(folder), []);
+  assert.equal(payments.unfinished(second), null);
+});
+
+test('the wallet lists what it has paid for', async t => {
+  const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder });
+  assert.deepEqual(readPurchases(folder), []);
+  wallet.isPublished = async () => false;
+  const pay = async (name, amount, receipt) => {
+    const resource = { url: `${url}/${name}`, description: name };
+    const payment = await payments.createPaymentPayload({ ...challengeOf(offer(amount)), resource });
+    await payments.finish(payment, receipt);
+    await sleep(5); // The list has the order of the outcomes.
+    return payment;
+  };
+  const { accepted: { asset, payTo } } = await pay('first', '5', { success: true });
+  const purchase = (number, name, amount, outcome) => ({
+    url: `${url}/${name}`, description: name, amount, asset, payTo, transaction: String(number).padStart(64, '0'), ...outcome,
+  });
+  const list = () => readPurchases(folder).map(({ at, ...rest }) => {
+    assert.equal(Math.abs(Date.now() - Date.parse(at)) < 60_000, true);
+    return rest;
+  });
+  const file = join(folder, 'purchases.jsonl');
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+
+  await pay('second', '6', { success: false, errorReason: 'offer_expired' });
+  // The disk was full, so this line ends early.
+  appendFileSync(file, '{"at":"2026\n');
+  const last = await pay('third', '7'), lines = [
+    purchase(1, 'first', '5', { outcome: 'paid' }), purchase(2, 'second', '6', { outcome: 'refused', reason: 'offer_expired' }),
+  ];
+  assert.deepEqual(list(), [...lines, purchase(3, 'third', '7', { outcome: 'open' })]);
+
+  // The computer stopped after the line of a payment was written, and before its file went.
+  const path = payments.unfinished(last);
+  await payments.finish(last, { success: true });
+  writeFileSync(path, JSON.stringify(last));
+  assert.deepEqual(list(), [...lines, purchase(3, 'third', '7', { outcome: 'paid' })]);
 });
 
 test('requests at the same time get a payment each and take turns', async t => {

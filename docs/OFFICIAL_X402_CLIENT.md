@@ -60,6 +60,31 @@ and shows how to get free test coins.
   inside of a route.
 - **MCP.** An agent pays for [the tools of an MCP server](PAID_MCP_TOOLS.md) in the same way.
 
+## What your program has bought
+
+The wallet keeps a line for each payment. This lists them, in the folder in which your program
+starts:
+
+```sh
+node node_modules/zenon-x402-poc/examples/wallet.mjs purchases
+```
+
+```text
+2026-12-23 15:25:00  paid 0.001 ZNN for https://seller.example/report
+  One JSON document
+  https://explorer.testnet.zenon.info/transaction/0283ee71...
+Paid: 0.001 ZNN
+```
+
+It also shows the payments that a seller refused, with the reason, and those without an outcome.
+A program gets the same list from `readPurchases()` of `zenon-x402-poc/src/purchases.js`.
+
+The lines are in `.runtime/payments/purchases.jsonl`. Each has the complete payment, including its
+[secret salt](SCHEME_EXACT_ZENON.md#intent-digest-and-salt). The network shows only a hash of the
+offer, so this line is what proves which purchase a transaction paid for. It also shows every
+address that your program paid, so keep the file as private as your receipts. Nothing deletes old
+lines.
+
 ## From other languages
 
 Programs in other languages pay through a small proxy on the same computer. Only the proxy has
