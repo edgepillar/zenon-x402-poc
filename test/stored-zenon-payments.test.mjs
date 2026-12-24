@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -240,8 +241,27 @@ test('programs that share the folder take turns', async t => {
   const turn = join(folder, 'turn'), longAgo = new Date(Date.now() - 100_000);
   writeFileSync(turn, '');
   utimesSync(turn, longAgo, longAgo);
-  await programs[0].createPaymentPayload(challengeOf(offer('1')));
+  await programs[0].finish(await programs[0].createPaymentPayload(challengeOf(offer('1'))), { success: true });
   assert.equal(existsSync(turn), false);
+  // Nobody waits for a program that has ended on this computer.
+  const { pid } = spawnSync(process.execPath, ['--version']);
+  writeFileSync(turn, `${pid} ${hostname()}`);
+  const asked = performance.now(), payment = await programs[0].createPaymentPayload(challengeOf(offer('1')));
+  assert.equal(performance.now() - asked < 5_000, true);
+  await programs[0].finish(payment, { success: true });
+  // Nobody can know that of a program on another computer. The one with this number here still runs.
+  for (const owner of [`${pid} another-computer`, `${process.pid} ${hostname()}`]) {
+    writeFileSync(turn, owner);
+    let isSigned = false;
+    const waiting = programs[0].createPaymentPayload(challengeOf(offer('1'))).then(signed => {
+      isSigned = true;
+      return programs[0].finish(signed, { success: true });
+    });
+    await sleep(1_500);
+    assert.equal(isSigned, false, owner);
+    rmSync(turn);
+    await waiting;
+  }
 });
 
 test('the wallet waits for a momentum when something else has used the account', async t => {

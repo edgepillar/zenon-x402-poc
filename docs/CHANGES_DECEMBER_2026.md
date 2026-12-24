@@ -293,7 +293,9 @@ purchase, before each change of a file and at each question to the node, and sta
 buyer paid once and got what it had paid for. There was one exception: a buyer that stopped between
 creating the file of a payment and writing it could never buy at this address again. It now clears away
 such a file. A buyer of [credits](CREDITS.md) that stopped right after its payment bought a second
-credit. It now gets the first one for the same payment.
+credit. It now gets the first one for the same payment. The [buyer of a prepaid grant](PREPAID_BUYER.md)
+passed the same trial, and a [test](../test/stopped-programs.test.mjs) repeats the others.
+A buyer that ended while it signed also no longer keeps the next start waiting for up to 90 seconds.
 
 **Several programs can use one wallet.** If two of them signed at the same moment, the network took
 one payment, and the other program failed. This happens when an AI agent has two sessions. Programs
