@@ -352,6 +352,9 @@ test('a sale goes on by itself after a lost answer, and after the end of the pro
 
     await provider.killCommand();
     await provider.report('Interrupted: the provider command ended. Continuing soon');
+    // The next one ends as soon as it starts.
+    while (!await provider.killCommand().then(() => true, () => false)) await sleep(50, undefined, { signal: t.signal });
+    await provider.report('Interrupted: the provider command ended. Continuing soon');
     assert.equal(await provider.report('Serving '), serving);
     await buy('use', wallet, '1');
     provider.kill('SIGTERM');

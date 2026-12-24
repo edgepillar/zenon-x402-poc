@@ -149,7 +149,10 @@ async function sellGrant({ directory, signal, report }) {
     const over = new AbortController(), end = AbortSignal.any([signal, over.signal]);
     let working;
     try {
-      await provider.reply();
+      await provider.reply().catch(async error => {
+        // A command that was killed has no exit code. Any other end while it starts is a mistake that stays.
+        throw Number.isNaN((await provider.exit).code) ? new Interruption('the provider command ended') : error;
+      });
       working = work(operate, end);
       // If a request was waiting for its reply, its error says more.
       const ended = provider.exit.then(() => sleep(1_000)).then(() => { throw new Interruption('the provider command ended'); });
