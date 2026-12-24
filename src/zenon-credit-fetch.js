@@ -2,7 +2,8 @@ import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 import { createCreditFetch, creditKey } from './x402-credits.js';
-import { createZenonFetch } from './zenon-fetch.js';
+import { createFetchFor } from './zenon-fetch.js';
+import { openZenonWallet } from './zenon-wallet.js';
 
 /**
  * A `fetch` for a seller of credits. It buys a credit with one payment, uses it for many
@@ -12,8 +13,8 @@ import { createZenonFetch } from './zenon-fetch.js';
  * the credit for the next start. The other options are those of `openZenonWallet`, so their
  * `limits` hold for all purchases together. One program uses a file.
  */
-export function createZenonCreditFetch({ credits, file, ...wallet }) {
-  const pay = createZenonFetch(wallet);
+export function createZenonCreditFetch({ credits, file, ...options }) {
+  const wallet = openZenonWallet(options), pay = createFetchFor(wallet, options.limits);
   const save = content => {
     writeFileSync(`${file}.new`, JSON.stringify(content), { mode: 0o600 });
     renameSync(`${file}.new`, file);
@@ -25,12 +26,15 @@ export function createZenonCreditFetch({ credits, file, ...wallet }) {
     save({ privateKey });
     const url = new URL(credits);
     url.searchParams.set('key', creditKey(createPrivateKey(privateKey)));
+    // An earlier start may have paid for this key and stopped before it had the credit.
+    wallet.reopenLast(url.href);
     const reply = await pay(url, { method: 'POST' });
     if (!reply.ok) throw new Error(`The seller of the credits answered ${reply.status} ${await reply.text()}`);
-    const { credit, requests } = await reply.json();
+    // An earlier start may also have used a part of it.
+    const { credit, requests, left = requests } = await reply.json();
     save({ privateKey, credit });
     if (!(requests > 0)) throw new Error('The seller sold a credit without requests');
-    return open({ privateKey, credit }, requests);
+    return open({ privateKey, credit }, left);
   }
 
   async function start() {

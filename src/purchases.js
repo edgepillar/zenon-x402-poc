@@ -17,21 +17,28 @@ function parse(line) {
   try { return [JSON.parse(line)]; } catch { return []; }
 }
 
+const readKept = folder => (existsSync(fileOf(folder)) ? readFileSync(fileOf(folder), 'utf8').split('\n').flatMap(parse) : []);
+
+/** The last payment for an address that succeeded, or undefined. */
+export function findPaid(folder, url) {
+  return readKept(folder).findLast(({ payment, receipt }) => payment.resource.url === url && receipt.success === true)?.payment;
+}
+
 /**
  * What a wallet has paid for, the oldest first. `folder` is the one of the wallet.
  *
  * The `outcome` is `paid`, `refused` for the `reason` of the seller, or `open` as long as the
- * wallet does not know. The texts come from the seller.
+ * wallet does not know. A `paid` one with the reason `duplicate_settlement` was used, but its
+ * reply got lost. The texts come from the seller.
  */
 export function readPurchases(folder = resolve('.runtime', 'payments')) {
   if (!existsSync(folder)) return [];
   const open = readdirSync(folder).filter(name => name.endsWith('.json')).map(name => join(folder, name)).flatMap(path => (
     parse(readFileSync(path, 'utf8')).map(payment => ({ at: statSync(path).mtime.toISOString(), payment }))
   ));
-  const kept = existsSync(fileOf(folder)) ? readFileSync(fileOf(folder), 'utf8').split('\n').flatMap(parse) : [];
-  const purchases = [...open, ...kept].map(({ at, payment: { resource, accepted, payload }, receipt }) => ({
+  const purchases = [...open, ...readKept(folder)].map(({ at, payment: { resource, accepted, payload }, receipt }) => ({
     at,
-    outcome: receipt === undefined ? 'open' : receipt.success === true ? 'paid' : 'refused',
+    outcome: receipt === undefined ? 'open' : receipt.success === true || receipt.errorReason === 'duplicate_settlement' ? 'paid' : 'refused',
     ...(receipt?.errorReason === undefined ? {} : { reason: receipt.errorReason }),
     url: resource.url,
     ...(resource.description === undefined ? {} : { description: resource.description }),

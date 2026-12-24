@@ -319,7 +319,8 @@ payment that is already on the network and not in its record. This keeps the sta
 
 A client cannot tell a lost reply from a lost request. It sends the same payment again,
 never a new one. If the payment was used, the facilitator reports `duplicate_settlement`, and
-the client has paid without a reply. A server that wants to repeat its reply uses the extension
+the client has paid without a reply. It MAY then forget this payment and pay anew for the next
+request. A server that wants to repeat its reply uses the extension
 [`payment-identifier`](https://github.com/x402-foundation/x402/blob/main/specs/extensions/payment_identifier.md).
 
 A server can also refuse a payment that it has sent. Before a client pays again, it MUST ask a node

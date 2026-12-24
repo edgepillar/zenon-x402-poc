@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -36,7 +36,7 @@ test('the program of the page buys credits when it needs them, within its limits
     const output = await run(topics).output();
     return JSON.parse(output.find(line => line.startsWith('RESULT ')).slice(7));
   };
-  const key = () => JSON.parse(readFileSync(join(project, 'credit.json'), 'utf8')).privateKey;
+  const file = join(project, 'credit.json'), kept = () => JSON.parse(readFileSync(file, 'utf8')), key = () => kept().privateKey;
 
   // Five requests need three credits for two requests each. One request is left over.
   let shop = await openShop({ CREDIT_REQUESTS: '2' });
@@ -53,9 +53,22 @@ test('the program of the page buys credits when it needs them, within its limits
   assert.deepEqual(await ask(), []);
   assert.deepEqual([key(), node.published.length], [waiting, 4]);
   await shop.stop();
+  // A program has paid and stopped before it could keep its credit. It gets the same one again, and
+  // buys another one only when nothing is left of it.
+  shop = await openShop({ CREDIT_REQUESTS: '3' });
+  rmSync(file);
+  assert.deepEqual(await ask(), []);
+  const bought = kept();
+  writeFileSync(file, JSON.stringify({ privateKey: bought.privateKey }));
+  assert.deepEqual(await ask('f'), [[200, 'f']]);
+  assert.deepEqual([kept(), node.published.length], [bought, 5]);
+  assert.deepEqual(await ask('g'), [[200, 'g']]);
+  assert.equal(node.published.length, 6);
+  await shop.stop();
   // A seller of empty credits gets no more than one payment.
   shop = await openShop({ CREDIT_REQUESTS: '0' });
+  rmSync(file);
   assert.match(await run([]).failure(), /The seller sold a credit without requests/);
-  assert.equal(node.published.length, 5);
+  assert.equal(node.published.length, 7);
   await shop.stop();
 });

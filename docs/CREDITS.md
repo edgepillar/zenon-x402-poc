@@ -62,7 +62,8 @@ settings are those of the [page for buyers](OFFICIAL_X402_CLIENT.md).
   same request again and gets the same reply. If the seller failed, the repeated request
   runs again and costs nothing.
 - **Lost purchases.** If the reply to the payment is lost, the buyer sends the same payment
-  again. It opens the same credit, never a second one.
+  again. It opens the same credit, never a second one. The buyer of this repository also does that
+  after a restart, if it had paid but had not yet kept the credit.
 - **The end.** A used-up credit gets 402 with `no_requests_left`. The buyer then buys a new
   one with a new key.
 

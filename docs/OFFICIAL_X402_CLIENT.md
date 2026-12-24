@@ -50,8 +50,11 @@ node node_modules/zenon-x402-poc/examples/settings.mjs .env
   20 seconds. If the node of the shop does not answer, the shop says so, and your program sends the
   same payment again for up to a minute. After that the call fails, and the next one goes on with
   the same payment.
-- **Lost replies.** If a shop uses the extension `payment-identifier` of x402, each payment gets
-  an identifier. The shop can then repeat its reply, also after a restart of your program.
+- **Lost replies.** If the reply breaks off, or no reply comes, the next request to this address
+  sends the same payment again. A shop that keeps its replies then repeats the lost one. Another
+  shop answers 402 with the reason `duplicate_settlement`: it has your money, and it gives nothing
+  more for it. The request after that pays anew. If a shop uses the extension `payment-identifier`
+  of x402, each payment gets an identifier for this.
 - **Status 402 after a payment.** The seller refused the payment. Read the reason in the
   `PAYMENT-RESPONSE` header.
 - **Stops.** The wallet keeps each payment in `.runtime/payments` until it has an outcome.
@@ -89,6 +92,7 @@ Paid: 0.001 ZNN
 ```
 
 It also shows the payments that a seller refused, with the reason, and those without an outcome.
+A `paid` line with `duplicate_settlement` is a payment whose reply got lost.
 A program gets the same list from `readPurchases()` of `zenon-x402-poc/src/purchases.js`.
 
 The lines are in `.runtime/payments/purchases.jsonl`. Each has the complete payment, including its
@@ -146,7 +150,7 @@ const wallet = openZenonWallet({ limits: { [asset]: { payment: '100000', day: '1
 const client = new x402Client()
   .setSpendControls({ allowedAssets: [{ network, asset }] })
   .register(network, new ExactZenonScheme(wallet));
-const fetchWithPayment = wrapFetchWithPayment(onlyOwnOffers(fetch), client);
+const fetchWithPayment = wrapFetchWithPayment(onlyOwnOffers(fetch, wallet), client);
 
 const reply = await fetchWithPayment('https://seller.example/report');
 ```
@@ -160,6 +164,8 @@ The wallet is the same one, with the same limits. The wrapper leaves more to you
   payment after all.
 - If a connection breaks and your program goes on, the wallet waits up to 90 seconds before it
   uses the payment again. It cannot know that the first request has ended.
+- The wrapper does not notice if the content of a paid reply breaks off. `onlyOwnOffers` does, and the
+  next request uses the same payment again.
 - The wrapper does not compare the address in the offer with the one that you asked for. A seller
   could offer something of another one and use your payment there. `onlyOwnOffers` fails then.
 

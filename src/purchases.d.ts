@@ -5,7 +5,7 @@ export interface Purchase {
   /** When the wallet learned the outcome. As long as it is `open`, when the wallet signed the payment. */
   at: string;
   outcome: 'paid' | 'refused' | 'open';
-  /** Why the seller refused the payment. */
+  /** Why the seller refused the payment. `duplicate_settlement` with `paid` means that its reply got lost. */
   reason?: string;
   url: string;
   description?: string;
@@ -19,6 +19,9 @@ export interface Purchase {
 
 /** What a wallet has paid for, the oldest first. `folder` is the one of the wallet, `.runtime/payments` by default. */
 export function readPurchases(folder?: string): Purchase[];
+
+/** The last payment for an address that succeeded. The wallet uses it when the reply got lost. */
+export function findPaid(folder: string, url: string): PaymentPayload | undefined;
 
 /** Keeps a payment that has an outcome. The wallet does this itself. */
 export function keepPurchase(folder: string, payment: PaymentPayload, receipt: SettleResponse): void;

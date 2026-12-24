@@ -4,6 +4,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { sha256Hex } from './canonical.js';
 import { explainFailure } from './explain-failure.js';
 import { assertOfferFor } from './offered-address.js';
+import { watchReply } from './watched-reply.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
 import { openZenonWallet } from './zenon-wallet.js';
 
@@ -48,12 +49,17 @@ function explain(error) {
  * not answer, it does that for one minute. If it gives up, the payment stays in the wallet, and
  * the next request to this address uses it.
  *
+ * If the content of the paid reply breaks off, reading it fails as usual. The next request to this
+ * address then uses the same payment, in case the seller has kept the reply.
+ *
  * If something else has used the wallet meanwhile, another block has taken the place of the
  * payment, which then never costs anything. In this case this pays anew.
  */
-export function createZenonFetch(options) {
-  const wallet = openZenonWallet(options);
-  const allowedAssets = Object.keys(options.limits).map(asset => ({ network: NETWORK, asset }));
+export function createZenonFetch(options) { return createFetchFor(openZenonWallet(options), options.limits); }
+
+/** The same for a wallet that is open already. */
+export function createFetchFor(wallet, limits) {
+  const allowedAssets = Object.keys(limits).map(asset => ({ network: NETWORK, asset }));
   const client = new x402HTTPClient(
     new x402Client().setSpendControls({ allowedAssets }).register(NETWORK, new ExactZenonScheme(wallet))
       .registerExtension(PaymentIdentifier),
@@ -86,6 +92,7 @@ export function createZenonFetch(options) {
         const { settleResponse } = await client.processPaymentResult(payment, name => reply.headers.get(name), reply.status);
         const isReplaced = wallet.isReplaced(payment), reason = reasonOf(reply, settleResponse);
         const isOpen = reason === 'settlement_pending' || (NO_ANSWER.includes(reason) && performance.now() < from + NODE_MS);
+        if (settleResponse?.success === true) return watchReply(reply, () => wallet.reopen(payment));
         if (isLate || !(isReplaced || isOpen)) return reply;
         discard(reply);
         if (isReplaced) return buy(request, deadline);

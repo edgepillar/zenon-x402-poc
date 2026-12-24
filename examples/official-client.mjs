@@ -37,16 +37,18 @@ const payment = await client.createPaymentPayload(challenge);
 // again. It is paid only once.
 async function pay() {
   const reply = await fetch(url, { headers: client.encodePaymentSignatureHeader(payment) });
+  // The payment has an outcome only when the whole reply is here.
+  const resource = await reply.text();
   const { settleResponse } = await client.processPaymentResult(payment, name => reply.headers.get(name), reply.status);
-  return { reply, settleResponse };
+  return { reply, resource, settleResponse };
 }
-let { reply, settleResponse } = await pay().catch(pay);
+let { reply, resource, settleResponse } = await pay().catch(pay);
 while (settleResponse?.errorReason === 'settlement_pending') {
   console.log('Waiting for the network');
   await sleep(5_000);
-  ({ reply, settleResponse } = await pay());
+  ({ reply, resource, settleResponse } = await pay());
 }
 console.log('HTTP status:', reply.status);
 console.log('Receipt:', JSON.stringify(settleResponse));
-console.log('Resource:', await reply.text());
+console.log('Resource:', resource);
 if (wallet.unfinished(payment)) console.log('This payment is not finished. The same command sends it again.');
