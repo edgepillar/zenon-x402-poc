@@ -44,6 +44,7 @@ export async function prepareBuyerCli({
     operatorTrustedChainPolicy: policy,
     checksBalance: true,
     asksAhead: true,
+    separateConnections: true,
   };
   if (operatorTrust?.rpcUrl !== undefined) runtimeOptions.rpcUrl = operatorTrust.rpcUrl;
   const client = mode === 'mock'

@@ -240,6 +240,10 @@ sends the block. The first six need no node.
     `fusedPlasma + W ≥ B`. The account has the fused Plasma.
 11. **Funds.** The account owns the amount.
 
+Some servers check a payment again when its client comes back after `settlement_pending`. If the
+facilitator has sent the payment itself, and nobody has got anything for it yet, `/verify` SHOULD
+then accept the payment although it is no longer the next block of its account.
+
 The facilitator cannot know what the server sells. The server MUST compare `resource`
 in the payment with its own resource.
 
@@ -271,6 +275,9 @@ in the payment with its own resource.
    block hash, and `payer` is the address.
 4. If that takes longer than `maxTimeoutSeconds`, it reports `settlement_pending` with
    the block hash. The client sends the same payment again later.
+5. If the network then has neither the block nor another one in its place, the block got lost on its
+   way. The facilitator SHOULD send the same block again. An account has only one block at each
+   height, so the client cannot pay twice.
 
 ```json
 {

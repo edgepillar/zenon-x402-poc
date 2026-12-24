@@ -15,6 +15,9 @@ export const LIVE_RUNTIME_ERROR_CODES = Object.freeze({
   PUBLICATION_TIMEOUT: 'live_rpc_publication_timeout',
 });
 
+/** True if a question got no answer at all. It can get one a moment later. */
+export const isWithoutAnswer = ({ code }) => code === LIVE_RUNTIME_ERROR_CODES.READ_TIMEOUT;
+
 export const LIVE_RPC_OUTCOMES = Object.freeze({
   READ_UNAVAILABLE: 'OPERATION_UNAVAILABLE',
   SUBMISSION_OUTCOME_UNKNOWN: 'SUBMISSION_OUTCOME_UNKNOWN',
@@ -238,12 +241,49 @@ export class LiveSdkRuntime {
   }
 }
 
+/** Without this, a question waits forever if its connection ends or the node says nothing. */
+async function answerWithin(timeoutMs, answer, lost) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(timeoutError('read', 'question')), timeoutMs);
+  });
+  try { return await Promise.race([answer, lost, late]); } finally { clearTimeout(timer); }
+}
+
+/**
+ * An SDK client that shares nothing with others. It also fails at once when its connection
+ * cannot open or ends, which the SDK does not notice. `lostConnection` then has the error, for
+ * callers that see only that something failed.
+ */
+function openSeparateClient({ Zenon }) {
+  const zenon = new Zenon(), { initialize, prepareBlock } = Zenon.prototype;
+  zenon.initialize = (url, timeoutMs, options) => {
+    const opening = Reflect.apply(initialize, zenon, [url, timeoutMs, options]), { client } = zenon, { sendRequest } = client;
+    const lost = new Promise((_, reject) => {
+      const end = () => {
+        zenon.lostConnection = timeoutError('read', 'connection');
+        reject(zenon.lostConnection);
+      };
+      client._wsRpc2Client.on('error', end).on('close', end);
+    });
+    lost.catch(() => {}); // Whoever waits for an answer sees it.
+    client.sendRequest = (...question) => answerWithin(timeoutMs, Reflect.apply(sendRequest, client, question), lost);
+    return Promise.race([opening, lost]);
+  };
+  // The SDK prepares every block with its shared client. It asks for that client before anything else can run.
+  zenon.prepareBlock = (...block) => {
+    const { getInstance } = Zenon;
+    Zenon.getInstance = () => zenon;
+    try { return Reflect.apply(prepareBlock, zenon, block); } finally { Zenon.getInstance = getInstance; }
+  };
+  return zenon;
+}
+
 /**
  * Gives every caller a connection of its own. Many payments can then wait for their
  * momentum at the same time, and a slow reply ends only the call that waited for it.
  *
- * This is not for callers that prepare or sign blocks, because the SDK does that
- * through its singleton. `maximum` limits the open connections. Others wait for one.
+ * `maximum` limits the open connections. Others wait for one.
  */
 export class SeparateSdkConnections {
   poisoned = false;
@@ -256,9 +296,7 @@ export class SeparateSdkConnections {
     this.#free = maximum;
   }
 
-  connection(sdk) {
-    return new sdk.Zenon();
-  }
+  connection(sdk) { return openSeparateClient(sdk); }
 
   async withOwner(owner, work) {
     if (this.#free > 0) this.#free -= 1;

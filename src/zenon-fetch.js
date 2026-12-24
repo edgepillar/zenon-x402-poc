@@ -10,6 +10,8 @@ import { openZenonWallet } from './zenon-wallet.js';
 const NETWORK = 'zenon:testnet';
 const PAUSE_MS = 3_000;
 const PATIENCE_MS = 10 * 60_000;
+const NODE_MS = 60_000; // For a seller whose node does not answer.
+const NO_ANSWER = ['unexpected_settle_error', 'unexpected_verify_error'];
 
 /**
  * With this extension of x402, a shop gives the same reply again to the same payment and its
@@ -42,8 +44,9 @@ function explain(error) {
  * so it never spends more than the `limits` in them.
  *
  * Until the seller has an outcome, it sends the same payment again, for up to ten minutes:
- * after a lost connection, and while the network needs more time. If it gives up, the
- * payment stays in the wallet, and the next request to this address uses it.
+ * after a lost connection, and while the network needs more time. If the node of the seller does
+ * not answer, it does that for one minute. If it gives up, the payment stays in the wallet, and
+ * the next request to this address uses it.
  *
  * If something else has used the wallet meanwhile, another block has taken the place of the
  * payment, which then never costs anything. In this case this pays anew.
@@ -56,13 +59,19 @@ export function createZenonFetch(options) {
       .registerExtension(PaymentIdentifier),
   );
 
+  /** Why the seller refuses the payment. A failed check has no receipt, only a new offer that names it. */
+  function reasonOf({ status, headers }, receipt) {
+    if (receipt !== undefined || status !== 402) return receipt?.errorReason;
+    try { return client.getPaymentRequiredResponse(name => headers.get(name)).error; } catch { return undefined; }
+  }
+
   async function buy(request, end) {
     const { signal } = request, unpaid = await fetch(request.clone());
     if (unpaid.status !== 402 || !unpaid.headers.has('PAYMENT-REQUIRED')) return unpaid;
     discard(unpaid);
     const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(name));
     assertOfferFor(unpaid.url, challenge.resource);
-    const payment = await client.createPaymentPayload(challenge).catch(explain), deadline = end ?? performance.now() + PATIENCE_MS;
+    const payment = await client.createPaymentPayload(challenge).catch(explain), from = performance.now(), deadline = end ?? from + PATIENCE_MS;
 
     for (;;) {
       const paid = request.clone(), isLate = performance.now() > deadline;
@@ -75,8 +84,9 @@ export function createZenonFetch(options) {
       });
       if (reply !== null) {
         const { settleResponse } = await client.processPaymentResult(payment, name => reply.headers.get(name), reply.status);
-        const isReplaced = wallet.isReplaced(payment);
-        if (isLate || (!isReplaced && settleResponse?.errorReason !== 'settlement_pending')) return reply;
+        const isReplaced = wallet.isReplaced(payment), reason = reasonOf(reply, settleResponse);
+        const isOpen = reason === 'settlement_pending' || (NO_ANSWER.includes(reason) && performance.now() < from + NODE_MS);
+        if (isLate || !(isReplaced || isOpen)) return reply;
         discard(reply);
         if (isReplaced) return buy(request, deadline);
       }

@@ -14,17 +14,20 @@ export const accepted = {
 /** The offer for one resource. */
 export const offerFor = (name = '') => ({ x402Version: 2, resource: { url: `https://shop.example/${name}` }, accepts: [accepted] });
 
-export async function openShop(t) {
+/** `day` is what the wallet may spend in a day. `settings` come on top of the ones of the lab. */
+export async function openShop(t, { day = '3', settings } = {}) {
   const lab = await createLab(t), folder = join(lab.directory, 'facilitator');
+  Object.assign(lab.settings, settings);
   const facilitator = createZenonFacilitator({ environment: lab.settings, folder });
   /** Each folder is another program with the same wallet. */
   const openWallet = (name = 'payments') => openZenonWallet({
-    limits: { [asset]: { day: '3' } }, environment: { ...lab.settings, ZENON_MNEMONIC: mnemonic }, folder: join(lab.directory, name),
+    limits: { [asset]: { day } }, environment: { ...lab.settings, ZENON_MNEMONIC: mnemonic }, folder: join(lab.directory, name),
   });
   const wallet = openWallet();
   return {
     ...lab, folder, wallet, openWallet,
     pay: name => wallet.createPaymentPayload(offerFor(name)),
+    verify: payment => facilitator.verify(payment, accepted),
     settle: payment => facilitator.settle(payment, accepted),
   };
 }

@@ -46,6 +46,10 @@ node node_modules/zenon-x402-poc/examples/settings.mjs .env
   That takes a few seconds on a laptop, and your program goes on meanwhile. After each payment,
   the wallet prepares the work for the next one.
   [Fused QSR](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet) makes this work unnecessary.
+- **A bad line.** If the node does not answer, the wallet asks again on a new connection, for up to
+  20 seconds. If the node of the shop does not answer, the shop says so, and your program sends the
+  same payment again for up to a minute. After that the call fails, and the next one goes on with
+  the same payment.
 - **Lost replies.** If a shop uses the extension `payment-identifier` of x402, each payment gets
   an identifier. The shop can then repeat its reply, also after a restart of your program.
 - **Status 402 after a payment.** The seller refused the payment. Read the reason in the
@@ -149,8 +153,8 @@ const reply = await fetchWithPayment('https://seller.example/report');
 
 The wallet is the same one, with the same limits. The wrapper leaves more to your program:
 
-- After the reason `settlement_pending`, call the same address again a few seconds later. The
-  wallet then sends the same payment.
+- After the reasons `settlement_pending` and `unexpected_settle_error`, call the same address again a
+  few seconds later. The wallet then sends the same payment.
 - After the reason `invalid_exact_zenon_chain_state`, something else has usually used the wallet
   meanwhile. Call the same address again. The wallet then pays anew, unless the network has the
   payment after all.
