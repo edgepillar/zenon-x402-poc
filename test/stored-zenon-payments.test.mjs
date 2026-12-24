@@ -56,6 +56,7 @@ test('a resource gets the same payment until it has an outcome', async t => {
     undefined,
     { success: false, errorReason: 'settlement_pending' },
     { success: false, errorReason: 'unexpected_settle_error' },
+    { success: false, errorReason: 'Facilitator settle timed out after 30000ms' },
     { success: false, errorReason: 'momentum_inclusion_timeout', retrySamePayment: true },
   ]) {
     await payments.finish(first, receipt);

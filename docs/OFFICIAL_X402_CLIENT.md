@@ -47,9 +47,9 @@ node node_modules/zenon-x402-poc/examples/settings.mjs .env
   the wallet prepares the work for the next one.
   [Fused QSR](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet) makes this work unnecessary.
 - **A bad line.** If the node does not answer, the wallet asks again on a new connection, for up to
-  20 seconds. If the node of the shop does not answer, the shop says so, and your program sends the
-  same payment again for up to a minute. After that the call fails, and the next one goes on with
-  the same payment.
+  20 seconds. If the node or the facilitator of the shop does not answer, the shop says so, and your
+  program sends the same payment again for up to a minute. After that you get the 402, and the next
+  request goes on with the same payment.
 - **Lost replies.** If the reply breaks off, or no reply comes, the next request to this address
   sends the same payment again. A shop that keeps its replies then repeats the lost one. Another
   shop answers 402 with the reason `duplicate_settlement`: it has your money, and it gives nothing

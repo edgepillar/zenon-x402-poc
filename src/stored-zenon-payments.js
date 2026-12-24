@@ -9,8 +9,15 @@ import { isWithoutAnswer } from './live-runtime.js';
 import { findPaid, keepPurchase, readPurchases } from './purchases.js';
 import { SpendingLimits } from './spending-limits.js';
 
-// After these answers the same payment can still succeed.
 const UNDECIDED = ['settlement_pending', 'unexpected_verify_error', 'unexpected_settle_error'];
+
+/**
+ * True if the same payment can still succeed after this answer. A refusal has a name, such as
+ * `insufficient_funds`. Another text only tells that something broke, for example `fetch failed`
+ * when a shop cannot reach its facilitator. The facilitator may still send the payment.
+ */
+export const isUndecided = reason => UNDECIDED.includes(reason) || !/^[a-z][a-z0-9_]*$/.test(reason);
+
 // The seller has the money and gives nothing more for it, for example because its reply got lost.
 const USED = 'duplicate_settlement';
 // The account is not in the state that the payment needs. Usually another block has taken its place.
@@ -221,7 +228,7 @@ export class StoredZenonPayments {
       let place = null;
       if (receipt?.success !== true && receipt?.errorReason !== USED) {
         if (receipt?.errorReason === undefined) return;
-        const isUndecided = receipt.retrySamePayment === true || UNDECIDED.includes(receipt.errorReason);
+        const canSucceed = receipt.retrySamePayment === true || isUndecided(receipt.errorReason);
         const deadline = performance.now() + (receipt.errorReason === MOVED_ON ? MOMENTUMS_MS : 0);
         // The block that has taken the place may still wait for its momentum. The payment itself may too.
         for (;;) {
@@ -229,7 +236,7 @@ export class StoredZenonPayments {
           if (place !== 'open' || performance.now() > deadline) break;
           await sleep(PAUSE_MS);
         }
-        if (place === 'published' || (place === 'open' && isUndecided)) return;
+        if (place === 'published' || (place === 'open' && canSucceed)) return;
         if (place === 'replaced') this.#replaced.add(payment.payload.transaction.hash);
       }
       await this.#release(path, place);
