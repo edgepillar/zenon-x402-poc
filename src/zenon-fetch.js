@@ -4,6 +4,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { sha256Hex } from './canonical.js';
 import { explainFailure } from './explain-failure.js';
 import { assertOfferFor } from './offered-address.js';
+import { watchReply } from './watched-reply.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
 import { openZenonWallet } from './zenon-wallet.js';
 
@@ -32,26 +33,6 @@ const PaymentIdentifier = {
  * replies whose content it shares, and there it never comes.
  */
 function discard({ body }) { body?.cancel().catch(() => {}); }
-
-/** The same reply, but `onLost` learns it if the connection ends before the end of the content. */
-function watch(reply, onLost) {
-  if (reply.body === null) return reply;
-  const { status, statusText, headers, url } = reply, reader = reply.body.getReader();
-  const content = new ReadableStream({
-    async pull(controller) {
-      try {
-        const { done, value } = await reader.read();
-        if (done) controller.close();
-        else controller.enqueue(value);
-      } catch (error) {
-        onLost();
-        controller.error(error);
-      }
-    },
-    cancel: reason => reader.cancel(reason),
-  }, { highWaterMark: 0 });
-  return Object.defineProperty(new Response(content, { status, statusText, headers }), 'url', { value: url });
-}
 
 /** Gives a usual problem a sentence that says what to do. Its `code` stays. */
 function explain(error) {
@@ -111,7 +92,7 @@ export function createFetchFor(wallet, limits) {
         const { settleResponse } = await client.processPaymentResult(payment, name => reply.headers.get(name), reply.status);
         const isReplaced = wallet.isReplaced(payment), reason = reasonOf(reply, settleResponse);
         const isOpen = reason === 'settlement_pending' || (NO_ANSWER.includes(reason) && performance.now() < from + NODE_MS);
-        if (settleResponse?.success === true) return watch(reply, () => wallet.reopen(payment));
+        if (settleResponse?.success === true) return watchReply(reply, () => wallet.reopen(payment));
         if (isLate || !(isReplaced || isOpen)) return reply;
         discard(reply);
         if (isReplaced) return buy(request, deadline);

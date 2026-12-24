@@ -150,7 +150,7 @@ const wallet = openZenonWallet({ limits: { [asset]: { payment: '100000', day: '1
 const client = new x402Client()
   .setSpendControls({ allowedAssets: [{ network, asset }] })
   .register(network, new ExactZenonScheme(wallet));
-const fetchWithPayment = wrapFetchWithPayment(onlyOwnOffers(fetch), client);
+const fetchWithPayment = wrapFetchWithPayment(onlyOwnOffers(fetch, wallet), client);
 
 const reply = await fetchWithPayment('https://seller.example/report');
 ```
@@ -164,8 +164,8 @@ The wallet is the same one, with the same limits. The wrapper leaves more to you
   payment after all.
 - If a connection breaks and your program goes on, the wallet waits up to 90 seconds before it
   uses the payment again. It cannot know that the first request has ended.
-- If only the content of a paid reply breaks off, the wallet does not notice it. The next request
-  then pays again.
+- The wrapper does not notice if the content of a paid reply breaks off. `onlyOwnOffers` does, and the
+  next request uses the same payment again.
 - The wrapper does not compare the address in the offer with the one that you asked for. A seller
   could offer something of another one and use your payment there. `onlyOwnOffers` fails then.
 

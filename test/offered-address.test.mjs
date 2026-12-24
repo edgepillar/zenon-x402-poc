@@ -24,3 +24,26 @@ test('a client that does not look at the address gets no offer of another shop f
     assert.equal(await (await ask(change)).text(), 'a body');
   }
 });
+
+test('a paid reply that breaks off leaves its payment for the next request', async () => {
+  const reopened = [], wallet = { reopen: payment => reopened.push(payment.id) };
+  const buy = async (id, { receipt = { success: true }, breaks = true, by = 'zenon:testnet', asRequest = false } = {}) => {
+    const content = new ReadableStream({ pull(controller) {
+      controller.enqueue(new TextEncoder().encode('half'));
+      if (breaks) controller.error(new TypeError('terminated'));
+      else controller.close();
+    } });
+    const paid = { headers: { 'PAYMENT-SIGNATURE': encodeB64Json({ id, accepted: { network: by } }) } };
+    const reply = new Response(content, { headers: { 'PAYMENT-RESPONSE': encodeB64Json(receipt), 'X-Other': 'kept' } });
+    const pay = onlyOwnOffers(async () => reply, wallet), result = await (asRequest ? pay(new Request(ADDRESS, paid)) : pay(ADDRESS, paid));
+    assert.deepEqual([result.status, result.headers.get('X-Other')], [200, 'kept']);
+    return result.text();
+  };
+  assert.equal(await buy('complete', { breaks: false }), 'half');
+  await assert.rejects(buy('broken'), { message: 'terminated' });
+  await assert.rejects(buy('request', { asRequest: true }), { message: 'terminated' });
+  // The seller took no money, or another coin.
+  await assert.rejects(buy('refused', { receipt: { success: false } }), { message: 'terminated' });
+  await assert.rejects(buy('dollars', { by: 'eip155:8453' }), { message: 'terminated' });
+  assert.deepEqual(reopened, ['broken', 'request']);
+});

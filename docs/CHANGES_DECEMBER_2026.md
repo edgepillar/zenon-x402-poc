@@ -280,7 +280,8 @@ command on a slow line: it had received the coins, but reported that the node do
 off, the wallet had already forgotten the payment, and the next request paid again. It now sends the
 same payment, and a shop that keeps its replies gives the lost one for it. A shop that keeps none says
 `duplicate_settlement`. The wallet then sent this used payment for ever and could never buy at the
-address again. Now the next request pays anew.
+address again. Now the next request pays anew. Buyers with the official `fetch` wrapper get the same if they
+pass their wallet to [`onlyOwnOffers`](OFFICIAL_X402_CLIENT.md#with-the-official-x402-client).
 
 **A program can stop at any moment.** We killed a buyer and the example shop at 94 moments of a
 purchase, before each change of a file and at each question to the node, and started them again. The

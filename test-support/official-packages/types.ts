@@ -27,7 +27,7 @@ const pay: typeof fetch = createZenonFetch({ limits: { [ZNN]: { payment: '100000
 const reply: Response = await pay('https://seller.example/report', { method: 'POST', body: 'a question' });
 const wallet: ZenonWallet = openZenonWallet({ limits: { [ZNN]: {} }, environment: process.env, accountIndex: 1, folder: 'payments' });
 const client = new x402Client().register(network, new ExactZenonScheme(wallet));
-const payToo: typeof fetch = wrapFetchWithPayment(onlyOwnOffers(fetch), client);
+const payToo: typeof fetch = wrapFetchWithPayment(onlyOwnOffers(fetch, wallet), client);
 if (isOfferFor('https://seller.example/report?day=1', { url: 'https://seller.example/report' })) assertOfferFor('https://a.example', { url: 'https://b.example' });
 const refused: Purchase[] = readPurchases('payments').filter(({ outcome, reason }) => outcome === 'refused' && reason !== undefined);
 // @ts-expect-error A wallet without limits would pay any price.
