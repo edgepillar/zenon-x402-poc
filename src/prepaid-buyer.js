@@ -133,7 +133,7 @@ export class PrepaidBuyer {
     });
     if (status === 202) return null;
     if (status === 402) return this.#client.getPaymentRequiredResponse(name => headers.get(name)).error;
-    throw new Error(`the provider did not take the payment (${status}). Start again to send the same one`);
+    throw Object.assign(new Error(`the provider did not take the payment (${status}). Start again to send the same one`), { status });
   }
 
   /** The grant that the payment bought. Null until the provider has activated it, and while it is busy. */

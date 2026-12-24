@@ -39,10 +39,11 @@ export function projectFacilitatorSettlement({success,payer,transaction,network,
 }
 
 /** The facilitator that a provider profile selects. Construction loads no SDK,
- * reads no journal and opens no connection. */
+ * reads no journal and opens no connection. Each attempt has a connection of its
+ * own, so a lost answer of the node ends only the attempt that waited for it. */
 export function createIssuedProviderFacilitator({selected,serviceSelection,journal}){
  return new ExactZenonFacilitator({environment:selected.environment,operatorTrustedChainPolicy:selected.operatorTrustedChainPolicy,
-  journal,rpcUrl:selected.boundRpcUrl,rpcTimeoutMs:selected.rpcTimeoutMs,
+  journal,rpcUrl:selected.boundRpcUrl,rpcTimeoutMs:selected.rpcTimeoutMs,separateConnections:true,
   ...(isPublicTestnetDynamicPlasmaExecutionPolicy(selected.operatorTrustedChainPolicy)?{expectedPayer:serviceSelection.holderId}:{})});
 }
 

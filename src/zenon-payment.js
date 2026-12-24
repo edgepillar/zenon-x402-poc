@@ -3047,10 +3047,10 @@ export class ExactZenonFacilitator {
    * With `requireUnpublished`, a payment that the journal does not know must also be new to
    * the network. Every check then comes before the journal, so no `verify` is needed first.
    *
-   * It also sends a payment again that got lost on its way to the network. The place of its block
-   * is then still open. The network takes only one block there, so this never pays twice.
+   * With `sendsLostAgain`, it sends a payment again that got lost on its way to the network. The place
+   * of its block is then still open. The network takes only one block there, so this never pays twice.
    */
-  async settle(paymentPayload, requirements, paymentRequired, { requireUnpublished = false } = {}) {
+  async settle(paymentPayload, requirements, paymentRequired, { requireUnpublished = false, sendsLostAgain = requireUnpublished } = {}) {
     let preflight;
     try {
       const environment = FACILITATOR_RUNTIME_ENVIRONMENTS.get(this);
@@ -3060,11 +3060,11 @@ export class ExactZenonFacilitator {
     }
     return this.payerQueue.run(
       preflight.payer,
-      () => this.#settleSerialized(preflight, preflight.requirements, requireUnpublished),
+      () => this.#settleSerialized(preflight, preflight.requirements, { requireUnpublished, sendsLostAgain }),
     );
   }
 
-  async #settleSerialized(preflight, requirements, requireUnpublished) {
+  async #settleSerialized(preflight, requirements, options) {
     const attempt = {
       evidenceState: EVIDENCE_STATES.VALIDATED,
       deliveryState: DELIVERY_STATES.NONE,
@@ -3115,7 +3115,7 @@ export class ExactZenonFacilitator {
           scope,
           record,
           attempt,
-          requireUnpublished,
+          options,
         ),
       });
     } catch (error) {
@@ -3154,7 +3154,7 @@ export class ExactZenonFacilitator {
     }
   }
 
-  async #settleWithNode(preflight, requirements, connection, scope, initialRecord, attempt, requireUnpublished) {
+  async #settleWithNode(preflight, requirements, connection, scope, initialRecord, attempt, { requireUnpublished, sendsLostAgain }) {
     const terminal = await this.#terminalTombstone(preflight, requirements, attempt);
     if (terminal) return terminal;
     const { sdk, zenon, askAhead } = connection;
@@ -3274,7 +3274,7 @@ export class ExactZenonFacilitator {
     }
     const isUnsent = !initialRecord || initialRecord.evidenceState === EVIDENCE_STATES.VALIDATED;
     let isLost = false;
-    if (!observed && !isNext && (isUnsent || requireUnpublished)) {
+    if (!observed && !isNext && (isUnsent || sendsLostAgain)) {
       if (await this.#verifyFrontierState(preflight, connection, callRead)) {
         // An earlier attempt has published it. It may have stopped before it could write that down.
         observed = Object.freeze({ confirmationDetail: null, inclusionObservedAt: null });
@@ -3560,6 +3560,10 @@ export function createZenonOriginalFundingChainObserver(options) {
   validateZenonChainProfile(chainProfile);
   const chainJson = canonicalJson(chainProfile), journal = target.journal, queue = target.payerQueue;
   const policy = target.operatorTrustedChainPolicy, rpcUrl = target.rpcUrl, rpcTimeoutMs = target.rpcTimeoutMs;
+  const { runtime } = target;
+  if (runtime !== liveSdkRuntime && Object.getPrototypeOf(runtime) !== SeparateSdkConnections.prototype) {
+    safetyError('original_chain_observer_invalid');
+  }
   const READ = Object.getOwnPropertyDescriptor(SettlementJournal.prototype, 'getEntrySnapshot').value;
   const CAS = Object.getOwnPropertyDescriptor(SettlementJournal.prototype, 'compareAndUpdateEvidence').value;
   const RUN = Object.getOwnPropertyDescriptor(PerPayerQueue.prototype, 'run').value;
@@ -3571,7 +3575,7 @@ export function createZenonOriginalFundingChainObserver(options) {
     const mode = Object.getOwnPropertyDescriptor(journal, 'existingOnly');
     if (!mode || !Object.hasOwn(mode, 'value') || mode.value !== true || mode.configurable || mode.enumerable || mode.writable ||
         queue === null || typeof queue !== 'object' || utilTypes.isProxy(queue) || Object.getPrototypeOf(queue) !== PerPayerQueue.prototype || Object.hasOwn(queue, 'run') ||
-        Object.getOwnPropertyDescriptor(PerPayerQueue.prototype, 'run').value !== RUN || target.journal !== journal || target.payerQueue !== queue || target.runtime !== liveSdkRuntime ||
+        Object.getOwnPropertyDescriptor(PerPayerQueue.prototype, 'run').value !== RUN || target.journal !== journal || target.payerQueue !== queue || target.runtime !== runtime ||
         target.authenticateChainProfile !== undefined || target.operatorTrustedChainPolicy !== policy || !isOperatorTrustedTestnetPolicy(policy) ||
         canonicalJson(target.operatorTrustedChainProfile) !== chainJson || target.rpcUrl !== rpcUrl || target.rpcTimeoutMs !== rpcTimeoutMs ||
         target.expectedPayer !== undefined && target.expectedPayer !== c.expectedPayer) safetyError('original_chain_observer_invalid');
@@ -3592,7 +3596,7 @@ export function createZenonOriginalFundingChainObserver(options) {
       observeOriginalBlock: Object.freeze(async (original, entry) => {
         admit();const environment = FACILITATOR_RUNTIME_ENVIRONMENTS.get(target);requireLiveAck(environment);configuredTestnetNetworkId(environment);
         const value = await withOwnedZenonSession({ owner: 'facilitator.original-journal-observation', expectedChainProfile: chainProfile,
-          authenticateChainProfile: undefined, operatorTrustedChainPolicy: policy, environment, rpcUrl, runtime: liveSdkRuntime, rpcTimeoutMs, entryGuard: admit,
+          authenticateChainProfile: undefined, operatorTrustedChainPolicy: policy, environment, rpcUrl, runtime, rpcTimeoutMs, entryGuard: admit,
           work: async ({ sdk, zenon }, scope) => {
             admit();const observed = await runRead(scope, zenon, rpcTimeoutMs, 'ledger.getAccountBlockByHash', () => {
               admit();return zenon.ledger.getAccountBlockByHash(sdk.Hash.parse(original.transactionHash));

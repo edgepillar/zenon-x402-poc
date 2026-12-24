@@ -84,9 +84,9 @@ little, gets the reason as its reply, and the provider keeps waiting.
 Stop the provider with Ctrl-C whenever you like. Started again with the same
 command, it continues where it stopped: it waits for the payment, completes a
 payment that it had accepted, or serves the rest of the grant. The payment is
-never taken twice. If the command ends by itself, for example because the node
-did not answer, start it again. It also ends when the offer expires before anybody
-paid.
+never taken twice. If the node does not answer for a while, or something else breaks,
+the command [continues by itself](#what-runs-behind-it). It ends when the offer expires
+before anybody paid.
 
 Anyone who can reach the port can connect. Without a proxy, one address may therefore
 hold only 8 connections and start 500 in a minute. Otherwise a single visitor could keep
@@ -107,3 +107,8 @@ one works on the same sale. It asks the network for the payment that the provide
 accepted. Only if the network never got it, it sends the same signed block again,
 and never for an offer that has expired. The provider command then completes its
 own record of the payment.
+
+It does the same by itself when something breaks meanwhile: the provider command ended,
+the node did not answer, or the provider took a payment and could not send it within half
+a minute. It then reports `Interrupted`, with the reason. After 30 failures in a row,
+which take about half an hour, it ends.
