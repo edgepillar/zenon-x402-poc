@@ -297,6 +297,13 @@ credit. It now gets the first one for the same payment. The [buyer of a prepaid 
 passed the same trial, and a [test](../test/stopped-programs.test.mjs) repeats the others.
 A buyer that ended while it signed also no longer keeps the next start waiting for up to 90 seconds.
 
+**Everything may break at once.** Four buyers bought at a shop while answers of the node got lost,
+connections ended in the middle, momentums came late, the node forgot payments that no momentum had yet,
+and all programs were killed again and again. In 368 purchases with 401 kills, every buyer paid exactly
+once for what it wanted. On a bad line without any kills, the version of the day before completed 1 and
+11 of 20 purchases, and this one all of them. A [test](../test/everything-at-once.test.mjs) repeats a
+short trial.
+
 **Several programs can use one wallet.** If two of them signed at the same moment, the network took
 one payment, and the other program failed. This happens when an AI agent has two sessions. Programs
 in the same folder now take turns. If something else uses the wallet, for example an app, a program
