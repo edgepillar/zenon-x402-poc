@@ -327,7 +327,7 @@ test('a sale goes on by itself after a lost answer, and after the end of the pro
     // It has accepted the payment and wants to send it. Then the payment never arrives at the network.
     ['ledger.getAccountBlockByHash', true], ['ledger.publishRawTransaction', true],
   ].map(async ([method, isAccepted]) => {
-    const { node, directory, shop, buy, setUp, run } = await createShop(t), wallet = join(directory, 'wallet');
+    const { node, directory, port, shop, buy, setUp, run } = await createShop(t), wallet = join(directory, 'wallet');
     await setUp({ buyer: JSON.parse(await buy('create', wallet)) });
     const provider = run();
     await provider.report('Waiting for the payment');
@@ -338,6 +338,11 @@ test('a sale goes on by itself after a lost answer, and after the end of the pro
     if (isAccepted) {
       await provider.report('Interrupted: the provider took the payment but could not send it. Continuing soon');
       assert.equal(node.published.length, 0);
+      await provider.report('Continuing with the payment that was already accepted');
+      // The provider holds its port, but it does not listen to buyers yet. A buyer that comes now has to go.
+      const early = connect(port, '127.0.0.1').on('error', () => {});
+      early.write('hello');
+      await new Promise(resolve => { early.once('close', resolve); });
     }
     while (node.published.length === 0) await sleep(20, undefined, { signal: t.signal });
     assert.equal(node.isWaitingToLose(), false);
