@@ -72,7 +72,10 @@ export const createStarter = ({
     /** What a command that fails has written to its error output. */
     async failure() {
       child.stdout.resume();
-      assert.equal(await exit, 1);
+      const code = await exit;
+      // Node.js on Windows can stop with an assertion of its own when a program ends right after a `fetch`.
+      if (process.platform === 'win32') assert.notEqual(code, 0);
+      else assert.equal(code, 1);
       return errors;
     },
     async ready(line) {
