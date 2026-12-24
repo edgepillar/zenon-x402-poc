@@ -12,10 +12,11 @@ import { openShop } from '../test-support/in-process-shop.mjs';
 // Nobody waits longer than this for an answer.
 const RPC_TIMEOUT = 1_000, settings = { ZENON_RPC_TIMEOUT_MS: String(RPC_TIMEOUT) };
 const AGAIN = ['settlement_pending', 'unexpected_settle_error', 'unexpected_verify_error'];
-const inEachWay = (t, run) => Promise.all([
-  t.test('the connection ends before the question arrives', t => run(t, { arrives: false, closes: true })),
-  t.test('the node gets the question and says nothing', t => run(t, { arrives: true, closes: false })),
-]);
+const WAYS = [
+  ['the connection ends before the question arrives', { arrives: false, closes: true }],
+  ['the node gets the question and says nothing', { arrives: true, closes: false }],
+];
+const options = { timeout: 600_000, concurrency: true };
 
 /** Runs `work` until it has no question left to lose. Returns how often that was. */
 async function loseEach(node, way, work) {
@@ -26,25 +27,29 @@ async function loseEach(node, way, work) {
   }
 }
 
-test('a purchase succeeds, and it is paid once, whichever answer is lost', { timeout: 600_000, concurrency: true }, t => inEachWay(t, async (t, way) => {
-  const { node, wallet, pay, verify, settle } = await openShop(t, { day: '100', settings });
-  node.setBalance(1_000n);
-  const purchases = await loseEach(node, way, async which => {
-    const payment = await pay(String(which));
-    let receipt;
-    do {
-      // Some shops check a payment before they settle it.
-      const { isValid, invalidReason } = which % 2 === 0 ? await verify(payment) : { isValid: true };
-      receipt = isValid ? await settle(payment) : { success: false, errorReason: invalidReason };
-    } while (AGAIN.includes(receipt.errorReason));
-    assert.equal(receipt.success, true, receipt.errorReason);
-    await wallet.finish(payment, receipt);
-  });
-  assert(purchases > 25, String(purchases));
-  assert.equal(node.published.length, purchases);
-}));
+test('a purchase succeeds, and it is paid once, whichever answer is lost', options, t => Promise.all(WAYS.flatMap(([name, way]) => (
+  [false, true].map(checksFirst => t.test(`${name}${checksFirst ? ', and the shop checks before it settles' : ''}`, async t => {
+    const { node, wallet, pay, verify, settle } = await openShop(t, { day: '100', settings });
+    node.setBalance(1_000n);
+    const problems = new Set();
+    const purchases = await loseEach(node, way, async which => {
+      const payment = await pay(String(which));
+      let receipt;
+      do {
+        const { isValid, invalidReason } = checksFirst ? await verify(payment) : { isValid: true };
+        receipt = isValid ? await settle(payment) : { success: false, errorReason: invalidReason };
+        problems.add(receipt.errorReason);
+      } while (AGAIN.includes(receipt.errorReason));
+      assert.equal(receipt.success, true, receipt.errorReason);
+      await wallet.finish(payment, receipt);
+    });
+    assert.equal(node.published.length, purchases);
+    // The losses came before, during and after the publication.
+    assert.deepEqual(problems, new Set([...checksFirst ? ['unexpected_verify_error'] : [], 'unexpected_settle_error', 'settlement_pending', undefined]));
+  }))
+))));
 
-test('the test wallet receives and fuses once, whichever answer is lost', { timeout: 600_000, concurrency: true }, t => inEachWay(t, async (t, way) => {
+test('the test wallet receives and fuses once, whichever answer is lost', options, t => Promise.all(WAYS.map(([name, way]) => t.test(name, async t => {
   const { node, settings: network } = await createLab(t, { empty: true }), { policy, chainProfile } = selectOperatorTrustedExecutionPolicy(network);
   const wallet = new ZenonTestWallet({
     mnemonic: ZenonTestWallet.createMnemonic(), policy, chainProfile, rpcUrl: node.rpcUrl, rpcTimeoutMs: RPC_TIMEOUT,
@@ -60,4 +65,11 @@ test('the test wallet receives and fuses once, whichever answer is lost', { time
   node.lose('ledger.publishRawTransaction', way);
   await wallet.fuse(100n);
   assert.deepEqual([node.isWaitingToLose(), (await wallet.status()).fused], [false, 100n]);
-}));
+}))));
+
+test('a wallet notices at once that its connection has ended', { timeout: 40_000 }, async t => {
+  const { node, pay } = await openShop(t, { settings: { ZENON_RPC_TIMEOUT_MS: '60000' } });
+  node.lose(1, { arrives: true, closes: true });
+  await pay();
+  assert.equal(node.connections(), 2);
+});
