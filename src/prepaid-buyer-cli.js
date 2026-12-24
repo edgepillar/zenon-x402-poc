@@ -18,6 +18,7 @@ const USAGE = `usage: node src/prepaid-buyer-cli.js create <new directory>
        node src/prepaid-buyer-cli.js buy <directory> <offer file> <limit in atomic units>
        node src/prepaid-buyer-cli.js use <directory> <number of requests>`;
 const PAUSE_MS = 5_000;
+const PATIENCE_MS = 5 * 60_000; // For a provider that starts again.
 
 const [command, directory, ...values] = process.argv.slice(2);
 const path = name => join(directory, name);
@@ -72,6 +73,22 @@ async function giveUp(payment, reason) {
   throw new Error(`the provider refused the payment: ${reason}. Start again to sign a new one`);
 }
 
+/**
+ * Sends the payment. If the provider got it and could not send it on, it starts again by itself,
+ * and takes the same payment then.
+ */
+async function send(buyer, payment) {
+  const deadline = performance.now() + PATIENCE_MS;
+  for (let isInterrupted = false; ; await sleep(PAUSE_MS)) {
+    try { return await buyer.pay(payment); } catch (error) {
+      const isStarting = isInterrupted && error.cause?.code !== undefined;
+      if (performance.now() > deadline || (error.status !== 503 && !isStarting)) throw error;
+      if (!isInterrupted) console.log('The provider could not take the payment yet. Trying again');
+      isInterrupted = true;
+    }
+  }
+}
+
 /** Pays once, even if it is started again, and waits for the grant. */
 async function buy(offerPath, limit) {
   const signed = existsSync(path('payment.json')), text = signed ? read('offer.json') : readFileSync(offerPath, 'utf8');
@@ -81,7 +98,7 @@ async function buy(offerPath, limit) {
     writeFileSync(path('offer.json'), text, { mode: 0o600 });
     save('payment.json', payment);
   }
-  const payment = JSON.parse(read('payment.json')), refusal = await buyer.pay(payment);
+  const payment = JSON.parse(read('payment.json')), refusal = await send(buyer, payment);
   if (refusal !== null) await giveUp(payment, refusal);
   console.log(`Paid ${offer.requirement.amount} atomic units. Waiting for the grant`);
   let grant = null;

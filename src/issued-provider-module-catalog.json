@@ -2571,8 +2571,8 @@
     },
     {
       "path": "src/issued-provider-native-funding-roles.js",
-      "bytes": 7849,
-      "sha256": "6458633f4c76f0613ab6d839153c4bcc9fe723ea3d431b43e13e72a4f17da247",
+      "bytes": 7990,
+      "sha256": "44c51a5c0f2188322ab1464b62fe3c56cfe2b9e3d9b452ade5c491c3314dc1ea",
       "format": "module"
     },
     {
@@ -3045,8 +3045,8 @@
     },
     {
       "path": "src/zenon-payment.js",
-      "bytes": 149217,
-      "sha256": "a086db0f18c26a18f2073b89c35d4b7ab64710cc36d9025d75b4945782deb9a6",
+      "bytes": 149456,
+      "sha256": "fcf0c440985a4665bc93b9843102ffd0a19281a7661be1292c9123f2edafec9b",
       "format": "module"
     },
     {

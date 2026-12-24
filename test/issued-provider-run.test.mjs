@@ -84,6 +84,11 @@ async function createShop(t) {
       return {
         exit: new Promise(resolve => { provider.once('close', (code, signal) => resolve([signal ?? code, errors])); }),
         kill: signal => provider.kill(signal),
+        /** Kills the command that the provider has started. The shell around it leads its own process group. */
+        async killCommand() {
+          const { stdout } = await promisify(execFile)('pgrep', ['-P', String(provider.pid)]);
+          process.kill(-Number(stdout), 'SIGKILL');
+        },
         async report(expected) {
           for (;;) {
             const { value, done } = await lines.next();
@@ -297,24 +302,62 @@ test('a payment that never left the provider is sent after a restart, but not fo
 test('a sale continues when the node failed during the last check', { timeout: 300_000 }, async t => {
   const sale = await createShop(t), { node, port, cert, setUp, run } = sale, buyer = createBuyer(sale);
   await setUp();
-  let provider = run();
+  const provider = run();
   await provider.report('Waiting for the payment');
   assert.equal((await buyer.pay(await buyer.prepare(await buyer.challenge()))).statusCode, 202);
   // The observer finds enough confirmations. Then the provider asks the node for
   // its state before it looks the payment up, and gets an error.
   node.refuse('stats.syncInfo');
   node.advance(10);
-  assert.deepEqual(await provider.exit, [
-    1, 'Provider stopped: the provider command failed at RESUME. Start again to continue\n',
-  ]);
-
+  // It goes on by itself, as soon as the node answers again.
+  await provider.report('Interrupted: the provider command failed at RESUME. Continuing soon');
+  await provider.report('Interrupted: the node did not answer: node_health_unavailable. Continuing soon');
   node.refuse(null);
-  provider = run();
   const [, grantId] = (await provider.report('Serving ')).split(' ');
   assert.equal((await createServiceClient(port, cert)(serviceAuthorization(grantId, 'request.0'))).statusCode, 200);
   provider.kill('SIGTERM');
   assert.deepEqual(await provider.exit, [0, '']);
   assert.equal(node.published.length, 1);
+});
+
+test('a sale goes on by itself after a lost answer, and after the end of the provider command', { timeout: 300_000 }, async t => {
+  await Promise.all([
+    // The provider checks the payment, so the buyer only has to send it again.
+    ['ledger.getFrontierAccountBlock', false],
+    // It has accepted the payment and wants to send it. Then the payment never arrives at the network.
+    ['ledger.getAccountBlockByHash', true], ['ledger.publishRawTransaction', true],
+  ].map(async ([method, isAccepted]) => {
+    const { node, directory, port, shop, buy, setUp, run } = await createShop(t), wallet = join(directory, 'wallet');
+    await setUp({ buyer: JSON.parse(await buy('create', wallet)) });
+    const provider = run();
+    await provider.report('Waiting for the payment');
+    const bought = buy('buy', wallet, join(shop, 'offer.json'), PRICE);
+    // The buyer has signed. The next question comes from the provider.
+    while (!existsSync(join(wallet, 'payment.json'))) await sleep(1, undefined, { signal: t.signal });
+    node.lose(method, { arrives: false, closes: true });
+    if (isAccepted) {
+      await provider.report('Interrupted: the provider took the payment but could not send it. Continuing soon');
+      assert.equal(node.published.length, 0);
+      await provider.report('Continuing with the payment that was already accepted');
+      // The provider holds its port, but it does not listen to buyers yet. A buyer that comes now has to go.
+      const early = connect(port, '127.0.0.1').on('error', () => {});
+      early.write('hello');
+      await new Promise(resolve => { early.once('close', resolve); });
+    }
+    while (node.published.length === 0) await sleep(20, undefined, { signal: t.signal });
+    assert.equal(node.isWaitingToLose(), false);
+    node.advance(10);
+    const serving = await provider.report('Serving ');
+    assert.match(await bought, /^The provider could not take the payment yet\. Trying again$[^]*^Bought 100 requests\. 100 are left$/m);
+
+    await provider.killCommand();
+    await provider.report('Interrupted: the provider command ended. Continuing soon');
+    assert.equal(await provider.report('Serving '), serving);
+    await buy('use', wallet, '1');
+    provider.kill('SIGTERM');
+    assert.deepEqual(await provider.exit, [0, '']);
+    assert.equal(node.published.length, 1);
+  }));
 });
 
 test('a provider stops when its offer expires without a payment', { timeout: 120_000 }, async t => {

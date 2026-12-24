@@ -304,6 +304,13 @@ once for what it wanted. On a bad line without any kills, the version of the day
 11 of 20 purchases, and this one all of them. A [test](../test/everything-at-once.test.mjs) repeats a
 short trial.
 
+**A prepaid sale goes on by itself.** If one answer of the node got lost after the payment had reached the
+provider, the provider refused this payment until somebody started it again. It said nothing about that.
+If a buyer connected while the provider was starting again, the provider ended without a message. And
+nobody noticed if the command behind it had ended. It now continues by itself in each of these cases, also
+with a payment that got lost before the network. We lost each answer of a sale once, in two ways. Before,
+4 of 28 sales with a loss after the payment were completed. Now all 92 sales with a loss were.
+
 **Several programs can use one wallet.** If two of them signed at the same moment, the network took
 one payment, and the other program failed. This happens when an AI agent has two sessions. Programs
 in the same folder now take turns. If something else uses the wallet, for example an app, a program
