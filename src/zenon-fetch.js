@@ -4,6 +4,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { sha256Hex } from './canonical.js';
 import { explainFailure } from './explain-failure.js';
 import { assertOfferFor } from './offered-address.js';
+import { isUndecided } from './stored-zenon-payments.js';
 import { watchReply } from './watched-reply.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
 import { openZenonWallet } from './zenon-wallet.js';
@@ -11,7 +12,7 @@ import { openZenonWallet } from './zenon-wallet.js';
 const NETWORK = 'zenon:testnet';
 const PAUSE_MS = 3_000;
 const PATIENCE_MS = 10 * 60_000;
-const NODE_MS = 60_000; // For a seller whose node does not answer.
+const NODE_MS = 60_000; // For a seller whose node or facilitator does not answer.
 const NO_ANSWER = ['unexpected_settle_error', 'unexpected_verify_error'];
 
 /**
@@ -45,8 +46,8 @@ function explain(error) {
  * so it never spends more than the `limits` in them.
  *
  * Until the seller has an outcome, it sends the same payment again, for up to ten minutes:
- * after a lost connection, and while the network needs more time. If the node of the seller does
- * not answer, it does that for one minute. If it gives up, the payment stays in the wallet, and
+ * after a lost connection, and while the network needs more time. If the node or the facilitator of
+ * the seller does not answer, it does that for one minute. If it gives up, the payment stays in the wallet, and
  * the next request to this address uses it.
  *
  * If the content of the paid reply breaks off, reading it fails as usual. The next request to this
@@ -91,7 +92,8 @@ export function createFetchFor(wallet, limits) {
       if (reply !== null) {
         const { settleResponse } = await client.processPaymentResult(payment, name => reply.headers.get(name), reply.status);
         const isReplaced = wallet.isReplaced(payment), reason = reasonOf(reply, settleResponse);
-        const isOpen = reason === 'settlement_pending' || (NO_ANSWER.includes(reason) && performance.now() < from + NODE_MS);
+        const isUnclear = settleResponse === undefined ? NO_ANSWER.includes(reason) : reason !== undefined && isUndecided(reason);
+        const isOpen = reason === 'settlement_pending' || (isUnclear && performance.now() < from + NODE_MS);
         if (settleResponse?.success === true) return watchReply(reply, () => wallet.reopen(payment));
         if (isLate || !(isReplaced || isOpen)) return reply;
         discard(reply);

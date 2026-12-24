@@ -283,6 +283,11 @@ same payment, and a shop that keeps its replies gives the lost one for it. A sho
 address again. Now the next request pays anew. Buyers with the official `fetch` wrapper get the same if they
 pass their wallet to [`onlyOwnOffers`](OFFICIAL_X402_CLIENT.md#with-the-official-x402-client).
 
+**A shop without its facilitator does not make a buyer pay twice.** An official shop passes on the plain
+error, such as `fetch failed`. The wallet took it for a refusal and gave the payment up, although the
+facilitator could still send it. Only a reason with a name, such as `insufficient_funds`, is a refusal
+now. After any other text the wallet sends the same payment again.
+
 **A program can stop at any moment.** We killed a buyer and the example shop at 94 moments of a
 purchase, before each change of a file and at each question to the node, and started them again. The
 buyer paid once and got what it had paid for. There was one exception: a buyer that stopped between

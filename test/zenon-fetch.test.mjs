@@ -57,8 +57,11 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
   const identified = { extensions: { 'payment-identifier': { info: { required: true }, schema: {} } } };
   const receipt = fields => ({ 'PAYMENT-RESPONSE': encodeB64Json({ network, transaction: '', ...fields }) });
   const pending = () => [402, receipt({ success: false, errorReason: 'settlement_pending' })];
-  // The node of the shop does not answer. A shop can notice that before it settles, or while it does.
-  const silent = [offer('/paid', { error: 'unexpected_verify_error' }), () => [402, receipt({ success: false, errorReason: 'unexpected_settle_error' })]];
+  // The node of the shop does not answer, or its facilitator. A shop can notice that before it settles, or while it does.
+  const silent = [
+    offer('/paid', { error: 'unexpected_verify_error' }),
+    ...['unexpected_settle_error', 'fetch failed'].map(errorReason => () => [402, receipt({ success: false, errorReason })]),
+  ];
   const take = answer => ({ body, payment }) => {
     payments.push([body, payment.payload.transaction.hash, payment.extensions?.['payment-identifier'].info]);
     return answer(payment);
@@ -92,10 +95,10 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
     ['Error', `The offer is for ${origin}/other?day=2, not for ${origin}/other?day=1`],
     [200, 'goods'], [402, ''], ['TimeoutError', 'The operation was aborted due to timeout'],
   ]);
-  // The first purchase needed five requests with the same content and the same payment.
+  // The first purchase needed six requests with the same content and the same payment.
   const [[question, first]] = payments, slow = payments.at(-1);
   assert.equal(question, 'a question');
-  assert.deepEqual(payments.slice(0, 5), Array(5).fill([question, first, undefined]));
+  assert.deepEqual(payments.slice(0, 6), Array(6).fill([question, first, undefined]));
   assert.equal(new Set(payments.map(([, hash]) => hash)).size, 3);
 
   // After a restart, the unfinished payment still has the same identifier.
