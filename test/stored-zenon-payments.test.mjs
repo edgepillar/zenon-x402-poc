@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -10,7 +10,7 @@ import { paymentIntentDigest } from '../src/canonical.js';
 import { readPurchases } from '../src/purchases.js';
 import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
 import { HEADERS, decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
-import { isPrivate } from '../test-support/workspace.mjs';
+import { isPrivate, removeFolder } from '../test-support/workspace.mjs';
 
 const url = 'https://seller.example/paid', network = 'zenon:testnet', payer = 'z1qpqc8a473rn25e7fn9qs7eswkdl240d4c742ql';
 const offer = amount => ({
@@ -40,7 +40,7 @@ function createWallet() {
 
 function createFolder(t) {
   const directory = mkdtempSync(join(tmpdir(), 'stored-payments-'));
-  t.after(() => rmSync(directory, { recursive: true }));
+  t.after(() => removeFolder(directory));
   return join(directory, 'payments');
 }
 

@@ -29,6 +29,8 @@ export interface ZenonWallet {
   finish(payment: PaymentPayload, receipt?: SettleResponse): Promise<void>;
   /** The reply to a payment that succeeded got lost. The next request uses the same payment again. */
   reopen(payment: PaymentPayload): void;
+  /** The same after a restart, for the last payment that succeeded at this address. */
+  reopenLast(url: string): void;
 }
 
 /** Opens the wallet of a program that pays on its own. */

@@ -20,5 +20,8 @@ export interface Purchase {
 /** What a wallet has paid for, the oldest first. `folder` is the one of the wallet, `.runtime/payments` by default. */
 export function readPurchases(folder?: string): Purchase[];
 
+/** The last payment for an address that succeeded. The wallet uses it when the reply got lost. */
+export function findPaid(folder: string, url: string): PaymentPayload | undefined;
+
 /** Keeps a payment that has an outcome. The wallet does this itself. */
 export function keepPurchase(folder: string, payment: PaymentPayload, receipt: SettleResponse): void;
