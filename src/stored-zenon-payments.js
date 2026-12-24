@@ -1,6 +1,7 @@
 import {
   closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync,
 } from 'node:fs';
+import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -37,10 +38,22 @@ function readPayment(path) {
   }
 }
 
+const OWNER = `${process.pid} ${hostname()}`;
+
+/** True if a program of this computer has made the file and has ended since then. */
+function isAbandoned(path) {
+  let owner = '';
+  try { owner = readFileSync(path, 'utf8'); } catch { /* Somebody has just removed it. */ }
+  const [pid, host] = owner.split(' ');
+  if (host !== hostname()) return false;
+  try { process.kill(Number(pid), 0); } catch (error) { return error.code === 'ESRCH'; }
+  return false;
+}
+
 /** Creates a file. Of several programs that try it at the same moment, only one gets `true`. */
 function isFirst(path) {
   try {
-    closeSync(openSync(path, 'wx', 0o600));
+    writeFileSync(path, OWNER, { flag: 'wx', mode: 0o600 });
     return true;
   } catch (error) {
     // Windows says EPERM while another program removes the file.
@@ -162,7 +175,8 @@ export class StoredZenonPayments {
 
   /**
    * Waits until no other payment needs the account. Only the program that has created the file
-   * `turn` may look at the payments and sign. Whoever has not finished after a while has stopped.
+   * `turn` may look at the payments and sign. Whoever has not finished after a while has stopped,
+   * also on another computer or in another container.
    */
   async #takeTurn(path) {
     const turn = join(this.#folder, 'turn');
@@ -171,7 +185,7 @@ export class StoredZenonPayments {
     const isFree = () => !this.#isInUse(path)
       && !readdirSync(this.#folder).some(name => name.endsWith('.json') && isWaiting(join(this.#folder, name)));
     for (;;) {
-      if (!isRecent(turn)) rmSync(turn, { force: true });
+      if (!isRecent(turn) || isAbandoned(turn)) rmSync(turn, { force: true });
       if (isFirst(turn)) {
         if (isFree()) return turn;
         rmSync(turn, { force: true });
