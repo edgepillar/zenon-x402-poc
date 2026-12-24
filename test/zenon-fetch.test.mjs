@@ -26,12 +26,19 @@ for (const [url, init] of JSON.parse(process.argv[2])) {
 }
 `;
 
+// The connection ends in the middle of this reply.
+const BROKEN = 'half';
+
 /** Answers each request with the next step. A step gets the request, its body and its payment. */
 async function openShop(t, { tls }, steps) {
   const server = createServer(tls, async (request, response) => {
     const body = (await request.toArray()).join(''), header = request.headers['payment-signature'];
     const [status, headers = {}, content = ''] = steps.shift()({ body, payment: header && decodeB64Json(header) }) ?? [];
     if (status === undefined) return request.socket.destroy();
+    if (content === BROKEN) {
+      response.writeHead(status, { ...headers, 'Content-Length': 100 }).write(content);
+      return setTimeout(() => request.socket.destroy(), 100);
+    }
     response.writeHead(status, headers);
     return response.end(content);
   });
@@ -56,7 +63,10 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
     payments.push([body, payment.payload.transaction.hash, payment.extensions?.['payment-identifier'].info]);
     return answer(payment);
   };
-  const sell = ({ payload: { transaction: { hash, address } } }) => [200, receipt({ success: true, transaction: hash, payer: address }), 'goods'];
+  const sellWith = content => ({ payload: { transaction: { hash, address } } }) => (
+    [200, receipt({ success: true, transaction: hash, payer: address }), content]
+  );
+  const sell = sellWith('goods'), used = () => [402, receipt({ success: false, errorReason: 'duplicate_settlement' })];
   const steps = [
     () => [200, {}, 'free'],
     () => [402, {}, 'not x402'],
@@ -94,6 +104,19 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
   assert.deepEqual(payments.at(-1), slow);
   assert.match(slow[2].id, /^pay_[0-9a-f]{64}$/);
   assert.equal(slow[2].required, true);
+
+  // The content of a reply gets lost, and the next request gets it for the same payment. Another shop
+  // keeps no replies. There the payment is gone, and the next request needs a new one.
+  const bought = payments.length;
+  steps.splice(
+    0, Infinity, offer('/broken'), take(sellWith(BROKEN)), offer('/broken'), take(sell), offer('/broken'), take(sell),
+    offer('/forgetful'), take(() => undefined), take(used), offer('/forgetful'), take(sell),
+  );
+  assert.deepEqual(await buy([['/broken'], ['/broken'], ['/broken'], ['/forgetful'], ['/forgetful']]), [
+    ['TypeError', 'terminated'], [200, 'goods'], [200, 'goods'], [402, ''], [200, 'goods'],
+  ]);
+  const names = new Map(), order = payments.slice(bought).map(([, hash]) => names.get(hash) ?? names.set(hash, names.size).get(hash));
+  assert.deepEqual(order, [0, 0, 1, 2, 2, 3]);
 
   // A program, or the AI agent behind it, learns what to do about an empty wallet.
   lab.node.setBalance(0n);

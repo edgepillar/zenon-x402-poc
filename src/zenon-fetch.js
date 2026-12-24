@@ -33,6 +33,26 @@ const PaymentIdentifier = {
  */
 function discard({ body }) { body?.cancel().catch(() => {}); }
 
+/** The same reply, but `onLost` learns it if the connection ends before the end of the content. */
+function watch(reply, onLost) {
+  if (reply.body === null) return reply;
+  const { status, statusText, headers, url } = reply, reader = reply.body.getReader();
+  const content = new ReadableStream({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      } catch (error) {
+        onLost();
+        controller.error(error);
+      }
+    },
+    cancel: reason => reader.cancel(reason),
+  }, { highWaterMark: 0 });
+  return Object.defineProperty(new Response(content, { status, statusText, headers }), 'url', { value: url });
+}
+
 /** Gives a usual problem a sentence that says what to do. Its `code` stays. */
 function explain(error) {
   const sentence = explainFailure(error);
@@ -48,12 +68,17 @@ function explain(error) {
  * not answer, it does that for one minute. If it gives up, the payment stays in the wallet, and
  * the next request to this address uses it.
  *
+ * If the content of the paid reply breaks off, reading it fails as usual. The next request to this
+ * address then uses the same payment, in case the seller has kept the reply.
+ *
  * If something else has used the wallet meanwhile, another block has taken the place of the
  * payment, which then never costs anything. In this case this pays anew.
  */
-export function createZenonFetch(options) {
-  const wallet = openZenonWallet(options);
-  const allowedAssets = Object.keys(options.limits).map(asset => ({ network: NETWORK, asset }));
+export function createZenonFetch(options) { return createFetchFor(openZenonWallet(options), options.limits); }
+
+/** The same for a wallet that is open already. */
+export function createFetchFor(wallet, limits) {
+  const allowedAssets = Object.keys(limits).map(asset => ({ network: NETWORK, asset }));
   const client = new x402HTTPClient(
     new x402Client().setSpendControls({ allowedAssets }).register(NETWORK, new ExactZenonScheme(wallet))
       .registerExtension(PaymentIdentifier),
@@ -86,6 +111,7 @@ export function createZenonFetch(options) {
         const { settleResponse } = await client.processPaymentResult(payment, name => reply.headers.get(name), reply.status);
         const isReplaced = wallet.isReplaced(payment), reason = reasonOf(reply, settleResponse);
         const isOpen = reason === 'settlement_pending' || (NO_ANSWER.includes(reason) && performance.now() < from + NODE_MS);
+        if (settleResponse?.success === true) return watch(reply, () => wallet.reopen(payment));
         if (isLate || !(isReplaced || isOpen)) return reply;
         discard(reply);
         if (isReplaced) return buy(request, deadline);

@@ -22,7 +22,11 @@ const PAUSE_MS = 5_000;
 const [command, directory, ...values] = process.argv.slice(2);
 const path = name => join(directory, name);
 const read = name => readFileSync(path(name), 'utf8');
-const save = (name, text) => writeFileSync(path(name), text, { mode: 0o600, flag: 'wx' });
+/** The file is complete, or it is not there. So a program that stops meanwhile can start again. */
+function save(name, text) {
+  writeFileSync(path(`${name}.new`), text, { mode: 0o600, flush: true });
+  renameSync(path(`${name}.new`), path(name));
+}
 
 /**
  * The wallet, the network and its acknowledgements are those of `npm run buyer`. The

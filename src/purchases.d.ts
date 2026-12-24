@@ -5,7 +5,7 @@ export interface Purchase {
   /** When the wallet learned the outcome. As long as it is `open`, when the wallet signed the payment. */
   at: string;
   outcome: 'paid' | 'refused' | 'open';
-  /** Why the seller refused the payment. */
+  /** Why the seller refused the payment. `duplicate_settlement` with `paid` means that its reply got lost. */
   reason?: string;
   url: string;
   description?: string;

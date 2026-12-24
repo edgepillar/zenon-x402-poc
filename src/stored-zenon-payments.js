@@ -1,16 +1,18 @@
 import {
-  closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
+  closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { paymentIntentDigest, sha256Hex } from './canonical.js';
 import { isWithoutAnswer } from './live-runtime.js';
-import { keepPurchase } from './purchases.js';
+import { findPaid, keepPurchase, readPurchases } from './purchases.js';
 import { SpendingLimits } from './spending-limits.js';
 
 // After these answers the same payment can still succeed.
 const UNDECIDED = ['settlement_pending', 'unexpected_verify_error', 'unexpected_settle_error'];
+// The seller has the money and gives nothing more for it, for example because its reply got lost.
+const USED = 'duplicate_settlement';
 // The account is not in the state that the payment needs. Usually another block has taken its place.
 const MOVED_ON = 'invalid_exact_zenon_chain_state';
 const MOMENTUMS_MS = 30_000; // Two momentums, even if one of them comes late.
@@ -18,6 +20,15 @@ const MOMENTUMS_MS = 30_000; // Two momentums, even if one of them comes late.
 const WAIT_MS = 90_000;
 const NODE_MS = 20_000; // For a node that does not answer.
 const PAUSE_MS = 500;
+
+/** The payment in a file, or null. A program that stopped while it wrote the file has left an incomplete one. */
+function readPayment(path) {
+  if (!existsSync(path)) return null;
+  try { return JSON.parse(readFileSync(path, 'utf8')); } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
 
 /** Creates a file. Of several programs that try it at the same moment, only one gets `true`. */
 function isFirst(path) {
@@ -70,7 +81,7 @@ export class StoredZenonPayments {
   #find({ url }, offer) {
     // Tools of different MCP servers can have the same address.
     const path = join(this.#folder, `${sha256Hex(url.startsWith('mcp:') ? `${url} ${offer.payTo}` : url)}.json`);
-    return { path, stored: existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null };
+    return { path, stored: readPayment(path) };
   }
 
   /** As `ExactZenonClient.placeOf` describes. Without an answer of the node, a payment counts as published. */
@@ -96,15 +107,27 @@ export class StoredZenonPayments {
   /** The unfinished payment for this offer, or null. */
   async #keptFor(paymentRequired, accepted) {
     const { path, stored } = this.#find(paymentRequired.resource, accepted);
-    if (stored === null) return null;
+    if (stored === null) {
+      if (existsSync(path)) {
+        // An incomplete payment has never left its program, so it costs nothing.
+        await this.#limits?.cancelFile(path);
+        rmSync(path);
+      }
+      return null;
+    }
     const { intentDigest, salt } = stored.payload, place = await this.#placeOf(stored);
     if (place !== 'replaced' && intentDigest === paymentIntentDigest(paymentRequired, accepted, salt)) return stored;
-    if (place === 'published') {
+    if (place === 'published' && !this.#isPaid(stored)) {
       throw new Error(`The offer has changed since the payment in ${path}. Ask the seller before you delete it to pay anew`);
     }
     await this.#release(path, place);
     rmSync(path);
     return null;
+  }
+
+  /** The wallet has a receipt for the payment. It only wanted the reply once more. */
+  #isPaid({ payload: { transaction: { hash } } }) {
+    return readPurchases(this.#folder).some(({ transaction, outcome }) => transaction === hash && outcome === 'paid');
   }
 
   /** Call this before the file goes. A replaced payment will never cost anything. */
@@ -137,8 +160,9 @@ export class StoredZenonPayments {
   async #takeTurn(path) {
     const turn = join(this.#folder, 'turn');
     const isRecent = file => Date.now() - (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0) < WAIT_MS;
+    const isWaiting = file => isRecent(file) && readPayment(file) !== null;
     const isFree = () => !this.#isInUse(path)
-      && !readdirSync(this.#folder).some(name => name.endsWith('.json') && isRecent(join(this.#folder, name)));
+      && !readdirSync(this.#folder).some(name => name.endsWith('.json') && isWaiting(join(this.#folder, name)));
     for (;;) {
       if (!isRecent(turn)) rmSync(turn, { force: true });
       if (isFirst(turn)) {
@@ -186,15 +210,16 @@ export class StoredZenonPayments {
   /**
    * The request with this payment has ended, with the receipt of the server if there is one.
    * The file goes if the payment succeeded, or if the server refused it and the network does
-   * not have it. It also goes if another block of the account has taken its place. Then the
-   * resource can be paid again. Otherwise the next request uses the same payment.
+   * not have it. It also goes if another block of the account has taken its place, or if the
+   * server says that the payment was used. Then the resource can be paid again. Otherwise the
+   * next request uses the same payment.
    */
   async finish(payment, receipt) {
     const { path } = this.#find(payment.resource, payment.accepted);
     try {
       if (this.unfinished(payment) === null) return;
       let place = null;
-      if (receipt?.success !== true) {
+      if (receipt?.success !== true && receipt?.errorReason !== USED) {
         if (receipt?.errorReason === undefined) return;
         const isUndecided = receipt.retrySamePayment === true || UNDECIDED.includes(receipt.errorReason);
         const deadline = performance.now() + (receipt.errorReason === MOVED_ON ? MOMENTUMS_MS : 0);
@@ -212,5 +237,23 @@ export class StoredZenonPayments {
       rmSync(path);
       if (receipt.success === true) this.#onPaid(payment.payload.transaction);
     } finally { this.#inUse.delete(path); }
+  }
+
+  /**
+   * The reply to a payment that succeeded got lost on its way. The next request uses the same
+   * payment, because the server may give the reply again.
+   */
+  reopen(payment) {
+    const { path } = this.#find(payment.resource, payment.accepted);
+    if (existsSync(path)) return;
+    this.#keep(path, payment);
+    // The account is free, so nobody has to wait for this payment.
+    utimesSync(path, 0, 0);
+  }
+
+  /** The same after a restart, for the last payment that succeeded at this address, if there is one. */
+  reopenLast(url) {
+    const payment = findPaid(this.#folder, url);
+    if (payment !== undefined) this.reopen(payment);
   }
 }

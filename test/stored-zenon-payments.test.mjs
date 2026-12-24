@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -141,6 +141,45 @@ test('the wallet lists what it has paid for', async t => {
   await payments.finish(last, { success: true });
   writeFileSync(path, JSON.stringify(last));
   assert.deepEqual(list(), [...lines, purchase(3, 'third', '7', { outcome: 'paid' })]);
+});
+
+test('a program that stopped while it wrote a payment can buy again', async t => {
+  const folder = createFolder(t), wallet = createWallet(), { asset } = offer('1');
+  const open = () => new StoredZenonPayments(wallet, { folder, limits: { [asset]: { day: '2' } } });
+  const stopped = open(), path = stopped.unfinished(await stopped.createPaymentPayload(challengeOf(offer('1'))));
+  writeFileSync(path, readFileSync(path, 'utf8').slice(0, 100));
+  // Nobody has seen the incomplete payment, so nobody waits for it, and it does not count in the limit.
+  for (const resource of [{ url }, { url: `${url}/another` }]) {
+    const payments = open(), payment = await payments.createPaymentPayload({ ...challengeOf(offer('1')), resource });
+    await payments.finish(payment, { success: true });
+  }
+  assert.deepEqual([wallet.signed, readPurchases(folder).length], [3, 2]);
+});
+
+test('a payment whose reply got lost is used again, but never for another offer', async t => {
+  const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder });
+  wallet.placeOf = async () => 'published';
+  const pay = (amount = '1') => payments.createPaymentPayload(challengeOf(offer(amount))), first = await pay();
+  await payments.finish(first, { success: true });
+  payments.reopen(first);
+  const asked = performance.now();
+  // Another payment does not wait for it.
+  await payments.finish(await payments.createPaymentPayload({ ...challengeOf(offer('1')), resource: { url: `${url}/other` } }), { success: true });
+  assert.equal(performance.now() - asked < 5_000, true);
+  assert.deepEqual(await pay(), first);
+  // The seller has nothing for it any more. The money is gone, and the next request pays anew.
+  await payments.finish(first, { success: false, errorReason: 'duplicate_settlement' });
+  const second = await pay();
+  assert.notDeepEqual(second, first);
+  await payments.finish(second, { success: true });
+  payments.reopen(second);
+  // The price has changed, so nobody would take the old payment.
+  const third = await pay('2');
+  await payments.finish(third, { success: true });
+  assert.deepEqual(
+    readPurchases(folder).map(({ amount, outcome, reason }) => [amount, outcome, reason]).sort(),
+    [['1', 'paid', 'duplicate_settlement'], ['1', 'paid', undefined], ['1', 'paid', undefined], ['2', 'paid', undefined]].sort(),
+  );
 });
 
 test('requests at the same time get a payment each and take turns', async t => {

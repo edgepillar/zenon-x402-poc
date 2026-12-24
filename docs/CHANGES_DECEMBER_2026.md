@@ -276,6 +276,19 @@ never did. Now all of them succeed with the first call, and each is paid once. A
 [test](../test/lost-answers.test.mjs) does the same in two of these ways. The reason to look was a
 command on a slow line: it had received the coins, but reported that the node does not answer.
 
+**A lost reply no longer costs twice or closes an address.** If only the content of a paid reply broke
+off, the wallet had already forgotten the payment, and the next request paid again. It now sends the
+same payment, and a shop that keeps its replies gives the lost one for it. A shop that keeps none says
+`duplicate_settlement`. The wallet then sent this used payment for ever and could never buy at the
+address again. Now the next request pays anew.
+
+**A program can stop at any moment.** We killed a buyer and the example shop at 94 moments of a
+purchase, before each change of a file and at each question to the node, and started them again. The
+buyer paid once and got what it had paid for. There was one exception: a buyer that stopped between
+creating the file of a payment and writing it could never buy at this address again. It now clears away
+such a file. A buyer of [credits](CREDITS.md) that stopped right after its payment bought a second
+credit. It now gets the first one for the same payment.
+
 **Several programs can use one wallet.** If two of them signed at the same moment, the network took
 one payment, and the other program failed. This happens when an AI agent has two sessions. Programs
 in the same folder now take turns. If something else uses the wallet, for example an app, a program
