@@ -215,7 +215,7 @@ export async function startNode(t, { key, cert }, { requirement, dynamicPlasma =
   await new Promise((resolve, reject) => { sockets.once('error', reject).once('listening', resolve); });
   t.after(() => sockets.close());
   const rounds = [];
-  let paused = false, wait;
+  let paused = false, wait, asks = 0, loss = null;
   sockets.on('connection', socket => {
     const asked = [];
     let answered = true;
@@ -225,7 +225,12 @@ export async function startNode(t, { key, cert }, { requirement, dynamicPlasma =
       if (answered) asked.push([]);
       answered = false;
       asked.at(-1).push(JSON.parse(message).method);
+      asks += 1;
+      const lost = loss?.which === asks || loss?.which === asked.at(-1).at(-1) ? loss : null;
+      if (lost !== null) loss = null;
+      if (lost?.arrives === false) return lost.closes ? socket.terminate() : undefined;
       const answer = chain.answer(message);
+      if (lost !== null) return lost.closes ? socket.terminate() : undefined;
       if (wait !== undefined) await wait();
       answered = true;
       socket.send(answer);
@@ -236,6 +241,16 @@ export async function startNode(t, { key, cert }, { requirement, dynamicPlasma =
     pause(value) { paused = value; },
     /** From now on each answer leaves only after this promise. */
     answerAfter(value) { wait = value; },
+    /**
+     * One question gets no answer. `which` is its number, counted from 1 and from now, or its method.
+     * It `arrives` at the node or not, and the connection `closes` or stays open.
+     */
+    lose(which, { arrives, closes }) {
+      loss = { which, arrives, closes };
+      asks = 0;
+    },
+    /** True as long as nobody has asked that question. */
+    isWaitingToLose: () => loss !== null,
     /** What each connection has asked. Questions that came before the answer to the first of them stand together. */
     rounds: () => rounds,
     /** How often a program has connected so far. */

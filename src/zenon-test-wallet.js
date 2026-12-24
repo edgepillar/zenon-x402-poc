@@ -1,13 +1,14 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as sdk from 'znn-typescript-sdk';
 
-import { SeparateSdkConnections, connectSdk, liveSdkRuntime } from './live-runtime.js';
+import { SeparateSdkConnections, connectSdk, isWithoutAnswer } from './live-runtime.js';
 import { useAllProcessors } from './proof-of-work.js';
 import { assertZenonNodeReady } from './zenon-payment.js';
 
 const PREPARE_MS = 10 * 60_000; // It contains the proof of work.
 const INCLUDE_MS = 3 * 60_000; // Usually the next momentum does it, after ten seconds.
-const PAUSE_MS = 3_000;
+const TRIES = 3; // For a node that does not answer.
+const PAUSE_MS = 1_000;
 const WAITING_TRANSFERS = 50;
 const COINS = { ZNN: sdk.ZNN_ZTS.toString(), QSR: sdk.QSR_ZTS.toString() };
 const connections = new SeparateSdkConnections();
@@ -44,16 +45,28 @@ export class ZenonTestWallet {
 
   get address() { return this.#keyPair.getAddress().toString(); }
 
-  /** Opens one connection for `work(zenon, ask)`. A question without an answer fails after `rpcTimeoutMs`. */
-  #connect(work, runtime = connections) {
+  /**
+   * Opens one connection for `work(zenon, ask)`. A question without an answer fails after
+   * `rpcTimeoutMs`. `work` then starts again on a new connection: three times, or until `deadline`.
+   */
+  async #connect(work, deadline = 0) {
+    for (let tries = 1; ; tries += 1) {
+      try { return await this.#tryOnce(work); } catch (error) {
+        if (!isWithoutAnswer(error) || (tries >= TRIES && performance.now() > deadline)) throw error;
+      }
+      await sleep(PAUSE_MS);
+    }
+  }
+
+  #tryOnce(work) {
     const { policy, chainProfile, rpcUrl, rpcTimeoutMs } = this.#network;
-    return runtime.withOwner('test-wallet', async scope => {
-      const zenon = runtime.connection(sdk);
+    return connections.withOwner('test-wallet', async scope => {
+      const zenon = connections.connection(sdk);
       const ask = (operation, execute, timeoutMs = rpcTimeoutMs) => (
         scope.runRpcWithDeadline({ category: 'read', operation, timeoutMs, execute })
       );
       try {
-        await ask('initialize', () => connectSdk(() => zenon.initialize(rpcUrl, rpcTimeoutMs, runtime.socketOptions)));
+        await ask('initialize', () => connectSdk(() => zenon.initialize(rpcUrl, rpcTimeoutMs, connections.socketOptions)));
         const { chainId } = await assertZenonNodeReady(zenon, sdk, undefined, chainProfile, {
           callRead: ask, operatorTrustedChainPolicy: policy,
         });
@@ -98,34 +111,45 @@ export class ZenonTestWallet {
 
   /** Locks QSR for this wallet. Its blocks then need less proof of work, or none. */
   async fuse(amount) {
-    const { fused } = await this.status();
-    const hash = await this.#publish(({ embedded }) => embedded.plasma.fuse(this.#keyPair.getAddress(), amount));
-    await this.#untilIncluded(hash);
+    const address = this.#keyPair.getAddress(), { fused } = await this.status();
+    await this.#untilIncluded(await this.#publish(({ embedded }) => embedded.plasma.fuse(address, amount)));
     // A contract of the network takes the QSR one or two momentums later.
-    await this.#until(async () => (await this.status()).fused > fused, 'the network has not fused the QSR yet');
+    await this.#until(async ({ embedded }, ask) => (
+      (await ask('getPlasma', () => embedded.plasma.get(address))).qsrAmount > fused
+    ), 'the network has not fused the QSR yet');
   }
 
-  async #until(condition, message) {
+  /** Asks again and again on one connection, until the answer is yes. */
+  #until(isTrue, message) {
     const deadline = performance.now() + INCLUDE_MS;
-    while (!await condition()) {
-      if (performance.now() > deadline) throw new Error(message);
-      await sleep(PAUSE_MS);
-    }
+    return this.#connect(async (zenon, ask) => {
+      while (!await isTrue(zenon, ask)) {
+        if (performance.now() > deadline) throw new Error(message);
+        await sleep(PAUSE_MS);
+      }
+    }, deadline);
   }
 
   /** Sends a block, usually after a proof of work, and returns its hash. */
   async #publish(create) {
-    // The SDK prepares blocks only with its shared connection.
-    const block = await this.#connect(
-      (zenon, ask) => ask('prepareBlock', () => zenon.prepareBlock(create(zenon), this.#keyPair), PREPARE_MS), liveSdkRuntime,
-    );
+    const block = await this.#connect((zenon, ask) => ask('prepareBlock', () => zenon.prepareBlock(create(zenon), this.#keyPair), PREPARE_MS));
+    let isSent = false;
     // The proof of work can take minutes. The node may have closed the connection meanwhile.
-    await this.#connect(({ ledger }, ask) => ask('publishRawTransaction', () => ledger.publishRawTransaction(block)));
+    await this.#connect(async ({ ledger }, ask) => {
+      if (isSent) {
+        // The last try had no answer, but the node can have the block. A new one would be another transfer.
+        const { list: [known] } = await ask('getAccountBlocksByHeight', () => ledger.getAccountBlocksByHeight(block.address, block.height, 1));
+        if (known?.hash.toString() === block.hash.toString()) return;
+      }
+      isSent = true;
+      await ask('publishRawTransaction', () => ledger.publishRawTransaction(block));
+    });
     return block.hash;
   }
 
-  async #untilIncluded(hash) {
-    const find = () => this.#connect(({ ledger }, ask) => ask('getAccountBlockByHash', () => ledger.getAccountBlockByHash(hash)));
-    await this.#until(async () => (await find())?.confirmationDetail != null, 'no momentum has included the block yet');
+  #untilIncluded(hash) {
+    return this.#until(async ({ ledger }, ask) => (
+      (await ask('getAccountBlockByHash', () => ledger.getAccountBlockByHash(hash)))?.confirmationDetail != null
+    ), 'no momentum has included the block yet');
   }
 }

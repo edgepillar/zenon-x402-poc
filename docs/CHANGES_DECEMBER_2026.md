@@ -267,6 +267,15 @@ the facilitator took this for a problem of its node, and the wallet sent the sam
 again. The facilitator now names the reason, and the wallet makes a new payment. The old one no
 longer counts in the limit for the day.
 
+**One lost answer of the node no longer ends anything.** After the node had left one question
+without an answer, the wallet refused every later payment until its program started again. If the
+connection ended at the wrong moment, a call never returned. And if a payment got lost between the
+shop and the network, the shop waited for it for ever. We lost each of the 26 answers of a purchase
+once, in four different ways. Of these 104 purchases, 10 succeeded with the first call before, and 50
+never did. Now all of them succeed with the first call, and each is paid once. A
+[test](../test/lost-answers.test.mjs) does the same in two of these ways. The reason to look was a
+command on a slow line: it had received the coins, but reported that the node does not answer.
+
 **Several programs can use one wallet.** If two of them signed at the same moment, the network took
 one payment, and the other program failed. This happens when an AI agent has two sessions. Programs
 in the same folder now take turns. If something else uses the wallet, for example an app, a program

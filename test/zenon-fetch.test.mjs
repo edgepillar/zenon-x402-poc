@@ -43,13 +43,15 @@ async function openShop(t, { tls }, steps) {
 test('a paying fetch buys once, whatever happens to the replies', { timeout: 120_000 }, async t => {
   const lab = await createLab(t), payments = [], program = join(lab.directory, 'program.mjs');
   let origin;
-  const offer = (path, { url, extensions } = {}) => () => [402, {
-    'PAYMENT-REQUIRED': encodeB64Json({ x402Version: 2, resource: { url: url ?? origin + path }, accepts: [accepted], extensions }),
+  const offer = (path, { url, extensions, error } = {}) => () => [402, {
+    'PAYMENT-REQUIRED': encodeB64Json({ x402Version: 2, error, resource: { url: url ?? origin + path }, accepts: [accepted], extensions }),
   }];
   // This shop wants an identifier for each payment.
   const identified = { extensions: { 'payment-identifier': { info: { required: true }, schema: {} } } };
   const receipt = fields => ({ 'PAYMENT-RESPONSE': encodeB64Json({ network, transaction: '', ...fields }) });
   const pending = () => [402, receipt({ success: false, errorReason: 'settlement_pending' })];
+  // The node of the shop does not answer. A shop can notice that before it settles, or while it does.
+  const silent = [offer('/paid', { error: 'unexpected_verify_error' }), () => [402, receipt({ success: false, errorReason: 'unexpected_settle_error' })]];
   const take = answer => ({ body, payment }) => {
     payments.push([body, payment.payload.transaction.hash, payment.extensions?.['payment-identifier'].info]);
     return answer(payment);
@@ -60,7 +62,7 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
     () => [402, {}, 'not x402'],
     offer('/other', { url: 'https://other.example/paid' }),
     offer('/other?day=2'),
-    offer('/paid'), take(() => undefined), take(pending), take(sell),
+    offer('/paid'), take(() => undefined), take(pending), ...silent.map(take), take(sell),
     offer('/paid'), take(() => [402, receipt({ success: false, errorReason: 'insufficient_funds' })]),
     offer('/slow', identified), ...Array(9).fill(take(pending)),
   ];
@@ -80,10 +82,10 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
     ['Error', `The offer is for ${origin}/other?day=2, not for ${origin}/other?day=1`],
     [200, 'goods'], [402, ''], ['TimeoutError', 'The operation was aborted due to timeout'],
   ]);
-  // The first purchase needed three requests with the same content and the same payment.
+  // The first purchase needed five requests with the same content and the same payment.
   const [[question, first]] = payments, slow = payments.at(-1);
   assert.equal(question, 'a question');
-  assert.deepEqual(payments.slice(0, 3), Array(3).fill([question, first, undefined]));
+  assert.deepEqual(payments.slice(0, 5), Array(5).fill([question, first, undefined]));
   assert.equal(new Set(payments.map(([, hash]) => hash)).size, 3);
 
   // After a restart, the unfinished payment still has the same identifier.

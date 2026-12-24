@@ -240,9 +240,10 @@ facilitator.register('zenon:testnet', createZenonFacilitatorScheme());
 
 It settles up to 16 payments at the same time, each with its own connection to the
 node. Others wait for their turn. If the node does not answer in time, only that
-payment fails, and the buyer can send it again. A worthless payment also occupies a
-connection for a few seconds until it is refused. If your server is public, limit the
-requests of each visitor in front of it.
+payment fails, and the buyer can send it again. If the payment got lost on its way to the
+network, the facilitator then sends the same block once more. A worthless payment also
+occupies a connection for a few seconds until it is refused. If your server is public,
+limit the requests of each visitor in front of it.
 
 Each payment succeeds once. After that, the facilitator answers `duplicate_settlement`. It
 remembers used payments in `.runtime/facilitator`, with one small folder for each. Their

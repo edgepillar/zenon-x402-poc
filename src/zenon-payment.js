@@ -866,16 +866,21 @@ export async function assertZenonNodeReady(
             safetyError('operator_trusted_chain_observation_unavailable');
           }
           observationStarted = true;
-          const evidence = await observeOperatorTrustedChainPolicy(
-            operatorTrustedChainPolicy,
-            {
-              zenon,
-              networkInfo,
-              syncInfo,
-              frontierMomentum,
-              expectedChainProfile: cloneChainProfile(expectedChainProfile),
-            },
-          );
+          let evidence;
+          try {
+            evidence = await observeOperatorTrustedChainPolicy(
+              operatorTrustedChainPolicy,
+              {
+                zenon,
+                networkInfo,
+                syncInfo,
+                frontierMomentum,
+                expectedChainProfile: cloneChainProfile(expectedChainProfile),
+              },
+            );
+          } catch (error) {
+            throw zenon.lostConnection ?? error;
+          }
           observedChainTrustEvidence = evidence;
           observationCompleted = true;
           return evidence;
@@ -1985,6 +1990,10 @@ export class ExactZenonClient {
    * proof of work, which can take a minute: from a wallet without enough money, or while the
    * last block of the wallet waits for its momentum. With `asksAhead: true`, the client sends its
    * questions to the node together.
+   *
+   * All clients of a process share one connection. When the node leaves a question on it without an
+   * answer, none of them can pay before a restart. With `separateConnections: true`, only the one
+   * payment fails.
    */
   constructor({
     mnemonic,
@@ -2000,6 +2009,7 @@ export class ExactZenonClient {
     salted = true,
     checksBalance = false,
     asksAhead = false,
+    separateConnections = false,
   } = {}) {
     const selectedEnvironment = runtimeEnvironment(environment);
     const chainAuthenticator = authenticateChainProfile ?? authenticateNodeNetwork;
@@ -2032,7 +2042,7 @@ export class ExactZenonClient {
         enumerable: false,
       },
       runtime: {
-        value: liveSdkRuntime,
+        value: separateConnections ? new SeparateSdkConnections() : liveSdkRuntime,
         writable: false,
         configurable: false,
         enumerable: false,
@@ -2866,7 +2876,12 @@ export class ExactZenonFacilitator {
     return preflight;
   }
 
-  async verify(paymentPayload, requirements, paymentRequired) {
+  /**
+   * With `acceptsSent`, a payment is also valid after this facilitator has sent it, until
+   * somebody gets something for it. A server that checks each payment before it settles needs
+   * this when a buyer comes back with a pending one.
+   */
+  async verify(paymentPayload, requirements, paymentRequired, { acceptsSent = false } = {}) {
     try {
       const environment = FACILITATOR_RUNTIME_ENVIRONMENTS.get(this);
       const preflight = await this.#preflight(environment, paymentPayload, requirements, paymentRequired);
@@ -2882,13 +2897,26 @@ export class ExactZenonFacilitator {
         asksAhead: this.asksAhead,
         questions: questionsAboutPayer(preflight),
         work: async (connection, scope) => {
-          await this.#verifyNodeState(preflight, connection, scope, { checkFrontier: true });
+          try { await this.#verifyNodeState(preflight, connection, scope, { checkFrontier: true }); } catch (error) {
+            const isSent = acceptsSent && errorCode(error) === 'stale_height' && await this.#isSentAndOpen(preflight, connection, scope);
+            if (!isSent) throw error;
+          }
           return shieldExactFacilitatorResult({ isValid: true, payer: preflight.payer });
         },
       });
     } catch (error) {
       return invalid(errorCode(error));
     }
+  }
+
+  /** The network has the payment, and the journal says that nobody has got anything for it. */
+  async #isSentAndOpen({ transactionHash, block: { address, height } }, { zenon }, scope) {
+    const record = await this.journal.findByTransactionHash(transactionHash);
+    if (record?.deliveryState !== DELIVERY_STATES.NONE) return false;
+    const { list: [known] } = await runRead(
+      scope, zenon, this.rpcTimeoutMs, 'ledger.getAccountBlocksByHeight', () => zenon.ledger.getAccountBlocksByHeight(address, height, 1),
+    );
+    return known?.hash.toString() === transactionHash;
   }
 
   async #verifyNodeState(preflight, connection, scope, { checkFrontier }) {
@@ -3018,6 +3046,9 @@ export class ExactZenonFacilitator {
   /**
    * With `requireUnpublished`, a payment that the journal does not know must also be new to
    * the network. Every check then comes before the journal, so no `verify` is needed first.
+   *
+   * It also sends a payment again that got lost on its way to the network. The place of its block
+   * is then still open. The network takes only one block there, so this never pays twice.
    */
   async settle(paymentPayload, requirements, paymentRequired, { requireUnpublished = false } = {}) {
     let preflight;
@@ -3241,11 +3272,14 @@ export class ExactZenonFacilitator {
         EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED,
       );
     }
-    if (!observed && !isNext && (!initialRecord || initialRecord.evidenceState === EVIDENCE_STATES.VALIDATED) &&
-        await this.#verifyFrontierState(preflight, connection, callRead)) {
-      // An earlier attempt has published it and stopped before it could write that down.
-      observed = Object.freeze({ confirmationDetail: null, inclusionObservedAt: null });
-      attempt.evidenceState = strongestEvidenceState(attempt.evidenceState, EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED);
+    const isUnsent = !initialRecord || initialRecord.evidenceState === EVIDENCE_STATES.VALIDATED;
+    let isLost = false;
+    if (!observed && !isNext && (isUnsent || requireUnpublished)) {
+      if (await this.#verifyFrontierState(preflight, connection, callRead)) {
+        // An earlier attempt has published it. It may have stopped before it could write that down.
+        observed = Object.freeze({ confirmationDetail: null, inclusionObservedAt: null });
+        attempt.evidenceState = strongestEvidenceState(attempt.evidenceState, EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED);
+      } else isLost = !isUnsent;
     }
 
     const concurrentlyRecovered = terminalJournalSettlement(requirements, preflight, initialRecord);
@@ -3289,7 +3323,7 @@ export class ExactZenonFacilitator {
       noteRecordEvidence(attempt, initialRecord);
     }
 
-    if (minimumMomentumConfirmations > 1 && initialRecord &&
+    if (minimumMomentumConfirmations > 1 && initialRecord && !isLost &&
         [
           EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED,
           EVIDENCE_STATES.SUBMISSION_OUTCOME_UNKNOWN,
@@ -3321,8 +3355,9 @@ export class ExactZenonFacilitator {
 
         // ACKNOWLEDGED/UNKNOWN records are reconciliation-only. VALIDATED may
         // represent a crash immediately before or after submission, so only the
-        // exact same signed block may be retried idempotently.
-        if (initialRecord.evidenceState === EVIDENCE_STATES.VALIDATED) {
+        // exact same signed block may be retried idempotently. The same is true
+        // for a payment that the network does not have.
+        if (initialRecord.evidenceState === EVIDENCE_STATES.VALIDATED || isLost) {
           if (!checkedAsNew) {
             await this.#verifyResetEpochExecutionCompatibility(preflight, connection, callRead);
           }

@@ -83,8 +83,15 @@ const TLS = { TLS_CERT_FILE: first('tls-cert.pem'), TLS_KEY_FILE: first('tls-key
 const WALLET = { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: TLS.TLS_CERT_FILE };
 const pageOf = (page, ...values) => programsOf(page, [["'z1...'", `'${seller.address}'`], ...values]);
 
-/** Asks the node itself about a block, with a connection of its own. */
+/** Asks the node itself about a block, with a connection of its own. One lost answer must not make a payment look bad. */
 async function findBlock(hash) {
+  for (let left = 4; ; left -= 1) {
+    try { return await askForBlock(hash); } catch (error) { if (left === 0) throw error; }
+    await sleep(3_000);
+  }
+}
+
+async function askForBlock(hash) {
   const socket = new WebSocket(rpcUrl);
   try {
     const answer = new Promise((done, fail) => {
@@ -94,7 +101,7 @@ async function findBlock(hash) {
         jsonrpc: '2.0', id: 1, method: 'ledger.getAccountBlockByHash', params: [hash],
       }));
     });
-    return await Promise.race([answer, sleep(30_000, null, { ref: false })]);
+    return await Promise.race([answer, sleep(15_000, null, { ref: false }).then(() => { throw new Error('The node does not answer'); })]);
   } finally { socket.close(); }
 }
 

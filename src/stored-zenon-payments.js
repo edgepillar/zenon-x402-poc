@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { paymentIntentDigest, sha256Hex } from './canonical.js';
+import { isWithoutAnswer } from './live-runtime.js';
 import { keepPurchase } from './purchases.js';
 import { SpendingLimits } from './spending-limits.js';
 
@@ -15,6 +16,7 @@ const MOVED_ON = 'invalid_exact_zenon_chain_state';
 const MOMENTUMS_MS = 30_000; // Two momentums, even if one of them comes late.
 // A seller has usually answered long before.
 const WAIT_MS = 90_000;
+const NODE_MS = 20_000; // For a node that does not answer.
 const PAUSE_MS = 500;
 
 /** Creates a file. Of several programs that try it at the same moment, only one gets `true`. */
@@ -110,16 +112,19 @@ export class StoredZenonPayments {
 
   async #create(paymentRequired, accepted) {
     mkdirSync(this.#folder, { recursive: true, mode: 0o700 });
-    const { path } = this.#find(paymentRequired.resource, accepted), deadline = performance.now() + WAIT_MS;
-    for (;;) {
+    const { path } = this.#find(paymentRequired.resource, accepted);
+    for (let failedAt; ;) {
       const turn = await this.#takeTurn(path);
       try {
         const payment = await this.#keptFor(paymentRequired, accepted) ?? await this.#sign(path, paymentRequired, accepted);
         this.#inUse.set(path, performance.now());
         return payment;
       } catch (error) {
-        // Something else has used the wallet, for example an app. Its block needs a momentum first.
-        if (error.code !== 'payer_block_unconfirmed' || performance.now() > deadline) throw error;
+        failedAt ??= performance.now();
+        // Something else has used the wallet, for example an app. Its block needs a momentum first. Or the
+        // node did not answer. No payment has left this program, so it can sign another one.
+        const patience = error.code === 'payer_block_unconfirmed' ? WAIT_MS : isWithoutAnswer(error) ? NODE_MS : 0;
+        if (performance.now() >= failedAt + patience) throw error;
       } finally { rmSync(turn, { force: true }); }
       await sleep(PAUSE_MS);
     }

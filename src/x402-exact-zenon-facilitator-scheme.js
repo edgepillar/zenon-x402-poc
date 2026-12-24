@@ -69,7 +69,7 @@ export class ExactZenonFacilitatorScheme {
     const payload = withoutExtensions(paymentPayload);
     const { isValid, payer, invalidReason } = isCopyable(payload)
       ? { isValid: false, invalidReason: 'malformed_payment_without_salt' }
-      : await this.#facilitator.verify(payload, requirements, challengeOf(payload, requirements));
+      : await this.#facilitator.verify(payload, requirements, challengeOf(payload, requirements), { acceptsSent: true });
     if (isValid) return { isValid, payer };
     return { isValid, invalidReason: nameOf(invalidReason, 'unexpected_verify_error'), invalidMessage: invalidReason };
   }
