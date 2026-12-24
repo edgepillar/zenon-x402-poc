@@ -6,8 +6,9 @@ import * as sdk from 'znn-typescript-sdk';
 
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
-import { createLab } from '../test-support/command-lab.mjs';
+import { createLab, mnemonic } from '../test-support/command-lab.mjs';
 import { openShop } from '../test-support/in-process-shop.mjs';
+import { freePort } from '../test-support/workspace.mjs';
 
 // Nobody waits longer than this for an answer.
 const RPC_TIMEOUT = 1_000, settings = { ZENON_RPC_TIMEOUT_MS: String(RPC_TIMEOUT) };
@@ -66,6 +67,15 @@ test('the test wallet receives and fuses once, whichever answer is lost', option
   await wallet.fuse(100n);
   assert.deepEqual([node.isWaitingToLose(), (await wallet.status()).fused], [false, 100n]);
 }))));
+
+test('the simple server sends a payment again that got lost before the network', { timeout: 90_000 }, async t => {
+  const { node, certPath, server, start } = await createLab(t), PORT = String(await freePort());
+  await start('src/server-cli.js', [], { PORT, ...server }).ready('Zenon resource server listening.');
+  node.lose('ledger.publishRawTransaction', { arrives: false, closes: true });
+  const buyer = start('src/buyer-cli.js', [`https://127.0.0.1:${PORT}/paid`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath });
+  assert((await buyer.output()).includes('HTTP status: 200'));
+  assert.deepEqual([node.isWaitingToLose(), node.published.length], [false, 1]);
+});
 
 test('a wallet notices at once that its connection has ended', { timeout: 40_000 }, async t => {
   const { node, pay } = await openShop(t, { settings: { ZENON_RPC_TIMEOUT_MS: '60000' } });

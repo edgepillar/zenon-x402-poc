@@ -2602,6 +2602,7 @@ export class ExactZenonFacilitator {
     expectedPayer,
     separateConnections = false,
     asksAhead = false,
+    sendsLostAgain = false,
   } = {}) {
     const selectedEnvironment = runtimeEnvironment(environment);
     const chainAuthenticator = authenticateChainProfile ?? authenticateNodeNetwork;
@@ -2635,6 +2636,12 @@ export class ExactZenonFacilitator {
       },
       asksAhead: {
         value: asksAhead,
+        writable: false,
+        configurable: false,
+        enumerable: false,
+      },
+      sendsLostAgain: {
+        value: sendsLostAgain,
         writable: false,
         configurable: false,
         enumerable: false,
@@ -3050,7 +3057,9 @@ export class ExactZenonFacilitator {
    * With `sendsLostAgain`, it sends a payment again that got lost on its way to the network. The place
    * of its block is then still open. The network takes only one block there, so this never pays twice.
    */
-  async settle(paymentPayload, requirements, paymentRequired, { requireUnpublished = false, sendsLostAgain = requireUnpublished } = {}) {
+  async settle(paymentPayload, requirements, paymentRequired, {
+    requireUnpublished = false, sendsLostAgain = requireUnpublished || this.sendsLostAgain,
+  } = {}) {
     let preflight;
     try {
       const environment = FACILITATOR_RUNTIME_ENVIRONMENTS.get(this);
