@@ -93,6 +93,13 @@ On the public testnet, a buyer needs about 2 seconds without its proof of work, 
 a laptop with nothing else to do, a payment is on the network after about five seconds, and the next
 momentum usually takes it. On a busy computer the proof of work takes longer.
 
+On 24 December 2026 a buyer with fused QSR made
+[this payment](https://explorer.testnet.zenon.info/transaction/22ae59c6d2969295ad91de6ef601fffbf9345186cfd6e90560b277c3e002041f)
+at a shop on the same laptop. It reached the shop's facilitator 3.6 seconds after the buyer had opened
+its wallet. The next momentum came 1.3 seconds later, and the buyer had what it paid for half a second
+after that, so 5.4 seconds in all. A payment that just misses a momentum takes about nine seconds
+longer.
+
 ## Step by step
 
 These steps run the simple server and buyer of this repository on one computer, each in
@@ -185,10 +192,10 @@ proof of work. It leaves out what your computer does not have, such as Go. The f
 `results.json` then names every transaction.
 
 On 23 December 2026 all 15 ways worked, in eleven minutes on a busy laptop. Most payments took 19
-seconds, which is two momentums. Since then, buyers and shops need about
-[three seconds less](#how-long-a-payment-takes). Then the seller received its 16 payments with 16 blocks, of which
+seconds, which is two momentums. Then the seller received its 16 payments with 16 blocks, of which
 up to three were in the same momentum. The [record](evidence/public-testnet-2026-12-23.json) has
-every block and what each payment was for.
+every block and what each payment was for. Buyers and shops have become
+[faster](#how-long-a-payment-takes) since then.
 
 ## When the network was reset
 
