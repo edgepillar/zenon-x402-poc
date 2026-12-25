@@ -12,6 +12,8 @@ import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operato
 const ZERO_HASH = '0'.repeat(64);
 const PRICES_FROM = 10;
 const QSR = 'zts1qsrxxxxxxxxxxxxxmrhjll', PLASMA_CONTRACT = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp';
+/** A token that somebody has made, with 18 decimals. */
+export const OTHER_TOKEN = 'zts1pyysjzgfpyysjzgf5k0cgp';
 const PLASMA_OF_A_BLOCK = 10n * 100_000_000n; // QSR
 export const SPORKS = { libp2pId: '01'.repeat(32), dynamicPlasmaId: '02'.repeat(32) };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -92,7 +94,8 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     name: 'Zenon', symbol: 'ZNN', domain: 'zenon.network', totalSupply: '1000', maxSupply: '1000', decimals: 8,
     owner: payee, tokenStandard: asset, isBurnable: true, isMintable: true, isUtility: true,
   };
-  const tokens = empty ? [token, { ...token, name: 'Quasar', symbol: 'QSR', tokenStandard: QSR }] : [token];
+  const tokens = empty ? [token, { ...token, name: 'Quasar', symbol: 'QSR', tokenStandard: QSR }]
+    : [token, { ...token, name: 'Report', symbol: 'REP', decimals: 18, tokenStandard: OTHER_TOKEN }];
   const sporks = [
     { id: SPORKS.libp2pId, name: 'libp2p', description: '', activated: true, enforcementHeight: 1 },
     {
@@ -111,6 +114,7 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
       const height = heights(1, frontier).find(known => hashOf(known) === hash);
       return height === undefined ? null : momentum(height);
     },
+    'embedded.token.getByZts': ([standard]) => tokens.find(({ tokenStandard }) => tokenStandard === standard) ?? null,
     'embedded.spork.getAll': () => ({ count: sporks.length, list: sporks }),
     // A momentum passes until the next question.
     'embedded.plasma.get': ([account]) => {

@@ -28,6 +28,8 @@ test('a usual problem gets a sentence, also deep inside of other errors', () => 
   const invalid = cause => explainFailure(Object.assign(new Error('malformed_requirements', { cause }), { code: 'malformed_requirements' }));
   assert.equal(invalid(new Error('the text is too long')), 'This wallet cannot pay the offer of the shop: the text is too long');
   assert.equal(invalid(), 'This wallet cannot pay the offer of the shop');
+  assert.match(explainFailure(new Error('All payment requirements were rejected by spendControls: only ...')), /^This wallet has no limit/);
+  assert.match(explainFailure(new Error('No network/scheme registered for x402 version: 2 which ...')), /^The shop makes no offer/);
   for (const error of [undefined, null, new Error('something else'), { code: 'constructor' }]) assert.equal(explainFailure(error), null);
 });
 

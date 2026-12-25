@@ -150,7 +150,8 @@ The [example](../examples/official-server.mjs) shows a plain Node server without
 
 - **Price.** Name the token and its atomic units, for example
   `{ amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' }` for 0.001 ZNN. A price
-  in dollars is refused, because ZNN has no fixed value in dollars.
+  in dollars is refused, because ZNN has no fixed value in dollars. Any other token of the
+  network works in the same way. The examples take its address from `ZENON_ASSET`.
 - **Many requests.** A payment is too slow for every single request. Sell
   [credits](CREDITS.md) instead: one payment for many requests.
 - **Order.** The server settles before your handler runs. That takes about ten

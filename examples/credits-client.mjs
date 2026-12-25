@@ -17,7 +17,7 @@ try {
   mkdirSync('.runtime', { recursive: true, mode: 0o700 });
   const ask = createZenonCreditFetch({
     credits, file: '.runtime/credit.json',
-    limits: { [await resolveZenonAsset('ZNN')]: { payment: limit, day: process.env.ZENON_DAILY_LIMIT || undefined } },
+    limits: { [await resolveZenonAsset(process.env.ZENON_ASSET || 'ZNN')]: { payment: limit, day: process.env.ZENON_DAILY_LIMIT || undefined } },
   });
   const reply = await ask(address);
   console.log(reply.status, await reply.text());

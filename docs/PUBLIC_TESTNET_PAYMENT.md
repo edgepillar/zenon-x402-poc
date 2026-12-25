@@ -37,7 +37,8 @@ This shows the address and the coins of the wallet in `ZENON_MNEMONIC`:
 node examples/wallet.mjs
 ```
 
-It also receives the coins that wait for the wallet. On Zenon, a transfer counts only after
+It also receives the coins that wait for the wallet. If you sell for another token of the network, put its
+address into `ZENON_ASSET`, and the command receives that one as well. On Zenon, a transfer counts only after
 its recipient has received it. Run it after the faucet has sent more coins, or to collect
 what a shop has earned. Each transfer needs a proof of work, so a hundred sales take a few
 minutes. The largest ones come first. Anyone can send worthless tokens to your address, and a node

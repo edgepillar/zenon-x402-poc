@@ -305,6 +305,12 @@ soon as it can. A shop whose disk filled up while it noted the payment as used a
 It now says that it could not settle yet, so the buyer sends the same payment again. The same
 [test](../test/stopped-programs.test.mjs) covers this.
 
+**A shop can sell for any token.** The payment was made for every token of the network, but no test had tried
+another one than ZNN. It worked, also with 18 decimals. But the examples ignored `ZENON_ASSET`, the test
+wallet could not receive such a token, and a token that does not exist gave `asset_not_found`. All three
+are repaired, and a [test](../test/other-tokens.test.mjs) sells for a token with 18 decimals. Two errors
+of the official client, for a token without a limit and for a shop on other networks, have a sentence too.
+
 **Worthless tokens no longer hide the coins of a seller.** Anyone can send tokens of their own to any address.
 The test wallet looked only at the first 50 waiting transfers and left out unknown tokens. So 50 worthless
 transfers could make it say that nothing waits, although a shop had sold a lot. It now looks at all 500 that

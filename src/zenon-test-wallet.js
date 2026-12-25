@@ -14,13 +14,12 @@ const PAGE_SIZE = 50, PAGES = 10;
 const COINS = { ZNN: sdk.ZNN_ZTS.toString(), QSR: sdk.QSR_ZTS.toString() };
 const connections = new SeparateSdkConnections();
 
-/** Both coins have eight decimals. */
-export const showCoins = (amount, coin) => `${(Number(amount) / 1e8).toFixed(8).replace(/\.?0+$/, '')} ${coin}`;
-/** The same for any token. Only the coins of the network have a name. */
-export function showAmount(amount, asset) {
-  const coin = Object.keys(COINS).find(name => COINS[name] === asset);
-  return coin === undefined ? `${amount} of ${asset}` : showCoins(amount, coin);
-}
+/** Both coins of the network have a name and eight decimals. Of another token, this shows the smallest units. */
+export const showCoins = (amount, coin) => (
+  Object.hasOwn(COINS, coin) ? `${(Number(amount) / 1e8).toFixed(8).replace(/\.?0+$/, '')} ${coin}` : `${amount} of ${coin}`
+);
+/** The same for the address of a token. */
+export const showAmount = (amount, asset) => showCoins(amount, Object.keys(COINS).find(name => COINS[name] === asset) ?? asset);
 
 /**
  * A small wallet for test coins.
@@ -32,9 +31,14 @@ export function showAmount(amount, asset) {
 export class ZenonTestWallet {
   #keyPair;
   #network;
+  #coins;
 
-  /** `policy`, `chainProfile` and `rpcUrl` come from `selectOperatorTrustedExecutionPolicy`. */
-  constructor({ mnemonic, accountIndex = 0, policy, chainProfile, rpcUrl, rpcTimeoutMs = 15_000 }) {
+  /**
+   * `policy`, `chainProfile` and `rpcUrl` come from `selectOperatorTrustedExecutionPolicy`. `asset` is
+   * another token that this wallet also receives, because somebody sells for it.
+   */
+  constructor({ mnemonic, accountIndex = 0, asset, policy, chainProfile, rpcUrl, rpcTimeoutMs = 15_000 }) {
+    this.#coins = asset === undefined || Object.values(COINS).includes(asset) ? COINS : { ...COINS, [asset]: asset };
     try {
       this.#keyPair = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(accountIndex);
     } catch { throw new Error('mnemonic_invalid'); }
@@ -85,7 +89,7 @@ export class ZenonTestWallet {
         'getUnreceivedBlocksByAddress', () => ledger.getUnreceivedBlocksByAddress(address, page, PAGE_SIZE),
       );
       for (const { hash, amount, tokenStandard } of list) {
-        const token = tokenStandard.toString(), coin = Object.keys(COINS).find(name => COINS[name] === token);
+        const token = tokenStandard.toString(), coin = Object.keys(this.#coins).find(name => this.#coins[name] === token);
         transfers.set(hash.toString(), { hash: hash.toString(), amount, coin });
       }
       if ((page + 1) * PAGE_SIZE >= count) return { transfers: [...transfers.values()], isFull: more };
@@ -94,8 +98,8 @@ export class ZenonTestWallet {
   }
 
   /**
-   * What the wallet can spend, the QSR that is fused for it, and the transfers of these two
-   * coins that still wait, the largest first. Anyone can make another token and send it, so those do
+   * What the wallet can spend, the QSR that is fused for it, and the transfers of its coins
+   * that still wait, the largest first. Anyone can make another token and send it, so those do
    * not count. But a node shows only 500 transfers, and so many worthless ones can hide the others.
    * Then `hidden` contains them, and the wallet has to receive them to see the rest.
    */
@@ -106,7 +110,7 @@ export class ZenonTestWallet {
       const { transfers, isFull } = await this.#readWaiting(ledger, ask);
       const { qsrAmount } = await ask('getPlasma', () => embedded.plasma.get(address));
       return {
-        balance: Object.fromEntries(Object.entries(COINS).map(([name, token]) => [name, balanceInfoMap[token]?.balance ?? 0n])),
+        balance: Object.fromEntries(Object.entries(this.#coins).map(([name, token]) => [name, balanceInfoMap[token]?.balance ?? 0n])),
         waiting: transfers.filter(({ coin }) => coin !== undefined).sort((a, b) => Number(b.amount - a.amount)),
         hidden: isFull ? transfers.filter(({ coin }) => coin === undefined).map(({ hash }) => hash) : [],
         fused: qsrAmount,

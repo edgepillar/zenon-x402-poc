@@ -25,6 +25,7 @@ used 2.35.0.
 | Paid tools over MCP | [Yes](PAID_MCP_TOOLS.md), also for clients that cannot pay | Test, paid ([agent](https://explorer.testnet.zenon.info/transaction/ec254b07da5d18bb78628cd9212bb6d21f56cb056de8c2b7065e51d524fdce7a), [proxy](https://explorer.testnet.zenon.info/transaction/0d306467667a8b149ea225fd00bfb80496c6d923d89b445090176ab93fe7ffde)) |
 | Paid tasks between agents over A2A | [Yes](PAID_AGENTS.md) | Test, [paid](https://explorer.testnet.zenon.info/transaction/a0e30468ddc501d4f762e8dc5a6dc37de9a03ce6d31f34cb7068a64f592554dc) |
 | Your own facilitator | [Yes](OFFICIAL_X402_SERVER.md#the-facilitator), in the shop or as a program of its own | Test, paid ([in the shop](https://explorer.testnet.zenon.info/transaction/1707b8b10febab3a7dc21a093849c3093ad4eeb83cb54ed53536b5800856c680), [on its own](https://explorer.testnet.zenon.info/transaction/6be135c82498051fb899ede6ee27d94091f9cc93499ac63f33fd3c34deeee9b2)) |
+| Other tokens of the network, also with 18 decimals | [Yes](OFFICIAL_X402_SERVER.md#settings) | Test |
 | ZNN next to USDC in one shop | [Yes](OFFICIAL_X402_SERVER.md#next-to-usdc) | Test |
 | Extensions Bazaar, `payment-identifier` and `offer-receipt` | Yes | Test |
 | Extensions `sign-in-with-x`, `builder-code` and gas sponsoring | No, they are made for Ethereum or Solana | |

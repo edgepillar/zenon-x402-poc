@@ -20,7 +20,7 @@ const { env } = process, network = 'zenon:testnet';
 const url = new URL(process.argv[2]).href, limit = process.argv[3] ?? '1';
 
 // The official client pays only in the tokens listed here, up to the limit.
-const asset = await resolveZenonAsset('ZNN'), allowedAssets = [{ network, asset, maxAmountPerPayment: limit }];
+const asset = await resolveZenonAsset(env.ZENON_ASSET || 'ZNN'), allowedAssets = [{ network, asset, maxAmountPerPayment: limit }];
 // Until a payment has an outcome, it stays in `.runtime/payments`, and the next start
 // sends the same one again. The wallet can also limit what it spends in 24 hours.
 const wallet = openZenonWallet({ limits: { [asset]: { payment: limit, day: env.ZENON_DAILY_LIMIT || undefined } } });

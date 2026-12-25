@@ -184,7 +184,7 @@ test('a buyer pays only for its own offer and never twice', { timeout: 300_000 }
   const offerPath = join(shop, 'offer.json'), changedPath = join(directory, 'changed.json');
   const stopped = message => ({ stderr: `Buyer stopped: ${message}\n` });
 
-  await assert.rejects(buy('buy', wallet, offerPath, String(PRICE - 1)), /spendControls/);
+  await assert.rejects(buy('buy', wallet, offerPath, String(PRICE - 1)), /This wallet has no limit for a token that the shop takes, or the price is higher/);
   await assert.rejects(buy('buy', other, offerPath, PRICE), stopped('the offer is for the key of another buyer'));
   writeFileSync(changedPath, JSON.stringify({ ...JSON.parse(readFileSync(offerPath, 'utf8')), requests: 2 * REQUESTS }));
   await assert.rejects(buy('buy', wallet, changedPath, PRICE), stopped('the provider asks for something else than its offer'));

@@ -8,7 +8,8 @@
 // The words of the wallet come from `ZENON_MNEMONIC`. The network is the public testnet,
 // unless `.env` names another one. `create` makes a new wallet and writes its words into a new
 // file for `node --env-file`. `fuse` locks QSR for the wallet, so that its payments need no proof
-// of work. See docs/PUBLIC_TESTNET_PAYMENT.md. `purchases` lists what the programs in this folder
+// of work. See docs/PUBLIC_TESTNET_PAYMENT.md. If you sell for another token than ZNN, name it in
+// `ZENON_ASSET`, and the command receives that one too. `purchases` lists what the programs in this folder
 // have paid for. The first and the last of these commands need no network.
 import { writeFileSync } from 'node:fs';
 
@@ -16,6 +17,7 @@ import { loadDotEnv } from '../src/env.js';
 import { explainFailure } from '../src/explain-failure.js';
 import { plainText } from '../src/plain-text.js';
 import { readPurchases } from '../src/purchases.js';
+import { resolveZenonAsset } from '../src/zenon-payment.js';
 import { ZenonTestWallet, showAmount, showCoins } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
@@ -49,7 +51,7 @@ function showPurchases(folder) {
   for (const { at, outcome, reason, url, description, amount, asset, transaction } of readPurchases(folder)) {
     const time = new Date(at).toLocaleString('sv'), why = reason === undefined ? '' : `: ${plainText(reason)}`;
     print(`${time}  ${outcome} ${showAmount(amount, asset)} for ${plainText(url)}${why}`);
-    if (description !== undefined) print(`  ${plainText(description)}`);
+    if (description) print(`  ${plainText(description)}`);
     if (outcome === 'paid') print(`  ${EXPLORER}${transaction}`);
     sums[outcome]?.set(asset, (sums[outcome].get(asset) ?? 0n) + BigInt(amount));
   }
@@ -64,6 +66,7 @@ async function showWallet(amount) {
   const { policy, chainProfile, rpcUrl = env.ZENON_RPC_URL } = selectOperatorTrustedExecutionPolicy(env);
   const wallet = new ZenonTestWallet({
     mnemonic: env.ZENON_MNEMONIC, accountIndex: Number(env.ZENON_ACCOUNT_INDEX ?? 0), policy, chainProfile, rpcUrl,
+    asset: await resolveZenonAsset(env.ZENON_ASSET || 'ZNN'),
   });
   print(`Address: ${wallet.address}`);
 
@@ -89,7 +92,7 @@ async function showWallet(amount) {
     status = await wallet.status();
   }
   const { balance, fused } = status;
-  print(`Balance: ${showCoins(balance.ZNN, 'ZNN')} and ${showCoins(balance.QSR, 'QSR')}`);
+  print(`Balance: ${Object.entries(balance).map(([coin, value]) => showCoins(value, coin)).join(' and ')}`);
   print(`Fused: ${showCoins(fused, 'QSR')}`);
   if (fused < BigInt(ENOUGH) * 100_000_000n) print(`With ${ENOUGH} fused QSR, one payment at a time needs no proof of work`);
 }

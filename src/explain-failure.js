@@ -38,14 +38,22 @@ const SENTENCES = new Map([
   [({ path }) => `The file ${path} is missing`, ['ENOENT']],
   [({ path }) => `The file ${path} exists already`, ['EEXIST']],
   [({ message }) => message, ['spending_limit']],
+  ['The network does not know the token of this offer', ['asset_not_found']],
   ['The shop is on another Zenon network than this wallet', ['operator_trusted_profile_mismatch']],
   [({ cause }) => `This wallet cannot pay the offer of the shop${cause === undefined ? '' : `: ${cause.message}`}`, ['malformed_requirements']],
 ].flatMap(([sentence, codes]) => codes.map(code => [code, sentence])));
 
+/** The official client explains these with the names of its own settings. */
+const OFFICIAL = [
+  ['All payment requirements were rejected by spendControls', 'This wallet has no limit for a token that the shop takes, or the price is higher'],
+  ['No network/scheme registered for x402 version: 2', 'The shop makes no offer that this wallet can pay'],
+];
+
 /** One sentence about a usual problem, or null. */
 export function explainFailure(error) {
   for (let cause = error; cause != null; cause = cause.cause ?? cause.errors?.[0]) {
-    const sentence = SENTENCES.get(cause.code) ?? SENTENCES.get(cause.message);
+    const sentence = SENTENCES.get(cause.code) ?? SENTENCES.get(cause.message)
+      ?? OFFICIAL.find(([start]) => String(cause.message).startsWith(start))?.[1];
     if (sentence !== undefined) return typeof sentence === 'string' ? sentence : sentence(cause);
   }
   return null;
