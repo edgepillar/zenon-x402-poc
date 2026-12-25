@@ -38,8 +38,9 @@ test('a payment that reaches several facilitators at the same moment succeeds on
     const settle = facilitator => facilitator.settle(payment, offer);
     const results = [...await Promise.all(facilitators.map(settle)), ...await Promise.all(facilitators.map(settle))];
     const names = results.map(({ success, errorReason }) => (success ? 'success' : errorReason));
-    assert.equal(names.filter(name => name === 'success').length, 1, names.join());
-    assert.deepEqual(names.slice(COPIES.length), Array(COPIES.length).fill('duplicate_settlement'));
+    const said = results.map(({ success, errorMessage }) => (success ? 'success' : errorMessage)).join();
+    assert.equal(names.filter(name => name === 'success').length, 1, said);
+    assert.deepEqual(names.slice(COPIES.length), Array(COPIES.length).fill('duplicate_settlement'), said);
     await wallet.finish(payment, { success: true });
   }
   assert.equal(node.published.length, 4);

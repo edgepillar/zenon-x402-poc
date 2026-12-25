@@ -305,6 +305,13 @@ soon as it can. A shop whose disk filled up while it noted the payment as used a
 It now says that it could not settle yet, so the buyer sends the same payment again. The same
 [test](../test/stopped-programs.test.mjs) covers this.
 
+**A copy of a shop no longer deletes the record of a payment.** Several copies of a shop can share the
+records of its payments. If the same payment reached two of them within a few milliseconds, one could
+write an empty record over the first one of the other, although it only wanted to look. The payment was on
+the network by then, and all copies refused it for ever. We made this moment longer on purpose: before, 3
+of 56 payments got lost, and now none. A test on a slow computer failed with
+`journal_record_not_found` and led to this. Copies now only read a record that is there.
+
 **A wallet may start with "replace".** The example settings say `replace with a disposable testnet
 mnemonic`, and the wallet refused every mnemonic that starts with this word, as if nobody had filled it
 in. But "replace" is one of the 2048 words of a wallet, so one wallet of 2048 could never pay. A test that

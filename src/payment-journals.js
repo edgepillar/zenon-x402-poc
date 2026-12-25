@@ -26,8 +26,9 @@ async function acquire(lock) {
       // Windows says EPERM while another process removes the file.
       if (!['EEXIST', 'EPERM'].includes(error.code) || performance.now() > deadline) throw error;
     }
-    const age = Date.now() - await stat(lock).then(({ mtimeMs }) => mtimeMs, () => Infinity);
-    if (age > LOCK_MS) await rm(lock, { force: true });
+    // If the file is gone, the other process has finished. Somebody else may have the next one already.
+    const made = await stat(lock).then(({ mtimeMs }) => mtimeMs, () => Infinity);
+    if (Date.now() - made > LOCK_MS) await rm(lock, { force: true });
     await sleep(3);
   }
 }
@@ -51,10 +52,14 @@ export class PaymentJournals extends SettlementJournal {
     });
   }
 
-  /** A question about an unknown payment leaves nothing behind. */
+  /**
+   * A question about an unknown payment leaves nothing behind. It does not take a turn, so it must not
+   * open a journal without its file: that would write an empty one, perhaps over the first record of
+   * another process.
+   */
   #known(transactionHash) {
     const journal = this.#of(transactionHash);
-    return existsSync(journal.directory) ? journal : null;
+    return existsSync(join(journal.directory, 'settlement-journal.json')) ? journal : null;
   }
 
   /**

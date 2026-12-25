@@ -12,6 +12,7 @@ process.on('message', async transactionHash => {
   const input = validated(transactionHash), { authorizationKey: key } = input;
   try {
     await moment(12);
+    await journals.findByTransactionHash(transactionHash);
     await journals.putValidated(input);
     await journals.updateEvidence(key, transactionHash, 'SUBMISSION_ACKNOWLEDGED');
     await moment(8);
