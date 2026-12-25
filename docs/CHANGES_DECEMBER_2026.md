@@ -333,6 +333,11 @@ down between one and four times the lowest, 52 of 52 purchases succeeded. A
 settings of the public testnet, so no test with a synthetic node saw it. It asked three or four more
 questions, one after the other. It now does this on every network with Dynamic Plasma, and it asks them together
 with others. So a payment waits seven times for the node before it is on the network, and not eleven or twelve times.
+On the public testnet, a shop checked a payment in 1.3 seconds, the average of ten. Before, it needed 1.9.
+
+**Every problem with the node has a sentence.** A seller could read `account_lookup_failed` or
+`node_behind_payment`, for example when their node got a momentum a little later than the node of the buyer. Each
+of these codes now says in one sentence what is wrong. A buyer also learns with which words the node refused a question.
 
 **A shop can sell for any token.** The payment was made for every token of the network, but no test had tried
 another one than ZNN. It worked, also with 18 decimals. But the examples ignored `ZENON_ASSET`, the test

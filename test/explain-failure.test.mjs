@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import * as sdk from 'znn-typescript-sdk';
 
 import { explainFailure } from '../src/explain-failure.js';
 import { validatePaymentRequiredForOfferSelection } from '../src/x402-wire.js';
+import { createZenonFacilitatorScheme } from '../src/zenon-facilitator.js';
+import { isNodeFailure } from '../src/zenon-payment.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { createLab, mnemonic } from '../test-support/command-lab.mjs';
+import { accepted, openShop } from '../test-support/in-process-shop.mjs';
 import { freePort } from '../test-support/workspace.mjs';
 
 test('a usual problem gets a sentence, also deep inside of other errors', () => {
@@ -30,7 +34,28 @@ test('a usual problem gets a sentence, also deep inside of other errors', () => 
   assert.equal(invalid(), 'This wallet cannot pay the offer of the shop');
   assert.match(explainFailure(new Error('All payment requirements were rejected by spendControls: only ...')), /^This wallet has no limit/);
   assert.match(explainFailure(new Error('No network/scheme registered for x402 version: 2 which ...')), /^The shop makes no offer/);
+  assert.equal(explainFailure(Object.assign(new Error('no such method'), { name: 'ZnnClientException', code: -32_601 })), 'The Zenon node refused a question: no such method');
   for (const error of [undefined, null, new Error('something else'), { code: 'constructor' }]) assert.equal(explainFailure(error), null);
+});
+
+test('every problem with the node has a sentence', () => {
+  const source = readFileSync(new URL('../src/zenon-payment.js', import.meta.url), 'utf8');
+  const codes = [...new Set(source.match(/(?<=')[a-z]+(?:_[a-z0-9]+)+(?=')/g))].filter(isNodeFailure);
+  assert(codes.length > 20);
+  for (const code of codes) assert.notEqual(explainFailure({ code }), null, code);
+});
+
+test('a seller whose node is one momentum behind learns that, and the payment stays good', { timeout: 60_000 }, async t => {
+  const { node, settings, directory, pay } = await openShop(t), payment = await pay(), problems = [];
+  const scheme = createZenonFacilitatorScheme({
+    environment: settings, folder: join(directory, 'another-facilitator'), onProblem: problem => problems.push(problem),
+  });
+  node.advance(-1);
+  assert.equal((await scheme.settle(payment, accepted)).errorReason, 'unexpected_settle_error');
+  node.advance(1);
+  assert.equal((await scheme.settle(payment, accepted)).success, true);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /^A payment failed: The Zenon node has not received the newest momentum yet/);
 });
 
 test('the commands explain the usual mistakes', { timeout: 120_000 }, async t => {
