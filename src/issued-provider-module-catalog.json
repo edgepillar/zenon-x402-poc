@@ -2655,8 +2655,8 @@
     },
     {
       "path": "src/live-runtime.js",
-      "bytes": 13628,
-      "sha256": "c775a45013259057816725508e85c50189398dfd0b9000a3139b51a11ecae999",
+      "bytes": 13431,
+      "sha256": "5cf86e87e7658156186483361ba8e84598f9650187355b2491f376cb154ec119",
       "format": "module"
     },
     {

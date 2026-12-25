@@ -9,10 +9,8 @@
  * owner.
  */
 
-import { calculateDynamicPlasmaPriceAmounts } from './zenon/dynamic-plasma-price-policy.js';
-
-// The prices of Dynamic Plasma are in thousandths, and they never fall below one.
-const LOWEST_PRICE = 1_000, DIFFICULTY_OF_PLASMA = 1_500n;
+// Dynamic Plasma counts its prices in thousandths. They never fall below one, and rise by ten percent at most.
+const LOWEST_PRICE = 1_000, MARGIN = 1.25, DIFFICULTY_OF_PLASMA = 1_500;
 
 export const LIVE_RUNTIME_ERROR_CODES = Object.freeze({
   POISONED: 'live_runtime_poisoned_restart_required',
@@ -257,21 +255,20 @@ async function answerWithin(timeoutMs, answer, lost) {
 
 /**
  * The SDK pays what a block costs at the lowest price of Dynamic Plasma. When the network is busy, this
- * pays the prices of the newest `momentum`, and a quarter more, because they can rise by ten percent with
- * each momentum until one takes the block. Fused Plasma that is enough for now is enough: a proof of work
- * would take longer than the next momentum.
+ * pays the prices of the newest `momentum`, and a quarter more, because they can rise with each momentum
+ * until one takes the block. Fused Plasma that is enough for now is enough: a proof of work would take
+ * longer than the next momentum.
  */
 function pricedAdvice(advice, { version, nextFusionPrice, nextWorkPrice }) {
   if (version !== 2 || (nextFusionPrice === LOWEST_PRICE && nextWorkPrice === LOWEST_PRICE)) return advice;
-  const { basePlasma, availablePlasma } = advice;
-  const amountsAt = (...prices) => calculateDynamicPlasmaPriceAmounts(
-    BigInt(basePlasma), BigInt(availablePlasma), ...prices.map(BigInt), BigInt(LOWEST_PRICE), DIFFICULTY_OF_PLASMA, () => {},
-  );
-  const isEnough = amountsAt(nextFusionPrice, nextWorkPrice).expectedDifficulty === 0n;
-  const { requiredFusedPlasma, expectedDifficulty } = amountsAt(...[nextFusionPrice, nextWorkPrice].map(price => Math.ceil(price * 1.25)));
+  const { basePlasma, availablePlasma } = advice, safePrice = nextFusionPrice * MARGIN;
+  const fusedFor = price => Math.ceil(basePlasma * price / LOWEST_PRICE);
   // Without a proof of work, the SDK fuses `basePlasma`.
-  return isEnough ? { availablePlasma, basePlasma: Math.min(availablePlasma, Number(requiredFusedPlasma)), requiredDifficulty: 0 }
-    : { availablePlasma, basePlasma, requiredDifficulty: Number(expectedDifficulty) };
+  if (availablePlasma >= fusedFor(nextFusionPrice)) {
+    return { availablePlasma, basePlasma: Math.min(availablePlasma, fusedFor(safePrice)), requiredDifficulty: 0 };
+  }
+  const missing = basePlasma - Math.floor(availablePlasma * LOWEST_PRICE / safePrice);
+  return { availablePlasma, basePlasma, requiredDifficulty: Math.ceil(missing * nextWorkPrice * MARGIN / LOWEST_PRICE) * DIFFICULTY_OF_PLASMA };
 }
 
 /**
