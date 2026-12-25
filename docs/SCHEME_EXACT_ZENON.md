@@ -247,6 +247,10 @@ then accept the payment although it is no longer the next block of its account.
 The facilitator cannot know what the server sells. The server MUST compare `resource`
 in the payment with its own resource.
 
+The client MUST refuse an offer whose `resource` is not the address that gave it. If the
+client asked another site, which sent it on to this address, the client MUST NOT send the
+payment to that first site. The first site could use the payment itself.
+
 ### Error reasons
 
 | Reason | Meaning |

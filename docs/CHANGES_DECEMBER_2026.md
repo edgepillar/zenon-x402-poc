@@ -305,6 +305,13 @@ soon as it can. A shop whose disk filled up while it noted the payment as used a
 It now says that it could not settle yet, so the buyer sends the same payment again. The same
 [test](../test/stopped-programs.test.mjs) covers this.
 
+**Only the shop gets the payment.** If a web site sent a buyer on to a shop with a redirect, our buyers
+took the offer of the shop, but then asked the first site again, now with the payment. That site could
+use the payment at the shop, and the buyer had paid for nothing. `createZenonFetch` now takes the
+payment directly to the shop, also without the `Authorization` for the first site. `onlyOwnOffers` for the
+official `fetch` wrapper refuses such an offer. The programs that ask one fixed shop were not affected. A
+[test](../test/redirected-offers.test.mjs) plays such a site.
+
 **Unusual offers.** We tried 20 offers with descriptions in other alphabets, emoji and markup, with
 addresses that contain spaces, codes and 3000 letters, and with very large amounts. A limit for 24 hours
 failed for amounts above 2^63, which is only nine units of a token with 18 decimals. It now works for every

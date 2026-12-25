@@ -3,7 +3,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { sha256Hex } from './canonical.js';
 import { explainFailure } from './explain-failure.js';
-import { assertOfferFor } from './offered-address.js';
+import { assertOfferFor, isSentOn, refuseSentOn } from './offered-address.js';
 import { isUndecided } from './stored-zenon-payments.js';
 import { watchReply } from './watched-reply.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
@@ -55,6 +55,22 @@ async function beforeEnd(payment, signal, onLate) {
   } finally { signal.removeEventListener('abort', end); }
 }
 
+/** Only for the site that was asked, as for every `fetch` that is sent on. */
+const PRIVATE_HEADERS = ['Authorization', 'Cookie', 'Proxy-Authorization'];
+
+/**
+ * The request that takes the payment to the shop that made the offer. Another site may have sent the
+ * first request on to it, for example an old address of the shop, but that one must not see the payment.
+ */
+function requestTo(shop, request) {
+  if (!isSentOn(request.url, shop)) return request;
+  // Nobody can see whether the shop got the content of this request.
+  if (!['GET', 'HEAD'].includes(request.method)) refuseSentOn(request.url, shop);
+  const direct = new Request(shop.url, request);
+  for (const name of PRIVATE_HEADERS) direct.headers.delete(name);
+  return direct;
+}
+
 /**
  * A `fetch` that pays when a seller asks for it. It takes the options of `openZenonWallet`,
  * so it never spends more than the `limits` in them.
@@ -92,12 +108,13 @@ export function createFetchFor(wallet, limits) {
     discard(unpaid);
     const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(name));
     assertOfferFor(unpaid.url, challenge.resource);
+    const direct = requestTo(unpaid, request);
     // The next request to this address can use a payment that comes too late for this one.
     const payment = await beforeEnd(client.createPaymentPayload(challenge).catch(explain), signal, late => wallet.finish(late));
     const from = performance.now(), deadline = end ?? from + PATIENCE_MS;
 
     for (;;) {
-      const paid = request.clone(), isLate = performance.now() > deadline;
+      const paid = direct.clone(), isLate = performance.now() > deadline;
       for (const [name, value] of Object.entries(client.encodePaymentSignatureHeader(payment))) paid.headers.set(name, value);
       const reply = await fetch(paid).catch(async error => {
         if (!signal.aborted && !isLate) return null;
