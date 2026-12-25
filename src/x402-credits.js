@@ -1,6 +1,6 @@
 import { createHash, createPublicKey, randomUUID, sign, verify } from 'node:crypto';
 
-import { openSharedDatabase } from './shared-database.js';
+import { inTransaction, openSharedDatabase } from './shared-database.js';
 
 const SPKI_ED25519_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const KEY = /^[\w-]{43}$/;
@@ -120,19 +120,14 @@ export class X402Credits {
 
   /** Charges a new request. Returns null if the credit is used up. */
   #begin(credit, request, signed) {
-    this.#database.exec('BEGIN IMMEDIATE');
-    try {
+    return inTransaction(this.#database, () => {
       let known = this.#request.get(credit, request) ?? null;
       if (known === null && this.#charge.run(credit).changes === 1) {
         this.#insertRequest.run(credit, request, signed, Date.now());
         known = { signed, status: null };
       }
-      this.#database.exec('COMMIT');
       return known;
-    } catch (error) {
-      this.#database.exec('ROLLBACK');
-      throw error;
-    }
+    });
   }
 
   async #run(credit, request, handler) {

@@ -3,6 +3,8 @@ export interface ZenonFacilitatorOptions {
   environment?: Record<string, string | undefined>;
   /** Remembers the used payments. `.runtime/facilitator` by default. Programs on one computer can share it. */
   folder?: string;
+  /** Gets a sentence about a problem that no buyer can solve. It goes to the error output by default. */
+  onProblem?: (message: string) => void;
 }
 
 type Network = `${string}:${string}`;

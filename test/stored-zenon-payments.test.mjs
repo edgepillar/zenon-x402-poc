@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -131,18 +131,59 @@ test('the wallet lists what it has paid for', async t => {
   assert.equal(isPrivate(file), true);
 
   await pay('second', '6', { success: false, errorReason: 'offer_expired' });
-  // The disk was full, so this line ends early.
-  appendFileSync(file, '{"at":"2026\n');
-  const last = await pay('third', '7'), lines = [
+  // The disk was full, so this line ends early. The next one must not become a part of it.
+  appendFileSync(file, '{"at":"2026');
+  await pay('third', '6', { success: true });
+  const last = await pay('fourth', '7'), lines = [
     purchase(1, 'first', '5', { outcome: 'paid' }), purchase(2, 'second', '6', { outcome: 'refused', reason: 'offer_expired' }),
+    purchase(3, 'third', '6', { outcome: 'paid' }),
   ];
-  assert.deepEqual(list(), [...lines, purchase(3, 'third', '7', { outcome: 'open' })]);
+  assert.deepEqual(list(), [...lines, purchase(4, 'fourth', '7', { outcome: 'open' })]);
 
   // The computer stopped after the line of a payment was written, and before its file went.
   const path = payments.unfinished(last);
   await payments.finish(last, { success: true });
   writeFileSync(path, JSON.stringify(last));
-  assert.deepEqual(list(), [...lines, purchase(3, 'third', '7', { outcome: 'paid' })]);
+  assert.deepEqual(list(), [...lines, purchase(4, 'fourth', '7', { outcome: 'paid' })]);
+});
+
+test('a full disk costs no reply, and the wallet notes the payment later', async t => {
+  const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder });
+  const pay = path => payments.createPaymentPayload({ ...challengeOf(offer('1')), resource: { url: `${url}/${path}` } });
+  const warnings = [], file = join(folder, 'purchases.jsonl'), outcomes = () => readPurchases(folder).map(({ outcome }) => outcome).sort();
+  t.mock.method(process, 'emitWarning', text => { warnings.push(text); });
+  const first = await pay('first');
+  // Nobody can write to a folder. Neither the buyer nor the goods wait for that.
+  mkdirSync(file);
+  await payments.finish(first, { success: true });
+  assert.match(warnings.join(), /^The wallet will note the payment in .* later: E/);
+  // The wallet does not go on until it has noted what it paid. Otherwise it could lose count.
+  await assert.rejects(pay('second'));
+  rmSync(file, { recursive: true });
+  const second = await pay('second');
+  assert.deepEqual([outcomes(), wallet.signed], [['open', 'paid'], 2]);
+
+  // The reply to this one gets lost as well, so the next request uses the payment once more.
+  rmSync(file);
+  mkdirSync(file);
+  await payments.finish(second, { success: true });
+  payments.reopen(second);
+  rmSync(file, { recursive: true });
+  assert.deepEqual(await pay('second'), second);
+  await payments.finish(second, { success: true });
+  assert.deepEqual([outcomes(), wallet.signed], [['paid'], 2]);
+});
+
+test('a program that ended before it had its turn holds nobody up', async t => {
+  const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder });
+  mkdirSync(folder);
+  // It could not even write its name, so nobody can tell whether it still runs.
+  const turn = join(folder, 'turn'), from = performance.now(), moment = new Date(Date.now() - 3_000);
+  writeFileSync(turn, '');
+  utimesSync(turn, moment, moment);
+  await payments.createPaymentPayload(challengeOf(offer('1')));
+  const waited = performance.now() - from;
+  assert(waited > 1_000 && waited < 20_000, `${waited}`);
 });
 
 test('a program that stopped while it wrote a payment can buy again', async t => {

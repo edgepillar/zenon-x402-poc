@@ -1,7 +1,16 @@
-import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const fileOf = folder => join(folder, 'purchases.jsonl');
+
+/** True if the last line is incomplete, for example because the disk was full. */
+function isTorn(path) {
+  const size = statSync(path, { throwIfNoEntry: false })?.size ?? 0, last = Buffer.alloc(1);
+  if (size === 0) return false;
+  const file = openSync(path, 'r');
+  try { readSync(file, last, 0, 1, size - 1); } finally { closeSync(file); }
+  return last.toString() !== '\n';
+}
 
 /**
  * Keeps a payment that has an outcome, one line for each. The payment contains the secret
@@ -9,10 +18,10 @@ const fileOf = folder => join(folder, 'purchases.jsonl');
  */
 export function keepPurchase(folder, payment, receipt) {
   const line = JSON.stringify({ at: new Date().toISOString(), payment, receipt });
-  appendFileSync(fileOf(folder), `${line}\n`, { mode: 0o600, flush: true });
+  appendFileSync(fileOf(folder), `${isTorn(fileOf(folder)) ? '\n' : ''}${line}\n`, { mode: 0o600, flush: true });
 }
 
-/** A line can be incomplete, for example after the disk was full. */
+/** An incomplete line counts as none. */
 function parse(line) {
   try { return [JSON.parse(line)]; } catch { return []; }
 }

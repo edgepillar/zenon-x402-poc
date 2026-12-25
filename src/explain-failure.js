@@ -2,6 +2,8 @@ const SETTINGS = 'The network settings are missing or do not match. The command 
 const NETWORK = 'The node is on another network than the one that this version knows. The public testnet is reset from time to time. '
   + 'See "When the network was reset" in docs/PUBLIC_TESTNET_PAYMENT.md';
 const NODE = 'The Zenon node did not answer as expected. Try again in a minute';
+const DISK = 'The disk is full';
+const JOURNAL = 'The facilitator cannot write its files. The disk may be full';
 const WALLET = 'ZENON_MNEMONIC has to contain the words of a test wallet';
 const CERTIFICATE = 'This computer does not trust the certificate of that address. '
   + 'For a certificate of your own, start the command with NODE_EXTRA_CA_CERTS=tls-cert.pem';
@@ -17,6 +19,9 @@ const SENTENCES = new Map([
     'operator_trusted_chain_observation_unavailable', 'operator_trusted_chain_observation_invalid', 'node_chain_identifier_mismatch',
   ]],
   [NODE, ['node_connection_unavailable', 'node_health_unavailable', 'node_not_synchronized', 'live_rpc_read_timeout']],
+  // The second one is the message of SQLite.
+  [DISK, ['ENOSPC', 'database or disk is full']],
+  [JOURNAL, ['journal_write_failed', 'journal_marker_write_failed', 'journal_directory_sync_failed', 'journal_directory_unavailable']],
   [WALLET, ['mnemonic_not_configured', 'mnemonic_invalid']],
   ['The wallet does not have enough coins. docs/PUBLIC_TESTNET_PAYMENT.md shows how to get some for free', [
     'insufficient_payer_balance',

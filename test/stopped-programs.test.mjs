@@ -1,7 +1,8 @@
-// A program can end at any moment. Each purchase here kills one right before a change of its files and
-// starts it again: first before one of its first changes, then before a later one.
+// A program can end at any moment, and a disk can be full. Each purchase here breaks a program at one
+// change of its files: first at one of its first changes, then at a later one. A program that was
+// killed starts again.
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -27,46 +28,57 @@ for (let left = 100; ; left -= 1) {
 const BUYER = { shop: 'examples/official-server.mjs', program: programOf('zenon-fetch.js', 'createZenonFetch', '/paid') };
 const CREDITS = { shop: 'examples/credits-server.mjs', program: programOf('zenon-credit-fetch.js', 'createZenonCreditFetch', '/report?about=ZNN') };
 
-/** Buys once for every number of a change, or for each `stride`-th one. Returns how many changes there are. */
-async function stopEach(t, { shop: shopFile, program }, stopsShop, stride) {
+/**
+ * Buys once for every number of a change, or for each `stride`-th one. `how` is a setting of
+ * `break-at.mjs`. Returns how many changes there are.
+ */
+async function breakEach(t, how, { shop: shopFile, program }, breaksShop, stride) {
   const lab = await createLab(t), { node, directory, start } = lab, path = join(directory, 'buyer.mjs');
   writeFileSync(path, program);
   node.setBalance(100_000n);
+  let unnoted = 0;
   for (let at = stride; ; at += stride) {
     const folder = join(directory, `purchase-${at}`), PORT = String(await freePort()), before = node.published.length;
     mkdirSync(join(folder, '.runtime'), { recursive: true });
-    const stop = { STOP_AT: String(at), NODE_OPTIONS: `--import ${pathToFileURL(join(ROOT, 'test-support/stop-at.mjs')).href}` };
+    const broken = { [how]: String(at), NODE_OPTIONS: `--import ${pathToFileURL(join(ROOT, 'test-support/break-at.mjs')).href}` };
     const openShop = env => start(shopFile, [], { PORT, ...lab.server, ...env }, folder);
     const buy = env => start(path, [`https://127.0.0.1:${PORT}`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath, ...env }, folder);
-    let shop = openShop(stopsShop ? stop : {}), wasKilled = false, isDone = false;
+    let shop = openShop(breaksShop ? broken : {}), isDone = false;
     const restarted = (async () => {
       await shop.ready('Selling ').catch(() => {});
-      // A program that was killed has no code.
-      if (await shop.exit !== null || isDone) return;
-      wasKilled = true;
+      await shop.exit;
+      if (isDone) return;
       shop = openShop();
       await shop.ready('Selling ');
     })();
-    const first = buy(stopsShop ? {} : stop);
-    if (await first.exit === null) {
-      wasKilled = true;
-      assert.equal(await buy().exit, 0);
-    }
+    const from = performance.now();
+    if (await buy(breaksShop ? {} : broken).exit !== 0) assert.equal(await buy().exit, 0);
+    // Nobody has waited for a program that does not exist any more.
+    assert(performance.now() - from < 60_000, `at the change ${at}`);
     isDone = true;
     await shop.kill();
     await restarted;
     // The buyer has what it wanted, and it has paid once.
-    assert.deepEqual(readPurchases(join(folder, '.runtime/payments')).map(({ outcome, transaction }) => [outcome, transaction]), [
-      ['paid', node.published.at(-1).hash],
-    ], `before the change ${at}`);
-    assert.equal(node.published.length, before + 1, `before the change ${at}`);
-    if (!wasKilled) return at;
+    const purchases = readPurchases(join(folder, '.runtime/payments'));
+    assert.deepEqual([node.published.length, purchases.length], [before + 1, 1], `at the change ${at}`);
+    assert.equal(purchases[0].transaction, node.published.at(-1).hash);
+    // On a full disk, the wallet cannot always note that it has paid. It still gives the reply to the buyer.
+    if (purchases[0].outcome === 'open' && how === 'FULL_AT') unnoted += 1;
+    else assert.equal(purchases[0].outcome, 'paid', `at the change ${at}`);
+    assert(unnoted <= 2);
+    if (!existsSync(join(folder, 'broken'))) return at;
   }
 }
 
 test('a purchase survives the end of a program at any moment', { timeout: 600_000, concurrency: true }, t => Promise.all([
-  t.test('the buyer', async t => { assert(await stopEach(t, BUYER, false, 1) > 10); }),
-  t.test('a buyer of credits', async t => { assert(await stopEach(t, CREDITS, false, 1) > 10); }),
+  t.test('the buyer', async t => { assert(await breakEach(t, 'STOP_AT', BUYER, false, 1) > 10); }),
+  t.test('a buyer of credits', async t => { assert(await breakEach(t, 'STOP_AT', CREDITS, false, 1) > 10); }),
   // The shop has many changes, so this takes some of them. One is right after the payment counts as used.
-  t.test('the shop', async t => { assert(await stopEach(t, BUYER, true, 6) > 40); }),
+  t.test('the shop', async t => { assert(await breakEach(t, 'STOP_AT', BUYER, true, 6) > 40); }),
+]));
+
+test('a purchase survives a full disk at any moment', { timeout: 600_000, concurrency: true }, t => Promise.all([
+  t.test('of the buyer', async t => { assert(await breakEach(t, 'FULL_AT', BUYER, false, 1) > 7); }),
+  t.test('of a buyer of credits', async t => { assert(await breakEach(t, 'FULL_AT', CREDITS, false, 1) > 10); }),
+  t.test('of the shop', async t => { assert(await breakEach(t, 'FULL_AT', BUYER, true, 5) > 25); }),
 ]));
