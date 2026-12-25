@@ -2305,7 +2305,9 @@ export class ExactZenonClient {
             'buyer',
             'prepare_block_finished',
           );
-          askAhead?.([questionAboutPlasma(prepared), QUESTION_ABOUT_MOMENTUM]);
+          const priceNow = [questionAboutPlasma(prepared), QUESTION_ABOUT_MOMENTUM];
+          // The proof of work can take longer than a momentum. The first answers then only show that there is a new one.
+          askAhead?.(prepared.difficulty > 0 ? [...priceNow, ...priceNow, questionAboutAcknowledged(prepared)] : priceNow);
           await assertLegacyPreparedBlockDynamicPlasmaCompatible({
             zenon,
             sdk,
@@ -2575,6 +2577,7 @@ const QUESTION_ABOUT_MOMENTUM = Object.freeze(['ledger.getFrontierMomentum', []]
 const questionAboutPlasma = ({ address, blockType, toAddress, data }) => ['embedded.plasma.getRequiredPoWForAccountBlock', [{
   address: address.toString(), blockType, toAddress: toAddress.toString(), data: data.toString('base64'),
 }]];
+const questionAboutAcknowledged = ({ momentumAcknowledged: { height } }) => ['ledger.getMomentumsByHeight', [height, 1]];
 /** What the buyer and its SDK ask about the account that pays. */
 const questionsBeforeSigning = (address, block, checksBalance) => [
   ...checksBalance ? [
@@ -2588,8 +2591,7 @@ const questionAboutPayment = ({ transactionHash }) => ['ledger.getAccountBlockBy
 const questionAboutWaitingBlocks = ({ payer }) => ['ledger.getUnconfirmedBlocksByAddress', [payer, 0, UNCONFIRMED_PAGE_SIZE]];
 /** The price of the block belongs to one momentum only if that is the newest one before and after the question. */
 const questionsAboutPrice = ({ block }) => [
-  QUESTION_ABOUT_MOMENTUM, questionAboutPlasma(block), QUESTION_ABOUT_MOMENTUM,
-  ['ledger.getMomentumsByHeight', [block.momentumAcknowledged.height, 1]],
+  QUESTION_ABOUT_MOMENTUM, questionAboutPlasma(block), QUESTION_ABOUT_MOMENTUM, questionAboutAcknowledged(block),
 ];
 const questionsAboutPayer = preflight => [
   ['ledger.getAccountInfoByAddress', [preflight.payer]],

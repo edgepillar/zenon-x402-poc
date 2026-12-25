@@ -2,6 +2,7 @@
 // each momentum. A block that pays less waits until they fall again.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import * as sdk from 'znn-typescript-sdk';
 
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
@@ -55,6 +56,24 @@ test('a wallet signs again if the prices rise meanwhile', options, async t => {
   assert.equal(isHigher, true);
   assert(costOf(payment)[0] > PAYMENT);
   assert.equal((await settle(payment)).success, true);
+});
+
+test('after a proof of work, a wallet waits for the new price only once', options, async t => {
+  const { node, pay } = await openShop(t);
+  node.setPlasma(22_000);
+  let isLater = false;
+  node.answerAfter(async () => {
+    if (!isLater && node.rounds()[0][2]?.length === 5) {
+      // The node has said everything that the signature needs, and the proof of work takes longer than a momentum.
+      isLater = true;
+      node.advance(1);
+    }
+    await sleep(100);
+  });
+  const { payload: { transaction: { difficulty, momentumAcknowledged } } } = await pay();
+  assert(difficulty > 0);
+  assert(momentumAcknowledged.height < node.checkpoint().height);
+  assert.deepEqual(node.rounds()[0].map(({ length }) => length), [4, 1, 5, 5]);
 });
 
 test('the test wallet pays them too', options, async t => {
