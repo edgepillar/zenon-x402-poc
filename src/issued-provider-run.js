@@ -24,6 +24,8 @@ const PAUSE_MS = 5_000;
 const LONGEST_PAUSE_MS = 60_000;
 // Longer than the provider needs from the arrival of a payment until it sends it.
 const STUCK_MS = 30_000;
+// Usually the next momentum has a payment, and the observer is three momentums behind.
+const LOST_AFTER_MOMENTUMS = 12;
 // In a row. Together they take about half an hour.
 const FAILURES = 30;
 // The network has the payment or may still get it, so only time helps.
@@ -190,26 +192,41 @@ async function sellGrant({ directory, signal, report }) {
   const restored = (applicationMode, recovery) => ({
     applicationMode, recovery, funding: { ...funding, pendingObservationMode: 'JOURNAL_ONLY' },
   });
+  /** The first and the last momentum at which the observer waited for the payment. */
+  let awaited = null;
   const observe = end => observeIssuedFunding({
     // Nobody can pay an expired offer.
     profile, signal: end, waitMs: Infinity, acceptMs: expiresAt - Date.now(), attestationKey: createPrivateKey(read('attestation-key.pem')),
-    report: ({ status, height }) => report(`${status} at momentum ${height}`),
+    report({ status, height }) {
+      awaited = status === 'AWAITING_INCLUSION' ? { from: awaited?.from ?? height, height } : null;
+      report(`${status} at momentum ${height}`);
+    },
   });
   /**
    * Fails if the provider command has taken a payment and does not send it. That happens if an answer
-   * of the node gets lost meanwhile. The command then refuses the payment until it starts again.
+   * of the node gets lost meanwhile. The command then refuses the payment until it starts again. This also
+   * fails if the network has lost the payment again, together with a momentum that it has replaced.
    */
   async function untilStuck(end) {
     const journal = new SettlementJournal({ ...profile.journal, existingOnly: true });
-    for (let since; ; await sleep(PAUSE_MS, undefined, { signal: end })) {
+    for (let since, sent; ; await sleep(PAUSE_MS, undefined, { signal: end })) {
+      if (sent !== undefined) {
+        // The observer can have started long before the payment.
+        const first = Math.max(awaited?.from, sent.momentumAcknowledged.height);
+        if (awaited?.height > first + LOST_AFTER_MOMENTUMS) throw new Interruption('no momentum has the payment');
+        continue;
+      }
       let payment;
       // For a moment, the record of a new payment has no outcome yet.
       try { payment = readPayment(profile); } catch { /* The next look will show it. */ }
       if (payment?.publication === undefined) continue;
-      const { hash } = payment.publication.paymentPayload.payload.transaction;
-      const record = await journal.findByTransactionHash(hash).catch(() => null);
-      // From here on, the observer sees it.
-      if (ON_THE_NETWORK.includes(record?.evidenceState)) return new Promise(() => {});
+      const { transaction } = payment.publication.paymentPayload.payload;
+      const record = await journal.findByTransactionHash(transaction.hash).catch(() => null);
+      if (ON_THE_NETWORK.includes(record?.evidenceState)) {
+        // From here on, the observer sees it.
+        sent = transaction;
+        continue;
+      }
       since ??= performance.now();
       if (performance.now() - since > STUCK_MS) throw new Interruption('the provider took the payment but could not send it');
     }

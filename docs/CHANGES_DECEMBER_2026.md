@@ -344,7 +344,8 @@ two or more confirmations. But if the first momentum with a payment was replaced
 delivered, and the buyer had paid. The payment is then in another momentum. Or it is nowhere, because a node does not
 take back the blocks of a momentum that it removes. The facilitator now counts the confirmations from the new
 momentum, or sends the same payment again. A [test](../test/changed-momentum.test.mjs) covers both, and a buyer who
-uses the moment to pay somebody else with the same coins.
+uses the moment to pay somebody else with the same coins. A prepaid sale also sends its payment again if twelve
+momentums pass without it.
 
 **A shop can sell for any token.** The payment was made for every token of the network, but no test had tried
 another one than ZNN. It worked, also with 18 decimals. But the examples ignored `ZENON_ASSET`, the test

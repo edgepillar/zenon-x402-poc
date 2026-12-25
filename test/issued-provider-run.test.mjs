@@ -398,6 +398,24 @@ test('a sale goes on by itself after a lost answer, and after the end of the pro
   }));
 });
 
+test('a sale goes on after the network has lost its payment again', { timeout: 200_000 }, async t => {
+  const sale = await createShop(t), { node, setUp, run } = sale, buyer = createBuyer(sale);
+  await setUp();
+  const provider = run();
+  await provider.report('Waiting for the payment');
+  const before = node.checkpoint().height, payment = await buyer.prepare(await buyer.challenge());
+  assert.equal((await buyer.pay(payment)).statusCode, 202);
+  // The network replaces the momentum with the payment, and the new one does not have it.
+  node.fork(before, { loses: true });
+  const clock = setInterval(() => node.advance(1), 200);
+  t.after(() => clearInterval(clock));
+  await provider.report('Interrupted: no momentum has the payment');
+  await provider.report('Serving ');
+  assert.deepEqual(node.published.map(({ hash }) => hash), [payment.payload.transaction.hash]);
+  provider.kill('SIGTERM');
+  assert.deepEqual(await provider.exit, [0, '']);
+});
+
 test('a sale starts once more if another program takes the port in between', { timeout: 120_000 }, async t => {
   const { directory, origin, port, shop, setUp, run } = await createShop(t), other = createNetServer();
   t.after(() => other.close());
