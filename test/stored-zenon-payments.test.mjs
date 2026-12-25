@@ -174,6 +174,15 @@ test('a full disk costs no reply, and the wallet notes the payment later', async
   assert.deepEqual([outcomes(), wallet.signed], [['paid'], 2]);
 });
 
+test('goods without a receipt are paid if the network has the payment', async t => {
+  const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder });
+  const payment = await payments.createPaymentPayload(challengeOf(offer('1'))), outcomes = () => readPurchases(folder).map(({ outcome }) => outcome);
+  assert.deepEqual([await payments.delivered(payment), outcomes()], [false, ['open']]);
+  wallet.placeOf = async () => 'published';
+  assert.deepEqual([await payments.delivered(payment), outcomes()], [true, ['paid']]);
+  assert.equal(payments.unfinished(payment), null);
+});
+
 test('a program that ended before it had its turn holds nobody up', async t => {
   const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder });
   mkdirSync(folder);

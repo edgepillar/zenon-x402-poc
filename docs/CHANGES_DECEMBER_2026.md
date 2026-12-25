@@ -305,6 +305,34 @@ soon as it can. A shop whose disk filled up while it noted the payment as used a
 It now says that it could not settle yet, so the buyer sends the same payment again. The same
 [test](../test/stopped-programs.test.mjs) covers this.
 
+**A buyer does not wait for ever.** A program can give `createZenonFetch` a `signal` that ends a request,
+for example after ten seconds. If the reply had begun by then and stopped in the middle, the program waited
+for ever, because Node.js forgets the signal of a copied request. Now the signal of the program itself ends
+the reply. An endless reply of a shop that we built for this showed it.
+
+**A rude shop holds up nobody else.** That shop also refused payments without a receipt, sent offers that
+nobody can read, or gave its goods without a receipt. After a refusal without a receipt, the wallet did not
+know the outcome. It then sent the same payment to this address again and again, and purchases at other shops
+waited for up to 90 seconds. It now takes the reason in the new offer of the shop for the outcome. Goods
+without a receipt count as paid if the network has the payment.
+
+**No spelling of an address gets the goods for nothing.** We asked the shops of our pages for their report
+with 22 spellings of its address and with other methods. All shops with the versions on our pages, and our own
+servers, refused. But the page for sellers also allowed older official packages, and those before 2.29.0
+have two known faults of this kind. It now names 2.29.0 as the oldest one. A folder for our own trials still
+had such old packages, and nobody had noticed. The tests and the command for the public testnet now look at
+the version.
+
+**Buyers and shops may have different versions.** We let the versions of #963, #997, #1010 and #1016 buy
+from each other, in all 16 pairs, once with a payment for each request and once with credits. All of them
+worked. Then both sides stopped in the middle of a payment and went on with another version in the same
+folders, also with an older one. Every sale was completed with one payment, and so were nine prepaid sales
+that changed their version at three moments. There is one limit: a version before #1015 does not see what a newer one has
+spent, so after a step back, the limit for 24 hours starts anew.
+
+**A prepaid buyer waits for its provider.** The commands stopped if the provider did not answer, for example
+while somebody started it again. They now try for a minute. A payment and a request count only once.
+
 **Only the shop gets the payment.** If a web site sent a buyer on to a shop with a redirect, our buyers
 took the offer of the shop, but then asked the first site again, now with the payment. That site could
 use the payment at the shop, and the buyer had paid for nothing. `createZenonFetch` now takes the

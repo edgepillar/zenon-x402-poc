@@ -64,8 +64,11 @@ app.get('/report', (request, response) => { response.json({ report: '...' }); })
 
 If your shop already takes USDC, add ZNN as a second offer. Each buyer pays with what their
 wallet has. This shop offers both on their testnets. It also needs the package `@x402/evm`.
-You can keep an older version of the official packages. The tests run the programs of these
-pages with 2.35.0 and again with 2.23.0, and the types of this repository fit both.
+You can keep an older version of the official packages, but not one before 2.29.0. Those let
+some requests pass without a payment: with Fastify a [complete address](https://github.com/x402-foundation/x402/pull/3577)
+in the first line, and everywhere the [method `HEAD`](https://github.com/x402-foundation/x402/pull/3796),
+for which your shop does its work but sends no content. The tests run the programs of these pages
+with 2.35.0 and again with 2.23.0, and the types of this repository fit both.
 
 ```js
 import express from 'express';
@@ -316,7 +319,8 @@ and requests at the same moment.
 [Another test](../test/official-packages.test.mjs) runs the Express program of this page as
 it stands. Its buyer is the program of the [page for buyers](OFFICIAL_X402_CLIENT.md). It also
 runs shops with the official adapters for Hono and Fastify, a buyer with the one for axios, and
-three shops behind a proxy. A [third test](../test/official-next.test.mjs) builds the shop for
+three shops behind a proxy. It asks these shops for their report with 22 spellings of its address
+and other methods, and none of them gives it away. A [third test](../test/official-next.test.mjs) builds the shop for
 Next.js, starts it behind a proxy, and lets another route of it buy there. They use version 2.35.0
 of the official packages. All of this except Next.js
 [runs again](../test/older-official-packages.test.mjs) with 2.23.0. A real payment is not part of

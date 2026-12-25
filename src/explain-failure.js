@@ -38,6 +38,7 @@ const SENTENCES = new Map([
   [({ path }) => `The file ${path} is missing`, ['ENOENT']],
   [({ path }) => `The file ${path} exists already`, ['EEXIST']],
   [({ message }) => message, ['spending_limit']],
+  ['The shop is on another Zenon network than this wallet', ['operator_trusted_profile_mismatch']],
   [({ cause }) => `This wallet cannot pay the offer of the shop${cause === undefined ? '' : `: ${cause.message}`}`, ['malformed_requirements']],
 ].flatMap(([sentence, codes]) => codes.map(code => [code, sentence])));
 

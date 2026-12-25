@@ -8,7 +8,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 import * as sdk from 'znn-typescript-sdk';
 
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
-import { makePaymentRequired } from '../src/x402-wire.js';
+import { encodeB64Json, makePaymentRequired } from '../src/x402-wire.js';
 import { ExactZenonClient } from '../src/zenon-payment.js';
 import { selectOperatorTrustedTestnetPolicy } from '../src/zenon/operator-trusted-testnet-profile.js';
 import {
@@ -72,6 +72,19 @@ test('a challenge is paid once, and a failed attempt can be repeated', async () 
   assert.deepEqual(attempts.map(({ status }) => status).sort(), ['fulfilled', 'rejected']);
   await assert.rejects(client.createPaymentPayload(challenge), { message: 'exact_zenon_challenge_already_paid' });
   assert.equal(asked.length, 2);
+});
+
+test('the wallet learns why a server refused, also without a receipt', async () => {
+  const { client, wallet } = createClient(), outcomes = [], http = new x402HTTPClient(client);
+  wallet.finish = async (...values) => { outcomes.push(values[1]); };
+  const payment = await client.createPaymentPayload(challengeFor('first'));
+  const answer = headers => http.processPaymentResult(payment, name => headers[name], 402);
+  const refusal = { ...challengeFor('first'), error: 'insufficient_funds' };
+  await answer({ 'PAYMENT-REQUIRED': encodeB64Json(refusal) });
+  await answer({});
+  const receipt = { success: false, transaction: '', network, errorReason: 'settlement_pending' };
+  await answer({ 'PAYMENT-RESPONSE': encodeB64Json(receipt), 'PAYMENT-REQUIRED': encodeB64Json(refusal) });
+  assert.deepEqual(outcomes, [{ success: false, errorReason: 'insufficient_funds' }, undefined, receipt]);
 });
 
 test('the official client pays the provider command', { timeout: 300_000 }, async t => {

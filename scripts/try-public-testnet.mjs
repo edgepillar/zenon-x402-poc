@@ -45,8 +45,10 @@ if (!existsSync(first('wallet.txt')) || !existsSync(first('tls-cert.pem'))) {
   print('Run "node examples/first-payment.mjs" first. This command uses its wallet.');
   process.exit(1);
 }
-if (!existsSync(PACKAGES)) {
-  print('Install the official packages first: npm ci --ignore-scripts --prefix test-support/official-packages');
+const versionOf = file => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {});
+const { dependencies: { '@x402/core': WANTED } } = versionOf(join(PACKAGES, '..', 'package.json'));
+if (versionOf(join(PACKAGES, '@x402', 'core', 'package.json')).version !== WANTED) {
+  print(`Install version ${WANTED} of the official packages first: npm ci --ignore-scripts --prefix test-support/official-packages`);
   process.exit(1);
 }
 
@@ -158,7 +160,7 @@ async function attempt(way, page, run, check = () => {}) {
 
 const commit = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).stdout?.trim() || null;
 const record = {
-  at: new Date().toISOString(), commit, node: process.versions.node, network: 'zenon:testnet', chain: chainProfile,
+  at: new Date().toISOString(), commit, node: process.versions.node, x402: WANTED, network: 'zenon:testnet', chain: chainProfile,
   payer: buyer.address, payTo: seller.address, amount: PRICE, ways: results,
 };
 

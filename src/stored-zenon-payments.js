@@ -275,6 +275,16 @@ export class StoredZenonPayments {
     } finally { this.#inUse.delete(path); }
   }
 
+  /**
+   * The seller has delivered, but its receipt is missing or unreadable. A proxy may have removed it.
+   * Returns whether the network has the payment, which is an outcome too.
+   */
+  async delivered(payment) {
+    if (await this.#placeOf(payment) !== 'published') return false;
+    await this.finish(payment, { success: true, transaction: payment.payload.transaction.hash, network: payment.accepted.network });
+    return true;
+  }
+
   /** Before that, the wallet signs no other payment. If the program ends, the next one uses the same payment again. */
   async #writeOutcomes() {
     for (const [path, outcome] of this.#unwritten) {

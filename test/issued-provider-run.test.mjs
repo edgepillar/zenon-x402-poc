@@ -268,6 +268,36 @@ test('a sale continues when the provider stopped before or during the payment', 
   assert.equal(node.published.length, 1);
 });
 
+test('a buyer waits while somebody starts the provider again', { timeout: 120_000 }, async t => {
+  const { node, directory, shop, buy, setUp, run } = await createShop(t), wallet = join(directory, 'wallet');
+  await setUp({ buyer: JSON.parse(await buy('create', wallet)) });
+  let provider = run();
+  await provider.report('Waiting for the payment');
+  node.hold(true);
+  const bought = buy('buy', wallet, join(shop, 'offer.json'), PRICE);
+  while (node.published.length === 0) await sleep(20, undefined, { signal: t.signal });
+  provider.kill('SIGKILL');
+  await provider.exit;
+  // Now nobody answers at its address.
+  await sleep(6_000);
+  node.hold(false);
+  provider = run();
+  await provider.report('The payment has too few confirmations');
+  node.advance(10);
+  assert.match(await bought, /^The provider does not answer\. Trying again\n[^]*^Bought 100 requests\. 100 are left$/m);
+
+  // The same holds for the requests.
+  provider.kill('SIGTERM');
+  await provider.exit;
+  const used = buy('use', wallet, '2');
+  await sleep(2_000);
+  provider = run();
+  assert.match(await used, /^The provider does not answer\. Trying again\nrequest\.1 [^]*^request\.2 /m);
+  provider.kill('SIGTERM');
+  assert.deepEqual(await provider.exit, [0, '']);
+  assert.equal(node.published.length, 1);
+});
+
 test('a payment that never left the provider is sent after a restart, but not for an expired offer', { timeout: 300_000 }, async t => {
   for (const expires of [false, true]) {
     const sale = await createShop(t), { node, shop, setUp, run } = sale, buyer = createBuyer(sale);

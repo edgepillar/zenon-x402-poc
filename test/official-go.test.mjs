@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
+import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { ROOT, createLab, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
@@ -51,6 +52,8 @@ test('a shop with the official Go package sells for ZNN', {
   writeFileSync(join(folder, 'main.go'), programs[1].replace('{Accepts:', `{Description: ${JSON.stringify(UNUSUAL_TEXT)}, Accepts:`));
   const shop = start();
   await buyReport(lab, `https://127.0.0.1:${PORT}/report?city=Z%C3%BCrich&tag=a%26b`, PRICE);
+
+  await assertNothingIsFree(lab, Number(PORT));
 
   // A proxy adds TLS to the same shop. The page shows another last line for it.
   shop.kill();
