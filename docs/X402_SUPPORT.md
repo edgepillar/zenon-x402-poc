@@ -5,7 +5,9 @@ today. Everything here is limited to the testnet.
 
 **Test** means that a test of this repository runs it after every change, with a synthetic Zenon
 node. The tests use the versions 2.35.0 and 2.23.0 of the official packages for JavaScript, 2.32.0
-for Python and 2.35.0 for Go. The payments on the public testnet used 2.23.0 for JavaScript.
+for Python and 2.35.0 for Go. The payments on the public testnet used 2.23.0 for JavaScript, and
+[a later one](https://explorer.testnet.zenon.info/transaction/1f80099d020d25bcaf22f3e538afd282f943a24b4cfcdbda0bdb5f3f91c6f6b1)
+used 2.35.0.
 
 **Paid** leads to a transaction on the public testnet, made with free coins on 23 December 2026.
 

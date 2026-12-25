@@ -206,6 +206,11 @@ their servers need.
 The proxy should wait about 30 seconds longer than `maxTimeoutSeconds` for a reply. nginx gives
 up after 60 seconds, unless you change `proxy_read_timeout`.
 
+Offers and payments travel in headers. An offer has about 0.7 KB and a payment 2 KB, and both grow with
+the address, the description and extensions. nginx takes 4 or 8 KB from your server and 8 KB from a
+buyer. If your addresses have more than 2,000 letters, raise `proxy_buffer_size` and
+`large_client_header_buffers`.
+
 ## What you have sold
 
 This shows the sales of each day. Start it in the folder of your shop:

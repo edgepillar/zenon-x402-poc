@@ -21,6 +21,7 @@ import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trus
 import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 
 const ENOUGH = 12; // The Plasma of one payment at the lowest price.
+const AT_ONCE = 50; // If the command stops, the network has the transfers so far.
 const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/', FAUCET = 'https://faucet.zenonhub.io/';
 
 // The SDK writes a few lines for each connection. Only our own lines matter here.
@@ -67,12 +68,19 @@ async function showWallet(amount) {
   print(`Address: ${wallet.address}`);
 
   let status = await wallet.status();
-  for (; status.waiting.length > 0; status = await wallet.status()) {
-    const { waiting } = status, sums = Map.groupBy(waiting, ({ coin }) => coin);
-    const shown = [...sums].map(([coin, transfers]) => showCoins(transfers.reduce((sum, { amount: value }) => sum + value, 0n), coin));
+  for (; status.waiting.length + status.hidden.length > 0; status = await wallet.status()) {
+    const { waiting, hidden } = status;
+    if (waiting.length === 0) {
+      print(`At least ${hidden.length} transfers of other tokens wait and can hide coins. Receiving ${AT_ONCE} of them. This can take a few minutes`);
+      await wallet.receive(...hidden.slice(0, AT_ONCE));
+      continue;
+    }
+    const sums = Map.groupBy(waiting, ({ coin }) => coin);
+    const shown = Object.keys(status.balance).filter(coin => sums.has(coin))
+      .map(coin => showCoins(sums.get(coin).reduce((sum, { amount: value }) => sum + value, 0n), coin));
     const number = waiting.length > shown.length ? ` in ${waiting.length} transfers` : '';
     print(`Receiving ${shown.join(' and ')}${number}. This can take ${waiting.length > 10 ? 'a few minutes' : 'a minute'}`);
-    await wallet.receive(...waiting.map(({ hash }) => hash));
+    await wallet.receive(...waiting.slice(0, AT_ONCE).map(({ hash }) => hash));
   }
   if (amount > 0n) {
     if (status.balance.QSR < amount) throw new Error(`The wallet has only ${showCoins(status.balance.QSR, 'QSR')}`);

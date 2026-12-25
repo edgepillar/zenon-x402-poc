@@ -130,9 +130,12 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
         known => [known.tokenStandard, { token: known, balance: String(balanceOf(account, known.tokenStandard)) }],
       )),
     }),
-    'ledger.getUnreceivedBlocksByAddress': ([account]) => {
-      const list = empty ? transfersTo(account).filter(transfer => !isReceived(transfer)) : [];
-      return { count: list.length, list, more: false };
+    // A real node looks at no more than 500 transfers, in the order of their hashes.
+    'ledger.getUnreceivedBlocksByAddress': ([account, page, size]) => {
+      if (page >= 10 || size > 50) return new Error('page index or page size parameter is too big');
+      const all = empty ? transfersTo(account).filter(transfer => !isReceived(transfer)).sort((a, b) => (a.hash < b.hash ? -1 : 1)) : [];
+      const list = all.slice(0, 500);
+      return { count: list.length, list: list.slice(page * size, (page + 1) * size), more: all.length >= 500 };
     },
     'ledger.getUnconfirmedBlocksByAddress': ([account]) => {
       const list = published.filter(sent => sent.address === account && !isIncluded(sent));

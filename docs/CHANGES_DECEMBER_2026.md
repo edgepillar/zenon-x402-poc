@@ -305,6 +305,17 @@ soon as it can. A shop whose disk filled up while it noted the payment as used a
 It now says that it could not settle yet, so the buyer sends the same payment again. The same
 [test](../test/stopped-programs.test.mjs) covers this.
 
+**Worthless tokens no longer hide the coins of a seller.** Anyone can send tokens of their own to any address.
+The test wallet looked only at the first 50 waiting transfers and left out unknown tokens. So 50 worthless
+transfers could make it say that nothing waits, although a shop had sold a lot. It now looks at all 500 that
+a node shows, takes the largest first, and receives the worthless ones if they hide the rest. In a trial it
+found 30 sales behind 700 such transfers.
+
+**No changed payment is good for anything.** We changed every field of a good payment, and of the offer
+that it is for, in every way that we could think of. The facilitator refused all of these payments with a
+reason, and none of them reached the network. A [test](../test/broken-payments.test.mjs) repeats this. The
+facilitator command now also answers 400 instead of 500 if its caller sends something else than a payment.
+
 **A buyer does not wait for ever.** A program can give `createZenonFetch` a `signal` that ends a request,
 for example after ten seconds. If the reply had begun by then and stopped in the middle, the program waited
 for ever, because Node.js forgets the signal of a copied request. Now the signal of the program itself ends

@@ -3,6 +3,8 @@ import { createServer } from 'node:http';
 const OPERATIONS = new Map([['/verify', 'verify'], ['/settle', 'settle']]);
 const MAXIMUM_BODY_BYTES = 65_536;
 
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
 async function readBody(request) {
   const chunks = [];
   let length = 0;
@@ -35,9 +37,8 @@ export function createFacilitatorServer(facilitator) {
       return;
     }
     let paymentPayload, paymentRequirements;
-    try {
-      ({ paymentPayload, paymentRequirements } = JSON.parse(await readBody(request)));
-    } catch {
+    try { ({ paymentPayload, paymentRequirements } = JSON.parse(await readBody(request))); } catch { /* The next line answers. */ }
+    if (!isObject(paymentPayload) || !isObject(paymentRequirements)) {
       reply(400, { error: 'invalid_request' });
       return;
     }

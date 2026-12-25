@@ -9,7 +9,8 @@ const PREPARE_MS = 10 * 60_000; // It contains the proof of work.
 const INCLUDE_MS = 3 * 60_000; // Usually the next momentum does it, after ten seconds.
 const TRIES = 3; // For a node that does not answer.
 const PAUSE_MS = 1_000;
-const WAITING_TRANSFERS = 50;
+// A node shows waiting transfers in pages of this size, and only so many pages.
+const PAGE_SIZE = 50, PAGES = 10;
 const COINS = { ZNN: sdk.ZNN_ZTS.toString(), QSR: sdk.QSR_ZTS.toString() };
 const connections = new SeparateSdkConnections();
 
@@ -76,26 +77,40 @@ export class ZenonTestWallet {
     });
   }
 
+  /** All the transfers that a node shows, and whether there can be more. */
+  async #readWaiting(ledger, ask) {
+    const address = this.#keyPair.getAddress(), transfers = new Map();
+    for (let page = 0; page < PAGES; page += 1) {
+      const { list, count, more } = await ask(
+        'getUnreceivedBlocksByAddress', () => ledger.getUnreceivedBlocksByAddress(address, page, PAGE_SIZE),
+      );
+      for (const { hash, amount, tokenStandard } of list) {
+        const token = tokenStandard.toString(), coin = Object.keys(COINS).find(name => COINS[name] === token);
+        transfers.set(hash.toString(), { hash: hash.toString(), amount, coin });
+      }
+      if ((page + 1) * PAGE_SIZE >= count) return { transfers: [...transfers.values()], isFull: more };
+    }
+    return { transfers: [...transfers.values()], isFull: true };
+  }
+
   /**
    * What the wallet can spend, the QSR that is fused for it, and the transfers of these two
-   * coins that still wait. Anyone can make another token and send it, so those do not count.
+   * coins that still wait, the largest first. Anyone can make another token and send it, so those do
+   * not count. But a node shows only 500 transfers, and so many worthless ones can hide the others.
+   * Then `hidden` contains them, and the wallet has to receive them to see the rest.
    */
   status() {
     return this.#connect(async ({ ledger, embedded }, ask) => {
       const address = this.#keyPair.getAddress();
       const { balanceInfoMap } = await ask('getAccountInfoByAddress', () => ledger.getAccountInfoByAddress(address));
-      const { list } = await ask(
-        'getUnreceivedBlocksByAddress', () => ledger.getUnreceivedBlocksByAddress(address, 0, WAITING_TRANSFERS),
-      );
+      const { transfers, isFull } = await this.#readWaiting(ledger, ask);
       const { qsrAmount } = await ask('getPlasma', () => embedded.plasma.get(address));
-      const balance = {}, waiting = [];
-      for (const [name, token] of Object.entries(COINS)) {
-        balance[name] = balanceInfoMap[token]?.balance ?? 0n;
-        for (const { hash, amount, tokenStandard } of list) {
-          if (tokenStandard.toString() === token) waiting.push({ hash: hash.toString(), amount, coin: name });
-        }
-      }
-      return { balance, waiting, fused: qsrAmount };
+      return {
+        balance: Object.fromEntries(Object.entries(COINS).map(([name, token]) => [name, balanceInfoMap[token]?.balance ?? 0n])),
+        waiting: transfers.filter(({ coin }) => coin !== undefined).sort((a, b) => Number(b.amount - a.amount)),
+        hidden: isFull ? transfers.filter(({ coin }) => coin === undefined).map(({ hash }) => hash) : [],
+        fused: qsrAmount,
+      };
     });
   }
 

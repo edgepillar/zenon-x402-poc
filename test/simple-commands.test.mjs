@@ -289,7 +289,9 @@ test('the first payment needs only coins from the faucet', { timeout: 120_000 },
   let account;
   const output = await pay(line => {
     [account = undefined] = /z1\w{38}/.exec(line) ?? [account];
-    if (line === 'Waiting for the coins') for (const amount of ['5', '1050000000']) node.give(account, amount);
+    if (line === 'Waiting for the coins') node.give(account, '5');
+    // These are not enough.
+    if (line.startsWith('Receiving 0.00000005 ZNN')) node.give(account, '1050000000');
   });
   assert.deepEqual(output.filter(line => /^(Receiving|The wallet has|Paying)/.test(line)).map(line => line.split(/ for |\. /)[0]), [
     'Receiving 0.00000005 ZNN', 'Receiving 10.5 ZNN', 'The wallet has 10.50000005 ZNN', 'Paying 0.001 ZNN',

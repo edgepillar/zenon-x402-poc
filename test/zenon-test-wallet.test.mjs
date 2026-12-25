@@ -22,7 +22,7 @@ test('the test wallet receives transfers of its token and gives up on a silent n
   };
   assert.throws(() => new ZenonTestWallet({ ...settings, mnemonic: 'no words' }), { message: 'mnemonic_invalid' });
   const wallet = new ZenonTestWallet(settings);
-  assert.deepEqual(await wallet.status(), { balance: { ZNN: 0n, QSR: 0n }, waiting: [], fused: 0n });
+  assert.deepEqual(await wallet.status(), { balance: { ZNN: 0n, QSR: 0n }, waiting: [], hidden: [], fused: 0n });
 
   node.pause(true);
   await assert.rejects(wallet.status(), { code: 'live_rpc_read_timeout' });
@@ -41,7 +41,7 @@ test('the test wallet receives transfers of its token and gives up on a silent n
   assert.equal(received, false);
   node.hold(false);
   await receiving;
-  assert.deepEqual(await wallet.status(), { balance: { ZNN: 7n, QSR: 0n }, waiting: [], fused: 0n });
+  assert.deepEqual(await wallet.status(), { balance: { ZNN: 7n, QSR: 0n }, waiting: [], hidden: [], fused: 0n });
 
   // Several blocks build on each other. None of them waits for the momentum of the one before.
   for (const amount of ['1', '2', '3']) node.give(wallet.address, amount);
@@ -53,6 +53,16 @@ test('the test wallet receives transfers of its token and gives up on a silent n
   ]);
   node.hold(false);
   await all;
-  assert.deepEqual(await wallet.status(), { balance: { ZNN: 13n, QSR: 0n }, waiting: [], fused: 0n });
+  assert.deepEqual(await wallet.status(), { balance: { ZNN: 13n, QSR: 0n }, waiting: [], hidden: [], fused: 0n });
   await wallet.receive();
+
+  // Somebody sends so many worthless tokens that the node shows nothing else. It lists them by their hashes.
+  const worthless = sdk.TokenStandard.fromCore(Buffer.alloc(10, 7)).toString();
+  for (let index = 0; index < 120; index += 1) node.give(wallet.address, '1', worthless);
+  for (const amount of ['4', '6', '5']) node.give(wallet.address, amount);
+  const { waiting, hidden } = await wallet.status();
+  assert.deepEqual([waiting.map(({ amount }) => amount), hidden], [[6n, 5n, 4n], []]);
+  for (let index = 0; index < 400; index += 1) node.give(wallet.address, '1', worthless);
+  const full = await wallet.status();
+  assert.equal(full.waiting.length + full.hidden.length, 500);
 });
