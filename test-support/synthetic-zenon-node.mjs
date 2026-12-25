@@ -1,9 +1,10 @@
 // A synthetic Zenon node for the native tests. Every account has one deposit and Plasma.
 // On an `empty` chain it has neither, so each block needs a small proof of work. The node
 // takes the transactions that a real node would take, and includes each in the next momentum. Like
-// a real node, it finds a block by its hash only after that, and it has one block for each height
-// of an account. Nothing leaves this computer.
-import { createHash } from 'node:crypto';
+// a real node, it finds a block by its hash only after that, it has one block for each height of an
+// account, and it tells who follows an account about each block of it in a momentum. Nothing leaves
+// this computer.
+import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:https';
 import { WebSocketServer } from 'ws';
 
@@ -27,7 +28,7 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
   const { provenance } = PUBLIC_TESTNET_EPOCHS.find(({ chainProfile }) => chainProfile.genesisMomentumHash === zenonChain.genesisMomentumHash)
     ?? { provenance: OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE };
   const known = [ZERO_HASH, zenonChain.genesisMomentumHash, provenance.observationHash];
-  const published = [], included = new Map(), gifts = [];
+  const published = [], included = new Map(), gifts = [], followers = new Set();
   // Dynamic Plasma starts with its lowest prices. Each entry is good from its height on.
   const prices = [{ from: PRICES_FROM, fusionPrice: LOWEST_PRICE, workPrice: LOWEST_PRICE }];
   const pricesAt = height => prices.findLast(({ from }) => from <= height);
@@ -145,7 +146,7 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     // A momentum passes until the next question.
     'embedded.plasma.get': ([account]) => {
       const answer = { currentPlasma: plasmaAt(account, frontier), maxPlasma: plasmaOf(account), qsrAmount: String(fusedBy(account)) };
-      frontier += 1;
+      moveTo(frontier + 1);
       return answer;
     },
     'embedded.plasma.getRequiredPoWForAccountBlock': ([wanted]) => {
@@ -219,10 +220,18 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
       const found = published.find(transaction => transaction.hash === hash);
       if (found === undefined) return gifts.find(transfer => transfer.hash === hash) ?? null;
       if (isIncluded(found)) return withDetails(found);
-      if (!held) frontier = included.get(hash) ?? frontier + 1;
+      if (!held) moveTo(included.get(hash) ?? frontier + 1);
       return null;
     },
   };
+  function moveTo(height) {
+    const news = published.filter(({ hash }) => included.get(hash) > frontier && included.get(hash) <= height);
+    frontier = height;
+    for (const { account, tell } of followers) {
+      const own = news.filter(({ address }) => address === account);
+      if (own.length > 0) tell(own);
+    }
+  }
   /** The next momentum takes the blocks that wait, if they pay its prices. */
   function include() {
     if (held) return;
@@ -235,12 +244,14 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     published,
     /** Sends coins to an account, as a faucet does. */
     give(recipient, value, tokenStandard = asset) { gifts.push(gift(recipient, value, tokenStandard)); },
-    advance(momentums) { frontier += momentums; },
+    advance(momentums) { moveTo(frontier + momentums); },
+    /** `tell` gets the blocks of the account that a new momentum has. */
+    follow(account, tell) { followers.add({ account, tell }); },
     setBalance(value) { balance = value; },
     setPlasma(value) { plasma = value; },
     /** Many blocks raise these prices, up to ten percent with each momentum. The next one has the new prices. */
     setPrices(fusionPrice, workPrice = fusionPrice) {
-      frontier += 1;
+      moveTo(frontier + 1);
       prices.push({ from: frontier, fusionPrice, workPrice });
       include();
     },
@@ -306,6 +317,16 @@ export async function startNode(t, { key, cert }, { requirement, dynamicPlasma =
   t.after(() => sockets.close());
   const rounds = [];
   let paused = false, wait, asks = 0, loss = null;
+  /** The answer to `ledger.subscribe`, and what happens after it. The programs only follow accounts. */
+  function subscribe(socket, { id, params: [kind, account] }) {
+    const subscription = `0x${randomBytes(16).toString('hex')}`, send = message => socket.send(JSON.stringify({ jsonrpc: '2.0', ...message }), () => {});
+    if (kind !== 'accountBlocksByAddress') return [{ jsonrpc: '2.0', id, error: { code: -32_601, message: `the subscription ${kind} does not exist/is not available` } }];
+    return [{ jsonrpc: '2.0', id, result: subscription }, () => chain.follow(account, blocks => {
+      if (paused) return;
+      const result = blocks.map(({ blockType, hash, height, address, toAddress, fromBlockHash: fromHash }) => ({ blockType, hash, height, address, toAddress, fromHash }));
+      send({ method: 'ledger.subscription', params: { subscription, result } });
+    })];
+  }
   sockets.on('connection', socket => {
     const asked = [];
     let answered = true;
@@ -314,16 +335,18 @@ export async function startNode(t, { key, cert }, { requirement, dynamicPlasma =
       if (paused) { socket.terminate(); return; }
       if (answered) asked.push([]);
       answered = false;
-      asked.at(-1).push(JSON.parse(message).method);
+      const question = JSON.parse(message);
+      asked.at(-1).push(question.method);
       asks += 1;
       const lost = loss?.which === asks || loss?.which === asked.at(-1).at(-1) ? loss : null;
       if (lost !== null) loss = null;
       if (lost?.arrives === false) return lost.closes ? socket.terminate() : undefined;
-      const answer = chain.answer(message);
+      const [answer, next] = question.method === 'ledger.subscribe' ? subscribe(socket, question) : [chain.answer(message)];
       if (lost !== null) return lost.closes ? socket.terminate() : undefined;
       if (wait !== undefined) await wait();
       answered = true;
-      socket.send(answer);
+      socket.send(typeof answer === 'string' ? answer : JSON.stringify(answer));
+      next?.();
     });
   });
   return {
