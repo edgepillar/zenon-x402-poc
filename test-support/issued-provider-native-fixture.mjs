@@ -84,7 +84,7 @@ function deepFreeze(value) {
 const ATTESTOR = ed25519();
 const CAPABILITY = ed25519();
 export const CAPABILITY_PUBLIC_KEY = CAPABILITY.publicKey;
-const PAYER = withKey(17, key => key.getAddress().toString());
+export const PAYER = withKey(17, key => key.getAddress().toString());
 export const PAYER_KEY = F({
   privateKey: privateKey(17), publicKey: withKey(17, key => Buffer.from(key.getPublicKey()).toString('base64')),
 });
@@ -282,7 +282,10 @@ export async function assertCleanClose(application, port) {
   await assertPortReleased(port);
 }
 
-export function signedPayment(challenge) {
+/** The synthetic node says which place the next block of the payer has. Without a node, any place is good. */
+export function signedPayment(challenge, {
+  height = 1, previousHash = sdk.EMPTY_HASH.toString(), momentumAcknowledged = { height: 1, hash: sha256('synthetic acknowledged') },
+} = {}) {
   const accepted = challenge.accepts[0], intentDigest = paymentIntentDigest(challenge, accepted);
   const transaction = withKey(17, key => {
     const block = sdk.AccountBlockTemplate.send(
@@ -290,8 +293,10 @@ export function signedPayment(challenge) {
     );
     block.chainIdentifier = Number(CHAIN.chainIdentifier);
     block.address = key.getAddress();
-    block.height = 1;
-    block.momentumAcknowledged = new sdk.HashHeight(sdk.Hash.digest(Buffer.from('synthetic acknowledged')), 1);
+    block.height = height;
+    block.previousHash = sdk.Hash.parse(previousHash);
+    block.momentumAcknowledged = new sdk.HashHeight(sdk.Hash.parse(momentumAcknowledged.hash), momentumAcknowledged.height);
+    block.fusedPlasma = 23_176; // 21,000 for the block and 68 for each byte of its data.
     block.data = Buffer.from(intentDigest, 'hex');
     block.nonce = '0000000000000000';
     block.publicKey = key.getPublicKey();

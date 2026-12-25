@@ -9,6 +9,9 @@
  * owner.
  */
 
+// Dynamic Plasma counts its prices in thousandths. They never fall below one, and rise by ten percent at most.
+const LOWEST_PRICE = 1_000, MARGIN = 1.25, DIFFICULTY_OF_PLASMA = 1_500;
+
 export const LIVE_RUNTIME_ERROR_CODES = Object.freeze({
   POISONED: 'live_runtime_poisoned_restart_required',
   READ_TIMEOUT: 'live_rpc_read_timeout',
@@ -251,12 +254,31 @@ async function answerWithin(timeoutMs, answer, lost) {
 }
 
 /**
+ * The SDK pays what a block costs at the lowest price of Dynamic Plasma. When the network is busy, this
+ * pays the prices of the newest `momentum`, and a quarter more, because they can rise with each momentum
+ * until one takes the block. Fused Plasma that is enough for now is enough: a proof of work would take
+ * longer than the next momentum.
+ */
+function pricedAdvice(advice, { version, nextFusionPrice, nextWorkPrice }) {
+  if (version !== 2 || (nextFusionPrice === LOWEST_PRICE && nextWorkPrice === LOWEST_PRICE)) return advice;
+  const { basePlasma, availablePlasma } = advice, safePrice = nextFusionPrice * MARGIN;
+  const fusedFor = price => Math.ceil(basePlasma * price / LOWEST_PRICE);
+  // Without a proof of work, the SDK fuses `basePlasma`.
+  if (availablePlasma >= fusedFor(nextFusionPrice)) {
+    return { availablePlasma, basePlasma: Math.min(availablePlasma, fusedFor(safePrice)), requiredDifficulty: 0 };
+  }
+  const missing = basePlasma - Math.floor(availablePlasma * LOWEST_PRICE / safePrice);
+  return { availablePlasma, basePlasma, requiredDifficulty: Math.ceil(missing * nextWorkPrice * MARGIN / LOWEST_PRICE) * DIFFICULTY_OF_PLASMA };
+}
+
+/**
  * An SDK client that shares nothing with others. It also fails at once when its connection
  * cannot open or ends, which the SDK does not notice. `lostConnection` then has the error, for
  * callers that see only that something failed.
  */
 function openSeparateClient({ Zenon }) {
   const zenon = new Zenon(), { initialize, prepareBlock } = Zenon.prototype;
+  let newestMomentum;
   zenon.initialize = (url, timeoutMs, options) => {
     const opening = Reflect.apply(initialize, zenon, [url, timeoutMs, options]), { client } = zenon, { sendRequest } = client;
     const lost = new Promise((_, reject) => {
@@ -267,13 +289,18 @@ function openSeparateClient({ Zenon }) {
       client._wsRpc2Client.on('error', end).on('close', end);
     });
     lost.catch(() => {}); // Whoever waits for an answer sees it.
-    client.sendRequest = (...question) => answerWithin(timeoutMs, Reflect.apply(sendRequest, client, question), lost);
+    client.sendRequest = async (...question) => {
+      const answer = await answerWithin(timeoutMs, Reflect.apply(sendRequest, client, question), lost);
+      if (question[0] === 'ledger.getFrontierMomentum') newestMomentum = answer;
+      return answer;
+    };
     return Promise.race([opening, lost]);
   };
   // The SDK prepares every block with its shared client. It asks for that client before anything else can run.
   zenon.prepareBlock = (...block) => {
-    const { getInstance } = Zenon;
-    Zenon.getInstance = () => zenon;
+    const { getInstance } = Zenon, { plasma } = zenon.embedded;
+    const priced = { getRequiredPoWForAccountBlock: async wanted => pricedAdvice(await plasma.getRequiredPoWForAccountBlock(wanted), newestMomentum) };
+    Zenon.getInstance = () => ({ ledger: zenon.ledger, embedded: { plasma: priced } });
     try { return Reflect.apply(prepareBlock, zenon, block); } finally { Zenon.getInstance = getInstance; }
   };
   return zenon;

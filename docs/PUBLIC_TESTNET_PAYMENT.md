@@ -58,6 +58,10 @@ of work and leave at once. 12 QSR are enough for one payment at a time:
 node examples/wallet.mjs fuse 12
 ```
 
+When many transactions want into each momentum, the network raises the price. The wallets of this
+repository then pay the higher price. If the fused QSR are not enough for it, they add a proof of work
+for the rest.
+
 ## The proof of work
 
 A payment without fused Plasma needs about 35 million tries on average. All processors but one

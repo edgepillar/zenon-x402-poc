@@ -55,17 +55,17 @@ test('the test wallet receives and fuses once, whichever answer is lost', option
   const wallet = new ZenonTestWallet({
     mnemonic: ZenonTestWallet.createMnemonic(), policy, chainProfile, rpcUrl: node.rpcUrl, rpcTimeoutMs: RPC_TIMEOUT,
   });
-  const qsr = sdk.QSR_ZTS.toString();
+  const qsr = sdk.QSR_ZTS.toString(), amount = 1_000_000_000n; // The network fuses 10 QSR or more.
   const transfers = await loseEach(node, way, async () => {
-    node.give(wallet.address, '100', qsr);
+    node.give(wallet.address, String(amount), qsr);
     const { waiting } = await wallet.status();
     await wallet.receive(...waiting.map(({ hash }) => hash));
   });
   assert.equal(node.published.length, transfers);
-  assert.equal((await wallet.status()).balance.QSR, BigInt(transfers) * 100n);
+  assert.equal((await wallet.status()).balance.QSR, BigInt(transfers) * amount);
   node.lose('ledger.publishRawTransaction', way);
-  await wallet.fuse(100n);
-  assert.deepEqual([node.isWaitingToLose(), (await wallet.status()).fused], [false, 100n]);
+  await wallet.fuse(amount);
+  assert.deepEqual([node.isWaitingToLose(), (await wallet.status()).fused], [false, amount]);
 }))));
 
 test('the simple server sends a payment again that got lost before the network', { timeout: 90_000 }, async t => {

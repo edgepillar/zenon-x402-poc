@@ -13,8 +13,8 @@ test('a payment waits for the node only seven times before it is published', { t
   node.answerAfter(() => sleep(100));
   assert.equal((await settle(await pay())).success, true);
   const [buyer, facilitator] = node.rounds();
-  assert.deepEqual(buyer.map(({ length }) => length), [4, 1, 5, 1, 1]);
-  assert.deepEqual(facilitator.slice(0, 3).map(({ length }) => length), [9, 2, 1]);
+  assert.deepEqual(buyer.map(({ length }) => length), [4, 1, 5, 2]);
+  assert.deepEqual(facilitator.slice(0, 3).map(({ length }) => length), [9, 6, 1]);
   assert.deepEqual(facilitator[2], [PUBLISH]);
 });
 
@@ -24,9 +24,9 @@ test('an early answer counts once, and the next one is newer', { timeout: 60_000
   const isPublished = new Promise(resolve => { answer = resolve; });
   node.answerAfter(() => isPublished);
   const result = settle(payment);
-  await waitUntil(() => node.rounds()[1]?.[0].length === 9);
+  await waitUntil(() => node.rounds()[1]?.[0]?.length === 9);
   // The facilitator has asked for this payment. Now somebody else publishes it, and a momentum comes.
-  node.call(PUBLISH, [payment.payload.transaction]);
+  node.publish(payment.payload.transaction);
   node.advance(1);
   answer();
   assert.deepEqual(await result, {

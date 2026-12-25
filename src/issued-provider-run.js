@@ -12,6 +12,7 @@ import {
   inspectOfficialFundingPostCustodyRecord, officialFundingPostCustodyRecordDigest,
 } from './official-funding-post-custody-record.js';
 import { startOperatorProcess } from './operator-process.js';
+import { plainText } from './plain-text.js';
 import { openZenonFundingIntakeOfficialCustodySqliteStore } from './service-credit-zenon-funding-intake-sqlite-store.js';
 import { EVIDENCE_STATES, SettlementJournal } from './settlement-journal.js';
 import { issuedFundingGrantBoundRowDigest } from './x402-issued-funding-grant-recovery.js';
@@ -112,13 +113,13 @@ async function settlePayment({ chain, funding, journal: options }, publication, 
   const sent = record !== null && record.evidenceState !== EVIDENCE_STATES.VALIDATED;
   if (!sent && Date.now() >= expiresAt) throw new Error('the offer expired before the payment was sent. Set up a new provider');
   for (;;) {
-    const { success, errorReason } = await facilitator.settle(
+    const { success, errorReason, refusal } = await facilitator.settle(
       paymentPayload, acceptedRequirement, paymentRequired, { sendsLostAgain: Date.now() < expiresAt },
     );
     if (success) return;
     if (isNodeFailure(errorReason)) throw new Interruption(`the node did not answer: ${errorReason}`);
     if (!NOT_SETTLED_YET.includes(errorReason)) throw new Error(`the payment check failed: ${errorReason}. Start again to continue`);
-    report('The payment has too few confirmations');
+    report(refusal === undefined ? 'The payment has too few confirmations' : `The node does not send the payment: ${plainText(refusal)}`);
     await sleep(PAUSE_MS, undefined, { signal });
   }
 }

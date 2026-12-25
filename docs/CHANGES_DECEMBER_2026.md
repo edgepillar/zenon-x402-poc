@@ -310,7 +310,29 @@ synthetic node was simpler than a real one. We asked both the same 23 questions 
 answers. The largest difference was about sellers: if the wallet of a seller is open, it receives a payment
 at once, and a real node then adds the block of the seller to the payment. The synthetic one now does the
 same, so every test sells to such a seller. No code had to change for that. [A command](../scripts/compare-synthetic-node.mjs)
-repeats the comparison with the public testnet. It only reads.
+repeats the comparison with the public testnet. It changes nothing there.
+
+**A seller learns why its node does not send a payment.** The synthetic node took every block. It now checks
+each one with the rules of a real node. We broke them in 39 ways, and the public testnet refuses these blocks
+with the same words. The purchases of the tests keep all of the rules. But the facilitator ignored what the node
+said. A seller whose node does not send transactions heard nothing. In a rare case a payment can never succeed:
+the wallet signed it for a momentum at which the previous payment still used the Plasma. The buyer then sent it
+for ten minutes, and the next request to the same address used it again. Now the seller gets the words of the node,
+and the facilitator gives up such a payment, so the next one is new. A
+[test](../test/refused-blocks.test.mjs) covers both.
+
+**Payments work when the network is busy.** With Dynamic Plasma, a block costs more when many blocks want into
+each momentum. The public testnet has been quiet: in 8,000 of its momentums that we looked at, the prices were
+always the lowest. The SDK pays only those. A wallet with fused QSR could therefore not pay at all once the price rose, although it had enough
+Plasma. The wallets now pay the current prices and a quarter more, because prices can rise by ten percent
+with each momentum. Fused QSR that is enough for now still needs no proof of work. While the price went up and
+down between one and four times the lowest, 52 of 52 purchases succeeded. A
+[test](../test/busy-network.test.mjs) raises the prices before, during and after the signature.
+
+**A payment on the public testnet waits less for the node.** The facilitator checked these prices only with the
+settings of the public testnet, so no test with a synthetic node saw it. It asked three or four more
+questions, one after the other. It now does this on every network with Dynamic Plasma, and it asks them together
+with others. So a payment waits seven times for the node before it is on the network, and not eleven or twelve times.
 
 **A shop can sell for any token.** The payment was made for every token of the network, but no test had tried
 another one than ZNN. It worked, also with 18 decimals. But the examples ignored `ZENON_ASSET`, the test

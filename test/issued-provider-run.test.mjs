@@ -209,7 +209,8 @@ test('a buyer pays only for its own offer and never twice', { timeout: 300_000 }
   assert.equal(existsSync(paymentPath), false);
   const refused = readdirSync(wallet).find(name => name.startsWith('refused-'));
   // If the network has a refused payment after all, the buyer keeps it.
-  node.call('ledger.publishRawTransaction', [JSON.parse(readFileSync(join(wallet, refused), 'utf8')).payload.transaction]);
+  node.setBalance(BigInt(PRICE));
+  node.publish(JSON.parse(readFileSync(join(wallet, refused), 'utf8')).payload.transaction);
   renameSync(join(wallet, refused), paymentPath);
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await assert.rejects(buy('buy', wallet, offerPath, PRICE), stopped(

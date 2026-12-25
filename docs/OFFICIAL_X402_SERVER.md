@@ -270,8 +270,8 @@ The [draft specification](SCHEME_EXACT_ZENON.md) lists all rules and names.
 
 ### If payments fail
 
-Some problems no buyer can solve: the disk of your shop is full, its Zenon node does not answer, or the
-testnet was reset. The facilitator then writes a line such as this one to the error output, for each
+Some problems no buyer can solve: the disk of your shop is full, its Zenon node does not answer or does
+not send transactions, or the testnet was reset. The facilitator then writes a line such as this one to the error output, for each
 problem at most once in ten minutes:
 
 ```text

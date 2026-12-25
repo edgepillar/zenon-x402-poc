@@ -11,9 +11,9 @@ import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trus
 import { mnemonic } from '../test-support/command-lab.mjs';
 import { accepted, offerFor, openShop } from '../test-support/in-process-shop.mjs';
 
-const PUBLISH = 'ledger.publishRawTransaction', options = { timeout: 60_000 };
+const options = { timeout: 60_000 };
 
-const publish = (node, { payload: { transaction } }) => assert.equal(node.call(PUBLISH, [transaction]), null);
+const publish = (node, { payload: { transaction } }) => node.publish(transaction);
 const refusal = (errorReason, errorMessage) => ({ success: false, transaction: '', network: accepted.network, errorReason, errorMessage });
 const movedOn = refusal('invalid_exact_zenon_chain_state', 'stale_height');
 
@@ -37,7 +37,7 @@ test('the wallet knows what the network has in the place of a payment', options,
 test('the wallet signs nothing while its last block waits for a momentum', options, async t => {
   const { node, pay, openWallet } = await openShop(t), { payload: { transaction: first } } = await pay();
   node.hold(true);
-  assert.equal(node.call(PUBLISH, [first]), null);
+  node.publish(first);
   const other = openWallet('another-program').createPaymentPayload(offerFor()), asked = node.connections();
   while (node.connections() < asked + 3) await sleep(20, undefined, { signal: t.signal });
   node.hold(false);

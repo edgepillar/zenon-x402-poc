@@ -179,8 +179,10 @@ export class StoredZenonPayments {
       } catch (error) {
         failedAt ??= performance.now();
         // Something else has used the wallet, for example an app. Its block needs a momentum first. Or the
-        // node did not answer. No payment has left this program, so it can sign another one.
-        const patience = error.code === 'payer_block_unconfirmed' ? WAIT_MS : isWithoutAnswer(error) ? NODE_MS : 0;
+        // node did not answer, or its price for Plasma has just risen. No payment has left this program, so
+        // it can sign another one.
+        const patience = error.code === 'payer_block_unconfirmed' ? WAIT_MS
+          : isWithoutAnswer(error) || error.code === 'insufficient_plasma' ? NODE_MS : 0;
         if (performance.now() >= failedAt + patience) throw error;
       } finally { rmSync(turn, { force: true }); }
       await sleep(PAUSE_MS);

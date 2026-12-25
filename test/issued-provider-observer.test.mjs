@@ -9,7 +9,7 @@ import test from 'node:test';
 import { createIssuedProviderAuthorityRecord, observeIssuedFunding } from '../src/issued-provider-observer.js';
 import { encodeB64Json, HEADERS } from '../src/x402-wire.js';
 import {
-  createProvider, createWorkspace, freePort, post, providerProfile, readChallenge, readIntake, signedPayment,
+  PAYER, createProvider, createWorkspace, freePort, post, providerProfile, readChallenge, readIntake, signedPayment,
 } from '../test-support/issued-provider-native-fixture.mjs';
 import { startNode } from '../test-support/synthetic-zenon-node.mjs';
 
@@ -21,8 +21,7 @@ const BEHIND = 3;
 async function acceptPayment(t) {
   const { directory, tls } = createWorkspace(t), port = await freePort();
   const profile = providerProfile(directory, port), { chain, funding, offer } = profile, { requirement } = funding.terms;
-  // The payment is the first block of its account.
-  const node = await startNode(t, tls, { requirement, empty: true });
+  const node = await startNode(t, tls, { requirement });
   chain.rpcUrl = node.rpcUrl;
   const { privateKey: attestationKey } = generateKeyPairSync('ed25519');
   funding.authorityRecord = createIssuedProviderAuthorityRecord({
@@ -31,7 +30,7 @@ async function acceptPayment(t) {
   });
   const { application } = createProvider(profile, tls);
   await application.start();
-  const payment = signedPayment(await readChallenge(port, tls.cert)), { transaction } = payment.payload;
+  const payment = signedPayment(await readChallenge(port, tls.cert), node.placeAfter(PAYER)), { transaction } = payment.payload;
   assert.equal((await post(port, tls.cert, '/funding', { [HEADERS.PAYMENT_SIGNATURE]: encodeB64Json(payment) })).statusCode, 202);
   await application.close();
   const [{ binding }] = readIntake(profile, store => store.loadBound());
@@ -45,7 +44,7 @@ async function acceptPayment(t) {
       profile, attestationKey, waitMs: 1_000, pauseMs: 20, report: step => seen.push(step), ...change,
     }),
     include() {
-      node.call('ledger.publishRawTransaction', [transaction]);
+      node.publish(transaction);
       node.advance(1);
     },
     /** The signed text as it is stored, or null before the signature. */
