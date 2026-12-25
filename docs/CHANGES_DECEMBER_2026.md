@@ -314,6 +314,10 @@ makes a new wallet each time found this by chance.
 reset, a shop refused every payment without a word to its owner. The facilitator now
 [reports](OFFICIAL_X402_SERVER.md#if-payments-fail) such a problem, at most once in ten minutes.
 
+**A shop can run for a long time.** Ten buyers bought 200 times each at the example shop on a synthetic
+node, in seven minutes. Every purchase was paid once. After the first minutes, the memory of the shop and
+of a buyer no longer grew. The shop keeps about 6 KB in three small files for each payment.
+
 **A request ends when its program says so.** A `fetch` with a `signal` went on until its payment was
 signed, which can take a while without fused QSR. It now ends at once. The next request to the same
 address uses the payment that was on its way.
