@@ -86,6 +86,21 @@ test('a claim that could not be written down is still free', async t => {
   assert.deepEqual([(await claim()).deliveryClaimed, (await claim()).deliveryClaimed], [true, false]);
 });
 
+test('a question never writes into the journal that another process is just creating', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'payment-journals-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const journals = new PaymentJournals({ directory, allowedRoot: directory }), input = validated('a1'.repeat(32));
+  const { authorizationKey: key, transactionHash: hash } = input, folder = join(directory, 'a1', hash);
+  // The other process has the folder. Its file comes next, and nobody may replace it with an empty one.
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  assert.deepEqual([
+    await journals.findByTransactionHash(hash), await journals.findTombstoneByTransactionHash(hash), await journals.get(key, hash),
+  ], [null, null, null]);
+  assert.deepEqual(readdirSync(folder), []);
+  await journals.putValidated(input);
+  assert.equal((await journals.findByTransactionHash(hash)).evidenceState, 'VALIDATED');
+});
+
 test('only a transaction hash selects a journal', async () => {
   const journals = new PaymentJournals({ directory: '/nowhere', allowedRoot: '/' });
   for (const hash of ['..', '../'.repeat(21) + '.', 'A1'.repeat(32), '', undefined]) {
