@@ -8,7 +8,7 @@
 // Install the locked packages first. The required V3 check (npm test) selects
 // a fixed subset and does not replace this run. Python tests are separate.
 import { spawn } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import process from 'node:process';
@@ -89,6 +89,18 @@ function readCounts(output) {
   return { tests: pass + fail, pass, fail };
 }
 
+/**
+ * A provider does not start while its installation changes, so no test may write into the repository. The
+ * time of a folder shows it, also after the file is gone. On your own computer you may do this yourself.
+ */
+const timesOfFolders = () => ['.', 'src'].map(folder => statSync(join(ROOT, folder)).mtimeMs).join();
+let knownTimes = timesOfFolders();
+function hasChanged() {
+  const before = knownTimes;
+  knownTimes = timesOfFolders();
+  return process.env.CI !== undefined && knownTimes !== before;
+}
+
 function run(file) {
   const name = nameOf(file), flag = FLAGS.get(name);
   const started = performance.now();
@@ -109,6 +121,7 @@ function run(file) {
       else if (counts.skipped > 0 && process.platform === 'linux' && !MACOS_ONLY.has(name)) {
         problem = `${counts.skipped} unexpectedly skipped`;
       }
+      if (hasChanged()) problem ??= 'this test, or one beside it, has written into the repository';
       resolve({ file, counts, problem, output, seconds: (performance.now() - started) / 1_000 });
     });
   });
