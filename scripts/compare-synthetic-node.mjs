@@ -74,6 +74,7 @@ try {
     ['ledger.getUnreceivedBlocksByAddress', toAddress, 0, 50], ['ledger.getUnreceivedBlocksByAddress', toAddress, 10, 50], ['ledger.getUnreceivedBlocksByAddress', toAddress, 0, 51],
     ['ledger.getUnconfirmedBlocksByAddress', address, 0, 50], ['ledger.getAccountBlocksByHeight', address, height, 1], ['ledger.getAccountBlocksByHeight', address, 9_999, 1],
     ['ledger.getAccountBlockByHash', hash], ['ledger.getAccountBlockByHash', NOBODY], ['no.such.method'],
+    ['ledger.subscribe', 'accountBlocksByAddress', address], ['ledger.subscribe', 'nothing'],
   ];
   const [real, synthetic] = await Promise.all([PUBLIC_TESTNET_EPOCHS.at(-1).rpcEndpoint, lab.node.rpcUrl].map(connect));
   const questions = questionsAbout(payment.payload.transaction);

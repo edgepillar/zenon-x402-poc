@@ -1124,6 +1124,18 @@ function managedRevisions(journal, { device, directory, state, marker }, reserve
   return Object.freeze({ read, write });
 }
 
+/**
+ * Windows refuses this for a moment while another program has the old file open, for example a virus scanner.
+ */
+async function replaceFile(from, to) {
+  for (let tries = 1; ; tries += 1) {
+    try { return await rename(from, to); } catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || tries === 50) throw error;
+    }
+    await new Promise(resolve => { setTimeout(resolve, 20); });
+  }
+}
+
 export class SettlementJournal {
   #existingOnly;
   #managed;
@@ -1289,7 +1301,7 @@ export class SettlementJournal {
       await handle.sync();
       await handle.close();
       handle = undefined;
-      await rename(temporaryPath, this.filePath);
+      await replaceFile(temporaryPath, this.filePath);
       renamed = true;
       await syncDirectory(this.directory);
       if (this.#existingOnly) {

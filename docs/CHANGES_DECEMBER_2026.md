@@ -351,7 +351,13 @@ momentums pass without it.
 node, so the tests used those of an older testnet. That hid the missing price check and the extra questions above. The
 tests that run in one program now have the [real settings](../test-support/public-testnet.mjs), and their address leads
 to the synthetic node. All of them passed at once. Another test does the same with the commands of buyers and shops.
-The warning that these commands print is now one plain sentence.
+The warning that these commands print is now one plain sentence. The synthetic node also tells a program about new blocks,
+as a real one does. That was the last difference that we know of.
+
+**A facilitator on Windows waits for a virus scanner.** It replaces a file with each step of a payment. Windows refuses
+that while another program has the old file open. In a test with three copies of a shop, this happened in 3 of 240 runs.
+The facilitator then said that its disk may be full, and the buyer had to try again. It now tries again by itself, for
+up to a second.
 
 **A shop can sell for any token.** The payment was made for every token of the network, but no test had tried
 another one than ZNN. It worked, also with 18 decimals. But the examples ignored `ZENON_ASSET`, the test
