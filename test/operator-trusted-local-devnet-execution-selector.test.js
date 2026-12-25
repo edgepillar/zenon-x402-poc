@@ -4,11 +4,14 @@ import {
   chmodSync,
   linkSync,
   mkdirSync,
+  mkdtempSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { test } from 'node:test';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
 
 import { prepareBuyerCli, runBuyerCli } from '../src/buyer-cli.js';
 import { prepareServerCli, runServerCli } from '../src/server-cli.js';
@@ -27,6 +30,15 @@ import {
 import {
   selectOperatorTrustedExecutionPolicy,
 } from '../src/zenon/operator-trusted-execution-policy-selector.js';
+
+// The artifacts have to be in the folder in which a command starts. In the repository, they would
+// disturb the tests that run beside this one: a provider does not start while its installation changes.
+const home = process.cwd(), directory = mkdtempSync(join(tmpdir(), 'local-devnet-'));
+process.chdir(directory);
+after(() => {
+  process.chdir(home);
+  rmSync(directory, { recursive: true });
+});
 
 function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
