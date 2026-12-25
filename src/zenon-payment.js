@@ -3071,8 +3071,10 @@ export class ExactZenonFacilitator {
    * With `requireUnpublished`, a payment that the journal does not know must also be new to
    * the network. Every check then comes before the journal, so no `verify` is needed first.
    *
-   * With `sendsLostAgain`, it sends a payment again that got lost on its way to the network. The place
-   * of its block is then still open. The network takes only one block there, so this never pays twice.
+   * With `sendsLostAgain`, it sends a payment again that got lost on its way to the network, or together
+   * with a momentum that the network has replaced. The place of its block is then still open. The network
+   * takes only one block there, so this never pays twice. If the network has the payment in another
+   * momentum than before, its confirmations count from there.
    */
   async settle(paymentPayload, requirements, paymentRequired, {
     requireUnpublished = false, sendsLostAgain = requireUnpublished || this.sendsLostAgain,
@@ -3314,14 +3316,15 @@ export class ExactZenonFacilitator {
     const concurrentlyRecovered = terminalJournalSettlement(requirements, preflight, initialRecord);
     if (concurrentlyRecovered) return concurrentlyRecovered;
 
-    if (durableSubthresholdInclusion) {
+    // The network can replace its newest momentums. Then it has the payment in another one, or not at all.
+    if (durableSubthresholdInclusion && !isLost) {
       let retained = initialRecord;
       if (observed?.confirmationDetail) {
         const observedDetail = normalizeConfirmationDetail(observed.confirmationDetail);
         const durableDetail = initialRecord.momentumEvidence.confirmationDetail;
-        if (sameMomentumInclusion(observedDetail, durableDetail) &&
-            observedDetail.numConfirmations > durableDetail.numConfirmations) {
-          retained = await this.#recordMomentum(preflight, observed, attempt);
+        if (sameMomentumInclusion(observedDetail, durableDetail)
+          ? observedDetail.numConfirmations > durableDetail.numConfirmations : sendsLostAgain) {
+          retained = await this.#recordMomentum(preflight, observed, attempt, sendsLostAgain);
         }
       }
       return includedSettlement(requirements, preflight, retained);
@@ -3433,7 +3436,7 @@ export class ExactZenonFacilitator {
             );
           }
           if (publication.state === EVIDENCE_STATES.MOMENTUM_INCLUDED) {
-            const included = await this.#recordMomentum(preflight, observed, attempt);
+            const included = await this.#recordMomentum(preflight, observed, attempt, sendsLostAgain);
             return includedSettlement(requirements, preflight, included);
           }
           attempt.evidenceState = strongestEvidenceState(
@@ -3474,7 +3477,7 @@ export class ExactZenonFacilitator {
           },
         );
       }
-      const record = await this.#recordMomentum(preflight, included, attempt);
+      const record = await this.#recordMomentum(preflight, included, attempt, sendsLostAgain);
       return includedSettlement(requirements, preflight, record);
     } finally {
       wake.close();
@@ -3504,7 +3507,7 @@ export class ExactZenonFacilitator {
     return persisted;
   }
 
-  async #recordMomentum(preflight, observed, attempt) {
+  async #recordMomentum(preflight, observed, attempt, replacesMomentum = false) {
     const confirmationDetail = normalizeConfirmationDetail(observed.confirmationDetail);
     // Retain the strongest observation for fail-closed recovery reporting.
     // Only the journal result below may authorize threshold success.
@@ -3519,6 +3522,7 @@ export class ExactZenonFacilitator {
           observedAt: observed.inclusionObservedAt,
           confirmationDetail,
         },
+        { replacesMomentum },
       ),
     );
     noteRecordEvidence(attempt, record);

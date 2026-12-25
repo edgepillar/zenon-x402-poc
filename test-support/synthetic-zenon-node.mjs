@@ -250,8 +250,18 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     /** From now on the node answers this method with an error. */
     refuse(method) { refused = method; },
     checkpoint: () => ({ height: frontier, hash: hashOf(frontier) }),
-    /** From here on the node follows another chain with other momentums above this height. */
-    fork(height) { forkedAfter = height; },
+    /**
+     * From here on the node follows another chain with other momentums above this height. They have the same
+     * blocks, or the network `loses` them: a node does not take back the blocks of a momentum that it removes.
+     */
+    fork(height, { loses = false } = {}) {
+      forkedAfter = height;
+      if (!loses) return;
+      for (const { hash } of published.filter(known => included.get(known.hash) > height)) {
+        published.splice(published.findIndex(known => known.hash === hash), 1);
+        included.delete(hash);
+      }
+    },
     call: (method, params) => methods[method](params),
     /** Publishes a block as somebody else would. */
     publish(transaction) {
