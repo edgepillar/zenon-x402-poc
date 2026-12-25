@@ -10,6 +10,7 @@ import { paymentIntentDigest } from '../src/canonical.js';
 import { computeBlockHash, validateAccountBlockJson } from '../src/zenon-payment.js';
 
 const read = name => JSON.parse(readFileSync(new URL(`../docs/evidence/${name}`, import.meta.url), 'utf8'));
+const PREPAID = { grants: [{ consumedUnits: 100, heldUnits: 0 }], differentResults: 100, restartedAfter: 60, repeated: 100 };
 const sha3 = (...parts) => createHash('sha3-256').update(Buffer.concat(parts)).digest();
 
 /** A block that the network accepted has to pass every rule that we apply before we publish one. */
@@ -33,6 +34,13 @@ function checkPayment({ block, momentum }, { payer, payTo, amount, asset, chain 
   assert(momentum.height > block.momentumAcknowledged.height);
 }
 
+/** Whoever knows the offer and the salt can compute what the network has. */
+function checkPurchase(payment, record) {
+  const { x402Version, resource, accepted, salt } = payment.purchase;
+  checkPayment(payment, record, paymentIntentDigest({ x402Version, resource }, accepted, salt));
+  assert.deepEqual([accepted.payTo, accepted.amount, accepted.asset], [record.payTo, record.amount, record.asset]);
+}
+
 test('our rules agree with the first payment on the public testnet', () => {
   const { receipt, intentDigest, ...payment } = read('first-payment-2026-12-23.json');
   checkPayment(payment, receipt, intentDigest);
@@ -43,18 +51,13 @@ test('our rules agree with the first payment on the public testnet', () => {
 test('our rules agree with a payment in each way on the public testnet', () => {
   const { ways, payments, received, ...record } = read('public-testnet-2026-12-23.json');
   assert.equal(ways.length, 15);
-  for (const payment of payments) {
-    const { x402Version, resource, accepted, salt } = payment.purchase;
-    // Whoever knows the offer and the salt can compute what the network has.
-    checkPayment(payment, record, paymentIntentDigest({ x402Version, resource }, accepted, salt));
-    assert.deepEqual([accepted.payTo, accepted.amount, accepted.asset], [record.payTo, record.amount, record.asset]);
-  }
+  for (const payment of payments) checkPurchase(payment, record);
   const hashes = payments.map(({ block }) => block.hash), paid = ways.slice(0, -1).flatMap(({ transactions }) => transactions);
   assert.deepEqual([...paid].sort(), [...hashes].sort());
 
   // One payment bought 100 requests, also after a restart, and one payment needed no proof of work.
   const { facts } = ways.find(way => way.facts !== undefined);
-  assert.deepEqual(facts, { grants: [{ consumedUnits: 100, heldUnits: 0 }], differentResults: 100, restartedAfter: 60, repeated: 100 });
+  assert.deepEqual(facts, PREPAID);
   assert.equal(payments.at(-1).block.difficulty, 0);
 
   // The seller received all of them and the first payment. Each block builds on the one before it, and
@@ -63,4 +66,24 @@ test('our rules agree with a payment in each way on the public testnet', () => {
   assert.deepEqual(received.map(({ fromBlockHash }) => fromBlockHash).sort(), [first, ...hashes].sort());
   for (const [index, { previousHash }] of received.entries()) if (index > 0) assert.equal(previousHash, received[index - 1].hash);
   assert.equal(new Set(received.map(({ momentum }) => momentum)).size < received.length, true);
+});
+
+test('our rules agree with the later payments on the public testnet', () => {
+  const { runs, payments, received, ...record } = read('public-testnet-2026-12-24.json');
+  const earlier = read('public-testnet-2026-12-23.json');
+  for (const payment of payments) checkPurchase(payment, record);
+  const hashes = payments.map(({ block }) => block.hash);
+  assert.deepEqual([...new Set(runs.flatMap(({ transactions }) => transactions))], hashes);
+  // The later version also sold 100 requests for one payment, and repeated them after a restart.
+  assert.deepEqual(runs.flatMap(({ facts }) => facts ?? []), [PREPAID]);
+
+  // Both accounts go on where the earlier record ends, so nothing is missing in between.
+  const chains = [[earlier.payments, payments].map(list => list.map(({ block }) => block)), [earlier.received, received]];
+  for (const [before, after] of chains) {
+    for (const [index, { previousHash, height }] of after.entries()) {
+      const last = after[index - 1] ?? before.at(-1);
+      assert.deepEqual([previousHash, height], [last.hash, last.height + 1]);
+    }
+  }
+  assert.deepEqual(received.map(({ fromBlockHash }) => fromBlockHash), hashes);
 });
