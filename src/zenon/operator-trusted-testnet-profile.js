@@ -964,6 +964,9 @@ apply(WEAK_MAP_SET, POLICY_SPECIFICATIONS, [
   DYNAMIC_PLASMA_RESET_EPOCH_EXECUTION_SPECIFICATION,
 ]);
 
+const PUBLIC_TESTNET_EPOCH_WARNING = 'Warning: these settings trust the node of the public testnet. '
+  + 'Nothing proves that it follows the real network, so use them only with test coins.';
+
 function createPublicTestnetEpochPolicy(epoch) {
   const specification = FREEZE({
     profileName: epoch.profileName,
@@ -978,7 +981,7 @@ function createPublicTestnetEpochPolicy(epoch) {
     rpcEndpoint: epoch.rpcEndpoint,
     trustMode: specification.trustMode,
     remoteChainAuthenticated: false,
-    warning: PUBLIC_TESTNET_DYNAMIC_PLASMA_RESET_EPOCH_WARNING,
+    warning: PUBLIC_TESTNET_EPOCH_WARNING,
     chainProfile: () => FREEZE(cloneChainProfile(specification)),
     observeChainTrust: context => checkPinnedHeightTwo(specification, context),
   });

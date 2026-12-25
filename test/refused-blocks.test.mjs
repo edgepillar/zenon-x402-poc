@@ -6,7 +6,6 @@ import test from 'node:test';
 import * as sdk from 'znn-typescript-sdk';
 
 import { createZenonFacilitatorScheme } from '../src/zenon-facilitator.js';
-import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE as chainProfile } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { createLab, mnemonic } from '../test-support/command-lab.mjs';
 import { accepted, openShop } from '../test-support/in-process-shop.mjs';
 import { refusedBlocks, signBlock } from '../test-support/refused-blocks.mjs';
@@ -23,7 +22,7 @@ async function forMomentum(payment, momentumAcknowledged) {
 }
 
 test('the node of the tests refuses each block that breaks a rule', options, async t => {
-  const { node } = await createLab(t, { empty: true }), chainIdentifier = Number(chainProfile.chainIdentifier);
+  const { node } = await createLab(t, { empty: true, isPublic: true }), chainIdentifier = Number(accepted.extra.zenonChain.chainIdentifier);
   for (const { name, words, block } of await refusedBlocks({ chainIdentifier, momentum: node.checkpoint(), discount: DISCOUNT })) {
     assert.equal(node.call(PUBLISH, [block])?.message, words, name);
   }

@@ -347,6 +347,12 @@ momentum, or sends the same payment again. A [test](../test/changed-momentum.tes
 uses the moment to pay somebody else with the same coins. A prepaid sale also sends its payment again if twelve
 momentums pass without it.
 
+**The tests use the settings of real buyers and shops.** The settings of the public testnet contain the address of its
+node, so the tests used those of an older testnet. That hid the missing price check and the extra questions above. The
+tests that run in one program now have the [real settings](../test-support/public-testnet.mjs), and their address leads
+to the synthetic node. All of them passed at once. Another test does the same with the commands of buyers and shops.
+The warning that these commands print is now one plain sentence.
+
 **A shop can sell for any token.** The payment was made for every token of the network, but no test had tried
 another one than ZNN. It worked, also with 18 decimals. But the examples ignored `ZENON_ASSET`, the test
 wallet could not receive such a token, and a token that does not exist gave `asset_not_found`. All three

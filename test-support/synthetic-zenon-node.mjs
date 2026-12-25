@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:https';
 import { WebSocketServer } from 'ws';
 
-import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
+import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE, PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { LOWEST_PRICE, PLASMA_OF_A_QSR, adviceFor, paysPrices, plasmaFor, refusalOf } from './block-rules.mjs';
 
 const ZERO_HASH = '0'.repeat(64);
@@ -23,8 +23,10 @@ const sha256 = value => createHash('sha256').update(value).digest('hex');
 
 function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty }) {
   const chainIdentifier = Number(zenonChain.chainIdentifier);
-  // The provider recognizes its network by the first two momentums.
-  const known = [ZERO_HASH, zenonChain.genesisMomentumHash, OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE.observationHash];
+  // Programs recognize their network by the first two momentums.
+  const { provenance } = PUBLIC_TESTNET_EPOCHS.find(({ chainProfile }) => chainProfile.genesisMomentumHash === zenonChain.genesisMomentumHash)
+    ?? { provenance: OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE };
+  const known = [ZERO_HASH, zenonChain.genesisMomentumHash, provenance.observationHash];
   const published = [], included = new Map(), gifts = [];
   // Dynamic Plasma starts with its lowest prices. Each entry is good from its height on.
   const prices = [{ from: PRICES_FROM, fusionPrice: LOWEST_PRICE, workPrice: LOWEST_PRICE }];

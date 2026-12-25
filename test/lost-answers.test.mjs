@@ -8,6 +8,7 @@ import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { createLab, mnemonic } from '../test-support/command-lab.mjs';
 import { openShop } from '../test-support/in-process-shop.mjs';
+import { withOwnNode } from '../test-support/public-testnet.mjs';
 import { freePort } from '../test-support/workspace.mjs';
 
 // Nobody waits longer than this for an answer.
@@ -29,7 +30,7 @@ async function loseEach(node, way, work) {
 }
 
 test('a purchase succeeds, and it is paid once, whichever answer is lost', options, t => Promise.all(WAYS.flatMap(([name, way]) => (
-  [false, true].map(checksFirst => t.test(`${name}${checksFirst ? ', and the shop checks before it settles' : ''}`, async t => {
+  [false, true].map(checksFirst => t.test(`${name}${checksFirst ? ', and the shop checks before it settles' : ''}`, withOwnNode(async t => {
     const { node, wallet, pay, verify, settle } = await openShop(t, { day: '100', settings });
     node.setBalance(1_000n);
     const problems = new Set();
@@ -47,7 +48,7 @@ test('a purchase succeeds, and it is paid once, whichever answer is lost', optio
     assert.equal(node.published.length, purchases);
     // The losses came before, during and after the publication.
     assert.deepEqual(problems, new Set([...checksFirst ? ['unexpected_verify_error'] : [], 'unexpected_settle_error', 'settlement_pending', undefined]));
-  }))
+  })))
 ))));
 
 test('the test wallet receives and fuses once, whichever answer is lost', options, t => Promise.all(WAYS.map(([name, way]) => t.test(name, async t => {

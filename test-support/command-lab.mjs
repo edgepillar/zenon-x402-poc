@@ -2,7 +2,7 @@
 // synthetic. Dynamic Plasma is active on it, as on the public testnet.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, symlinkSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -13,6 +13,8 @@ import {
   OPERATOR_TRUST_ACKNOWLEDGEMENT, OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE,
   OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, TESTNET_LIVE_ACKNOWLEDGEMENT,
 } from '../src/zenon/operator-trusted-testnet-profile.js';
+import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
+import { EPOCH } from './public-testnet.mjs';
 import { PAYEE, createWorkspace } from './workspace.mjs';
 import { startNode } from './synthetic-zenon-node.mjs';
 
@@ -113,8 +115,22 @@ export const createStarter = ({
   };
 };
 
-/** A node, a certificate and a copy of the commands below the folder in which they start, like an installed package. */
-export async function createLab(t, { empty = false, zenonChain = OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } = {}) {
+/** Changes the address of the public testnet in this copy of the package. Its programs then only know the other node. */
+function movePublicTestnet(home, url) {
+  const file = join(home, 'src/zenon/operator-trusted-testnet-profile.js'), source = readFileSync(file, 'utf8');
+  const address = `rpcEndpoint: '${EPOCH.rpcEndpoint}'`, at = source.lastIndexOf(address);
+  assert.notEqual(at, -1);
+  writeFileSync(file, `${source.slice(0, at)}rpcEndpoint: '${url}'${source.slice(at + address.length)}`);
+}
+
+/**
+ * A node, a certificate and a copy of the commands below the folder in which they start, like an installed
+ * package. With `isPublic`, they have the settings of the public testnet, and without it those of an older
+ * one, which take any node of this computer.
+ */
+export async function createLab(t, {
+  empty = false, isPublic = false, zenonChain = isPublic ? EPOCH.chainProfile : OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE,
+} = {}) {
   const { directory, certPath, keyPath, tls } = createWorkspace(t);
   const node = await startNode(t, tls, {
     requirement: { asset, amount: '1', payTo: PAYEE, extra: { zenonChain } },
@@ -124,7 +140,8 @@ export async function createLab(t, { empty = false, zenonChain = OPERATOR_TRUSTE
   const home = join(directory, 'package');
   for (const name of ['src', 'examples']) cpSync(join(ROOT, name), join(home, name), { recursive: true });
   link(join(ROOT, 'node_modules'), join(home, 'node_modules'));
-  const settings = {
+  if (isPublic) movePublicTestnet(home, node.rpcUrl);
+  const settings = isPublic ? { ...publicTestnetSettings({}), ZENON_RPC_URL: node.rpcUrl } : {
     PAYMENT_MODE: 'zenon',
     ZENON_CHAIN_PROFILE_NAME: OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME,
     ZENON_OPERATOR_TRUST_ACK: OPERATOR_TRUST_ACKNOWLEDGEMENT,

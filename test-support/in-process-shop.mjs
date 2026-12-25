@@ -3,10 +3,12 @@ import { join } from 'node:path';
 
 import { createZenonFacilitator } from '../src/zenon-facilitator.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
-import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE as zenonChain } from '../src/zenon/operator-trusted-testnet-profile.js';
+import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 import { asset, createLab, mnemonic, network } from './command-lab.mjs';
+import { EPOCH, leadTo } from './public-testnet.mjs';
 import { PAYEE } from './workspace.mjs';
 
+const { chainProfile: zenonChain } = EPOCH;
 export const accepted = {
   scheme: 'exact', network, asset, amount: '1', payTo: PAYEE, maxTimeoutSeconds: 60,
   extra: { paymentFlow: 'upfront', poc: true, settlement: 'account-block', zenonChain },
@@ -16,8 +18,9 @@ export const offerFor = (name = '') => ({ x402Version: 2, resource: { url: `http
 
 /** `day` is what the wallet may spend in a day. `settings` come on top of the ones of the lab. */
 export async function openShop(t, { day = '3', settings } = {}) {
-  const lab = await createLab(t), folder = join(lab.directory, 'facilitator');
-  Object.assign(lab.settings, settings);
+  const lab = await createLab(t, { isPublic: true }), folder = join(lab.directory, 'facilitator');
+  leadTo(lab.node.rpcUrl);
+  lab.settings = { ...publicTestnetSettings({}), ...settings };
   const facilitator = createZenonFacilitator({ environment: lab.settings, folder });
   /** Each folder is another program with the same wallet. */
   const openWallet = (name = 'payments') => openZenonWallet({

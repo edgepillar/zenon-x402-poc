@@ -17,10 +17,7 @@ import { readPurchases } from '../src/purchases.js';
 import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { ExactZenonClient } from '../src/zenon-payment.js';
-import {
-  OPERATOR_TRUST_ACKNOWLEDGEMENT, OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, TESTNET_LIVE_ACKNOWLEDGEMENT,
-  selectOperatorTrustedTestnetPolicy,
-} from '../src/zenon/operator-trusted-testnet-profile.js';
+import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { asset, createLab, mnemonic, network } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort, isPrivate } from '../test-support/workspace.mjs';
 
@@ -36,6 +33,19 @@ function purchasesOf(node, folder) {
   );
   return readPurchases(folder).map(({ outcome, transaction }) => [outcome, transaction]);
 }
+
+test('the commands trade with the settings of the public testnet', { timeout: 120_000 }, async t => {
+  const { node, certPath, server, start } = await createLab(t, { isPublic: true });
+  const [PORT, OTHER_PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort(), freePort()])).map(String);
+  await start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
+  await start('examples/official-server.mjs', [], { PORT, FACILITATOR_PORT, ...server }).ready('Selling ');
+  await start('src/server-cli.js', [], { PORT: OTHER_PORT, ...server }).ready('Zenon resource server listening.');
+  const env = { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath };
+  const paid = await start('examples/official-client.mjs', [`https://127.0.0.1:${PORT}/paid`], env).output();
+  assert(paid.some(line => line.includes('Paid with Zenon')), paid.join('\n'));
+  assert((await start('src/buyer-cli.js', [`https://127.0.0.1:${OTHER_PORT}/paid`], env).output()).includes('HTTP status: 200'));
+  assert.deepEqual(node.published.map(({ chainIdentifier }) => chainIdentifier), [73_404, 73_404]);
+});
 
 for (const script of BUYERS) test(`${script} pays the simple server over HTTPS`, { timeout: 120_000 }, async t => {
   const { node, certPath, server: settings, start } = await createLab(t), port = await freePort();
@@ -93,14 +103,10 @@ for (const script of BUYERS) test(`${script} never pays twice, also when it is s
 });
 
 /** Each account is another buyer. */
-const createWallet = ({ settings }, accountIndex = 0) => new ExactZenonClient({
-  mnemonic,
-  accountIndex,
-  environment: settings,
-  operatorTrustedChainPolicy: selectOperatorTrustedTestnetPolicy(
-    OPERATOR_TRUSTED_PUBLIC_TESTNET_PROFILE_NAME, OPERATOR_TRUST_ACKNOWLEDGEMENT, TESTNET_LIVE_ACKNOWLEDGEMENT,
-  ),
-});
+function createWallet({ settings }, accountIndex = 0) {
+  const { policy, rpcUrl } = selectOperatorTrustedExecutionPolicy(settings);
+  return new ExactZenonClient({ mnemonic, accountIndex, environment: settings, operatorTrustedChainPolicy: policy, rpcUrl });
+}
 
 /** The official client in this process. */
 async function preparePayment(lab, url, wallet = createWallet(lab)) {
