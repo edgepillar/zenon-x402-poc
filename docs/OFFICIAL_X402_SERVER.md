@@ -150,7 +150,8 @@ The [example](../examples/official-server.mjs) shows a plain Node server without
 
 - **Price.** Name the token and its atomic units, for example
   `{ amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' }` for 0.001 ZNN. A price
-  in dollars is refused, because ZNN has no fixed value in dollars.
+  in dollars is refused, because ZNN has no fixed value in dollars. Any other token of the
+  network works in the same way. The examples take its address from `ZENON_ASSET`.
 - **Many requests.** A payment is too slow for every single request. Sell
   [credits](CREDITS.md) instead: one payment for many requests.
 - **Order.** The server settles before your handler runs. That takes about ten
@@ -205,6 +206,11 @@ their servers need.
 
 The proxy should wait about 30 seconds longer than `maxTimeoutSeconds` for a reply. nginx gives
 up after 60 seconds, unless you change `proxy_read_timeout`.
+
+Offers and payments travel in headers. An offer has about 0.7 KB and a payment 2 KB, and both grow with
+the address, the description and extensions. nginx takes 4 or 8 KB from your server and 8 KB from a
+buyer. If your addresses have more than 2,000 letters, raise `proxy_buffer_size` and
+`large_client_header_buffers`.
 
 ## What you have sold
 

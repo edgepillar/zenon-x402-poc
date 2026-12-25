@@ -39,7 +39,7 @@ const shop = new x402HTTPResourceServer(
     'POST /credits': {
       accepts: {
         scheme: 'exact', network, payTo: readPayTo(env), maxTimeoutSeconds,
-        price: { amount: env.ZENON_AMOUNT ?? '1', asset: await resolveZenonAsset('ZNN') },
+        price: { amount: env.ZENON_AMOUNT ?? '1', asset: await resolveZenonAsset(env.ZENON_ASSET || 'ZNN') },
       },
       description: `${requests} requests to /report`,
       mimeType: 'application/json',

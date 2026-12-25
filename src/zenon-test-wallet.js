@@ -9,17 +9,17 @@ const PREPARE_MS = 10 * 60_000; // It contains the proof of work.
 const INCLUDE_MS = 3 * 60_000; // Usually the next momentum does it, after ten seconds.
 const TRIES = 3; // For a node that does not answer.
 const PAUSE_MS = 1_000;
-const WAITING_TRANSFERS = 50;
+// A node shows waiting transfers in pages of this size, and only so many pages.
+const PAGE_SIZE = 50, PAGES = 10;
 const COINS = { ZNN: sdk.ZNN_ZTS.toString(), QSR: sdk.QSR_ZTS.toString() };
 const connections = new SeparateSdkConnections();
 
-/** Both coins have eight decimals. */
-export const showCoins = (amount, coin) => `${(Number(amount) / 1e8).toFixed(8).replace(/\.?0+$/, '')} ${coin}`;
-/** The same for any token. Only the coins of the network have a name. */
-export function showAmount(amount, asset) {
-  const coin = Object.keys(COINS).find(name => COINS[name] === asset);
-  return coin === undefined ? `${amount} of ${asset}` : showCoins(amount, coin);
-}
+/** Both coins of the network have a name and eight decimals. Of another token, this shows the smallest units. */
+export const showCoins = (amount, coin) => (
+  Object.hasOwn(COINS, coin) ? `${(Number(amount) / 1e8).toFixed(8).replace(/\.?0+$/, '')} ${coin}` : `${amount} of ${coin}`
+);
+/** The same for the address of a token. */
+export const showAmount = (amount, asset) => showCoins(amount, Object.keys(COINS).find(name => COINS[name] === asset) ?? asset);
 
 /**
  * A small wallet for test coins.
@@ -31,9 +31,14 @@ export function showAmount(amount, asset) {
 export class ZenonTestWallet {
   #keyPair;
   #network;
+  #coins;
 
-  /** `policy`, `chainProfile` and `rpcUrl` come from `selectOperatorTrustedExecutionPolicy`. */
-  constructor({ mnemonic, accountIndex = 0, policy, chainProfile, rpcUrl, rpcTimeoutMs = 15_000 }) {
+  /**
+   * `policy`, `chainProfile` and `rpcUrl` come from `selectOperatorTrustedExecutionPolicy`. `asset` is
+   * another token that this wallet also receives, because somebody sells for it.
+   */
+  constructor({ mnemonic, accountIndex = 0, asset, policy, chainProfile, rpcUrl, rpcTimeoutMs = 15_000 }) {
+    this.#coins = asset === undefined || Object.values(COINS).includes(asset) ? COINS : { ...COINS, [asset]: asset };
     try {
       this.#keyPair = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(accountIndex);
     } catch { throw new Error('mnemonic_invalid'); }
@@ -76,26 +81,40 @@ export class ZenonTestWallet {
     });
   }
 
+  /** All the transfers that a node shows, and whether there can be more. */
+  async #readWaiting(ledger, ask) {
+    const address = this.#keyPair.getAddress(), transfers = new Map();
+    for (let page = 0; page < PAGES; page += 1) {
+      const { list, count, more } = await ask(
+        'getUnreceivedBlocksByAddress', () => ledger.getUnreceivedBlocksByAddress(address, page, PAGE_SIZE),
+      );
+      for (const { hash, amount, tokenStandard } of list) {
+        const token = tokenStandard.toString(), coin = Object.keys(this.#coins).find(name => this.#coins[name] === token);
+        transfers.set(hash.toString(), { hash: hash.toString(), amount, coin });
+      }
+      if ((page + 1) * PAGE_SIZE >= count) return { transfers: [...transfers.values()], isFull: more };
+    }
+    return { transfers: [...transfers.values()], isFull: true };
+  }
+
   /**
-   * What the wallet can spend, the QSR that is fused for it, and the transfers of these two
-   * coins that still wait. Anyone can make another token and send it, so those do not count.
+   * What the wallet can spend, the QSR that is fused for it, and the transfers of its coins
+   * that still wait, the largest first. Anyone can make another token and send it, so those do
+   * not count. But a node shows only 500 transfers, and so many worthless ones can hide the others.
+   * Then `hidden` contains them, and the wallet has to receive them to see the rest.
    */
   status() {
     return this.#connect(async ({ ledger, embedded }, ask) => {
       const address = this.#keyPair.getAddress();
       const { balanceInfoMap } = await ask('getAccountInfoByAddress', () => ledger.getAccountInfoByAddress(address));
-      const { list } = await ask(
-        'getUnreceivedBlocksByAddress', () => ledger.getUnreceivedBlocksByAddress(address, 0, WAITING_TRANSFERS),
-      );
+      const { transfers, isFull } = await this.#readWaiting(ledger, ask);
       const { qsrAmount } = await ask('getPlasma', () => embedded.plasma.get(address));
-      const balance = {}, waiting = [];
-      for (const [name, token] of Object.entries(COINS)) {
-        balance[name] = balanceInfoMap[token]?.balance ?? 0n;
-        for (const { hash, amount, tokenStandard } of list) {
-          if (tokenStandard.toString() === token) waiting.push({ hash: hash.toString(), amount, coin: name });
-        }
-      }
-      return { balance, waiting, fused: qsrAmount };
+      return {
+        balance: Object.fromEntries(Object.entries(this.#coins).map(([name, token]) => [name, balanceInfoMap[token]?.balance ?? 0n])),
+        waiting: transfers.filter(({ coin }) => coin !== undefined).sort((a, b) => Number(b.amount - a.amount)),
+        hidden: isFull ? transfers.filter(({ coin }) => coin === undefined).map(({ hash }) => hash) : [],
+        fused: qsrAmount,
+      };
     });
   }
 

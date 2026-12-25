@@ -12,6 +12,8 @@ import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operato
 const ZERO_HASH = '0'.repeat(64);
 const PRICES_FROM = 10;
 const QSR = 'zts1qsrxxxxxxxxxxxxxmrhjll', PLASMA_CONTRACT = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp';
+/** A token that somebody has made, with 18 decimals. */
+export const OTHER_TOKEN = 'zts1pyysjzgfpyysjzgf5k0cgp';
 const PLASMA_OF_A_BLOCK = 10n * 100_000_000n; // QSR
 export const SPORKS = { libp2pId: '01'.repeat(32), dynamicPlasmaId: '02'.repeat(32) };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -92,7 +94,8 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     name: 'Zenon', symbol: 'ZNN', domain: 'zenon.network', totalSupply: '1000', maxSupply: '1000', decimals: 8,
     owner: payee, tokenStandard: asset, isBurnable: true, isMintable: true, isUtility: true,
   };
-  const tokens = empty ? [token, { ...token, name: 'Quasar', symbol: 'QSR', tokenStandard: QSR }] : [token];
+  const tokens = empty ? [token, { ...token, name: 'Quasar', symbol: 'QSR', tokenStandard: QSR }]
+    : [token, { ...token, name: 'Report', symbol: 'REP', decimals: 18, tokenStandard: OTHER_TOKEN }];
   const sporks = [
     { id: SPORKS.libp2pId, name: 'libp2p', description: '', activated: true, enforcementHeight: 1 },
     {
@@ -111,6 +114,7 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
       const height = heights(1, frontier).find(known => hashOf(known) === hash);
       return height === undefined ? null : momentum(height);
     },
+    'embedded.token.getByZts': ([standard]) => tokens.find(({ tokenStandard }) => tokenStandard === standard) ?? null,
     'embedded.spork.getAll': () => ({ count: sporks.length, list: sporks }),
     // A momentum passes until the next question.
     'embedded.plasma.get': ([account]) => {
@@ -130,9 +134,12 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
         known => [known.tokenStandard, { token: known, balance: String(balanceOf(account, known.tokenStandard)) }],
       )),
     }),
-    'ledger.getUnreceivedBlocksByAddress': ([account]) => {
-      const list = empty ? transfersTo(account).filter(transfer => !isReceived(transfer)) : [];
-      return { count: list.length, list, more: false };
+    // A real node looks at no more than 500 transfers, in the order of their hashes.
+    'ledger.getUnreceivedBlocksByAddress': ([account, page, size]) => {
+      if (page >= 10 || size > 50) return new Error('page index or page size parameter is too big');
+      const all = empty ? transfersTo(account).filter(transfer => !isReceived(transfer)).sort((a, b) => (a.hash < b.hash ? -1 : 1)) : [];
+      const list = all.slice(0, 500);
+      return { count: list.length, list: list.slice(page * size, (page + 1) * size), more: all.length >= 500 };
     },
     'ledger.getUnconfirmedBlocksByAddress': ([account]) => {
       const list = published.filter(sent => sent.address === account && !isIncluded(sent));

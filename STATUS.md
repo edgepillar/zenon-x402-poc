@@ -38,8 +38,8 @@ the public testnet with free coins. [One command](docs/PUBLIC_TESTNET_PAYMENT.md
 [first payment](https://explorer.testnet.zenon.info/transaction/0283ee71f1b0085e73935a237857bd647a39591f859bcaf4d65267c49e78af8f).
 [Another one](docs/PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) then paid in 15 ways, and all of
 them worked. The [record](docs/evidence/public-testnet-2026-12-23.json) has every block, and
-[this list](docs/X402_SUPPORT.md) links the transactions. Three
-[later payments](docs/evidence/public-testnet-2026-12-24.json) ran the versions of the next day.
+[this list](docs/X402_SUPPORT.md) links the transactions. Five
+[later payments](docs/evidence/public-testnet-2026-12-24.json) ran the versions of the next two days.
 
 - **Payments with the official x402 packages.** [This list](docs/X402_SUPPORT.md) names each part
   of x402 and says whether it works with ZNN.

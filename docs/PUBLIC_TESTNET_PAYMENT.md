@@ -37,10 +37,12 @@ This shows the address and the coins of the wallet in `ZENON_MNEMONIC`:
 node examples/wallet.mjs
 ```
 
-It also receives the coins that wait for the wallet. On Zenon, a transfer counts only after
+It also receives the coins that wait for the wallet. If you sell for another token of the network, put its
+address into `ZENON_ASSET`, and the command receives that one as well. On Zenon, a transfer counts only after
 its recipient has received it. Run it after the faucet has sent more coins, or to collect
 what a shop has earned. Each transfer needs a proof of work, so a hundred sales take a few
-minutes.
+minutes. The largest ones come first. Anyone can send worthless tokens to your address, and a node
+shows only 500 waiting transfers. If they hide your coins, the command receives them out of the way.
 
 This makes another wallet, for example for an AI agent. It writes the words into a new file for
 `node --env-file=other.env` and prints the address:
@@ -197,10 +199,10 @@ up to three were in the same momentum. The [record](evidence/public-testnet-2026
 every block and what each payment was for. Buyers and shops have become
 [faster](#how-long-a-payment-takes) since then.
 
-Numbers after the command choose single ways. Six such runs on 24 and 25 December 2026 paid two
-Express shops, which took 6.7 and 9.6 seconds, and bought 100 requests from a prepaid provider. That
-provider was killed after 60 of them and gave all 100 results once more at the end. The seller has
-received all three payments. The [record](evidence/public-testnet-2026-12-24.json) also has the one
+Numbers after the command choose single ways. Eight such runs on 24 and 25 December 2026 paid Express
+shops four times, which took between 6.7 and 12.8 seconds, and bought 100 requests from a prepaid
+provider. That provider was killed after 60 of them and gave all 100 results once more at the end. The
+seller has received all five payments. The [record](evidence/public-testnet-2026-12-24.json) also has the one
 run that failed: the node answered too late, although the block was on its way. Programs
 [ask again](CHANGES_DECEMBER_2026.md) since then.
 
