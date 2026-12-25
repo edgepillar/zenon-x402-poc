@@ -339,6 +339,13 @@ On the public testnet, a shop checked a payment in 1.3 seconds, the average of t
 `node_behind_payment`, for example when their node got a momentum a little later than the node of the buyer. Each
 of these codes now says in one sentence what is wrong. A buyer also learns with which words the node refused a question.
 
+**A payment survives a changed momentum.** The network can replace its newest momentums, so a careful shop asks for
+two or more confirmations. But if the first momentum with a payment was replaced meanwhile, such a shop never
+delivered, and the buyer had paid. The payment is then in another momentum. Or it is nowhere, because a node does not
+take back the blocks of a momentum that it removes. The facilitator now counts the confirmations from the new
+momentum, or sends the same payment again. A [test](../test/changed-momentum.test.mjs) covers both, and a buyer who
+uses the moment to pay somebody else with the same coins.
+
 **A shop can sell for any token.** The payment was made for every token of the network, but no test had tried
 another one than ZNN. It worked, also with 18 decimals. But the examples ignored `ZENON_ASSET`, the test
 wallet could not receive such a token, and a token that does not exist gave `asset_not_found`. All three

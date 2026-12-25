@@ -83,14 +83,14 @@ export class PaymentJournals extends SettlementJournal {
     return await this.#known(hash)?.findTombstoneByTransactionHash(hash) ?? null;
   }
 
-  async updateEvidence(key, hash, state, evidence) {
+  async updateEvidence(key, hash, state, evidence, options) {
     return this.#change(hash, async journal => {
       const record = await journal.get(key, hash), known = record?.momentumEvidence?.confirmationDetail;
       // Meanwhile another process has let the payment succeed, or it has seen more confirmations.
       if (record !== null && record.deliveryState !== DELIVERY_STATES.NONE) return record;
       const seen = evidence?.confirmationDetail;
       if (known !== undefined && seen?.momentumHash === known.momentumHash && seen.numConfirmations <= known.numConfirmations) return record;
-      return journal.updateEvidence(key, hash, state, evidence);
+      return journal.updateEvidence(key, hash, state, evidence, options);
     });
   }
 

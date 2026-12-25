@@ -180,7 +180,9 @@ The [example](../examples/official-server.mjs) shows a plain Node server without
   signed receipts, work as on other networks.
 - **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price
   asks for more momentums. The buyer sends the same payment again until they exist,
-  as the [example client](../examples/official-client.mjs) does.
+  as the [example client](../examples/official-client.mjs) does. The network can replace its newest
+  momentum, and then a payment with one confirmation can get lost after you have delivered. So
+  ask for more if you sell something expensive.
 
 ### Behind a proxy
 

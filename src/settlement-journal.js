@@ -1647,7 +1647,14 @@ export class SettlementJournal {
     });
   }
 
-  async updateEvidence(authorizationKey, transactionHash, evidenceState, momentumEvidence = undefined) {
+  /**
+   * A record keeps the momentum in which its payment was first seen, and its confirmations only grow. With
+   * `replacesMomentum`, another momentum takes its place, because the network can replace its newest ones.
+   * After the delivery, nothing changes any more.
+   */
+  async updateEvidence(
+    authorizationKey, transactionHash, evidenceState, momentumEvidence = undefined, { replacesMomentum = false } = {},
+  ) {
     if (!Object.values(EVIDENCE_STATES).includes(evidenceState)) journalError('journal_evidence_invalid');
     let immutableMomentumEvidence = null;
     if (evidenceState === EVIDENCE_STATES.MOMENTUM_INCLUDED) {
@@ -1673,15 +1680,17 @@ export class SettlementJournal {
         if (canonicalJson(currentDetail, 16 * 1024) === canonicalJson(nextDetail, 16 * 1024)) {
           return cloneJson(record);
         }
-        if (record.deliveryState !== DELIVERY_STATES.NONE ||
-            nextDetail.momentumHeight !== currentDetail.momentumHeight ||
+        const isReplaced = replacesMomentum && nextDetail.momentumHash !== currentDetail.momentumHash;
+        if (record.deliveryState !== DELIVERY_STATES.NONE || (!isReplaced && (
+          nextDetail.momentumHeight !== currentDetail.momentumHeight ||
             nextDetail.momentumHash !== currentDetail.momentumHash ||
             nextDetail.momentumTimestamp !== currentDetail.momentumTimestamp ||
-            nextDetail.numConfirmations <= currentDetail.numConfirmations) {
+            nextDetail.numConfirmations <= currentDetail.numConfirmations))) {
           journalError('journal_momentum_evidence_invalid');
         }
 
-        record.momentumEvidence.confirmationDetail.numConfirmations = nextDetail.numConfirmations;
+        if (isReplaced) record.momentumEvidence = immutableMomentumEvidence;
+        else record.momentumEvidence.confirmationDetail.numConfirmations = nextDetail.numConfirmations;
         record.updatedAt = this.#nextTimestamp(record.updatedAt);
         if (!validateRecord(record)) journalError('journal_record_invalid');
         data.revision += 1;

@@ -286,6 +286,9 @@ payment to that first site. The first site could use the payment itself.
 6. If the network then has neither the block nor another one in its place, the block got lost on its
    way. The facilitator SHOULD send the same block again. An account has only one block at each
    height, so the client cannot pay twice.
+7. The network can replace its newest momentums, and a node does not take back the blocks of a momentum
+   that it removes. So a facilitator that waits for more confirmations looks the block up again each time.
+   If another momentum has it now, the confirmations count from there. If none has it, step 6 applies.
 
 ```json
 {
