@@ -19,6 +19,8 @@ const USAGE = `usage: node src/prepaid-buyer-cli.js create <new directory>
        node src/prepaid-buyer-cli.js use <directory> <number of requests>`;
 const PAUSE_MS = 5_000;
 const PATIENCE_MS = 5 * 60_000; // For a provider that starts again.
+const AWAY_MS = 60_000; // For one that does not answer at all.
+const AWAY = ['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'];
 
 const [command, directory, ...values] = process.argv.slice(2);
 const path = name => join(directory, name);
@@ -74,13 +76,28 @@ async function giveUp(payment, reason) {
 }
 
 /**
+ * Repeats a question while the provider is away, for example because somebody starts it again. A
+ * payment and a request count only once, so nothing is lost if the provider got it the first time.
+ */
+async function untilBack(ask) {
+  const from = performance.now();
+  for (let isAway = false; ; await sleep(PAUSE_MS)) {
+    try { return await ask(); } catch (error) {
+      if (!AWAY.includes(error.cause?.code) || performance.now() - from > AWAY_MS) throw error;
+      if (!isAway) console.log('The provider does not answer. Trying again');
+      isAway = true;
+    }
+  }
+}
+
+/**
  * Sends the payment. If the provider got it and could not send it on, it starts again by itself,
  * and takes the same payment then.
  */
 async function send(buyer, payment) {
   const deadline = performance.now() + PATIENCE_MS;
   for (let isInterrupted = false; ; await sleep(PAUSE_MS)) {
-    try { return await buyer.pay(payment); } catch (error) {
+    try { return await untilBack(() => buyer.pay(payment)); } catch (error) {
       const isStarting = isInterrupted && error.cause?.code !== undefined;
       if (performance.now() > deadline || (error.status !== 503 && !isStarting)) throw error;
       if (!isInterrupted) console.log('The provider could not take the payment yet. Trying again');
@@ -131,7 +148,7 @@ async function use(count) {
   for (let number = results + 1; number <= results + count; number += 1) {
     const requestId = `request.${number}`;
     await pacing.beforeDispatch();
-    const result = await buyer.request(grantId, requestId).catch(error => explain(buyer, error));
+    const result = await untilBack(() => buyer.request(grantId, requestId)).catch(error => explain(buyer, error));
     pacing.completed();
     appendFileSync(path('results.jsonl'), `${JSON.stringify({ requestId, result })}\n`, { mode: 0o600 });
     console.log(requestId, JSON.stringify(result));

@@ -39,10 +39,11 @@ seconds on a laptop.
 After the payment the command waits about a minute until the provider activates the grant.
 
 If the provider cannot take the payment yet, the command sends the same one again, for up to five
-minutes. If the command stops, start it again. It keeps the signed payment in the directory
-and sends the same one, which the network takes only once. If the provider refuses a
-payment, the command prints the reason and makes sure that the network does not have
-it. Only then the next start signs a new one.
+minutes. If the provider does not answer at all, for example because somebody starts it again, each
+of these commands tries for a minute. If the command stops, start it again. It keeps the signed
+payment in the directory and sends the same one, which the network takes only once. If the provider
+refuses a payment, the command prints the reason and makes sure that the network does not have it.
+Only then the next start signs a new one.
 
 ## Use the requests
 

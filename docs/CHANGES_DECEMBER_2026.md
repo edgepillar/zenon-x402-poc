@@ -305,6 +305,16 @@ soon as it can. A shop whose disk filled up while it noted the payment as used a
 It now says that it could not settle yet, so the buyer sends the same payment again. The same
 [test](../test/stopped-programs.test.mjs) covers this.
 
+**Buyers and shops may have different versions.** We let the versions of #963, #997, #1010 and #1016 buy
+from each other, in all 16 pairs, once with a payment for each request and once with credits. All of them
+worked. Then both sides stopped in the middle of a payment and went on with another version in the same
+folders, also with an older one. Every sale was completed with one payment, and so were nine prepaid sales
+that changed their version at three moments. There is one limit: a version before #1015 does not see what a newer one has
+spent, so after a step back, the limit for 24 hours starts anew.
+
+**A prepaid buyer waits for its provider.** The commands stopped if the provider did not answer, for example
+while somebody started it again. They now try for a minute. A payment and a request count only once.
+
 **Only the shop gets the payment.** If a web site sent a buyer on to a shop with a redirect, our buyers
 took the offer of the shop, but then asked the first site again, now with the payment. That site could
 use the payment at the shop, and the buyer had paid for nothing. `createZenonFetch` now takes the
