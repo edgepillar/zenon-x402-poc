@@ -39,7 +39,7 @@ test('two settlements of one payment at the same time deliver once', async () =>
 });
 
 test('the seller hears of a problem that no buyer can solve, and the payment stays good', async () => {
-  const problems = [], broken = Object.assign(new Error("ENOSPC: no space left on device, open '/home/shop/claimed'"), { code: 'ENOSPC' });
+  const problems = [], broken = Object.assign(new Error("ENOSPC: no space left on device, open 'folder/claimed'"), { code: 'ENOSPC' });
   let answer = { success: true, transaction, state: 'MOMENTUM_INCLUDED' };
   const scheme = new ExactZenonFacilitatorScheme({
     chainProfile: {}, onProblem: message => { problems.push(message); },
