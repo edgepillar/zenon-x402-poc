@@ -9,6 +9,9 @@ import { openZenonWallet } from '../src/zenon-wallet.js';
 import { asset, mnemonic, network } from './command-lab.mjs';
 import { PAYEE } from './workspace.mjs';
 
+/** A description as shops all over the world have it. Languages write such letters into JSON in different ways. */
+export const UNUSUAL_TEXT = 'Rapport d\u2019\u00e9t\u00e9 <\u5e02\u5834> & \u043e\u0442\u0447\u0451\u0442 "\u{1f600}"';
+
 /**
  * Buys the report of a shop in another language with the official client. The payment is good
  * for this address only, and only once. The shop may still be starting.
@@ -31,9 +34,10 @@ export async function buyReport({ directory, node, settings, tls, waitUntil }, u
     return unpaid !== undefined;
   });
   const offer = client.getPaymentRequiredResponse(headerOf(unpaid)), before = node.published.length;
-  assert.equal(offer.resource.url, url);
+  // Flask shows the letters of an address instead of their codes. It is the same address.
+  assert.equal(new URL(offer.resource.url).href, url);
   const payload = await client.createPaymentPayload(offer), payment = client.encodePaymentSignatureHeader(payload);
-  assert.equal((await ask(`${url}?of=another-day`, payment)).statusCode, 402);
+  assert.equal((await ask(`${url}${url.includes('?') ? '&' : '?'}of=another-day`, payment)).statusCode, 402);
   assert.equal(node.published.length, before);
 
   const bought = await ask(url, payment);

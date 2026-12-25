@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
 import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
@@ -95,6 +96,24 @@ test('a payment counts for one more day after somebody has deleted its file', as
   await assert.rejects(pay('b', '1'), spent(1, 10, 10));
   t.mock.timers.tick(24 * HOUR);
   await pay('b', '10');
+});
+
+test('a token with 18 decimals has a limit too, and earlier payments still count', async t => {
+  const { folder, pay, restart } = openWallet(t, { [ZNN]: { day: '10' }, [QSR]: { day: `20${'0'.repeat(18)}` } }), price = `15${'0'.repeat(18)}`;
+  mkdirSync(folder);
+  // An earlier version has left this. Its amounts ended at about nine such tokens.
+  const database = new DatabaseSync(join(folder, 'spending.sqlite'));
+  database.exec(`
+    CREATE TABLE payments (id INTEGER PRIMARY KEY, asset TEXT NOT NULL, amount INTEGER NOT NULL, until INTEGER NOT NULL, file TEXT) STRICT;
+    INSERT INTO payments (asset, amount, until) VALUES ('${ZNN}', 6, ${Date.now() + HOUR});
+  `);
+  database.close();
+  await pay('a', price, QSR);
+  await assert.rejects(pay('b', price, QSR), spent(price, price, `20${'0'.repeat(18)}`));
+  restart();
+  await assert.rejects(pay('b', price, QSR), spent(price, price, `20${'0'.repeat(18)}`));
+  await assert.rejects(pay('c', '5'), spent(5, 6, 10));
+  await pay('c', '4');
 });
 
 test('programs that pay at the same time share the limit', async t => {

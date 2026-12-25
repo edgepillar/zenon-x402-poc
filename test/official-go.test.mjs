@@ -9,7 +9,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { buyReport } from '../test-support/buy-report.mjs';
+import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
 import { ROOT, createLab, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
@@ -47,8 +47,10 @@ test('a shop with the official Go package sells for ZNN', {
     return shop;
   }
   await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
+  // The digest of the payment covers the texts of the offer, so Go and JavaScript have to agree on them.
+  writeFileSync(join(folder, 'main.go'), programs[1].replace('{Accepts:', `{Description: ${JSON.stringify(UNUSUAL_TEXT)}, Accepts:`));
   const shop = start();
-  await buyReport(lab, `https://127.0.0.1:${PORT}/report`, PRICE);
+  await buyReport(lab, `https://127.0.0.1:${PORT}/report?city=Z%C3%BCrich&tag=a%26b`, PRICE);
 
   // A proxy adds TLS to the same shop. The page shows another last line for it.
   shop.kill();

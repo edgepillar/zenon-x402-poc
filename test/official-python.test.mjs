@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { buyReport } from '../test-support/buy-report.mjs';
+import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
 import { ROOT, createLab, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
@@ -40,8 +40,10 @@ for (const [index, [name, [certificate, key, ...command]]] of Object.entries(SHO
     t.after(() => shop.kill());
     return shop;
   }
-  const shop = start(shops[index], '--port', PORT, certificate, lab.certPath, key, lab.server.TLS_KEY_FILE);
-  await buyReport(lab, `https://127.0.0.1:${PORT}/report`, PRICE);
+  // The digest of the payment covers the texts of the offer, so Python and JavaScript have to agree on them.
+  const described = shops[index].replace('"accepts": {', `"description": ${JSON.stringify(UNUSUAL_TEXT)}, "accepts": {`);
+  const shop = start(described, '--port', PORT, certificate, lab.certPath, key, lab.server.TLS_KEY_FILE);
+  await buyReport(lab, `https://127.0.0.1:${PORT}/report?city=Z%C3%BCrich&tag=a%26b`, PRICE);
 
   // A proxy adds TLS to the same shop. Only Flask needs the last program of the page.
   shop.kill();

@@ -305,6 +305,13 @@ soon as it can. A shop whose disk filled up while it noted the payment as used a
 It now says that it could not settle yet, so the buyer sends the same payment again. The same
 [test](../test/stopped-programs.test.mjs) covers this.
 
+**Unusual offers.** We tried 20 offers with descriptions in other alphabets, emoji and markup, with
+addresses that contain spaces, codes and 3000 letters, and with very large amounts. A limit for 24 hours
+failed for amounts above 2^63, which is only nine units of a token with 18 decimals. It now works for every
+amount. The shops in [Go](GO_X402_SERVER.md) and [Python](PYTHON_X402_SERVER.md) also sell with such texts,
+and their tests now use them. If a shop makes an offer that the wallet cannot pay, for example with a
+description of more than 4096 letters, the error now says why.
+
 **A copy of a shop no longer deletes the record of a payment.** Several copies of a shop can share the
 records of its payments. If the same payment reached two of them within a few milliseconds, one could
 write an empty record over the first one of the other, although it only wanted to look. The payment was on
