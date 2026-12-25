@@ -3081,8 +3081,8 @@
     },
     {
       "path": "src/zenon/operator-trusted-testnet-profile.js",
-      "bytes": 47946,
-      "sha256": "0fa9424cbf0005493cf40b2a9896119519400299425f709511f84e3285d8812b",
+      "bytes": 48118,
+      "sha256": "ce2ea699639d2c835afd406a1b570b17aaa2a757d0254d09bbc5ed63b97d0f0e",
       "format": "module"
     }
   ],
