@@ -305,6 +305,13 @@ soon as it can. A shop whose disk filled up while it noted the payment as used a
 It now says that it could not settle yet, so the buyer sends the same payment again. The same
 [test](../test/stopped-programs.test.mjs) covers this.
 
+**The node of the tests answers like the real one.** Several faults of this month stayed hidden because the
+synthetic node was simpler than a real one. We asked both the same 23 questions and compared the form of the
+answers. The largest difference was about sellers: if the wallet of a seller is open, it receives a payment
+at once, and a real node then adds the block of the seller to the payment. The synthetic one now does the
+same, so every test sells to such a seller. No code had to change for that. [A command](../scripts/compare-synthetic-node.mjs)
+repeats the comparison with the public testnet. It only reads.
+
 **A shop can sell for any token.** The payment was made for every token of the network, but no test had tried
 another one than ZNN. It worked, also with 18 decimals. But the examples ignored `ZENON_ASSET`, the test
 wallet could not receive such a token, and a token that does not exist gave `asset_not_found`. All three
