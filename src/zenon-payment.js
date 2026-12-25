@@ -2270,7 +2270,7 @@ export class ExactZenonClient {
           const salt = this.salted ? randomBytes(32).toString('hex') : undefined;
           const intentDigest = paymentIntentDigest(paymentRequired, accepted, salt);
           askAhead?.(questionsBeforeSigning(keyPair.getAddress().toString(), {
-            blockType: sdk.BlockTypeEnum.UserSend, toAddress: accepted.payTo, data: Buffer.from(intentDigest, 'hex').toString('base64'),
+            blockType: sdk.BlockTypeEnum.UserSend, toAddress: accepted.payTo, data: Buffer.from(intentDigest, 'hex'),
           }, this.checksBalance));
           if (this.checksBalance) {
             const { balanceInfoMap } = await callRead(
@@ -2305,6 +2305,7 @@ export class ExactZenonClient {
             'buyer',
             'prepare_block_finished',
           );
+          askAhead?.([questionAboutPlasma(prepared), QUESTION_ABOUT_MOMENTUM]);
           await assertLegacyPreparedBlockDynamicPlasmaCompatible({
             zenon,
             sdk,
@@ -2570,17 +2571,26 @@ function finishMaintenanceResult(result, remainingInCycle) {
   }));
 }
 
+const QUESTION_ABOUT_MOMENTUM = Object.freeze(['ledger.getFrontierMomentum', []]);
+const questionAboutPlasma = ({ address, blockType, toAddress, data }) => ['embedded.plasma.getRequiredPoWForAccountBlock', [{
+  address: address.toString(), blockType, toAddress: toAddress.toString(), data: data.toString('base64'),
+}]];
 /** What the buyer and its SDK ask about the account that pays. */
 const questionsBeforeSigning = (address, block, checksBalance) => [
   ...checksBalance ? [
     ['ledger.getAccountInfoByAddress', [address]], ['ledger.getUnconfirmedBlocksByAddress', [address, 0, 1]],
   ] : [],
   ['ledger.getFrontierAccountBlock', [address]],
-  ['ledger.getFrontierMomentum', []],
-  ['embedded.plasma.getRequiredPoWForAccountBlock', [{ address, ...block }]],
+  QUESTION_ABOUT_MOMENTUM,
+  questionAboutPlasma({ address, ...block }),
 ];
 const questionAboutPayment = ({ transactionHash }) => ['ledger.getAccountBlockByHash', [transactionHash]];
 const questionAboutWaitingBlocks = ({ payer }) => ['ledger.getUnconfirmedBlocksByAddress', [payer, 0, UNCONFIRMED_PAGE_SIZE]];
+/** The price of the block belongs to one momentum only if that is the newest one before and after the question. */
+const questionsAboutPrice = ({ block }) => [
+  QUESTION_ABOUT_MOMENTUM, questionAboutPlasma(block), QUESTION_ABOUT_MOMENTUM,
+  ['ledger.getMomentumsByHeight', [block.momentumAcknowledged.height, 1]],
+];
 const questionsAboutPayer = preflight => [
   ['ledger.getAccountInfoByAddress', [preflight.payer]],
   ['ledger.getFrontierAccountBlock', [preflight.payer]],
@@ -2930,6 +2940,7 @@ export class ExactZenonFacilitator {
   async #verifyNodeState(preflight, connection, scope, { checkFrontier }) {
     const { zenon } = connection;
     const callRead = (operation, execute) => runRead(scope, zenon, this.rpcTimeoutMs, operation, execute);
+    if (this.#hasPrices(connection)) connection.askAhead?.(questionsAboutPrice(preflight));
     await this.#verifyChainAndAsset(preflight, connection, callRead);
     await this.#verifyResetEpochExecutionCompatibility(
       preflight,
@@ -2966,14 +2977,17 @@ export class ExactZenonFacilitator {
     await assertAssetExists(zenon, sdk, preflight.tokenStandard, callRead);
   }
 
+  /** Every network with Dynamic Plasma has the same rules. */
+  #hasPrices({ frontierMomentum }) {
+    return isPublicTestnetDynamicPlasmaExecutionPolicy(this.operatorTrustedChainPolicy) || frontierMomentum?.version === 2;
+  }
+
   async #verifyResetEpochExecutionCompatibility(
     preflight,
     connection,
     callRead,
   ) {
-    if (!isPublicTestnetDynamicPlasmaExecutionPolicy(
-      this.operatorTrustedChainPolicy,
-    )) return;
+    if (!this.#hasPrices(connection)) return;
     const {
       sdk,
       zenon,
@@ -3243,7 +3257,10 @@ export class ExactZenonFacilitator {
     }
     if (!initialRecord && observed === null) {
       const accountObservation = await this.#readPayerAccount(preflight, connection, callRead);
-      askAhead?.([questionAboutPayment(preflight), questionAboutWaitingBlocks(preflight)]);
+      askAhead?.([
+        questionAboutPayment(preflight), questionAboutWaitingBlocks(preflight),
+        ...this.#hasPrices(connection) ? questionsAboutPrice(preflight) : [],
+      ]);
 
       // The extra account lookup widens the exact-hash race. Recheck the
       // signed transaction before using this node-local balance observation.

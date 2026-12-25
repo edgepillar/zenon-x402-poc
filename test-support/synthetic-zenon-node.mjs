@@ -8,7 +8,7 @@ import { createServer } from 'node:https';
 import { WebSocketServer } from 'ws';
 
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE } from '../src/zenon/operator-trusted-testnet-profile.js';
-import { DIFFICULTY_OF_PLASMA, PLASMA_OF_A_QSR, plasmaFor, refusalOf } from './block-rules.mjs';
+import { LOWEST_PRICE, PLASMA_OF_A_QSR, adviceFor, paysPrices, plasmaFor, refusalOf } from './block-rules.mjs';
 
 const ZERO_HASH = '0'.repeat(64);
 const PRICES_FROM = 10;
@@ -26,6 +26,9 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
   // The provider recognizes its network by the first two momentums.
   const known = [ZERO_HASH, zenonChain.genesisMomentumHash, OPERATOR_TRUSTED_PUBLIC_TESTNET_PROVENANCE.observationHash];
   const published = [], included = new Map(), gifts = [];
+  // Dynamic Plasma starts with its lowest prices. Each entry is good from its height on.
+  const prices = [{ from: PRICES_FROM, fusionPrice: LOWEST_PRICE, workPrice: LOWEST_PRICE }];
+  const pricesAt = height => prices.findLast(({ from }) => from <= height);
   let frontier = 100, forkedAfter = Infinity, balance = 2n * BigInt(amount), plasma = 84_000, held = false, refused = null;
   const hashOf = height => known[height] ?? sha256(`synthetic ${height > forkedAfter ? 'fork ' : ''}momentum ${height}`);
   const momentum = height => ({
@@ -44,8 +47,7 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     nextFusionPrice: 0,
     nextWorkPrice: 0,
     producer: payee,
-    // Dynamic Plasma starts with its base price.
-    ...dynamicPlasma && height >= PRICES_FROM ? { version: 2, nextFusionPrice: 1_000, nextWorkPrice: 1_000 } : {},
+    ...dynamicPlasma && height >= PRICES_FROM ? { version: 2, nextFusionPrice: pricesAt(height).fusionPrice, nextWorkPrice: pricesAt(height).workPrice } : {},
   });
   const block = fields => ({
     descendantBlocks: [], basePlasma: 21_000, usedPlasma: 21_000, changesHash: ZERO_HASH,
@@ -88,9 +90,10 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
   const isIncluded = ({ hash }) => included.get(hash) <= frontier;
   const priceOf = wanted => Math.ceil(plasmaFor(wanted) / (empty ? DISCOUNT : 1));
   const plasmaOf = account => (empty ? Math.floor(Number(fusedBy(account)) / 1e8 * PLASMA_OF_A_QSR / DISCOUNT) : plasma);
-  /** A block uses its Plasma until a momentum includes it. For a block that knows an older momentum, that is not yet the case. */
-  const plasmaAt = (account, height) => plasmaOf(account) - published
-    .filter(({ address, hash }) => address === account && !(included.get(hash) <= height)).reduce((total, { fusedPlasma }) => total + fusedPlasma, 0);
+  /** A block uses its Plasma until a momentum includes it. For one that knows an older momentum, that is not yet the case. */
+  const plasmaAt = (account, momentumHeight, blocks = published) => plasmaOf(account) - blocks
+    .filter(({ address, hash }) => address === account && !(included.get(hash) <= momentumHeight))
+    .reduce((total, { fusedPlasma }) => total + fusedPlasma, 0);
   const confirmed = (found, height = included.get(found.hash)) => (height <= frontier ? { ...found, confirmationDetail: {
     numConfirmations: frontier - height + 1, momentumHeight: height, momentumHash: hashOf(height), momentumTimestamp: height,
   } } : found);
@@ -145,11 +148,9 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     },
     'embedded.plasma.getRequiredPoWForAccountBlock': ([wanted]) => {
       const availablePlasma = plasmaAt(wanted.address, frontier), basePlasma = priceOf(wanted);
-      return {
-        availablePlasma, basePlasma, requiredDifficulty: Math.max(0, basePlasma - availablePlasma) * DIFFICULTY_OF_PLASMA,
-        // Only nodes with Dynamic Plasma have this field.
-        ...dynamicPlasma ? { requiredFusedPlasma: basePlasma } : {},
-      };
+      const { requiredDifficulty, requiredFusedPlasma } = adviceFor({ price: basePlasma, available: availablePlasma, ...pricesAt(frontier) });
+      // Only nodes with Dynamic Plasma have the last field.
+      return { availablePlasma, basePlasma, requiredDifficulty, ...dynamicPlasma ? { requiredFusedPlasma } : {} };
     },
     'ledger.getFrontierAccountBlock': ([account]) => {
       const newest = published.findLast(({ address }) => address === account);
@@ -182,26 +183,32 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
       const { address, hash, height, previousHash, tokenStandard } = transaction;
       const { list } = methods['ledger.getAccountBlocksByHeight']([address, 1, Infinity]);
       const previous = list[height - 2], later = list.slice(height - 1);
+      // The node has this block already, and it still waits for its momentum.
+      if (later[0]?.hash === hash && !isIncluded(later[0])) return null;
+      // Another block for the same place does not count.
+      const earlier = published.filter(known => known.address !== address || known.height < height);
       const refusal = refusalOf(transaction, {
         chainIdentifier, dynamicPlasma, price: priceOf(transaction), balance: balanceOf(address, tokenStandard),
         hasPrevious: (previous?.hash ?? ZERO_HASH) === previousHash, isTaken: later.some(isIncluded),
         previousSeen: previous?.momentumAcknowledged.height ?? 0,
         hasToken: standard => tokens.some(known => known.tokenStandard === standard),
         momentumHash: height => (height <= frontier ? hashOf(height) : undefined),
-        plasmaAt: height => plasmaAt(address, height),
+        plasmaAt: momentumHeight => plasmaAt(address, momentumHeight, earlier),
         transfer(sent) {
           const found = [...gifts, ...published].find(known => known.hash === sent);
-          return found && { toAddress: found.toAddress, includedAt: included.get(sent) ?? (gifts.includes(found) ? 0 : undefined), isReceived: isReceived(found) };
+          return found && {
+            toAddress: found.toAddress, includedAt: included.get(sent) ?? (gifts.includes(found) ? 0 : undefined),
+            isReceived: earlier.some(({ fromBlockHash }) => fromBlockHash === sent),
+          };
         },
       });
       if (refusal !== null) return new Error(refusal);
       // Of two blocks for the same height, the pool keeps the one with the lower hash. Only newer
       // nodes tell that to the sender of the other one.
-      if (later[0]?.hash === hash) return null;
       if (later[0]?.hash < hash) return dynamicPlasma ? new Error('hash tie-break is worse for current block') : null;
       for (const lost of later) published.splice(published.findIndex(known => known.hash === lost.hash), 1);
       published.push(block(transaction));
-      if (!held) included.set(hash, frontier + 1);
+      include();
       return null;
     },
     // Only a momentum makes a block known by its hash. The first question is too early, but then
@@ -210,10 +217,18 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
       const found = published.find(transaction => transaction.hash === hash);
       if (found === undefined) return gifts.find(transfer => transfer.hash === hash) ?? null;
       if (isIncluded(found)) return withDetails(found);
-      if (!held) frontier = included.get(hash);
+      if (!held) frontier = included.get(hash) ?? frontier + 1;
       return null;
     },
   };
+  /** The next momentum takes the blocks that wait, if they pay its prices. */
+  function include() {
+    if (held) return;
+    for (const waiting of published) {
+      if (included.has(waiting.hash) || (dynamicPlasma && !paysPrices(waiting, { price: priceOf(waiting), ...pricesAt(frontier) }))) continue;
+      included.set(waiting.hash, frontier + 1);
+    }
+  }
   return {
     published,
     /** Sends coins to an account, as a faucet does. */
@@ -221,10 +236,16 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     advance(momentums) { frontier += momentums; },
     setBalance(value) { balance = value; },
     setPlasma(value) { plasma = value; },
+    /** Many blocks raise these prices, up to ten percent with each momentum. The next one has the new prices. */
+    setPrices(fusionPrice, workPrice = fusionPrice) {
+      frontier += 1;
+      prices.push({ from: frontier, fusionPrice, workPrice });
+      include();
+    },
     /** While it holds payments, no momentum includes them. */
     hold(value) {
       held = value;
-      if (!held) for (const { hash } of published) if (!included.has(hash)) included.set(hash, frontier + 1);
+      include();
     },
     /** From now on the node answers this method with an error. */
     refuse(method) { refused = method; },

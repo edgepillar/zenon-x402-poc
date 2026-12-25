@@ -23,6 +23,22 @@ export function plasmaFor(block) {
     : PLASMA_OF_A_BLOCK + PLASMA_OF_A_BYTE * sizeOf(block);
 }
 
+/** Dynamic Plasma counts prices in thousandths. A thousandth is also their smallest step. */
+export const LOWEST_PRICE = 1_000;
+const priced = (plasma, price) => Math.ceil(plasma * price / LOWEST_PRICE);
+
+/** What a node advises for a block with this price, as `rpc/api/embedded/plasma.go` computes it. */
+export function adviceFor({ price, available, fusionPrice, workPrice }) {
+  const requiredFusedPlasma = priced(price, fusionPrice);
+  const missing = available >= requiredFusedPlasma ? 0 : price - Math.floor(available * LOWEST_PRICE / fusionPrice);
+  return { requiredFusedPlasma, requiredDifficulty: priced(missing, workPrice) * DIFFICULTY_OF_PLASMA };
+}
+
+/** Whether the next momentum can include a block, as `dp/dp.go` says. Otherwise the block waits for lower prices. */
+export const paysPrices = ({ fusedPlasma, difficulty }, { price, fusionPrice, workPrice }) => (
+  (fusedPlasma * workPrice + Math.floor(difficulty / DIFFICULTY_OF_PLASMA) * fusionPrice) * LOWEST_PRICE >= fusionPrice * workPrice * price
+);
+
 /** The work is for one place in one account, whatever the block contains. */
 function provesWork({ address, previousHash, nonce, difficulty }) {
   const place = sha3(bytesOf(address), Buffer.from(previousHash, 'hex'));
