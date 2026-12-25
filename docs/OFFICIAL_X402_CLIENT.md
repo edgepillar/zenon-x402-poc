@@ -41,6 +41,9 @@ node node_modules/zenon-x402-poc/examples/settings.mjs .env
 - **Another address.** If the offer is for another address than the one you asked for, the call
   fails. Only the query may be missing. The shop may be [behind a
   proxy](OFFICIAL_X402_SERVER.md#behind-a-proxy) and not know its own address.
+- **Redirects.** If another site sends your request on to a shop, only the shop gets the payment.
+  The first site could use it there itself. A request with a content, such as a `POST`, then fails and
+  names the address to ask for.
 - **Waiting.** A payment takes about ten seconds, until the next momentum. A wallet without
   fused Plasma first computes a [proof of work](PUBLIC_TESTNET_PAYMENT.md#the-proof-of-work).
   That takes a few seconds on a laptop, and your program goes on meanwhile. After each payment,
@@ -167,7 +170,10 @@ The wallet is the same one, with the same limits. The wrapper leaves more to you
 - The wrapper does not notice if the content of a paid reply breaks off. `onlyOwnOffers` does, and the
   next request uses the same payment again.
 - The wrapper does not compare the address in the offer with the one that you asked for. A seller
-  could offer something of another one and use your payment there. `onlyOwnOffers` fails then.
+  could offer something of another one and use your payment there. `onlyOwnOffers` fails then, and also
+  if another site sent your request on to the shop.
+- The wrapper for axios does not compare it either, and `onlyOwnOffers` works only with `fetch`. So use
+  axios only for shops that you trust.
 
 ## From the command line
 
