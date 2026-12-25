@@ -32,14 +32,27 @@ export class SpendingLimits {
 
   async #open() {
     if (this.#database !== undefined) return this.#database;
-    const { openSharedDatabase } = await import('./shared-database.js');
+    const { inTransaction, openSharedDatabase } = await import('./shared-database.js');
     mkdirSync(dirname(this.#path), { recursive: true, mode: 0o700 });
-    this.#database = openSharedDatabase(this.#path, `
-      CREATE TABLE IF NOT EXISTS payments (
-        id INTEGER PRIMARY KEY, asset TEXT NOT NULL, amount INTEGER NOT NULL, until INTEGER NOT NULL, file TEXT
+    // An amount of a token with 18 decimals is often too large for a number of SQLite.
+    const database = openSharedDatabase(this.#path, `
+      CREATE TABLE IF NOT EXISTS reservations (
+        id INTEGER PRIMARY KEY, asset TEXT NOT NULL, amount TEXT NOT NULL, until INTEGER NOT NULL, file TEXT
       ) STRICT;
     `);
-    return this.#database;
+    // Before 25 December 2026, the table had another name and numbers. What it says still counts.
+    const isOld = database.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'payments'");
+    if (isOld.get() !== undefined) {
+      inTransaction(database, () => {
+        if (isOld.get() === undefined) return; // Another program has just done it.
+        database.exec(`
+          INSERT INTO reservations (asset, amount, until, file) SELECT asset, CAST(amount AS TEXT), until, file FROM payments;
+          DROP TABLE payments;
+        `);
+      });
+    }
+    this.#database = database;
+    return database;
   }
 
   /** Reserves the price of an offer before the payment is signed. Throws if a limit forbids it. */
@@ -50,20 +63,19 @@ export class SpendingLimits {
     if (payment !== undefined && price > BigInt(payment)) refuse(`The price is ${amount}, but one payment may cost at most ${payment}`);
     if (day === undefined) return null;
     const { inTransaction } = await import('./shared-database.js'), database = await this.#open(), now = Date.now();
-    for (const { id, file } of database.prepare('SELECT id, file FROM payments WHERE until = ?').all(OPEN)) {
+    for (const { id, file } of database.prepare('SELECT id, file FROM reservations WHERE until = ?').all(OPEN)) {
       // Somebody has deleted it. It may still have been paid.
-      if (!existsSync(file)) database.prepare('UPDATE payments SET until = ? WHERE id = ?').run(now + DAY_MS, id);
+      if (!existsSync(file)) database.prepare('UPDATE reservations SET until = ? WHERE id = ?').run(now + DAY_MS, id);
     }
     return inTransaction(database, () => {
-      database.prepare('DELETE FROM payments WHERE until <= ?').run(now);
-      const sum = database.prepare('SELECT coalesce(sum(amount), 0) AS spent FROM payments WHERE asset = ?');
-      sum.setReadBigInts(true);
-      const { spent } = sum.get(asset);
+      database.prepare('DELETE FROM reservations WHERE until <= ?').run(now);
+      const spent = database.prepare('SELECT amount FROM reservations WHERE asset = ?').all(asset)
+        .reduce((sum, { amount }) => sum + BigInt(amount), 0n);
       if (spent + price > BigInt(day)) {
         refuse(`The price is ${amount}, and ${spent} of the ${day} for 24 hours are already spent or reserved`);
       }
-      const { lastInsertRowid } = database.prepare('INSERT INTO payments (asset, amount, until) VALUES (?, ?, ?)')
-        .run(asset, price, now + DAY_MS);
+      const { lastInsertRowid } = database.prepare('INSERT INTO reservations (asset, amount, until) VALUES (?, ?, ?)')
+        .run(asset, amount, now + DAY_MS);
       return lastInsertRowid;
     });
   }
@@ -71,25 +83,25 @@ export class SpendingLimits {
   /** The payment is signed. Call this before its file exists. */
   sign(reservation, file) {
     if (reservation === null) return;
-    this.#database.prepare('UPDATE payments SET until = ?, file = ? WHERE id = ?').run(OPEN, file, reservation);
+    this.#database.prepare('UPDATE reservations SET until = ?, file = ? WHERE id = ?').run(OPEN, file, reservation);
   }
 
   /** Nobody has seen the payment. */
   cancel(reservation) {
     if (reservation === null) return;
-    this.#database.prepare('DELETE FROM payments WHERE id = ?').run(reservation);
+    this.#database.prepare('DELETE FROM reservations WHERE id = ?').run(reservation);
   }
 
   /** The network can never take this payment any more. Call this before its file goes. */
   async cancelFile(file) {
     if (!existsSync(this.#path)) return;
-    (await this.#open()).prepare('DELETE FROM payments WHERE file = ? AND until = ?').run(file, OPEN);
+    (await this.#open()).prepare('DELETE FROM reservations WHERE file = ? AND until = ?').run(file, OPEN);
   }
 
   /** The payment has an outcome. Call this before its file goes. */
   async finish(file) {
     if (!existsSync(this.#path)) return;
     const database = await this.#open();
-    database.prepare('UPDATE payments SET until = ? WHERE file = ? AND until = ?').run(Date.now() + DAY_MS, file, OPEN);
+    database.prepare('UPDATE reservations SET until = ? WHERE file = ? AND until = ?').run(Date.now() + DAY_MS, file, OPEN);
   }
 }
