@@ -28,6 +28,7 @@ const MOMENTUMS_MS = 30_000; // Two momentums, even if one of them comes late.
 const WAIT_MS = 90_000;
 const NODE_MS = 20_000; // For a node that does not answer.
 const PAUSE_MS = 500;
+const CREATE_MS = 5_000; // Creating a small file never takes that long.
 
 /** The payment in a file, or null. A program that stopped while it wrote the file has left an incomplete one. */
 function readPayment(path) {
@@ -40,10 +41,14 @@ function readPayment(path) {
 
 const OWNER = `${process.pid} ${hostname()}`;
 
+const ageOf = file => Date.now() - (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0);
+
 /** True if a program of this computer has made the file and has ended since then. */
 function isAbandoned(path) {
   let owner = '';
   try { owner = readFileSync(path, 'utf8'); } catch { /* Somebody has just removed it. */ }
+  // It ended, or its disk was full, before it could write its name.
+  if (owner === '') return ageOf(path) > CREATE_MS;
   const [pid, host] = owner.split(' ');
   if (host !== hostname()) return false;
   try { process.kill(Number(pid), 0); } catch (error) { return error.code === 'ESRCH'; }
@@ -52,14 +57,20 @@ function isAbandoned(path) {
 
 /** Creates a file. Of several programs that try it at the same moment, only one gets `true`. */
 function isFirst(path) {
-  try {
-    writeFileSync(path, OWNER, { flag: 'wx', mode: 0o600 });
-    return true;
-  } catch (error) {
+  let file;
+  try { file = openSync(path, 'wx', 0o600); } catch (error) {
     // Windows says EPERM while another program removes the file.
     if (['EEXIST', 'EPERM'].includes(error.code)) return false;
     throw error;
   }
+  try {
+    writeFileSync(file, OWNER);
+    return true;
+  } catch (error) {
+    // The disk is full. Nobody could see whose file it is, so everybody would wait for it.
+    rmSync(path);
+    throw error;
+  } finally { closeSync(file); }
 }
 
 /**
@@ -88,6 +99,8 @@ export class StoredZenonPayments {
   // Payments of requests that have no answer yet, with the time at which they started.
   #inUse = new Map();
   #replaced = new Set();
+  // Payments with an outcome that could not be written down yet, with this outcome.
+  #unwritten = new Map();
 
   constructor(client, { folder = resolve('.runtime', 'payments'), limits, onPaid = () => {} } = {}) {
     this.#client = client;
@@ -110,6 +123,7 @@ export class StoredZenonPayments {
   #isInUse(path) { return performance.now() - (this.#inUse.get(path) ?? -Infinity) < WAIT_MS; }
 
   async createPaymentPayload(paymentRequired, accepted = paymentRequired.accepts[0]) {
+    await this.#writeOutcomes();
     const { path, stored } = this.#find(paymentRequired.resource, accepted);
     if (stored !== null && !this.#isInUse(path)) {
       // An earlier request has ended without an outcome. Its payment is still good.
@@ -180,11 +194,12 @@ export class StoredZenonPayments {
    */
   async #takeTurn(path) {
     const turn = join(this.#folder, 'turn');
-    const isRecent = file => Date.now() - (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0) < WAIT_MS;
+    const isRecent = file => ageOf(file) < WAIT_MS;
     const isWaiting = file => isRecent(file) && readPayment(file) !== null;
     const isFree = () => !this.#isInUse(path)
       && !readdirSync(this.#folder).some(name => name.endsWith('.json') && isWaiting(join(this.#folder, name)));
     for (;;) {
+      await this.#writeOutcomes();
       if (!isRecent(turn) || isAbandoned(turn)) rmSync(turn, { force: true });
       if (isFirst(turn)) {
         if (isFree()) return turn;
@@ -253,11 +268,27 @@ export class StoredZenonPayments {
         if (place === 'published' || (place === 'open' && canSucceed)) return;
         if (place === 'replaced') this.#replaced.add(payment.payload.transaction.hash);
       }
-      await this.#release(path, place);
-      keepPurchase(this.#folder, JSON.parse(readFileSync(path, 'utf8')), receipt);
-      rmSync(path);
+      this.#unwritten.set(path, { place, receipt });
+      // The buyer has paid, so a full disk must not cost the reply too.
+      await this.#writeOutcomes().catch(error => process.emitWarning(`The wallet will note the payment in ${path} later: ${error.message}`));
       if (receipt.success === true) this.#onPaid(payment.payload.transaction);
     } finally { this.#inUse.delete(path); }
+  }
+
+  /** Before that, the wallet signs no other payment. If the program ends, the next one uses the same payment again. */
+  async #writeOutcomes() {
+    for (const [path, outcome] of this.#unwritten) {
+      this.#unwritten.delete(path);
+      if (!existsSync(path)) continue;
+      try {
+        await this.#release(path, outcome.place);
+        keepPurchase(this.#folder, JSON.parse(readFileSync(path, 'utf8')), outcome.receipt);
+        rmSync(path);
+      } catch (error) {
+        this.#unwritten.set(path, outcome);
+        throw error;
+      }
+    }
   }
 
   /**
@@ -266,8 +297,10 @@ export class StoredZenonPayments {
    */
   reopen(payment) {
     const { path } = this.#find(payment.resource, payment.accepted);
-    if (existsSync(path)) return;
-    this.#keep(path, payment);
+    if (!this.#unwritten.delete(path)) {
+      if (existsSync(path)) return;
+      this.#keep(path, payment);
+    }
     // The account is free, so nobody has to wait for this payment.
     utimesSync(path, 0, 0);
   }

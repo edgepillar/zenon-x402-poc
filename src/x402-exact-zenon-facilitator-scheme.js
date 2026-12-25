@@ -1,3 +1,4 @@
+import { explainFailure } from './explain-failure.js';
 import { EVIDENCE_STATES } from './settlement-journal.js';
 import { isNodeFailure } from './zenon-payment.js';
 
@@ -31,6 +32,26 @@ function nameOf(reason, unexpected) {
   return isNodeFailure(reason) || !/^(malformed|wrong|unexpected|unsupported)_/.test(reason) ? unexpected : 'invalid_payload';
 }
 
+// These only mean that a payment needs more time.
+const WAITING = ['momentum_inclusion_timeout', 'momentum_confirmation_threshold_pending', 'submission_outcome_unknown'];
+const QUIET_MS = 10 * 60_000;
+
+/**
+ * Tells the seller about a problem that no buyer can solve: with the disk, with the node, or after a
+ * reset of the testnet. Otherwise all payments would fail without a word. Each problem gets one line
+ * in ten minutes.
+ */
+function createReport(onProblem) {
+  const last = new Map();
+  return reason => {
+    if (WAITING.includes(reason) || nameOf(reason, null) !== null) return;
+    const problem = explainFailure({ code: reason }) ?? reason;
+    if (performance.now() - (last.get(problem) ?? -Infinity) < QUIET_MS) return;
+    last.set(problem, performance.now());
+    onProblem(`A payment failed: ${problem}`);
+  };
+}
+
 const isCopyable = ({ payload }) => payload?.salt === undefined;
 
 /** Extensions are for the server. They change nothing about the payment. */
@@ -52,12 +73,14 @@ const challengeOf = ({ x402Version, resource }, requirements) => ({ x402Version,
 export class ExactZenonFacilitatorScheme {
   #facilitator;
   #extra;
+  #report;
 
   scheme = 'exact';
   caipFamily = 'zenon:*';
 
-  constructor({ facilitator, chainProfile }) {
+  constructor({ facilitator, chainProfile, onProblem = message => console.error(message) }) {
     this.#facilitator = facilitator;
+    this.#report = createReport(onProblem);
     this.#extra = { paymentFlow: 'upfront', poc: true, settlement: 'account-block', zenonChain: { ...chainProfile } };
   }
 
@@ -71,6 +94,7 @@ export class ExactZenonFacilitatorScheme {
       ? { isValid: false, invalidReason: 'malformed_payment_without_salt' }
       : await this.#facilitator.verify(payload, requirements, challengeOf(payload, requirements), { acceptsSent: true });
     if (isValid) return { isValid, payer };
+    this.#report(invalidReason);
     return { isValid, invalidReason: nameOf(invalidReason, 'unexpected_verify_error'), invalidMessage: invalidReason };
   }
 
@@ -86,13 +110,20 @@ export class ExactZenonFacilitatorScheme {
     const { success, payer, transaction, errorReason, state } = settlement;
     const used = () => failed('duplicate_settlement', 'the payment was already used', transaction);
     if (success) {
-      const { deliveryClaimed } = await this.#facilitator.markDeliveryPending(
-        settlement, requirements, payload.payload.salt,
-      );
-      return deliveryClaimed ? { success, payer, transaction, network } : used();
+      try {
+        const { deliveryClaimed } = await this.#facilitator.markDeliveryPending(
+          settlement, requirements, payload.payload.salt,
+        );
+        return deliveryClaimed ? { success, payer, transaction, network } : used();
+      } catch (error) {
+        this.#report(error.code);
+        // The payment is still good.
+        return failed('unexpected_settle_error', 'journal_unavailable', transaction);
+      }
     }
     // This outcome means that the journal already has a claim for the payment.
     if (errorReason === 'delivery_outcome_unknown') return used();
+    this.#report(errorReason);
     if (SENT.includes(state)) return failed('settlement_pending', errorReason, transaction);
     return failed(nameOf(errorReason, 'unexpected_settle_error'), errorReason);
   }

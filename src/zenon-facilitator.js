@@ -12,16 +12,18 @@ import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-e
  *
  * The settings of the network come from `environment`, as for `npm run server`. `folder`
  * remembers the used payments. Copies of a program on one computer have to share it.
+ * `onProblem` gets a sentence about a problem that no buyer can solve, such as a node that does
+ * not answer. By default it goes to the error output.
  */
 export function createZenonFacilitatorScheme({
-  environment = process.env, folder = resolve('.runtime', 'facilitator'),
+  environment = process.env, folder = resolve('.runtime', 'facilitator'), onProblem,
 } = {}) {
   const { chainProfile, policy, rpcUrl, warning } = selectOperatorTrustedExecutionPolicy(environment);
   process.emitWarning(warning.replace(/^Warning: /, ''));
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const directory = realpathSync(folder);
   return new ExactZenonFacilitatorScheme({
-    chainProfile,
+    chainProfile, onProblem,
     facilitator: new ExactZenonFacilitator({
       operatorTrustedChainPolicy: policy, rpcUrl, environment, separateConnections: true, asksAhead: true,
       journal: new PaymentJournals({ directory, allowedRoot: directory }),

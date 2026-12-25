@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE as zenonChain } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
+import { createFetchFor } from '../src/zenon-fetch.js';
 import { ROOT, asset, createLab, mnemonic, network } from '../test-support/command-lab.mjs';
 import { PAYEE } from '../test-support/workspace.mjs';
 
@@ -127,4 +128,19 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
   const [[name, message, code]] = await buy([['/paid']]);
   assert.deepEqual([name, code], ['Error', 'insufficient_payer_balance']);
   assert.match(message, /^The wallet does not have enough coins\. docs\/PUBLIC_TESTNET_PAYMENT\.md shows/);
+});
+
+test('a request that ends does not wait for its payment', async t => {
+  const url = 'https://shop.example/paid', signed = Promise.withResolvers(), finished = Promise.withResolvers();
+  const offered = encodeB64Json({ x402Version: 2, resource: { url }, accepts: [accepted] });
+  t.mock.method(globalThis, 'fetch', async () => (
+    Object.defineProperty(new Response(null, { status: 402, headers: { 'PAYMENT-REQUIRED': offered } }), 'url', { value: url })
+  ));
+  const payment = { x402Version: 2, resource: { url }, accepted, payload: { salt: 'b'.repeat(64), transaction: {} } };
+  const pay = createFetchFor({ createPaymentPayload: () => signed.promise, finish: async (...values) => finished.resolve(values) }, { [asset]: {} });
+  await assert.rejects(pay(url, { signal: AbortSignal.timeout(50) }), { name: 'TimeoutError' });
+  // The payment comes too late. The wallet keeps it for the next request to this address.
+  signed.resolve(payment);
+  const [late, receipt] = await finished.promise;
+  assert.deepEqual([late.payload, receipt], [payment.payload, undefined]);
 });

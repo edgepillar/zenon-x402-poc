@@ -32,6 +32,12 @@ const ON_THE_NETWORK = [EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED, EVIDENCE_STATES
 /** Something broke that can work the next time. Another start continues with what the provider has recorded. */
 class Interruption extends Error {}
 
+/**
+ * The provider command did not start, and it does not say why. Perhaps another program took the port in
+ * the short moment in which nobody held it. A mistake that stays shows again at the next start.
+ */
+class FailedStart extends Interruption {}
+
 /** The key and the certificate in the frame that the provider command reads. */
 export function tlsFrame({ key, cert }) {
   const sizes = Buffer.alloc(8);
@@ -116,10 +122,12 @@ async function settlePayment({ chain, funding, journal: options }, publication, 
  * that by itself after an answer of the node got lost or the provider command ended.
  */
 export async function runIssuedProvider({ directory, signal, report = () => {} }) {
+  let hasFailedToStart = false;
   for (let failures = 0; !signal.aborted;) {
     const from = performance.now();
     try { return await sellGrant({ directory, signal, report }); } catch (error) {
-      if (!(error instanceof Interruption)) throw error;
+      if (!(error instanceof Interruption) || (hasFailedToStart && error instanceof FailedStart)) throw error;
+      hasFailedToStart = error instanceof FailedStart;
       failures = performance.now() - from > 10 * LONGEST_PAUSE_MS ? 1 : failures + 1;
       if (failures > FAILURES) throw new Error(`${error.message}. Start again to continue`);
       report(`Interrupted: ${error.message}. Continuing soon`);
@@ -150,8 +158,10 @@ async function sellGrant({ directory, signal, report }) {
     let working;
     try {
       await provider.reply().catch(async error => {
-        // A command that was killed has no exit code. Any other end while it starts is a mistake that stays.
-        throw Number.isNaN((await provider.exit).code) ? new Interruption('the provider command ended') : error;
+        const { code, stderr } = await provider.exit;
+        // A command that was killed has no exit code.
+        if (Number.isNaN(code)) throw new Interruption('the provider command ended');
+        throw stderr === 'ISSUED_PROVIDER_HELD\n' ? new FailedStart('the provider command did not start') : error;
       });
       working = work(operate, end);
       // If a request was waiting for its reply, its error says more.

@@ -49,13 +49,12 @@ export class SpendingLimits {
     const { payment, day } = this.#limits.get(asset), price = BigInt(amount);
     if (payment !== undefined && price > BigInt(payment)) refuse(`The price is ${amount}, but one payment may cost at most ${payment}`);
     if (day === undefined) return null;
-    const database = await this.#open(), now = Date.now();
+    const { inTransaction } = await import('./shared-database.js'), database = await this.#open(), now = Date.now();
     for (const { id, file } of database.prepare('SELECT id, file FROM payments WHERE until = ?').all(OPEN)) {
       // Somebody has deleted it. It may still have been paid.
       if (!existsSync(file)) database.prepare('UPDATE payments SET until = ? WHERE id = ?').run(now + DAY_MS, id);
     }
-    database.exec('BEGIN IMMEDIATE');
-    try {
+    return inTransaction(database, () => {
       database.prepare('DELETE FROM payments WHERE until <= ?').run(now);
       const sum = database.prepare('SELECT coalesce(sum(amount), 0) AS spent FROM payments WHERE asset = ?');
       sum.setReadBigInts(true);
@@ -65,12 +64,8 @@ export class SpendingLimits {
       }
       const { lastInsertRowid } = database.prepare('INSERT INTO payments (asset, amount, until) VALUES (?, ?, ?)')
         .run(asset, price, now + DAY_MS);
-      database.exec('COMMIT');
       return lastInsertRowid;
-    } catch (error) {
-      database.exec('ROLLBACK');
-      throw error;
-    }
+    });
   }
 
   /** The payment is signed. Call this before its file exists. */

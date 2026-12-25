@@ -38,6 +38,38 @@ test('two settlements of one payment at the same time deliver once', async () =>
   ]);
 });
 
+test('the seller hears of a problem that no buyer can solve, and the payment stays good', async () => {
+  const problems = [], broken = Object.assign(new Error("ENOSPC: no space left on device, open 'folder/claimed'"), { code: 'ENOSPC' });
+  let answer = { success: true, transaction, state: 'MOMENTUM_INCLUDED' };
+  const scheme = new ExactZenonFacilitatorScheme({
+    chainProfile: {}, onProblem: message => { problems.push(message); },
+    facilitator: {
+      settle: async () => answer, markDeliveryPending: async () => { throw broken; },
+      verify: async () => ({ isValid: false, invalidReason: answer.errorReason }),
+    },
+  });
+  // The buyer learns nothing about the computer of the seller.
+  for (let index = 0; index < 2; index += 1) {
+    assert.deepEqual(await scheme.settle(payment, { network }), {
+      success: false, transaction, network, errorReason: 'unexpected_settle_error', errorMessage: 'journal_unavailable',
+    });
+  }
+  for (const [errorReason, state] of [
+    ['journal_write_failed', 'MOMENTUM_INCLUDED'], ['node_connection_unavailable'], ['live_rpc_read_timeout'],
+    ['operator_trusted_chain_observation_invalid'], ['some_new_problem'],
+    // These are not for the seller.
+    ['insufficient_payer_balance'], ['malformed_nonce'], ['momentum_inclusion_timeout', 'SUBMISSION_ACKNOWLEDGED'],
+  ]) {
+    answer = { success: false, errorReason, state };
+    await scheme.settle(payment, { network });
+    await scheme.verify(payment, { network });
+  }
+  assert.deepEqual(problems.map(text => text.replace(/^A payment failed: /, '').split('. ')[0]), [
+    'The disk is full', 'The facilitator cannot write its files', 'The Zenon node did not answer as expected',
+    'The node is on another network than the one that this version knows', 'some_new_problem',
+  ]);
+});
+
 test('a payment that everybody could copy from the network is refused', async () => {
   const scheme = new ExactZenonFacilitatorScheme({ chainProfile: {}, facilitator: {} });
   const copied = { ...payment, payload: { transaction: { hash: transaction } } }, reason = 'malformed_payment_without_salt';

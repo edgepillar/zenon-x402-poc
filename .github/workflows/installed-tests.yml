@@ -120,6 +120,7 @@ jobs:
           test/scheme-exact-zenon-draft.test.mjs
           test/settings-command.test.mjs
           test/several-copies.test.mjs
+          test/shared-database.test.mjs
           test/shared-wallet.test.mjs
           test/simple-commands.test.mjs
           test/spending-limits.test.mjs

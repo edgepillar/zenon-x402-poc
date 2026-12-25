@@ -74,6 +74,18 @@ test('one process at a time changes a journal, and a stopped one holds nobody up
   assert.deepEqual(readdirSync(join(directory, 'locks')), []);
 });
 
+test('a claim that could not be written down is still free', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'payment-journals-'));
+  t.after(() => rmSync(directory, { recursive: true }));
+  const journals = new PaymentJournals({ directory, allowedRoot: directory }), input = validated('a1'.repeat(32));
+  const { authorizationKey: key, transactionHash: hash } = input, claim = () => journals.markDeliveryPending(key, hash, requirement);
+  await journals.putValidated(input);
+  // The journal refuses it, as it does on a full disk.
+  await assert.rejects(claim(), { code: 'journal_momentum_required' });
+  await journals.updateEvidence(key, hash, 'MOMENTUM_INCLUDED', included());
+  assert.deepEqual([(await claim()).deliveryClaimed, (await claim()).deliveryClaimed], [true, false]);
+});
+
 test('only a transaction hash selects a journal', async () => {
   const journals = new PaymentJournals({ directory: '/nowhere', allowedRoot: '/' });
   for (const hash of ['..', '../'.repeat(21) + '.', 'A1'.repeat(32), '', undefined]) {

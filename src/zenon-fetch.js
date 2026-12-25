@@ -42,6 +42,20 @@ function explain(error) {
 }
 
 /**
+ * Waits for a payment, but not longer than the request lives: a proof of work can take a while, and
+ * so can the outcome of an earlier payment. `onLate` gets a payment that nobody waits for any more.
+ */
+async function beforeEnd(payment, signal, onLate) {
+  const { promise, reject } = Promise.withResolvers(), end = () => reject(signal.reason);
+  if (signal.aborted) end();
+  signal.addEventListener('abort', end, { once: true });
+  try { return await Promise.race([promise, payment]); } catch (error) {
+    if (signal.aborted) payment.then(onLate).catch(() => {});
+    throw error;
+  } finally { signal.removeEventListener('abort', end); }
+}
+
+/**
  * A `fetch` that pays when a seller asks for it. It takes the options of `openZenonWallet`,
  * so it never spends more than the `limits` in them.
  *
@@ -78,7 +92,9 @@ export function createFetchFor(wallet, limits) {
     discard(unpaid);
     const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(name));
     assertOfferFor(unpaid.url, challenge.resource);
-    const payment = await client.createPaymentPayload(challenge).catch(explain), from = performance.now(), deadline = end ?? from + PATIENCE_MS;
+    // The next request to this address can use a payment that comes too late for this one.
+    const payment = await beforeEnd(client.createPaymentPayload(challenge).catch(explain), signal, late => wallet.finish(late));
+    const from = performance.now(), deadline = end ?? from + PATIENCE_MS;
 
     for (;;) {
       const paid = request.clone(), isLate = performance.now() > deadline;

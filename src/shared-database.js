@@ -21,3 +21,17 @@ export function openSharedDatabase(path, tables) {
     }
   }
 }
+
+/** Does all the changes of `work` or none, and returns its result. */
+export function inTransaction(database, work) {
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    const result = work();
+    database.exec('COMMIT');
+    return result;
+  } catch (error) {
+    // SQLite has already gone back by itself after some errors, for example on a full disk.
+    if (database.isTransaction) database.exec('ROLLBACK');
+    throw error;
+  }
+}

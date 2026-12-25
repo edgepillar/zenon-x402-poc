@@ -95,8 +95,15 @@ export class PaymentJournals extends SettlementJournal {
    */
   async markDeliveryPending(key, hash, ...claim) {
     return this.#change(hash, async journal => {
-      const record = await journal.markDeliveryPending(key, hash, ...claim);
-      return { ...record, deliveryClaimed: record.deliveryClaimed && await isFirst(join(journal.directory, 'claimed')) };
+      const claimed = join(journal.directory, 'claimed'), isOurs = await isFirst(claimed);
+      try {
+        const record = await journal.markDeliveryPending(key, hash, ...claim);
+        return { ...record, deliveryClaimed: record.deliveryClaimed && isOurs };
+      } catch (error) {
+        // Nobody has the claim, for example because the disk is full. The buyer can try it again.
+        if (isOurs) await rm(claimed, { force: true });
+        throw error;
+      }
     });
   }
 

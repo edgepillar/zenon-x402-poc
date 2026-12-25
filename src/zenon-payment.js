@@ -2187,7 +2187,8 @@ export class ExactZenonClient {
     if (accepted.network !== EXPERIMENTAL_LIVE_NETWORK) safetyError('unsupported_network');
     if (!isLiveResource(paymentRequired.resource)) safetyError('live_resource_requires_https');
     if (accepted.asset === 'ZNN' || accepted.asset === 'QSR') safetyError('unresolved_asset');
-    if (typeof this.mnemonic !== 'string' || !this.mnemonic || this.mnemonic.startsWith('replace ')) {
+    // The text of `.env.example`. "replace" alone can also be the first word of a wallet.
+    if (typeof this.mnemonic !== 'string' || !this.mnemonic || this.mnemonic.startsWith('replace with ')) {
       safetyError('mnemonic_not_configured');
     }
     if (!validSafeInteger(this.accountIndex)) safetyError('invalid_account_index');

@@ -259,6 +259,20 @@ sends it. Do not write payments to a public log.
 
 The [draft specification](SCHEME_EXACT_ZENON.md) lists all rules and names.
 
+### If payments fail
+
+Some problems no buyer can solve: the disk of your shop is full, its Zenon node does not answer, or the
+testnet was reset. The facilitator then writes a line such as this one to the error output, for each
+problem at most once in ten minutes:
+
+```text
+A payment failed: The facilitator cannot write its files. The disk may be full
+```
+
+To send these messages somewhere else, give `createZenonFacilitator` a function as `onProblem`. The buyers
+get the reason `unexpected_settle_error` or `settlement_pending`. Their payment stays good, and those of
+this repository send it again.
+
 ### Several servers
 
 Several copies of your server on one computer, for example in PM2, can each run their own
