@@ -197,6 +197,13 @@ up to three were in the same momentum. The [record](evidence/public-testnet-2026
 every block and what each payment was for. Buyers and shops have become
 [faster](#how-long-a-payment-takes) since then.
 
+Numbers after the command choose single ways. Six such runs on 24 and 25 December 2026 paid two
+Express shops, which took 6.7 and 9.6 seconds, and bought 100 requests from a prepaid provider. That
+provider was killed after 60 of them and gave all 100 results once more at the end. The seller has
+received all three payments. The [record](evidence/public-testnet-2026-12-24.json) also has the one
+run that failed: the node answered too late, although the block was on its way. Programs
+[ask again](CHANGES_DECEMBER_2026.md) since then.
+
 ## When the network was reset
 
 The public testnet is wiped from time to time. Every command then stops and says that the
