@@ -305,6 +305,11 @@ soon as it can. A shop whose disk filled up while it noted the payment as used a
 It now says that it could not settle yet, so the buyer sends the same payment again. The same
 [test](../test/stopped-programs.test.mjs) covers this.
 
+**A wallet may start with "replace".** The example settings say `replace with a disposable testnet
+mnemonic`, and the wallet refused every mnemonic that starts with this word, as if nobody had filled it
+in. But "replace" is one of the 2048 words of a wallet, so one wallet of 2048 could never pay. A test that
+makes a new wallet each time found this by chance.
+
 **A shop says why it cannot sell.** If its disk was full, its node did not answer or the testnet had been
 reset, a shop refused every payment without a word to its owner. The facilitator now
 [reports](OFFICIAL_X402_SERVER.md#if-payments-fail) such a problem, at most once in ten minutes.

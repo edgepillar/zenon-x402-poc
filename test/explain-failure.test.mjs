@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import * as sdk from 'znn-typescript-sdk';
 
 import { explainFailure } from '../src/explain-failure.js';
 import { validatePaymentRequiredForOfferSelection } from '../src/x402-wire.js';
@@ -44,7 +46,12 @@ test('the commands explain the usual mistakes', { timeout: 120_000 }, async t =>
   assert.match(await buy({ NODE_EXTRA_CA_CERTS: '' }), /^Stopped: This computer does not trust the certificate of that address/);
   assert.equal(await buy({ ZENON_MNEMONIC: '' }), 'Stopped: ZENON_MNEMONIC has to contain the words of a test wallet');
   assert.equal(await buy({ ZENON_MNEMONIC: 'not a wallet' }), 'Stopped: ZENON_MNEMONIC has to contain the words of a test wallet');
-  assert.equal(await buy({ ZENON_RPC_URL: 'ws://127.0.0.1:9' }), 'Stopped: The Zenon node did not answer as expected. Try again in a minute');
+  const [, example] = /^# ZENON_MNEMONIC=(replace .*)$/m.exec(readFileSync(new URL('../.env.example', import.meta.url), 'utf8'));
+  assert.equal(await buy({ ZENON_MNEMONIC: example }), 'Stopped: ZENON_MNEMONIC has to contain the words of a test wallet');
+  // One of 2048 wallets starts with the same word. This one gets as far as the node.
+  const { mnemonic: other } = sdk.KeyStore.fromEntropy(`b6c0${'42'.repeat(30)}`);
+  assert.match(other, /^replace /);
+  assert.equal(await buy({ ZENON_MNEMONIC: other, ZENON_RPC_URL: 'ws://127.0.0.1:9' }), 'Stopped: The Zenon node did not answer as expected. Try again in a minute');
   assert.match(await fails('src/prepaid-buyer-cli.js', ['buy', '.', 'offer.json', '1'], {}), /^Buyer stopped: The file .*offer\.json is missing/);
 
   // After a reset, the same address leads to another network.
