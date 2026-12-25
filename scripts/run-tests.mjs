@@ -8,7 +8,7 @@
 // Install the locked packages first. The required V3 check (npm test) selects
 // a fixed subset and does not replace this run. Python tests are separate.
 import { spawn } from 'node:child_process';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import process from 'node:process';
@@ -92,7 +92,9 @@ function readCounts(output) {
 /**
  * A provider does not start while its installation changes, so no test may write into the repository. The
  * time of a folder shows it, also after the file is gone. On your own computer you may do this yourself.
+ * The test for Next needs a place in the repository, below `.runtime`.
  */
+mkdirSync(join(ROOT, '.runtime'), { recursive: true, mode: 0o700 });
 const timesOfFolders = () => ['.', 'src'].map(folder => statSync(join(ROOT, folder)).mtimeMs).join();
 let knownTimes = timesOfFolders();
 function hasChanged() {
