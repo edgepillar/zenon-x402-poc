@@ -3409,6 +3409,7 @@ export class ExactZenonFacilitator {
                 authorizationKey: preflight.authorizationKey,
                 retrySamePayment: true,
                 deliveryState: ambiguous.deliveryState,
+                ...refusalIn(publication.publicationError),
               },
             );
           }
@@ -3723,6 +3724,9 @@ export async function ensurePublished({
     observed: null,
   });
 }
+
+/** What the node said, if it answered that it does not take the block. Without an answer, the SDK has no such code. */
+function refusalIn({ code, message }) { return Number.isInteger(code) && code < -1 ? { refusal: message } : {}; }
 
 function createInactiveWakeup() {
   return {

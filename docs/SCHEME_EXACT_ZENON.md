@@ -237,7 +237,8 @@ sends the block. The first six need no node.
     `B` is the base Plasma from the node, 23,176 for a payment. With active Dynamic
     Plasma, `F` and `P` are `nextFusionPrice` and `nextWorkPrice` of the newest
     momentum, and `(fusedPlasma × P + W × F) × 1000 ≥ F × P × B`. Without it,
-    `fusedPlasma + W ≥ B`. The account has the fused Plasma.
+    `fusedPlasma + W ≥ B`. The account has the fused Plasma, already at the acknowledged
+    momentum. An earlier block of the account uses its Plasma until a momentum includes it.
 11. **Funds.** The account owns the amount.
 
 Some servers check a payment again when its client comes back after `settlement_pending`. If the
@@ -275,11 +276,14 @@ payment to that first site. The first site could use the payment itself.
    `ledger.publishRawTransaction`.
 2. If the answer is unclear, it looks the block up by its hash. A node finds it that way only
    after a momentum has included it. The facilitator MUST NOT ask for another payment.
-3. It reports success when enough momentums confirm the block. `transaction` is the
+3. A node can refuse a block that passed all rules, because no question to it shows the Plasma at
+   an older momentum. If its answer means that the block can never be good, the facilitator reports
+   the reason from the table. Otherwise the client would send the same payment for ever.
+4. It reports success when enough momentums confirm the block. `transaction` is the
    block hash, and `payer` is the address.
-4. If that takes longer than `maxTimeoutSeconds`, it reports `settlement_pending` with
+5. If that takes longer than `maxTimeoutSeconds`, it reports `settlement_pending` with
    the block hash. The client sends the same payment again later.
-5. If the network then has neither the block nor another one in its place, the block got lost on its
+6. If the network then has neither the block nor another one in its place, the block got lost on its
    way. The facilitator SHOULD send the same block again. An account has only one block at each
    height, so the client cannot pay twice.
 

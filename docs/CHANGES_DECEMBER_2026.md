@@ -310,7 +310,16 @@ synthetic node was simpler than a real one. We asked both the same 23 questions 
 answers. The largest difference was about sellers: if the wallet of a seller is open, it receives a payment
 at once, and a real node then adds the block of the seller to the payment. The synthetic one now does the
 same, so every test sells to such a seller. No code had to change for that. [A command](../scripts/compare-synthetic-node.mjs)
-repeats the comparison with the public testnet. It only reads.
+repeats the comparison with the public testnet. It changes nothing there.
+
+**A seller learns why its node does not send a payment.** The synthetic node took every block. It now checks
+each one with the rules of a real node. We broke them in 39 ways, and the public testnet refuses these blocks
+with the same words. The purchases of the tests keep all of the rules. But the facilitator ignored what the node
+said. A seller whose node does not send transactions heard nothing. In a rare case a payment can never succeed:
+the wallet signed it for a momentum at which the previous payment still used the Plasma. The buyer then sent it
+for ten minutes, and the next request to the same address used it again. Now the seller gets the words of the node,
+and the facilitator gives up such a payment, so the next one is new. A
+[test](../test/refused-blocks.test.mjs) covers both.
 
 **A shop can sell for any token.** The payment was made for every token of the network, but no test had tried
 another one than ZNN. It worked, also with 18 decimals. But the examples ignored `ZENON_ASSET`, the test

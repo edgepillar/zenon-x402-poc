@@ -26,7 +26,7 @@ test('an early answer counts once, and the next one is newer', { timeout: 60_000
   const result = settle(payment);
   await waitUntil(() => node.rounds()[1]?.[0].length === 9);
   // The facilitator has asked for this payment. Now somebody else publishes it, and a momentum comes.
-  node.call(PUBLISH, [payment.payload.transaction]);
+  node.publish(payment.payload.transaction);
   node.advance(1);
   answer();
   assert.deepEqual(await result, {

@@ -1,4 +1,5 @@
 import { explainFailure } from './explain-failure.js';
+import { plainText } from './plain-text.js';
 import { EVIDENCE_STATES } from './settlement-journal.js';
 import { isNodeFailure } from './zenon-payment.js';
 
@@ -32,21 +33,36 @@ function nameOf(reason, unexpected) {
   return isNodeFailure(reason) || !/^(malformed|wrong|unexpected|unsupported)_/.test(reason) ? unexpected : 'invalid_payload';
 }
 
+// A node can still refuse a block that passed every check, because it checks the Plasma for the momentum
+// that the block names. These are its words when the block will never be good, with their reason.
+const NEVER_GOOD = [
+  [/^not enough (?:Total)?plasma/i, 'insufficient_plasma'],
+  [/^insufficient balance/, 'insufficient_payer_balance'],
+  [/^account-block momentum-acknowledged/, 'stale_momentum_acknowledgement'],
+];
+// Another block of the account was faster. The next check sees it.
+const TOO_LATE = /^account-block prev|tie-break|ratio is smaller|block price/;
+
 // These only mean that a payment needs more time.
 const WAITING = ['momentum_inclusion_timeout', 'momentum_confirmation_threshold_pending', 'submission_outcome_unknown'];
 const QUIET_MS = 10 * 60_000;
 
+/** The problem that a seller has to know, or null. No buyer can solve it. */
+function problemOf(reason, refusal) {
+  if (refusal !== undefined) return TOO_LATE.test(refusal) ? null : `the Zenon node does not send it: ${plainText(refusal)}`;
+  if (WAITING.includes(reason) || nameOf(reason, null) !== null) return null;
+  return explainFailure({ code: reason }) ?? reason;
+}
+
 /**
- * Tells the seller about a problem that no buyer can solve: with the disk, with the node, or after a
- * reset of the testnet. Otherwise all payments would fail without a word. Each problem gets one line
- * in ten minutes.
+ * Tells the seller about a problem with the disk, with the node, or after a reset of the testnet.
+ * Otherwise all payments would fail without a word. Each problem gets one line in ten minutes.
  */
 function createReport(onProblem) {
   const last = new Map();
-  return reason => {
-    if (WAITING.includes(reason) || nameOf(reason, null) !== null) return;
-    const problem = explainFailure({ code: reason }) ?? reason;
-    if (performance.now() - (last.get(problem) ?? -Infinity) < QUIET_MS) return;
+  return (reason, refusal) => {
+    const problem = problemOf(reason, refusal);
+    if (problem === null || performance.now() - (last.get(problem) ?? -Infinity) < QUIET_MS) return;
     last.set(problem, performance.now());
     onProblem(`A payment failed: ${problem}`);
   };
@@ -107,7 +123,7 @@ export class ExactZenonFacilitatorScheme {
     const settlement = await this.#facilitator.settle(
       payload, requirements, challengeOf(payload, requirements), { requireUnpublished: true },
     );
-    const { success, payer, transaction, errorReason, state } = settlement;
+    const { success, payer, transaction, errorReason, state, refusal } = settlement;
     const used = () => failed('duplicate_settlement', 'the payment was already used', transaction);
     if (success) {
       try {
@@ -123,7 +139,9 @@ export class ExactZenonFacilitatorScheme {
     }
     // This outcome means that the journal already has a claim for the payment.
     if (errorReason === 'delivery_outcome_unknown') return used();
-    this.#report(errorReason);
+    const neverGood = NEVER_GOOD.find(([words]) => words.test(refusal ?? ''))?.[1];
+    if (neverGood !== undefined) return failed(nameOf(neverGood), neverGood);
+    this.#report(errorReason, refusal);
     if (SENT.includes(state)) return failed('settlement_pending', errorReason, transaction);
     return failed(nameOf(errorReason, 'unexpected_settle_error'), errorReason);
   }

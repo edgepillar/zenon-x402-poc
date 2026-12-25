@@ -1,10 +1,13 @@
 // Asks the public testnet and the synthetic node of the tests the same questions, and shows where their
-// answers have another form. A test can only find what the synthetic node does like a real one.
+// answers have another form. A test can only find what the synthetic node does like a real one. It also
+// sends the public testnet blocks that break a rule, and compares its words with those that
+// test/refused-blocks.test.mjs expects from the synthetic node.
 //
 //   node scripts/compare-synthetic-node.mjs
 //
-// It only reads. The questions are about a payment in docs/evidence that its seller has received. After a
-// reset of the testnet, that needs a newer one.
+// It changes nothing: the blocks are of a new, empty account, and no node can take them. The questions are
+// about a payment in docs/evidence that its seller has received. After a reset of the testnet, that needs a
+// newer one.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { KeyStore, TokenStandard } from 'znn-typescript-sdk';
@@ -13,6 +16,7 @@ import { openZenonWallet } from '../src/zenon-wallet.js';
 import { createZenonFacilitatorScheme } from '../src/zenon-facilitator.js';
 import { PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { asset, createLab, mnemonic, network } from '../test-support/command-lab.mjs';
+import { refusedBlocks } from '../test-support/refused-blocks.mjs';
 
 const NOBODY = 'f'.repeat(64);
 const print = console.log.bind(console), ends = [], context = { after: end => ends.unshift(end) };
@@ -69,7 +73,7 @@ try {
     ['ledger.getFrontierAccountBlock', address], ['ledger.getAccountInfoByAddress', address], ['ledger.getAccountInfoByAddress', newcomer],
     ['ledger.getUnreceivedBlocksByAddress', toAddress, 0, 50], ['ledger.getUnreceivedBlocksByAddress', toAddress, 10, 50], ['ledger.getUnreceivedBlocksByAddress', toAddress, 0, 51],
     ['ledger.getUnconfirmedBlocksByAddress', address, 0, 50], ['ledger.getAccountBlocksByHeight', address, height, 1], ['ledger.getAccountBlocksByHeight', address, 9_999, 1],
-    ['ledger.getAccountBlockByHash', hash], ['ledger.getAccountBlockByHash', NOBODY], ['ledger.publishRawTransaction', {}], ['no.such.method'],
+    ['ledger.getAccountBlockByHash', hash], ['ledger.getAccountBlockByHash', NOBODY], ['no.such.method'],
   ];
   const [real, synthetic] = await Promise.all([PUBLIC_TESTNET_EPOCHS.at(-1).rpcEndpoint, lab.node.rpcUrl].map(connect));
   const questions = questionsAbout(payment.payload.transaction);
@@ -79,7 +83,16 @@ try {
     number += found.length;
     for (const line of found) print(`${method}  ${line}`);
   }
-  print(number === 0 ? `All ${questions.length} answers have the same form` : `${number} differences`);
+
+  const { result: { chainIdentifier, height, hash } } = await real('ledger.getFrontierMomentum');
+  const refused = await refusedBlocks({ chainIdentifier, momentum: { height, hash } });
+  for (const { name, words, block } of refused) {
+    const { error } = await real('ledger.publishRawTransaction', block);
+    if (error?.message === words) continue;
+    number += 1;
+    print(`A block with ${name}: "${error?.message}" instead of "${words}"`);
+  }
+  print(number === 0 ? `All ${questions.length} answers have the same form, and all ${refused.length} refusals have the same words` : `${number} differences`);
   process.exitCode = number === 0 ? 0 : 1;
 } catch (error) {
   print(`Stopped: ${error.message}`);
