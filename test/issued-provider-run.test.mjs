@@ -7,7 +7,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { copyFileSync, existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { request } from 'node:https';
-import { connect } from 'node:net';
+import { connect, createServer as createNetServer } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
@@ -84,11 +84,14 @@ async function createShop(t) {
       return {
         exit: new Promise(resolve => { provider.once('close', (code, signal) => resolve([signal ?? code, errors])); }),
         kill: signal => provider.kill(signal),
-        /** Kills the command that the provider has started. The shell around it leads its own process group. */
-        async killCommand() {
-          const { stdout } = await promisify(execFile)('pgrep', ['-P', String(provider.pid)]);
-          process.kill(-Number(stdout), 'SIGKILL');
+        /** Waits until the provider has started its command. Returns the shell around it, which leads its own process group. */
+        async command() {
+          for (;;) {
+            const { stdout } = await promisify(execFile)('pgrep', ['-P', String(provider.pid)]).catch(() => ({ stdout: '' }));
+            if (stdout !== '') return Number(stdout);
+          }
         },
+        async killCommand() { process.kill(-await this.command(), 'SIGKILL'); },
         async report(expected) {
           for (;;) {
             const { value, done } = await lines.next();
@@ -361,6 +364,26 @@ test('a sale goes on by itself after a lost answer, and after the end of the pro
     assert.deepEqual(await provider.exit, [0, '']);
     assert.equal(node.published.length, 1);
   }));
+});
+
+test('a sale starts once more if another program takes the port in between', { timeout: 120_000 }, async t => {
+  const { origin, port, shop, setUp, run } = await createShop(t), other = createNetServer();
+  t.after(() => other.close());
+  await setUp();
+  const provider = run();
+  // The sale has let go of the port for its command, and the command needs a moment to start.
+  await provider.command();
+  await new Promise((resolve, reject) => { other.once('error', reject).listen({ host: '127.0.0.1', port, exclusive: true }, resolve); });
+  await provider.report('Interrupted: the provider command did not start');
+  await new Promise(resolve => { other.close(resolve); });
+  await provider.report(`Waiting for the payment at ${origin}/funding`);
+  provider.kill('SIGTERM');
+  await provider.report('Closed');
+  assert.deepEqual(await provider.exit, [0, '']);
+
+  // A mistake that stays ends the sale.
+  writeFileSync(join(shop, 'tls-key.pem'), generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'pem', type: 'pkcs8' }));
+  assert.deepEqual(await run().exit, [1, 'Provider stopped: the provider command did not start\n']);
 });
 
 test('a provider stops when its offer expires without a payment', { timeout: 120_000 }, async t => {

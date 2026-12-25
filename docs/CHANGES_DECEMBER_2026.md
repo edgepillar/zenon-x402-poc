@@ -297,6 +297,22 @@ credit. It now gets the first one for the same payment. The [buyer of a prepaid 
 passed the same trial, and a [test](../test/stopped-programs.test.mjs) repeats the others.
 A buyer that ended while it signed also no longer keeps the next start waiting for up to 90 seconds.
 
+**A full disk costs nothing.** We let each change of a file fail once, for a buyer and for the example
+shop, and then bought on a small disk that was full again and again. No payment was lost or made twice.
+But a buyer whose disk filled up right after its payment got an error instead of the goods, and the next
+purchase could wait for 90 seconds. Now the buyer gets the reply, and the wallet notes the payment as
+soon as it can. A shop whose disk filled up while it noted the payment as used answered with a refusal.
+It now says that it could not settle yet, so the buyer sends the same payment again. The same
+[test](../test/stopped-programs.test.mjs) covers this.
+
+**A shop says why it cannot sell.** If its disk was full, its node did not answer or the testnet had been
+reset, a shop refused every payment without a word to its owner. The facilitator now
+[reports](OFFICIAL_X402_SERVER.md#if-payments-fail) such a problem, at most once in ten minutes.
+
+**A request ends when its program says so.** A `fetch` with a `signal` went on until its payment was
+signed, which can take a while without fused QSR. It now ends at once. The next request to the same
+address uses the payment that was on its way.
+
 **Everything may break at once.** Four buyers bought at a shop while answers of the node got lost,
 connections ended in the middle, momentums came late, the node forgot payments that no momentum had yet,
 and all programs were killed again and again. In 368 purchases with 401 kills, every buyer paid exactly
@@ -309,7 +325,8 @@ provider, the provider refused this payment until somebody started it again. It 
 If a buyer connected while the provider was starting again, the provider ended without a message. And
 nobody noticed if the command behind it had ended. It now continues by itself in each of these cases, also
 with a payment that got lost before the network. We lost each answer of a sale once, in two ways. Before,
-4 of 28 sales with a loss after the payment were completed. Now all 92 sales with a loss were.
+4 of 28 sales with a loss after the payment were completed. Now all 92 sales with a loss were. The sale
+also starts once more if another program takes its port in the moment before the provider opens it.
 
 **Several programs can use one wallet.** If two of them signed at the same moment, the network took
 one payment, and the other program failed. This happens when an AI agent has two sessions. Programs
