@@ -1,7 +1,10 @@
+import { plainText } from './plain-text.js';
+
 const SETTINGS = 'The network settings are missing or do not match. The command examples/settings.mjs writes those of the public testnet into a file';
 const NETWORK = 'The node is on another network than the one that this version knows. The public testnet is reset from time to time. '
   + 'See "When the network was reset" in docs/PUBLIC_TESTNET_PAYMENT.md';
 const NODE = 'The Zenon node did not answer as expected. Try again in a minute';
+const BEHIND = 'The Zenon node has not received the newest momentum yet, which usually takes a few seconds. If this stays, it is behind the network';
 const DISK = 'The disk is full';
 const JOURNAL = 'The facilitator cannot write its files. The disk may be full';
 const WALLET = 'ZENON_MNEMONIC has to contain the words of a test wallet';
@@ -14,11 +17,24 @@ const SENTENCES = new Map([
     'operator_trusted_local_devnet_execution_invalid', 'operator_trusted_testnet_acknowledgement_invalid',
     'operator_trusted_testnet_profile_selection_invalid', 'testnet_live_acknowledgement_invalid',
     'public_testnet_epoch_selection_invalid', 'live_mode_not_acknowledged', 'configured_network_is_not_testnet',
+    'operator_trusted_dynamic_plasma_reset_epoch_rpc_policy_mismatch', 'operator_trusted_dynamic_plasma_epoch_rpc_policy_mismatch',
+    'operator_trusted_local_devnet_rpc_policy_mismatch', 'operator_trusted_local_devnet_rpc_invalid', 'invalid_rpc_timeout',
+    'invalid_rpc_url', 'invalid_rpc_protocol', 'rpc_url_must_not_contain_credentials_or_parameters',
   ]],
   [NETWORK, [
     'operator_trusted_chain_observation_unavailable', 'operator_trusted_chain_observation_invalid', 'node_chain_identifier_mismatch',
+    'connected_node_chain_profile_mismatch',
   ]],
-  [NODE, ['node_connection_unavailable', 'node_health_unavailable', 'node_not_synchronized', 'live_rpc_read_timeout']],
+  [NODE, [
+    'node_connection_unavailable', 'node_health_unavailable', 'node_not_synchronized', 'live_rpc_read_timeout',
+    'live_runtime_poisoned_restart_required', 'sdk_connection_cleanup_failed', 'node_network_identity_unavailable',
+    'dynamic_plasma_compatibility_guard_failed', 'asset_lookup_failed', 'account_lookup_failed', 'frontier_lookup_failed',
+    'payer_balance_lookup_failed', 'payer_balance_observation_unavailable', 'unconfirmed_lookup_failed', 'unconfirmed_snapshot_changed',
+    'incomplete_unconfirmed_snapshot', 'too_many_unconfirmed_blocks', 'malformed_node_network_info', 'malformed_frontier_momentum',
+    'malformed_frontier_account_block', 'malformed_observed_account_block', 'malformed_confirmation_detail', 'observed_transaction_mismatch',
+  ]],
+  [BEHIND, ['node_behind_payment']],
+  ['The network is busy, and its price for Plasma has just risen. Try again in a minute', ['insufficient_plasma']],
   // The second one is the message of SQLite.
   [DISK, ['ENOSPC', 'database or disk is full']],
   [JOURNAL, ['journal_write_failed', 'journal_marker_write_failed', 'journal_directory_sync_failed', 'journal_directory_unavailable']],
@@ -53,7 +69,9 @@ const OFFICIAL = [
 export function explainFailure(error) {
   for (let cause = error; cause != null; cause = cause.cause ?? cause.errors?.[0]) {
     const sentence = SENTENCES.get(cause.code) ?? SENTENCES.get(cause.message)
-      ?? OFFICIAL.find(([start]) => String(cause.message).startsWith(start))?.[1];
+      ?? OFFICIAL.find(([start]) => String(cause.message).startsWith(start))?.[1]
+      // The SDK gives this name to an answer of the node.
+      ?? (cause.name === 'ZnnClientException' ? `The Zenon node refused a question: ${plainText(cause.message)}` : undefined);
     if (sentence !== undefined) return typeof sentence === 'string' ? sentence : sentence(cause);
   }
   return null;
