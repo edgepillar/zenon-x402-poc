@@ -14,6 +14,7 @@ const PRICES_FROM = 10;
 const QSR = 'zts1qsrxxxxxxxxxxxxxmrhjll', PLASMA_CONTRACT = 'z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp';
 /** A token that somebody has made, with 18 decimals. */
 export const OTHER_TOKEN = 'zts1pyysjzgfpyysjzgf5k0cgp';
+const NO_ADDRESS = 'z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f', NO_TOKEN = 'zts1qqqqqqqqqqqqqqqqtq587y';
 const PLASMA_OF_A_BLOCK = 10n * 100_000_000n; // QSR
 export const SPORKS = { libp2pId: '01'.repeat(32), dynamicPlasmaId: '02'.repeat(32) };
 const sha256 = value => createHash('sha256').update(value).digest('hex');
@@ -83,12 +84,25 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
   /** The contract takes the QSR one momentum after the block that sends it. */
   const fusedBy = account => sum(sentBy(account).filter(({ toAddress, hash }) => toAddress === PLASMA_CONTRACT && included.get(hash) < frontier));
   const isIncluded = ({ hash }) => included.get(hash) <= frontier;
-  const withConfirmations = found => {
-    const height = included.get(found.hash);
-    return isIncluded(found) ? { ...found, confirmationDetail: {
-      numConfirmations: frontier - height + 1, momentumHeight: height, momentumHash: hashOf(height), momentumTimestamp: height,
-    } } : found;
+  const confirmed = (found, height = included.get(found.hash)) => (height <= frontier ? { ...found, confirmationDetail: {
+    numConfirmations: frontier - height + 1, momentumHeight: height, momentumHash: hashOf(height), momentumTimestamp: height,
+  } } : found);
+  /** Usually the wallet of the recipient is open. It receives a transfer as soon as a momentum has it. */
+  const receiptOf = ({ hash, toAddress }) => block({
+    ...deposit(toAddress), hash: sha256(`synthetic receipt of ${hash}`), momentumAcknowledged: { height: included.get(hash), hash: hashOf(included.get(hash)) },
+    toAddress: NO_ADDRESS, tokenStandard: NO_TOKEN, fromBlockHash: hash,
+  });
+  /** The other block of a transfer: the one that has received it, or the one that has sent it. */
+  const pairOf = found => {
+    if (found.blockType === 3) return published.find(({ hash }) => hash === found.fromBlockHash) ?? null;
+    const own = published.find(({ fromBlockHash }) => fromBlockHash === found.hash);
+    return own ?? (empty || !isIncluded(found) ? null : confirmed(receiptOf(found), included.get(found.hash)));
   };
+  /** A block as a node returns it, with everything that it knows about it. */
+  const withDetails = found => ({
+    ...confirmed(found), pairedAccountBlock: pairOf(found),
+    token: tokens.find(({ tokenStandard }) => tokenStandard === found.tokenStandard) ?? null,
+  });
   const heightOf = account => (empty ? 0 : 1) + published.filter(({ address }) => address === account).length;
   const token = {
     name: 'Zenon', symbol: 'ZNN', domain: 'zenon.network', totalSupply: '1000', maxSupply: '1000', decimals: 8,
@@ -103,7 +117,7 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
       activated: dynamicPlasma, enforcementHeight: dynamicPlasma ? PRICES_FROM : 0,
     },
   ];
-  const peer = { publicKey: 'a'.repeat(64), ip: '127.0.0.1' };
+  const peer = { name: 'synthetic', publicKey: 'a'.repeat(64), ip: '127.0.0.1' };
   const heights = (first, count) => Array.from({ length: Math.min(count, frontier - first + 1) }, (_, index) => first + index);
   const methods = {
     'stats.networkInfo': () => ({ numPeers: 1, self: peer, peers: [peer] }),
@@ -122,11 +136,17 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
       frontier += 1;
       return { currentPlasma: 0, maxPlasma: 0, qsrAmount };
     },
-    'embedded.plasma.getRequiredPoWForAccountBlock': ([{ address }]) => (empty && fusedBy(address) < PLASMA_OF_A_BLOCK
-      ? { availablePlasma: 0, basePlasma: 100, requiredDifficulty: 150_000 }
-      : { availablePlasma: 84_000, basePlasma: 21_000, requiredDifficulty: 0 }),
-    'ledger.getFrontierAccountBlock': ([account]) => published.findLast(({ address }) => address === account)
-      ?? (empty ? null : deposit(account)),
+    'embedded.plasma.getRequiredPoWForAccountBlock': ([{ address }]) => ({
+      ...empty && fusedBy(address) < PLASMA_OF_A_BLOCK
+        ? { availablePlasma: 0, basePlasma: 100, requiredDifficulty: 150_000 }
+        : { availablePlasma: 84_000, basePlasma: 21_000, requiredDifficulty: 0 },
+      // Only nodes with Dynamic Plasma have this field.
+      ...dynamicPlasma ? { requiredFusedPlasma: empty ? 0 : 21_000 } : {},
+    }),
+    'ledger.getFrontierAccountBlock': ([account]) => {
+      const newest = published.findLast(({ address }) => address === account);
+      return newest === undefined ? (empty ? null : deposit(account)) : withDetails(newest);
+    },
     'ledger.getAccountInfoByAddress': ([account]) => ({
       address: account,
       accountHeight: heightOf(account),
@@ -136,7 +156,7 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     }),
     // A real node looks at no more than 500 transfers, in the order of their hashes.
     'ledger.getUnreceivedBlocksByAddress': ([account, page, size]) => {
-      if (page >= 10 || size > 50) return new Error('page index or page size parameter is too big');
+      if (size > 50) return new Error(`pageSize ${size} exceeds max 50`);
       const all = empty ? transfersTo(account).filter(transfer => !isReceived(transfer)).sort((a, b) => (a.hash < b.hash ? -1 : 1)) : [];
       const list = all.slice(0, 500);
       return { count: list.length, list: list.slice(page * size, (page + 1) * size), more: all.length >= 500 };
@@ -147,7 +167,7 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     },
     'ledger.getAccountBlocksByHeight': ([account, first, count]) => {
       const blocks = [...empty ? [] : [deposit(account)], ...published.filter(({ address }) => address === account)];
-      return { count: blocks.length, list: blocks.slice(first - 1, first - 1 + count).map(withConfirmations), more: false };
+      return { count: blocks.length, list: blocks.slice(first - 1, first - 1 + count).map(withDetails), more: false };
     },
     'ledger.publishRawTransaction': ([transaction]) => {
       const { address, hash, height, previousHash } = transaction;
@@ -170,7 +190,7 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     'ledger.getAccountBlockByHash': ([hash]) => {
       const found = published.find(transaction => transaction.hash === hash);
       if (found === undefined) return gifts.find(transfer => transfer.hash === hash) ?? null;
-      if (isIncluded(found)) return withConfirmations(found);
+      if (isIncluded(found)) return withDetails(found);
       if (!held) frontier = included.get(hash);
       return null;
     },
