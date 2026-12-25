@@ -102,11 +102,22 @@ export function createFetchFor(wallet, limits) {
     try { return client.getPaymentRequiredResponse(name => headers.get(name)).error; } catch { return undefined; }
   }
 
-  async function buy(request, end) {
-    const { signal } = request, unpaid = await fetch(request.clone());
+  function readOffer({ headers }) {
+    let offer = null;
+    try { offer = client.getPaymentRequiredResponse(name => headers.get(name)); } catch { /* The next line says it. */ }
+    if (typeof offer?.resource?.url !== 'string') throw new Error('The shop wants a payment, but nobody can read its offer');
+    return offer;
+  }
+
+  /**
+   * `signal` is the one of the caller. That of a `Request` only follows it, and Node.js forgets to do that
+   * once nobody needs the request any more. A caller would then wait for ever for a reply that stopped.
+   */
+  async function buy(request, signal, end) {
+    const unpaid = await fetch(request.clone(), { signal });
     if (unpaid.status !== 402 || !unpaid.headers.has('PAYMENT-REQUIRED')) return unpaid;
     discard(unpaid);
-    const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(name));
+    const challenge = readOffer(unpaid);
     assertOfferFor(unpaid.url, challenge.resource);
     const direct = requestTo(unpaid, request);
     // The next request to this address can use a payment that comes too late for this one.
@@ -116,7 +127,7 @@ export function createFetchFor(wallet, limits) {
     for (;;) {
       const paid = direct.clone(), isLate = performance.now() > deadline;
       for (const [name, value] of Object.entries(client.encodePaymentSignatureHeader(payment))) paid.headers.set(name, value);
-      const reply = await fetch(paid).catch(async error => {
+      const reply = await fetch(paid, { signal }).catch(async error => {
         if (!signal.aborted && !isLate) return null;
         // This request has ended. The next one can use its payment at once.
         await wallet.finish(payment);
@@ -127,14 +138,18 @@ export function createFetchFor(wallet, limits) {
         const isReplaced = wallet.isReplaced(payment), reason = reasonOf(reply, settleResponse);
         const isUnclear = settleResponse === undefined ? NO_ANSWER.includes(reason) : reason !== undefined && isUndecided(reason);
         const isOpen = reason === 'settlement_pending' || (isUnclear && performance.now() < from + NODE_MS);
-        if (settleResponse?.success === true) return watchReply(reply, () => wallet.reopen(payment));
+        const isPaid = settleResponse?.success === true || (settleResponse === undefined && reply.ok && await wallet.delivered(payment));
+        if (isPaid) return watchReply(reply, () => wallet.reopen(payment));
         if (isLate || !(isReplaced || isOpen)) return reply;
         discard(reply);
-        if (isReplaced) return buy(request, deadline);
+        if (isReplaced) return buy(request, signal, deadline);
       }
       await sleep(PAUSE_MS);
     }
   }
 
-  return (input, init) => buy(new Request(input, init));
+  return (input, init) => {
+    const request = new Request(input, init);
+    return buy(request, init?.signal ?? input.signal ?? request.signal);
+  };
 }

@@ -1,10 +1,13 @@
 // A shop that makes trouble on purpose, and a program that buys there with `createZenonFetch`.
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE as zenonChain } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
@@ -26,6 +29,9 @@ for (const [url, init] of JSON.parse(process.argv[2])) {
   } catch (error) { console.log('RESULT', JSON.stringify([error.name, error.message, ...typeof error.code === 'string' ? [error.code] : []])); }
 }
 `;
+
+setFlagsFromString('--expose-gc');
+const collectGarbage = runInNewContext('gc');
 
 // The connection ends in the middle of this reply.
 const BROKEN = 'half';
@@ -122,12 +128,29 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
   const names = new Map(), order = payments.slice(bought).map(([, hash]) => names.get(hash) ?? names.set(hash, names.size).get(hash));
   assert.deepEqual(order, [0, 0, 1, 2, 2, 3]);
 
+  // Some shops refuse without a receipt, or say something that nobody can read. A refusal is an outcome, so
+  // neither the same address nor another one has to wait.
+  const before = payments.length, from = performance.now(), again = offer('/rude', { error: 'pay_more' });
+  steps.splice(
+    0, Infinity, offer('/rude'), take(again), offer('/rude'), take(again), () => [402, { 'PAYMENT-REQUIRED': 'hello' }], offer('/polite'), take(sell),
+  );
+  assert.deepEqual(await buy([['/rude'], ['/rude'], ['/unreadable'], ['/polite']]), [
+    [402, ''], [402, ''], ['Error', 'The shop wants a payment, but nobody can read its offer'], [200, 'goods'],
+  ]);
+  assert.equal(new Set(payments.slice(before).map(([, hash]) => hash)).size, 3);
+  assert(performance.now() - from < 30_000);
+
   // A program, or the AI agent behind it, learns what to do about an empty wallet.
   lab.node.setBalance(0n);
   steps.splice(0, Infinity, offer('/paid'));
   const [[name, message, code]] = await buy([['/paid']]);
   assert.deepEqual([name, code], ['Error', 'insufficient_payer_balance']);
   assert.match(message, /^The wallet does not have enough coins\. docs\/PUBLIC_TESTNET_PAYMENT\.md shows/);
+
+  // This shop gives no receipt.
+  lab.node.setBalance(1n);
+  steps.splice(0, Infinity, offer('/silent'), take(() => [200, {}, 'goods']));
+  assert.deepEqual(await buy([['/silent']]), [[200, 'goods']]);
 });
 
 test('a request that ends does not wait for its payment', async t => {
@@ -143,4 +166,31 @@ test('a request that ends does not wait for its payment', async t => {
   signed.resolve(payment);
   const [late, receipt] = await finished.promise;
   assert.deepEqual([late.payload, receipt], [payment.payload, undefined]);
+});
+
+test('a request also ends while a reply does not go on', { timeout: 30_000 }, async t => {
+  const server = createHttpServer(({ url, headers, socket }, response) => {
+    const offered = encodeB64Json({ x402Version: 2, resource: { url: `http://127.0.0.1:${socket.localPort}${url}` }, accepts: [accepted] });
+    const isPaid = headers['payment-signature'] !== undefined;
+    if (url === '/paid' && !isPaid) return response.writeHead(402, { 'PAYMENT-REQUIRED': offered }).end();
+    // The rest of this never comes.
+    return response.writeHead(200, isPaid ? { 'PAYMENT-RESPONSE': encodeB64Json({ success: true, network, transaction: '' }) } : {}).write('half');
+  });
+  await new Promise(resolve => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const reopened = [], pay = createFetchFor({
+    createPaymentPayload: async ({ x402Version, resource }) => ({ x402Version, resource, accepted, payload: { salt: 'b'.repeat(64), transaction: {} } }),
+    finish: async () => {}, isReplaced: () => false, reopen: ({ resource }) => reopened.push(resource.url),
+  }, { [asset]: {} });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  for (const path of ['/free', '/paid']) {
+    const reply = await pay(origin + path, { signal: AbortSignal.timeout(1_000) });
+    // Node.js can throw away the signal of a request that nobody needs any more.
+    collectGarbage();
+    await assert.rejects(reply.text(), { name: 'TimeoutError' }, path);
+  }
+  assert.deepEqual(reopened, [`${origin}/paid`]);
 });

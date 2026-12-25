@@ -27,6 +27,8 @@ export interface ZenonWallet {
   isReplaced(payment: PaymentPayload): boolean;
   /** The request with this payment has ended, with the receipt of the server if there is one. */
   finish(payment: PaymentPayload, receipt?: SettleResponse): Promise<void>;
+  /** The seller has delivered without a receipt. Returns whether the network has the payment. */
+  delivered(payment: PaymentPayload): Promise<boolean>;
   /** The reply to a payment that succeeded got lost. The next request uses the same payment again. */
   reopen(payment: PaymentPayload): void;
   /** The same after a restart, for the last payment that succeeded at this address. */

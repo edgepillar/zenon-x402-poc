@@ -59,7 +59,10 @@ node node_modules/zenon-x402-poc/examples/settings.mjs .env
   more for it. The request after that pays anew. If a shop uses the extension `payment-identifier`
   of x402, each payment gets an identifier for this.
 - **Status 402 after a payment.** The seller refused the payment. Read the reason in the
-  `PAYMENT-RESPONSE` header.
+  `PAYMENT-RESPONSE` header. If there is none, the new offer in `PAYMENT-REQUIRED` can have an `error`.
+- **Time.** Give a request a `signal`, for example `AbortSignal.timeout(60_000)`, if your program cannot
+  wait. It ends the payment, the request and a reply that does not go on. The payment then waits for the
+  next request to the same address.
 - **Stops.** The wallet keeps each payment in `.runtime/payments` until it has an outcome.
   If your program stops before that, call the same address again after the restart. Nothing
   is paid twice.

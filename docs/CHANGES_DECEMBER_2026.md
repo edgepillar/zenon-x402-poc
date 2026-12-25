@@ -305,6 +305,17 @@ soon as it can. A shop whose disk filled up while it noted the payment as used a
 It now says that it could not settle yet, so the buyer sends the same payment again. The same
 [test](../test/stopped-programs.test.mjs) covers this.
 
+**A buyer does not wait for ever.** A program can give `createZenonFetch` a `signal` that ends a request,
+for example after ten seconds. If the reply had begun by then and stopped in the middle, the program waited
+for ever, because Node.js forgets the signal of a copied request. Now the signal of the program itself ends
+the reply. An endless reply of a shop that we built for this showed it.
+
+**A rude shop holds up nobody else.** That shop also refused payments without a receipt, sent offers that
+nobody can read, or gave its goods without a receipt. After a refusal without a receipt, the wallet did not
+know the outcome. It then sent the same payment to this address again and again, and purchases at other shops
+waited for up to 90 seconds. It now takes the reason in the new offer of the shop for the outcome. Goods
+without a receipt count as paid if the network has the payment.
+
 **No spelling of an address gets the goods for nothing.** We asked the shops of our pages for their report
 with 22 spellings of its address and with other methods. All shops with the versions on our pages, and our own
 servers, refused. But the page for sellers also allowed older official packages, and those before 2.29.0

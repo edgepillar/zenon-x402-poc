@@ -26,8 +26,10 @@ export class ExactZenonScheme {
       const { x402Version, resource } = paymentRequired;
       this.#challenges.set(selectedRequirements, { x402Version, resource, accepts: [selectedRequirements] });
     },
-    onPaymentResponse: async ({ paymentPayload, settleResponse }) => {
-      await this.#zenonClient.finish?.(paymentPayload, settleResponse);
+    onPaymentResponse: async ({ paymentPayload, settleResponse, paymentRequired }) => {
+      // A server can also refuse a payment without a receipt. Its new offer then says why.
+      const errorReason = paymentRequired?.error, refusal = errorReason === undefined ? undefined : { success: false, errorReason };
+      await this.#zenonClient.finish?.(paymentPayload, settleResponse ?? refusal);
     },
   };
 
