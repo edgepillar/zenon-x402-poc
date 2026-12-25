@@ -305,6 +305,13 @@ soon as it can. A shop whose disk filled up while it noted the payment as used a
 It now says that it could not settle yet, so the buyer sends the same payment again. The same
 [test](../test/stopped-programs.test.mjs) covers this.
 
+**No spelling of an address gets the goods for nothing.** We asked the shops of our pages for their report
+with 22 spellings of its address and with other methods. All shops with the versions on our pages, and our own
+servers, refused. But the page for sellers also allowed older official packages, and those before 2.29.0
+have two known faults of this kind. It now names 2.29.0 as the oldest one. A folder for our own trials still
+had such old packages, and nobody had noticed. The tests and the command for the public testnet now look at
+the version.
+
 **Buyers and shops may have different versions.** We let the versions of #963, #997, #1010 and #1016 buy
 from each other, in all 16 pairs, once with a payment for each request and once with credits. All of them
 worked. Then both sides stopped in the middle of a payment and went on with another version in the same

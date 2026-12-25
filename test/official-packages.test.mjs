@@ -19,6 +19,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { ROOT, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
+import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { PAYEE, createWorkspace, freePort } from '../test-support/workspace.mjs';
 import { LISTEN, SHOW, axiosBuyer, honoAndFastify } from '../test-support/programs.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
@@ -86,6 +87,12 @@ async function sellReports(project, env, ...shop) {
 }
 
 const serverPrograms = (...values) => officialProgramsOf('OFFICIAL_X402_SERVER.md', [['z1...', PAYEE], ...values]);
+
+test('the installed official packages are the locked ones', { skip: options.skip }, () => {
+  const { dependencies } = JSON.parse(readFileSync(join(FOLDER, 'package.json'), 'utf8'));
+  const installed = Object.keys(dependencies).map(name => [name, JSON.parse(readFileSync(join(PACKAGES, name, 'package.json'), 'utf8')).version]);
+  assert.deepEqual(Object.fromEntries(installed), dependencies, `Run npm ci --ignore-scripts --prefix test-support/${older ?? 'official-packages'}`);
+});
 
 test('the programs for buyers and sellers trade with each other', options, async t => {
   const [server, app] = serverPrograms();
@@ -199,6 +206,16 @@ test('shops with Hono and Fastify sell to a buyer with axios', options, async t 
   const output = await project.start('axios-buyer.mjs', { PORTS, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }).output();
   assert.deepEqual(output.filter(line => /^\d/.test(line)), ['200 from Hono', '200 from Fastify']);
   assert.deepEqual(project.node.published.map(({ toAddress, amount }) => [toAddress, amount]), Array(2).fill([PAYEE, PRICE]));
+});
+
+// Versions before 2.29.0 have this fault.
+if (older === null) test('no spelling of its address gets the report for nothing', options, async t => {
+  const project = await openProject(t), [express, ...others] = await Promise.all([freePort(), freePort(), freePort()]);
+  project.write('shop.mjs', ...serverPrograms().slice(0, 2), LISTEN);
+  project.write('others.mjs', honoAndFastify(PAYEE, PRICE));
+  await project.start('shop.mjs', { PORT: String(express), ...project.server }).ready('Selling');
+  await project.start('others.mjs', { PORTS: others.join(), ...project.server }).ready('Selling');
+  for (const port of [express, ...others]) await assertNothingIsFree(project, port);
 });
 
 test('shops behind a proxy name the address that buyers ask for', options, async t => {
