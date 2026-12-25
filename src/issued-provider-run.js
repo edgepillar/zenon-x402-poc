@@ -33,10 +33,19 @@ const ON_THE_NETWORK = [EVIDENCE_STATES.SUBMISSION_ACKNOWLEDGED, EVIDENCE_STATES
 class Interruption extends Error {}
 
 /**
- * The provider command did not start, and it does not say why. Perhaps another program took the port in
- * the short moment in which nobody held it. A mistake that stays shows again at the next start.
+ * The provider command did not start. Perhaps another program took the port in the short moment in which
+ * nobody held it, or something changed a file of the installation, which the command checks while it
+ * starts. A mistake that stays shows again at the next start.
  */
 class FailedStart extends Interruption {}
+
+const CHANGED = 'the files of this installation are not those of this version, or they have just changed. Run "npm ci --ignore-scripts"';
+/** What the provider command writes if it does not start, and what that means. */
+const FAILED_STARTS = new Map([
+  ['ISSUED_PROVIDER_HELD\n', 'the provider command did not start'],
+  ['ISSUED_PROVIDER_PACKAGES_REFUSED\n', CHANGED],
+  ['ISSUED_PROVIDER_PACKAGES_UNKNOWN\nISSUED_PROVIDER_HELD\n', CHANGED],
+]);
 
 /** The key and the certificate in the frame that the provider command reads. */
 export function tlsFrame({ key, cert }) {
@@ -161,7 +170,7 @@ async function sellGrant({ directory, signal, report }) {
         const { code, stderr } = await provider.exit;
         // A command that was killed has no exit code.
         if (Number.isNaN(code)) throw new Interruption('the provider command ended');
-        throw stderr === 'ISSUED_PROVIDER_HELD\n' ? new FailedStart('the provider command did not start') : error;
+        throw FAILED_STARTS.has(stderr) ? new FailedStart(FAILED_STARTS.get(stderr)) : error;
       });
       working = work(operate, end);
       // If a request was waiting for its reply, its error says more.

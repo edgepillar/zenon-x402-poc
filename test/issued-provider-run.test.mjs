@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { copyFileSync, existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, cpSync, existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { request } from 'node:https';
 import { connect, createServer as createNetServer } from 'node:net';
@@ -30,6 +30,7 @@ import {
   CAPABILITY_PUBLIC_KEY, PAYEE, REQUESTS, createServiceClient, createWorkspace, freePort, post, readLedger,
   serviceAuthorization,
 } from '../test-support/issued-provider-native-fixture.mjs';
+import { installCommand } from '../test-support/operator-command.mjs';
 import { startNode } from '../test-support/synthetic-zenon-node.mjs';
 
 const PRICE = '5';
@@ -73,8 +74,8 @@ async function createShop(t) {
       });
       return stdout;
     },
-    run() {
-      const provider = spawn(process.execPath, [command('issued-provider-run-cli.js'), shop], {
+    run(program = command('issued-provider-run-cli.js')) {
+      const provider = spawn(process.execPath, [program, shop], {
         cwd: directory, env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'pipe'],
       });
       t.after(() => { provider.kill('SIGKILL'); });
@@ -367,7 +368,7 @@ test('a sale goes on by itself after a lost answer, and after the end of the pro
 });
 
 test('a sale starts once more if another program takes the port in between', { timeout: 120_000 }, async t => {
-  const { origin, port, shop, setUp, run } = await createShop(t), other = createNetServer();
+  const { directory, origin, port, shop, setUp, run } = await createShop(t), other = createNetServer();
   t.after(() => other.close());
   await setUp();
   const provider = run();
@@ -384,6 +385,14 @@ test('a sale starts once more if another program takes the port in between', { t
   // A mistake that stays ends the sale.
   writeFileSync(join(shop, 'tls-key.pem'), generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'pem', type: 'pkcs8' }));
   assert.deepEqual(await run().exit, [1, 'Provider stopped: the provider command did not start\n']);
+
+  // The provider command checks every file of its installation.
+  const copy = installCommand(join(directory, 'copy'), 'issued-provider');
+  cpSync(command(''), join(copy, 'src'), { recursive: true });
+  appendFileSync(join(copy, 'src/canonical.js'), '\n');
+  const [code, errors] = await run(join(copy, 'src/issued-provider-run-cli.js')).exit;
+  assert.equal(code, 1);
+  assert.match(errors, /^Provider stopped: the files of this installation are not those of this version, .* Run "npm ci --ignore-scripts"\n$/);
 });
 
 test('a provider stops when its offer expires without a payment', { timeout: 120_000 }, async t => {
