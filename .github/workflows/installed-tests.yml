@@ -15,10 +15,12 @@ concurrency:
 
 jobs:
   suite:
-    name: All JavaScript tests / part ${{ matrix.part }}
+    name: All JavaScript tests / Node.js ${{ matrix.node }} / part ${{ matrix.part }}
     strategy:
       fail-fast: false
       matrix:
+        # The two lines with long-term support.
+        node: ['24.19.0', '26.15.0']
         part: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -32,7 +34,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # actions/setup-node v7.0.0
         with:
-          node-version: '24.19.0'
+          node-version: ${{ matrix.node }}
           check-latest: false
           package-manager-cache: false
 
@@ -81,7 +83,6 @@ jobs:
         include:
           - { name: Windows, runner: windows-2025, node: 24.19.0 }
           - { name: macOS, runner: macos-15, node: 24.19.0 }
-          - { name: Node.js 26, runner: ubuntu-24.04, node: 26.15.0 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -134,13 +135,3 @@ jobs:
           test/zenon-credit-fetch.test.mjs
           test/zenon-fetch.test.mjs
           test/zenon-test-wallet.test.mjs
-
-      # The other tests of the prepaid provider run with Node.js 24.
-      - name: Sell a prepaid grant with Node.js 26
-        if: matrix.name == 'Node.js 26'
-        run: >-
-          node --test --test-concurrency=2 --test-timeout=600000
-          test/issued-provider-run.test.mjs
-          test/purchase-commands.test.mjs
-          test/service-credit-bounded-https-ingress-owner.test.js
-          test/service-credit-bounded-node-https-server-factory.test.js

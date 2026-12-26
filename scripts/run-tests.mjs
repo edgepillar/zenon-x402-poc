@@ -23,6 +23,10 @@ const TEST_FILE = /\.(?:test\.m?js|behavior\.mjs)$/;
 const SELECTION = /\benv\.X402_\w+/;
 const OPTIONAL_SELECTION = new Set(['bounded-json-rpc-result-byte-budget']);
 
+// These files belong to records of exactly this version of Node, and refuse every other one.
+const RECORDED_NODE = '24.19.0';
+const RECORDED = new Set(['api-credit-command', 'current-qualification-profile-v3']);
+
 // These files link or replace modules through APIs that Node still gates.
 const FLAGS = new Map([
   ...['full-package-link', 'issued-provider-cli-admission', 'managed-journal-owner', 'managed-journal-revision',
@@ -70,11 +74,14 @@ function selectFiles({ files, shard }) {
     .flatMap(folder => readdirSync(join(ROOT, folder), { recursive: true }).map(file => join(folder, file)))
     .filter(file => TEST_FILE.test(file))
     .map(file => ({ file, text: readFileSync(join(ROOT, file), 'utf8') }));
-  const all = found
-    .filter(({ file, text }) => file.startsWith('test') || !SELECTION.test(text) || OPTIONAL_SELECTION.has(nameOf(file)))
+  const selected = found
+    .filter(({ file, text }) => file.startsWith('test') || !SELECTION.test(text) || OPTIONAL_SELECTION.has(nameOf(file)));
+  const all = selected
+    .filter(({ file }) => process.versions.node === RECORDED_NODE || !RECORDED.has(nameOf(file)))
     .sort((a, b) => b.text.length - a.text.length || (a.file < b.file ? -1 : 1))
     .map(({ file }) => file);
-  process.stdout.write(`${found.length - all.length} qualification files need an explicit selection and do not run here.\n`);
+  process.stdout.write(`${found.length - selected.length} qualification files need an explicit selection and do not run here.\n`);
+  if (all.length < selected.length) process.stdout.write(`${selected.length - all.length} files need Node.js ${RECORDED_NODE} and do not run here.\n`);
   return shard === null ? all : all.filter((_, index) => index % shard.count === shard.index);
 }
 
