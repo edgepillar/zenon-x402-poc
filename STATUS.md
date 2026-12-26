@@ -33,16 +33,16 @@ and its historical evidence.
 
 ## What works today
 
-All of this runs with a synthetic Zenon node after every change. On 23 December 2026 it also ran on
-the public testnet with free coins. [One command](docs/PUBLIC_TESTNET_PAYMENT.md) made the
-[first payment](docs/evidence/first-payment-2026-12-23.json#L29).
+All of this runs with a synthetic Zenon node after every change. On 26 December 2026 it also ran on
+the public testnet with free coins, after the last
+[reset](docs/PUBLIC_TESTNET_PAYMENT.md#when-the-network-was-reset) of that network.
+[One command](docs/PUBLIC_TESTNET_PAYMENT.md) made the
+[first payment](docs/evidence/public-testnet-2026-12-26.json#L220).
 [Another one](docs/PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) then paid in 15 ways, and all of
-them worked. The [record](docs/evidence/public-testnet-2026-12-23.json) has every block, and
-[this list](docs/X402_SUPPORT.md) links them. Five
-[later payments](docs/evidence/public-testnet-2026-12-24.json) ran the versions of the next two days.
-On 26 December the network [was reset](docs/PUBLIC_TESTNET_PAYMENT.md#when-the-network-was-reset). This
-version knows the new one, and made its
-[first payment](docs/evidence/public-testnet-2026-12-26.json#L27) there seven hours later.
+them worked. The [record](docs/evidence/public-testnet-2026-12-26.json) has every block, and
+[this list](docs/X402_SUPPORT.md) links them. The same ways had worked on the network before, on
+[23 December](docs/evidence/public-testnet-2026-12-23.json) and on the
+[next two days](docs/evidence/public-testnet-2026-12-24.json).
 
 - **Payments with the official x402 packages.** [This list](docs/X402_SUPPORT.md) names each part
   of x402 and says whether it works with ZNN.
@@ -55,10 +55,10 @@ version knows the new one, and made its
   any time and continue without a second payment. The
   [purchase test](test/purchase-commands.test.mjs) and the
   [native application test](test/issued-provider-native-application.test.mjs) use synthetic keys
-  and observations. On the public testnet, [one payment](docs/evidence/public-testnet-2026-12-23.json#L917)
+  and observations. On the public testnet, [one payment](docs/evidence/public-testnet-2026-12-26.json#L1014)
   bought one grant. The provider was killed after 60 requests, and another process served the other 40
-  and repeated all 100 results. The ledger shows one grant with 100 used units. G1 remains open until
-  the owner of this repository decides.
+  and repeated all 100 results. The ledger shows one grant with 100 used units. The same had worked twice
+  on the network before. G1 remains open until the owner of this repository decides.
 - **Systems.** Buyers and shops run on Linux, macOS and Windows. The prepaid provider needs Linux or
   macOS.
 

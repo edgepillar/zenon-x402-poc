@@ -15,7 +15,7 @@ Everything here works only on the testnet.
 
 | You want to | Read |
 | --- | --- |
-| see a real payment | [One command](docs/PUBLIC_TESTNET_PAYMENT.md) makes one with free test coins, like [this first one](docs/evidence/first-payment-2026-12-23.json#L29). [Another one](docs/PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) pays in 15 ways |
+| see a real payment | [One command](docs/PUBLIC_TESTNET_PAYMENT.md) makes one with free test coins, like [this one](docs/evidence/public-testnet-2026-12-26.json#L220). [Another one](docs/PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) pays in 15 ways |
 | pay from your own program | [A `fetch` that pays](docs/OFFICIAL_X402_CLIENT.md), within limits that you set, with [a list](docs/OFFICIAL_X402_CLIENT.md#what-your-program-has-bought) of what it bought, and [a proxy for other languages](docs/OFFICIAL_X402_CLIENT.md#from-other-languages) |
 | take ZNN in your server | [The official x402 server](docs/OFFICIAL_X402_SERVER.md) with [a list](docs/OFFICIAL_X402_SERVER.md#what-you-have-sold) of what you sold, for example with Express or [Next.js](docs/OFFICIAL_X402_SERVER.md#with-nextjs), also [next to USDC](docs/OFFICIAL_X402_SERVER.md#next-to-usdc), from [Python](docs/PYTHON_X402_SERVER.md) or from [Go](docs/GO_X402_SERVER.md) |
 | give an AI agent a wallet | [An MCP server](docs/AGENT_WALLET.md) with which it buys from any shop, within limits that you set |

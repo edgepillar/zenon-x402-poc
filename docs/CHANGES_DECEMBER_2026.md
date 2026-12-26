@@ -223,7 +223,8 @@ file got the advice to update it. The programs now print the two lines that have
 our payments led to an explorer that no longer has them, so they lead to the
 [records](evidence/public-testnet-2026-12-23.json) now. A [test](../test/network-reset.test.mjs) plays a
 reset between the last two networks. Seven hours after the real one, the wallet from before made its
-[first payment](evidence/public-testnet-2026-12-26.json#L27) on the new network.
+[first payment](evidence/public-testnet-2026-12-26.json#L220) on the new network, and four hours after that
+[all 15 ways](PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) worked there.
 
 **A full network no longer stops a wallet or a shop.** During a load test on the public testnet, with up to
 2,000 transactions in each momentum, `scripts/try-public-testnet.mjs` stopped before its first payment. The node
