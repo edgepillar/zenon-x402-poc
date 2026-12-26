@@ -350,7 +350,7 @@ export async function startNode(t, { key, cert }, { requirement, dynamicPlasma =
       const question = JSON.parse(message);
       asked.at(-1).push(question.method);
       asks += 1;
-      const lost = loss?.which === asks || loss?.which === asked.at(-1).at(-1) ? loss : null;
+      const lost = loss !== null && [asks, question.method].includes(loss.which) && loss.when() ? loss : null;
       if (lost !== null) loss = null;
       if (lost?.arrives === false) return lost.closes ? socket.terminate() : undefined;
       const [answer, next] = question.method === 'ledger.subscribe' ? subscribe(socket, question) : [chain.answer(message)];
@@ -368,10 +368,11 @@ export async function startNode(t, { key, cert }, { requirement, dynamicPlasma =
     answerAfter(value) { wait = value; },
     /**
      * One question gets no answer. `which` is its number, counted from 1 and from now, or its method.
-     * It `arrives` at the node or not, and the connection `closes` or stays open.
+     * It `arrives` at the node or not, and the connection `closes` or stays open. `when` says for each such
+     * question whether it is already time.
      */
-    lose(which, { arrives, closes }) {
-      loss = { which, arrives, closes };
+    lose(which, { arrives, closes, when = () => true }) {
+      loss = { which, arrives, closes, when };
       asks = 0;
     },
     /** True as long as nobody has asked that question. */

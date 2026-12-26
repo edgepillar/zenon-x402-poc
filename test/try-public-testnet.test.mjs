@@ -14,6 +14,8 @@ test('one command pays in every way', {
   timeout: 900_000, skip: isInstalled ? false : 'The official packages are not installed',
 }, async t => {
   const { node, directory, certPath, server, start } = await createLab(t, { empty: true });
+  // As many transactions of others as fit into a momentum of the public testnet.
+  node.setCrowd(2_800);
   const { value: advice } = await start(SCRIPT, [], {}).lines[Symbol.asyncIterator]().next();
   assert.match(advice, /^Run "node examples\/first-payment.mjs" first/);
   const first = join(directory, '.runtime', 'first-payment');

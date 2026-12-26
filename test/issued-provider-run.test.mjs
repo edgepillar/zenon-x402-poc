@@ -390,10 +390,9 @@ test('a sale goes on by itself after a lost answer, and after the end of the pro
     await setUp({ buyer: JSON.parse(await buy('create', wallet)) });
     const provider = run();
     await provider.report('Waiting for the payment');
+    // Once the buyer has signed, the next question comes from the provider.
+    node.lose(method, { arrives: false, closes: true, when: () => existsSync(join(wallet, 'payment.json')) });
     const bought = buy('buy', wallet, join(shop, 'offer.json'), PRICE);
-    // The buyer has signed. The next question comes from the provider.
-    while (!existsSync(join(wallet, 'payment.json'))) await sleep(1, undefined, { signal: t.signal });
-    node.lose(method, { arrives: false, closes: true });
     if (isAccepted) {
       await provider.report('Interrupted: the provider took the payment but could not send it. Continuing soon');
       assert.equal(node.published.length, 0);
