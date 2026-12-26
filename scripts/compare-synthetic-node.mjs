@@ -6,9 +6,9 @@
 //   node scripts/compare-synthetic-node.mjs
 //
 // It changes nothing: the blocks are of a new, empty account, and no node can take them. The questions are
-// about a payment in docs/evidence that its seller has received. After a reset of the testnet, that needs a
-// newer one.
-import { readFileSync } from 'node:fs';
+// about the newest payment in docs/evidence that its seller has received. After a reset of the testnet, a
+// newer one has to be there first.
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { KeyStore, TokenStandard } from 'znn-typescript-sdk';
 
@@ -55,8 +55,9 @@ function differences(real, synthetic, path = '') {
 }
 
 try {
-  const record = JSON.parse(readFileSync(new URL('../docs/evidence/public-testnet-2026-12-24.json', import.meta.url), 'utf8'));
-  const { block: paid } = record.payments.at(-1), lab = await createLab(context);
+  const evidence = new URL('../docs/evidence/', import.meta.url), names = readdirSync(evidence).filter(name => /^public-testnet-.*\.json$/.test(name)).sort();
+  const { payments, received } = names.map(name => JSON.parse(readFileSync(new URL(name, evidence), 'utf8'))).findLast(record => record.received.length > 0);
+  const { block: paid } = payments.findLast(({ block: { hash } }) => received.some(({ fromBlockHash }) => fromBlockHash === hash)), lab = await createLab(context);
   lab.node.setBalance(1_000n);
   // The synthetic network needs such a payment too.
   const scheme = createZenonFacilitatorScheme({ environment: lab.settings, folder: join(lab.directory, 'facilitator') });
