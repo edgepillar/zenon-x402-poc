@@ -1,6 +1,6 @@
 {
-  "description": "Payments with coins on the public Zenon testnet after its reset of 26 December 2026. `first` is the one that examples/first-payment.mjs made, with the official x402 client and server of this repository.",
-  "limits": "Both accounts belong to one test wallet, and the coins have no value. The blocks and momentums are what the public node wss://rpc.testnet.zenon.info/ returned after the payment. Anyone can ask it, or the explorer, until the testnet is reset.",
+  "description": "Payments with coins on the public Zenon testnet after its reset of 26 December 2026. `first` is the one that examples/first-payment.mjs made, with the official x402 client and server of this repository. Then scripts/try-public-testnet.mjs paid in every way of this repository, and all 15 ways worked. The official x402 packages had version 2.35.0 for JavaScript and Go, and 2.32.0 for Python.",
+  "limits": "Both accounts belong to one test wallet, and the coins have no value. The blocks and momentums are what the public node wss://rpc.testnet.zenon.info/ returned after the runs. Anyone can ask it, or the explorer, until the testnet is reset.",
   "network": "zenon:testnet",
   "chain": {
     "version": 1,
@@ -17,7 +17,200 @@
     "transaction": "afa588aedbcb338b37f17db3f35acd090fa4b052fffc00accde479192b9f34b7",
     "paidAt": "2026-12-26T19:17:04.608Z"
   },
-  "runs": [],
+  "runs": [
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "A program with createZenonFetch buys from an Express shop",
+      "page": "OFFICIAL_X402_CLIENT.md",
+      "seconds": 7.7,
+      "transactions": [
+        "f54a36b490a4588e0bb90242255a47fe6c672d20b3ec253915e580dae5a6add3"
+      ]
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "The official fetch wrapper buys from an Express shop",
+      "page": "OFFICIAL_X402_CLIENT.md",
+      "seconds": 9,
+      "transactions": [
+        "84b73c77cc2f18d65eb2d0965b030af09c193526f04163187ebc0c658348f933"
+      ]
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "The official axios wrapper buys from a Hono shop and a Fastify shop",
+      "page": "X402_SUPPORT.md",
+      "seconds": 18.4,
+      "transactions": [
+        "8263e6a13d4ce7b9ee7d962ab5b1c0238692de6fa4ce155d2f4233f50ae45304",
+        "27f23c6dc6dd03202546bf050c07b75625994c125e2e2bdc8ba6ea212066ce8b"
+      ]
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "An AI agent buys a call of an MCP tool",
+      "page": "PAID_MCP_TOOLS.md",
+      "seconds": 39,
+      "transactions": [
+        "7b3cbe67893435fac05c6ef6aebc010005fc8dbf4dc9539ce5f0c73392888d22"
+      ]
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "An ordinary MCP client buys one through the proxy",
+      "page": "PAID_MCP_TOOLS.md",
+      "seconds": 18.4,
+      "transactions": [
+        "0230f86615bf62234889ce056f57d953a53944b0b72ce4d565a2e1f1bdab65f0"
+      ]
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "An AI agent with a wallet buys from an Express shop",
+      "page": "AGENT_WALLET.md",
+      "seconds": 18.6,
+      "transactions": [
+        "5bf676d6873641aff99174e7ceeaf6d47ddcdd13d7bb098d67134bd9cf3a62ec"
+      ]
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "An agent pays another one for a task over A2A",
+      "page": "PAID_AGENTS.md",
+      "seconds": 8.7,
+      "transactions": [
+        "263cceb7de90d6731738b1cc508e7b77d3d95b5b5e8b0cce2f140f52c42dfc5e"
+      ]
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "One payment buys credits for three requests",
+      "page": "CREDITS.md",
+      "seconds": 8.9,
+      "transactions": [
+        "812f7133a585e6bdb00eb4fc9bf6c4f1a623a7e8687e34a6f9451860248d909b"
+      ]
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "A Python program buys through the paying proxy",
+      "page": "OFFICIAL_X402_CLIENT.md",
+      "seconds": 18.4,
+      "transactions": [
+        "0a0b79b7b19e184a5a2b049557f54ad6b8de40bfc55dda38dafbb58427c90980"
+      ]
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "A Flask shop sells",
+      "page": "PYTHON_X402_SERVER.md",
+      "seconds": 29.2,
+      "transactions": [
+        "f41c97b60743ca502d40fd361a46875376c09c59a3c2a55b5d4dbfb4e375bb31"
+      ]
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "A FastAPI shop sells",
+      "page": "PYTHON_X402_SERVER.md",
+      "seconds": 18.2,
+      "transactions": [
+        "632f3519969fd683055b0e66ab513353e17f095dae9cdc4f2425152205f458c2"
+      ]
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "A Go shop sells",
+      "page": "GO_X402_SERVER.md",
+      "seconds": 18.6,
+      "transactions": [
+        "d0194304d9fed229e27f4fa5a83866426b8f06500db8f9ca01e59f1f9359b6b9"
+      ]
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "One payment buys 100 requests from a prepaid provider",
+      "page": "PREPAID_PROVIDER.md",
+      "seconds": 110.1,
+      "transactions": [
+        "9e3a0721e8f72c7810db90e83b314034b3f7f7b4b7fafad62a9c35e0fd175373"
+      ],
+      "facts": {
+        "grants": [
+          {
+            "consumedUnits": 100,
+            "heldUnits": 0
+          }
+        ],
+        "differentResults": 100,
+        "restartedAfter": 60,
+        "repeated": 100
+      }
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "A wallet with fused QSR pays without a proof of work",
+      "page": "PUBLIC_TESTNET_PAYMENT.md",
+      "seconds": 27.3,
+      "transactions": [
+        "f69ea5dc3221805c53aaf2804aeb94b6c8f42e4b5c68983ae5b0b22facac9be1"
+      ]
+    },
+    {
+      "at": "2026-12-26T23:22:08.302Z",
+      "commit": "55d3a232ccd0d6c45f5837fc68de50c6a33a52e7",
+      "node": "26.15.0",
+      "way": "The seller receives what it has earned",
+      "page": "PUBLIC_TESTNET_PAYMENT.md",
+      "seconds": 101.3,
+      "transactions": [
+        "0230f86615bf62234889ce056f57d953a53944b0b72ce4d565a2e1f1bdab65f0",
+        "0a0b79b7b19e184a5a2b049557f54ad6b8de40bfc55dda38dafbb58427c90980",
+        "263cceb7de90d6731738b1cc508e7b77d3d95b5b5e8b0cce2f140f52c42dfc5e",
+        "27f23c6dc6dd03202546bf050c07b75625994c125e2e2bdc8ba6ea212066ce8b",
+        "5bf676d6873641aff99174e7ceeaf6d47ddcdd13d7bb098d67134bd9cf3a62ec",
+        "632f3519969fd683055b0e66ab513353e17f095dae9cdc4f2425152205f458c2",
+        "7b3cbe67893435fac05c6ef6aebc010005fc8dbf4dc9539ce5f0c73392888d22",
+        "812f7133a585e6bdb00eb4fc9bf6c4f1a623a7e8687e34a6f9451860248d909b",
+        "8263e6a13d4ce7b9ee7d962ab5b1c0238692de6fa4ce155d2f4233f50ae45304",
+        "84b73c77cc2f18d65eb2d0965b030af09c193526f04163187ebc0c658348f933",
+        "9e3a0721e8f72c7810db90e83b314034b3f7f7b4b7fafad62a9c35e0fd175373",
+        "afa588aedbcb338b37f17db3f35acd090fa4b052fffc00accde479192b9f34b7",
+        "d0194304d9fed229e27f4fa5a83866426b8f06500db8f9ca01e59f1f9359b6b9",
+        "f41c97b60743ca502d40fd361a46875376c09c59a3c2a55b5d4dbfb4e375bb31",
+        "f54a36b490a4588e0bb90242255a47fe6c672d20b3ec253915e580dae5a6add3",
+        "f69ea5dc3221805c53aaf2804aeb94b6c8f42e4b5c68983ae5b0b22facac9be1"
+      ]
+    }
+  ],
   "payments": [
     {
       "block": {
@@ -75,7 +268,974 @@
         },
         "salt": "b8370ca9087e217fc4f63c788228608214fef0914a6079a332f728b0cf4af67c"
       }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "f54a36b490a4588e0bb90242255a47fe6c672d20b3ec253915e580dae5a6add3",
+        "previousHash": "3ce083ad0b7a8a0cccbdd609d87941a22f8fec940abe42b61c62371892179ceb",
+        "height": 4,
+        "momentumAcknowledged": {
+          "hash": "25d972f2a425ee7be38070c2ffc05462811015678c69226513bdd0249d676141",
+          "height": 3488
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "qSIE5mU8pRcfGLAJASnfSKO3KYJAn3FR993t4er1zYM=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "c30fca85d04e3131",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "Xu3oKDN1BqOBHAclojtrWQmjboB6T8R3urjL/yUozJsVu0o7Ehk67kd0hzZ8vdnRUGtIafWBo5Ufhx005euPAA=="
+      },
+      "momentum": {
+        "height": 3489,
+        "hash": "ca212351c19ac8abe34bc97f5dbe5a58bec60d0dff3da87a8ddf2294a0575361",
+        "timestamp": 1798327360
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "https://127.0.0.1:27110/report",
+          "description": "",
+          "mimeType": ""
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "amount": "100000",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "748ed0ed1976f5b7ccccbd1c9066c22c06b186d3fe5dbbb80e497d92f08ebae0"
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "84b73c77cc2f18d65eb2d0965b030af09c193526f04163187ebc0c658348f933",
+        "previousHash": "f54a36b490a4588e0bb90242255a47fe6c672d20b3ec253915e580dae5a6add3",
+        "height": 5,
+        "momentumAcknowledged": {
+          "hash": "ca212351c19ac8abe34bc97f5dbe5a58bec60d0dff3da87a8ddf2294a0575361",
+          "height": 3489
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "ajC4cUFWnoEvsEWcfIk9IJ3Qv5WWS9bQJrVlpVOPXps=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "dca40d0db5ab7adc",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "TaZreOG+76sXAFJcRCWfsD1IQhWlGrIE1jTKDEOGo+Z8HhhG0Wo7qpHXXGF8MQXnQcTBOVGknqZlg9KeFc1RDA=="
+      },
+      "momentum": {
+        "height": 3490,
+        "hash": "7bef425f21302bceb4fb019e6d66b37150f0e1440936edbcde6f1dfee8de6cad",
+        "timestamp": 1798327370
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "https://127.0.0.1:27110/report",
+          "description": "",
+          "mimeType": ""
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "amount": "100000",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "dd4bc8a4ad85951d22cd1848de51652196a7c1cb6fc9706649152cbc50470f29"
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "8263e6a13d4ce7b9ee7d962ab5b1c0238692de6fa4ce155d2f4233f50ae45304",
+        "previousHash": "84b73c77cc2f18d65eb2d0965b030af09c193526f04163187ebc0c658348f933",
+        "height": 6,
+        "momentumAcknowledged": {
+          "hash": "7bef425f21302bceb4fb019e6d66b37150f0e1440936edbcde6f1dfee8de6cad",
+          "height": 3490
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "AccdF6avqKtrNMueqJRsOaqaqJzFrOR0x35U1zxOifM=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "e7323d5f3384cc80",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "8Vp9lz97mMmvNwBRUGzh5EG6CuRfpWbphaeyMD5Bt/5enxGvp68kTcGHQOBhnvTnstZD21F/bdH1X6gFbP9xBQ=="
+      },
+      "momentum": {
+        "height": 3491,
+        "hash": "9eeda6301e2b6bb938ed02b3f4fb022c32ed3027b12fc48ae6ac0ac917d97f40",
+        "timestamp": 1798327380
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "https://127.0.0.1:27111/report",
+          "description": "",
+          "mimeType": ""
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "amount": "100000",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "81dc2b0823747cbca82aed16101d7e04ba57a9a33581e941a2f01b4918c9cf5b"
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "27f23c6dc6dd03202546bf050c07b75625994c125e2e2bdc8ba6ea212066ce8b",
+        "previousHash": "8263e6a13d4ce7b9ee7d962ab5b1c0238692de6fa4ce155d2f4233f50ae45304",
+        "height": 7,
+        "momentumAcknowledged": {
+          "hash": "9eeda6301e2b6bb938ed02b3f4fb022c32ed3027b12fc48ae6ac0ac917d97f40",
+          "height": 3491
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "Ho2n1eg4xxLHFGFX2VHas8Sfl8tMqR7iCfyS/VmZ85I=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "346ff6862142b643",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "H8B2uJFtJRIWlj1pFeC3qFKrRdTewDG8hSE7aaqAd43BTOxuQKVcp5vrsjSAiZOPTMfWj2tXDbe/25YE+JPKBA=="
+      },
+      "momentum": {
+        "height": 3492,
+        "hash": "2f569bb3b616ee2c91c539b42d51f3bcb05df986a2ee8148f94beb88948220c0",
+        "timestamp": 1798327390
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "https://127.0.0.1:27112/report",
+          "description": "",
+          "mimeType": ""
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "amount": "100000",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "4292e878620412c716e768ab61d6153696d4471b32997833bf7b10c10fae8783"
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "7b3cbe67893435fac05c6ef6aebc010005fc8dbf4dc9539ce5f0c73392888d22",
+        "previousHash": "27f23c6dc6dd03202546bf050c07b75625994c125e2e2bdc8ba6ea212066ce8b",
+        "height": 8,
+        "momentumAcknowledged": {
+          "hash": "2f569bb3b616ee2c91c539b42d51f3bcb05df986a2ee8148f94beb88948220c0",
+          "height": 3492
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "q1af3qc9ymXSJ0T/8y94h+87pIqmcIjHIEriXHbRU6I=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "65eeca0d27cc57ef",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "k55xqbCmp4u5otJFKdsQahUs+WI+q66sB29ro2jUBSIMzNbN8neyvSn2jVCT0g78C2o/x+GI62pTUY7x5t7FAA=="
+      },
+      "momentum": {
+        "height": 3495,
+        "hash": "ee9ebc6aba94955f2f53594f384402bb2e9463f9bacd94d5411f9ba63d2e0f92",
+        "timestamp": 1798327430
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "mcp://tool/report",
+          "description": "Tool: report",
+          "mimeType": "application/json"
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "amount": "100000",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "ce0596bf121e2f66103f7bac9b392545ac9ce1de40669b1e460af7a4c1e640ae"
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "0230f86615bf62234889ce056f57d953a53944b0b72ce4d565a2e1f1bdab65f0",
+        "previousHash": "7b3cbe67893435fac05c6ef6aebc010005fc8dbf4dc9539ce5f0c73392888d22",
+        "height": 9,
+        "momentumAcknowledged": {
+          "hash": "ee9ebc6aba94955f2f53594f384402bb2e9463f9bacd94d5411f9ba63d2e0f92",
+          "height": 3495
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "BL5KFcd1W10oBEWIHfs0DzbFDUJghXmCXy3+iY0NQbM=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "abef211d55a4f0b0",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "iowp64b1xHSXJA5bjx+5xSdPA1ABpz77P9p0FitxSZYXJhtb45IihIYm6o1K7OaDD4FBfYkTwJ3ZuGUge3uYBA=="
+      },
+      "momentum": {
+        "height": 3496,
+        "hash": "3d98b82112587a87fcf4aa28174f43bb382c75c4655c066e0318b11f0da17926",
+        "timestamp": 1798327450
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "mcp://tool/report",
+          "description": "Tool: report",
+          "mimeType": "application/json"
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "amount": "100000",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "53f45d3e1d98db29cae86fbd1043456a43926cd54a17f4f772f9dae48ed4fe40"
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "5bf676d6873641aff99174e7ceeaf6d47ddcdd13d7bb098d67134bd9cf3a62ec",
+        "previousHash": "0230f86615bf62234889ce056f57d953a53944b0b72ce4d565a2e1f1bdab65f0",
+        "height": 10,
+        "momentumAcknowledged": {
+          "hash": "3d98b82112587a87fcf4aa28174f43bb382c75c4655c066e0318b11f0da17926",
+          "height": 3496
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "u07pN4KvchjDMj7cBDJfx0XJAPKipl9hgyvt3vvkvPk=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "5c55dacbec4d974f",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "p87cY/rwPEWHzNjH0HqS7qMcdlRW/F8q5JhL/3tsNirgO3b4Kep43nhPS6plTOwojln1CmW2p22a2FfM/NoYCw=="
+      },
+      "momentum": {
+        "height": 3497,
+        "hash": "90e9df1b3cffb9f5f7b34bd16f4a603a5d9d67d16d62b86692762fcf2cba9692",
+        "timestamp": 1798327470
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "https://127.0.0.1:27110/report",
+          "description": "",
+          "mimeType": ""
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "amount": "100000",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "74db57a4c3bbe01831ecbacd51270ecd7436b33f2b3ca4b9ec29c66f4b789a5a"
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "263cceb7de90d6731738b1cc508e7b77d3d95b5b5e8b0cce2f140f52c42dfc5e",
+        "previousHash": "5bf676d6873641aff99174e7ceeaf6d47ddcdd13d7bb098d67134bd9cf3a62ec",
+        "height": 11,
+        "momentumAcknowledged": {
+          "hash": "90e9df1b3cffb9f5f7b34bd16f4a603a5d9d67d16d62b86692762fcf2cba9692",
+          "height": 3497
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "sYkb2QhogHcS8m7C/YvP3kWd92nyH8TSNZxuGGLbj64=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "43b6d5c4de992482",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "RNkolmjkdXHY5eI9rgfO99YrDyrqli4XlCoCo5Te0jlx9b2hrUPLds7QgUFC3B/Edv1RyeFjE6dldB5jvrfyDQ=="
+      },
+      "momentum": {
+        "height": 3498,
+        "hash": "cedd939cbbc05e58110335fb83e3ff4daf2705a91086e213e71fdd2c92963792",
+        "timestamp": 1798327480
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "https://127.0.0.1:27113/tasks/70b65fe6-00d5-488a-adbf-f45200d47404"
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "amount": "100000",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "e19ba6d0a92085a612341d992c64c9db2713ee3baa5a91b65eefcea2b1bf810c"
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "812f7133a585e6bdb00eb4fc9bf6c4f1a623a7e8687e34a6f9451860248d909b",
+        "previousHash": "263cceb7de90d6731738b1cc508e7b77d3d95b5b5e8b0cce2f140f52c42dfc5e",
+        "height": 12,
+        "momentumAcknowledged": {
+          "hash": "cedd939cbbc05e58110335fb83e3ff4daf2705a91086e213e71fdd2c92963792",
+          "height": 3498
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "wS2taG65e2xmO4x8gkTkchmvf9TPL2pz+GDKpMouPZ0=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "939d1cb098749d0e",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "56DAqPR0OPmLx6Ju45WbPBgP+9kxseVxCSJA2uAwiIRpsV9/x6vxHcwjPoDScJZ9/MCtXOiDsyyxvpGKso8JBw=="
+      },
+      "momentum": {
+        "height": 3499,
+        "hash": "79349e5eabbceefe5a36b055805fb6769acfbf9a7a6958961ff3a1cad801f443",
+        "timestamp": 1798327490
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "https://127.0.0.1:27114/credits?key=V1xw3jIUXrtRH7NwGEy_MRzkJ33AgPDXG3ExYsJKjyM",
+          "description": "3 requests to /report",
+          "mimeType": "application/json"
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "amount": "100000",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "ce52c0d2fbfe23dca885aa7633b6786c85542a5018afe512d7a680a5a1071472"
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "0a0b79b7b19e184a5a2b049557f54ad6b8de40bfc55dda38dafbb58427c90980",
+        "previousHash": "812f7133a585e6bdb00eb4fc9bf6c4f1a623a7e8687e34a6f9451860248d909b",
+        "height": 13,
+        "momentumAcknowledged": {
+          "hash": "79349e5eabbceefe5a36b055805fb6769acfbf9a7a6958961ff3a1cad801f443",
+          "height": 3499
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "hOfs9/asguJ0Bz/aeOLnGDF2guHzdHrJ8kPdjZ3SHgM=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "bc545dc6d6f30f0d",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "9Z+Twh1jrymSVLFz6RGO0keUvIyX+jGK/F0+OXaO6tN8rPEe+HXQyAMlorlMkWlFw5jhoOI8vOl3NR0BBSEwCA=="
+      },
+      "momentum": {
+        "height": 3501,
+        "hash": "c6acebc950dc9959972eb64af665af7de3577e18cb051498eb3d4f553cba7455",
+        "timestamp": 1798327510
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "https://127.0.0.1:27110/report",
+          "description": "",
+          "mimeType": ""
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "amount": "100000",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "38ffd0f8700e7935ec94d37df95751c020054ae9f49487c38baebc7da6080eb4"
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "f41c97b60743ca502d40fd361a46875376c09c59a3c2a55b5d4dbfb4e375bb31",
+        "previousHash": "0a0b79b7b19e184a5a2b049557f54ad6b8de40bfc55dda38dafbb58427c90980",
+        "height": 14,
+        "momentumAcknowledged": {
+          "hash": "c6acebc950dc9959972eb64af665af7de3577e18cb051498eb3d4f553cba7455",
+          "height": 3501
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "9PzzOX4zfnVzF09kn3LLVHzsNZrbyKze5/j2c2/Mswo=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "a3a3f0f6095486e0",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "ZdRlBhLc+wDIVCPCvvunjDl1m92A8VDnDSCPcxMqddQnwk9Np/djy0aXvLbB1AGh7lJegNnaDXNbWr+fuKd9Bw=="
+      },
+      "momentum": {
+        "height": 3503,
+        "hash": "d4aeda757598ebf4ee40ad2ce8cf713e5a303d4eec635a1b8df652077e6c4cec",
+        "timestamp": 1798327540
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "https://127.0.0.1:27117/report",
+          "description": "",
+          "mimeType": ""
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "amount": "100000",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "dea08a65484f2b4a5aec56edd104da5e419e8d088fb5a6393f661fc8c571f289"
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "632f3519969fd683055b0e66ab513353e17f095dae9cdc4f2425152205f458c2",
+        "previousHash": "f41c97b60743ca502d40fd361a46875376c09c59a3c2a55b5d4dbfb4e375bb31",
+        "height": 15,
+        "momentumAcknowledged": {
+          "hash": "d4aeda757598ebf4ee40ad2ce8cf713e5a303d4eec635a1b8df652077e6c4cec",
+          "height": 3503
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "/RDsEPDF+SPLphMqj3F6ySeHxkovM1dQgb6IKeGhX6E=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "0ef7776eb7230696",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "pDjPvllmYMR3p9Az07PEAsvN5istT1sF+LJi2Kdx0dk86B/p08iwEAOT635yIqfhcljSlb2IEyZKXtIeKDDWAw=="
+      },
+      "momentum": {
+        "height": 3505,
+        "hash": "f747eb7c72bbc5e34daf8d5c0fab5f322530e4605b48bdf6bdac16e5976c7ad1",
+        "timestamp": 1798327560
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "https://127.0.0.1:27118/report",
+          "description": "",
+          "mimeType": ""
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "amount": "100000",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "21c9614ff41e7858d61bb61cba3e60072190801885c340f28782ac71d6b304c8"
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "d0194304d9fed229e27f4fa5a83866426b8f06500db8f9ca01e59f1f9359b6b9",
+        "previousHash": "632f3519969fd683055b0e66ab513353e17f095dae9cdc4f2425152205f458c2",
+        "height": 16,
+        "momentumAcknowledged": {
+          "hash": "f747eb7c72bbc5e34daf8d5c0fab5f322530e4605b48bdf6bdac16e5976c7ad1",
+          "height": 3505
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "milc5tPOnuORPrbWU+4dZz8Gy/NAe5PmLqiNxYW4XnA=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "9240f8d12d71e7d2",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "MxTPf5uZ68KQ6/bdpH7UxnCi1+JXCl4jIVIwWOXn4hSXThyvc8um+CIW69m4E6i0dXf137fWESuD9rMcvb6vAg=="
+      },
+      "momentum": {
+        "height": 3507,
+        "hash": "e5ea75e3cc21f8891e4a3fbafa1d3a02f607dc61dc644617c7772d8dfec17cbb",
+        "timestamp": 1798327580
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "https://127.0.0.1:27119/report"
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "amount": "100000",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9",
+              "version": 1
+            }
+          }
+        },
+        "salt": "d05206fa4fa2ee1f8ea78e933ad964abc463896f391d078eb39916610b0488ad"
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "9e3a0721e8f72c7810db90e83b314034b3f7f7b4b7fafad62a9c35e0fd175373",
+        "previousHash": "d0194304d9fed229e27f4fa5a83866426b8f06500db8f9ca01e59f1f9359b6b9",
+        "height": 17,
+        "momentumAcknowledged": {
+          "hash": "e5ea75e3cc21f8891e4a3fbafa1d3a02f607dc61dc644617c7772d8dfec17cbb",
+          "height": 3507
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "AejMIsstF7zGhP1eiGPTTkHmHMJ6CwAbNkM/XTVB7gw=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "7b2dccc9d4cb6d94",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "WR3XvgQkSya7tuTjuyaOGBeJdqxdnNZuf+pawCtNrO1m9taowIIvJwH8hiomWsM6pvKJfK3yiK3AfnI/CaveCg=="
+      },
+      "momentum": {
+        "height": 3509,
+        "hash": "9fed2489eea61e87ea90ddb5d466b662e2221b7cb3f264165e3bfb99b6906a35",
+        "timestamp": 1798327600
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "tags": [
+            "x402-service-credit-funding-v1",
+            "0eb8415d40515f1afcf99b9a3dbdba60",
+            "8531373ff688f20c1efec06c95882b3c"
+          ],
+          "url": "https://127.0.0.1:27120/funding"
+        },
+        "accepted": {
+          "amount": "100000",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "extra": {
+            "minimumMomentumConfirmations": 3,
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9",
+              "version": 1
+            }
+          },
+          "maxTimeoutSeconds": 40,
+          "network": "zenon:testnet",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "scheme": "exact"
+        }
+      }
+    },
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "f69ea5dc3221805c53aaf2804aeb94b6c8f42e4b5c68983ae5b0b22facac9be1",
+        "previousHash": "3f3f1f9512785f6a9386ec3daf46a52ff0679fde59a5855a13f96b4c81b45505",
+        "height": 19,
+        "momentumAcknowledged": {
+          "hash": "f5c7ac6118bcff4ffc4470c8f6027aaa45ced0c55e7837608b391ce855e3f099",
+          "height": 3519
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "0FjvFMvFN3B6J1a3sH0HgNYPIeFp4HK1KWo1YHcefZM=",
+        "fusedPlasma": 23176,
+        "difficulty": 0,
+        "nonce": "0000000000000000",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "mDmKHOUtqG/NFevk6knkg6felP3K/MgQZVjUml+numWm1c27JPki5dh0UTHYOEQ7okEgiEUalMSXFumR6nY8BA=="
+      },
+      "momentum": {
+        "height": 3520,
+        "hash": "5d170691e7f82842187635cf1b416993f367f75344856cf5832165902aaf2fa4",
+        "timestamp": 1798327720
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "https://127.0.0.1:27110/report",
+          "description": "",
+          "mimeType": ""
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "amount": "100000",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "27af0ad6af3370f08bfaa6e9d9cbdda9445248c51e0fe0598f1cdf5cac208d0d"
+      }
     }
   ],
-  "received": []
+  "received": [
+    {
+      "height": 1,
+      "hash": "526cc870ca2bb9bf4b23bc449ce0d4ba5168b577bdc0079a6bf83cdd9807a57b",
+      "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "fromBlockHash": "0230f86615bf62234889ce056f57d953a53944b0b72ce4d565a2e1f1bdab65f0",
+      "momentum": 3522
+    },
+    {
+      "height": 2,
+      "hash": "5e9b3d09bbd8f379821e8f8ad5787f85fa20ed7440004dc868f3e47397d1e15d",
+      "previousHash": "526cc870ca2bb9bf4b23bc449ce0d4ba5168b577bdc0079a6bf83cdd9807a57b",
+      "fromBlockHash": "0a0b79b7b19e184a5a2b049557f54ad6b8de40bfc55dda38dafbb58427c90980",
+      "momentum": 3522
+    },
+    {
+      "height": 3,
+      "hash": "1a35df3b5098473cd8c8ccedfc4d1bc4ed8bdbf2cedae1984d8a2207c9da904b",
+      "previousHash": "5e9b3d09bbd8f379821e8f8ad5787f85fa20ed7440004dc868f3e47397d1e15d",
+      "fromBlockHash": "263cceb7de90d6731738b1cc508e7b77d3d95b5b5e8b0cce2f140f52c42dfc5e",
+      "momentum": 3523
+    },
+    {
+      "height": 4,
+      "hash": "2c6915d4359a139addf099d6643366a2ffc0d535e9d015ba884c6d830fbc5771",
+      "previousHash": "1a35df3b5098473cd8c8ccedfc4d1bc4ed8bdbf2cedae1984d8a2207c9da904b",
+      "fromBlockHash": "27f23c6dc6dd03202546bf050c07b75625994c125e2e2bdc8ba6ea212066ce8b",
+      "momentum": 3523
+    },
+    {
+      "height": 5,
+      "hash": "039a92f98215b8fa3391c7b4b233bcdebf84999446fc89bd83e5f74783b57516",
+      "previousHash": "2c6915d4359a139addf099d6643366a2ffc0d535e9d015ba884c6d830fbc5771",
+      "fromBlockHash": "5bf676d6873641aff99174e7ceeaf6d47ddcdd13d7bb098d67134bd9cf3a62ec",
+      "momentum": 3524
+    },
+    {
+      "height": 6,
+      "hash": "8ef77620f77eafd3348b4caa8e1ed5569015bbabd545c6eee4cbbb862967ce78",
+      "previousHash": "039a92f98215b8fa3391c7b4b233bcdebf84999446fc89bd83e5f74783b57516",
+      "fromBlockHash": "632f3519969fd683055b0e66ab513353e17f095dae9cdc4f2425152205f458c2",
+      "momentum": 3524
+    },
+    {
+      "height": 7,
+      "hash": "cc324bc61ff9b119e44ef2685604ccba08cb1d219b757b6e1df128ffaee59bc8",
+      "previousHash": "8ef77620f77eafd3348b4caa8e1ed5569015bbabd545c6eee4cbbb862967ce78",
+      "fromBlockHash": "7b3cbe67893435fac05c6ef6aebc010005fc8dbf4dc9539ce5f0c73392888d22",
+      "momentum": 3525
+    },
+    {
+      "height": 8,
+      "hash": "5acf24b745ea7a4efbc26426fd760ea463f4d41905b45935e4f78df83c55676f",
+      "previousHash": "cc324bc61ff9b119e44ef2685604ccba08cb1d219b757b6e1df128ffaee59bc8",
+      "fromBlockHash": "812f7133a585e6bdb00eb4fc9bf6c4f1a623a7e8687e34a6f9451860248d909b",
+      "momentum": 3525
+    },
+    {
+      "height": 9,
+      "hash": "50def7ee59eebb5951578ea9e087d29dbb08776c25d0f35a4e025bc75c708719",
+      "previousHash": "5acf24b745ea7a4efbc26426fd760ea463f4d41905b45935e4f78df83c55676f",
+      "fromBlockHash": "8263e6a13d4ce7b9ee7d962ab5b1c0238692de6fa4ce155d2f4233f50ae45304",
+      "momentum": 3526
+    },
+    {
+      "height": 10,
+      "hash": "d6dcac6d55463b33167324b9bc675652a0dee695a6a92cc181adbe31873c4310",
+      "previousHash": "50def7ee59eebb5951578ea9e087d29dbb08776c25d0f35a4e025bc75c708719",
+      "fromBlockHash": "84b73c77cc2f18d65eb2d0965b030af09c193526f04163187ebc0c658348f933",
+      "momentum": 3526
+    },
+    {
+      "height": 11,
+      "hash": "efdd8e4d0d3e908a39ad49cf613c6967786b73237c3693347ca941be365f95b0",
+      "previousHash": "d6dcac6d55463b33167324b9bc675652a0dee695a6a92cc181adbe31873c4310",
+      "fromBlockHash": "9e3a0721e8f72c7810db90e83b314034b3f7f7b4b7fafad62a9c35e0fd175373",
+      "momentum": 3526
+    },
+    {
+      "height": 12,
+      "hash": "7b11de353498ff772d7ee2d6fafe990ae269c56083085246e477947dcd74d5c5",
+      "previousHash": "efdd8e4d0d3e908a39ad49cf613c6967786b73237c3693347ca941be365f95b0",
+      "fromBlockHash": "afa588aedbcb338b37f17db3f35acd090fa4b052fffc00accde479192b9f34b7",
+      "momentum": 3526
+    },
+    {
+      "height": 13,
+      "hash": "ae3daf6490ebbc604c93d5adf79dd448f44b726836d84d4de71044341c1c5f36",
+      "previousHash": "7b11de353498ff772d7ee2d6fafe990ae269c56083085246e477947dcd74d5c5",
+      "fromBlockHash": "d0194304d9fed229e27f4fa5a83866426b8f06500db8f9ca01e59f1f9359b6b9",
+      "momentum": 3528
+    },
+    {
+      "height": 14,
+      "hash": "a125921cf1721858265040a7417dfda7dd6c87e3649e3b9ce0ce29d726fa3228",
+      "previousHash": "ae3daf6490ebbc604c93d5adf79dd448f44b726836d84d4de71044341c1c5f36",
+      "fromBlockHash": "f41c97b60743ca502d40fd361a46875376c09c59a3c2a55b5d4dbfb4e375bb31",
+      "momentum": 3528
+    },
+    {
+      "height": 15,
+      "hash": "429d968b33bb6eaedd0309ecc7a9005dc95d55d42fb6722437c9d925043beb58",
+      "previousHash": "a125921cf1721858265040a7417dfda7dd6c87e3649e3b9ce0ce29d726fa3228",
+      "fromBlockHash": "f54a36b490a4588e0bb90242255a47fe6c672d20b3ec253915e580dae5a6add3",
+      "momentum": 3529
+    },
+    {
+      "height": 16,
+      "hash": "f6d1401ee2b2da6f8dc7dcb0dd48d62eef496aa3e4bb418852ea8c5a8a1c3c11",
+      "previousHash": "429d968b33bb6eaedd0309ecc7a9005dc95d55d42fb6722437c9d925043beb58",
+      "fromBlockHash": "f69ea5dc3221805c53aaf2804aeb94b6c8f42e4b5c68983ae5b0b22facac9be1",
+      "momentum": 3529
+    }
+  ]
 }

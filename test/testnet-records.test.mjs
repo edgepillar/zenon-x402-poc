@@ -105,7 +105,13 @@ test('our rules agree with the payments after the reset of the public testnet', 
   const hashes = payments.map(({ block }) => block.hash);
   assert.deepEqual([...new Set([first.transaction, ...runs.flatMap(({ transactions }) => transactions)])], hashes);
   assert(Date.parse(first.paidAt) >= payments[0].momentum.timestamp * 1000);
-  assert(received.every(({ fromBlockHash }) => hashes.includes(fromBlockHash)));
+  // Every way of the trial worked, also the prepaid provider that was killed, and the wallet with fused QSR.
+  assert.deepEqual([runs.length, runs.filter(({ error, skipped }) => error ?? skipped)], [15, []]);
+  assert.deepEqual(runs.flatMap(({ facts }) => facts ?? []), [PREPAID]);
+  assert.equal(payments.at(-1).block.difficulty, 0);
+  // The account of the seller has nothing else: it received all of them, one block after the other.
+  assert.deepEqual(received.map(({ fromBlockHash }) => fromBlockHash).sort(), [...hashes].sort());
+  assert.deepEqual(received.map(({ height, previousHash }) => [height, previousHash]), received.map((_, index) => [index + 1, received[index - 1]?.hash ?? '0'.repeat(64)]));
 
   // The same wallet had paid on the network before this one, and its account began anew.
   const earlier = read('public-testnet-2026-12-23.json');

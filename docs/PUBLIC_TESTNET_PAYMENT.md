@@ -197,11 +197,16 @@ and takes about ten minutes. If the wallet has QSR, it locks 12 of them for a pa
 proof of work. It leaves out what your computer does not have, such as Go. The file
 `results.json` then names every transaction.
 
-On 23 December 2026 all 15 ways worked, in eleven minutes on a busy laptop. Most payments took 19
-seconds, which is two momentums. Then the seller received its 16 payments with 16 blocks, of which
-up to three were in the same momentum. The [record](evidence/public-testnet-2026-12-23.json) has
-every block and what each payment was for. Buyers and shops have become
-[faster](#how-long-a-payment-takes) since then.
+On 26 December 2026 all 15 ways worked, in eight minutes on a laptop with Node.js 26. A payment took
+between 8 and 19 seconds, which is one momentum or two. Two others took 29 and 39 seconds, because the
+network left out a momentum just then. Each shop saw its payment less than 0.7 seconds after the time
+of the momentum.
+Then the seller received its 16 payments with 16 blocks, of which up to four were in the same
+momentum. The [record](evidence/public-testnet-2026-12-26.json) has every block and what each payment
+was for.
+
+Three days earlier, on the network before, the same 15 ways worked in eleven minutes. The
+[record](evidence/public-testnet-2026-12-23.json) of that day has every block too.
 
 Numbers after the command choose single ways. Eight such runs on 24 and 25 December 2026 paid Express
 shops four times, which took between 6.7 and 12.8 seconds, and bought 100 requests from a prepaid
@@ -242,9 +247,9 @@ because the next momentum was near. That can take ten seconds. The
 [test](../test/testnet-records.test.mjs) checks our rules against this payment and against the
 ones of [every other way](#pay-in-every-other-way).
 
-These payments were on the network before the reset of 26 December 2026, so its explorer no longer shows
-them. Seven hours after the reset, the first command made
-[this payment](evidence/public-testnet-2026-12-26.json#L27) on the new network, with the wallet from
+That payment was on the network before the reset of 26 December 2026, so the explorer no longer shows
+it. Seven hours after the reset, the first command made
+[this payment](evidence/public-testnet-2026-12-26.json#L220) on the new network, with the wallet from
 before and new coins from the faucet. About 1,200 other transactions were in the same momentum. The
 network was slower to show it, so the shop delivered 4.6 seconds after the time of the momentum.
 

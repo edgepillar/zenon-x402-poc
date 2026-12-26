@@ -5,33 +5,33 @@ today. Everything here is limited to the testnet.
 
 **Test** means that a test of this repository runs it after every change, with a synthetic Zenon
 node. The tests use the versions 2.35.0 and 2.23.0 of the official packages for JavaScript, 2.32.0
-for Python and 2.35.0 for Go. The payments on the public testnet used 2.23.0 for JavaScript, and
-[a later one](evidence/public-testnet-2026-12-24.json#L363) used 2.35.0.
+for Python and 2.35.0 for Go. The payments on the public testnet used the newest of these.
 
-**Paid** leads to the record of a payment on the public testnet, made with free coins on 23 December
-2026. The network [was reset](PUBLIC_TESTNET_PAYMENT.md#when-the-network-was-reset) three days later, so
-nobody can look these payments up there any more. Each record has the block with its signature, and a
-[test](../test/testnet-records.test.mjs) checks it.
+**Paid** leads to the record of a payment on the public testnet, made with free coins on 26 December
+2026, after its last [reset](PUBLIC_TESTNET_PAYMENT.md#when-the-network-was-reset). Until the next one,
+anyone can look it up in the [explorer](https://explorer.testnet.zenon.info/) by its hash. Each record has
+the block with its signature, and a [test](../test/testnet-records.test.mjs) checks it. The same ways had
+worked on the network before, [three days earlier](evidence/public-testnet-2026-12-23.json).
 
 | Part of x402 | Works with ZNN | Proof |
 | --- | --- | --- |
-| Shops with Express or plain Node | [Yes](OFFICIAL_X402_SERVER.md) | Test, paid ([Express](evidence/public-testnet-2026-12-23.json#L180), [Node](evidence/first-payment-2026-12-23.json#L29)) |
-| Shops with Hono or Fastify | Yes, with the same scheme and facilitator | Test, paid ([Hono](evidence/public-testnet-2026-12-23.json#L294), [Fastify](evidence/public-testnet-2026-12-23.json#L351)) |
+| Shops with Express or plain Node | [Yes](OFFICIAL_X402_SERVER.md) | Test, paid ([Express](evidence/public-testnet-2026-12-26.json#L277), [Node](evidence/public-testnet-2026-12-26.json#L220)) |
+| Shops with Hono or Fastify | Yes, with the same scheme and facilitator | Test, paid ([Hono](evidence/public-testnet-2026-12-26.json#L391), [Fastify](evidence/public-testnet-2026-12-26.json#L448)) |
 | Shops with Next.js | [Yes](OFFICIAL_X402_SERVER.md#with-nextjs) | Test |
-| Shops in Python with Flask or FastAPI | [Yes](PYTHON_X402_SERVER.md) | Test, paid ([Flask](evidence/public-testnet-2026-12-23.json#L748), [FastAPI](evidence/public-testnet-2026-12-23.json#L805)) |
-| Shops in Go | [Yes](GO_X402_SERVER.md) | Test, [paid](evidence/public-testnet-2026-12-23.json#L862) |
-| Buyers with `fetch` | [Yes](OFFICIAL_X402_CLIENT.md) | Test, paid ([ours](evidence/public-testnet-2026-12-23.json#L180), [official](evidence/public-testnet-2026-12-23.json#L237)) |
-| Buyers with axios | Yes, for [shops that you trust](OFFICIAL_X402_CLIENT.md#with-the-official-x402-client) | Test, [paid](evidence/public-testnet-2026-12-23.json#L294) |
-| Buyers in other languages | [Through a local proxy](OFFICIAL_X402_CLIENT.md#from-other-languages) | Test with Python, [paid](evidence/public-testnet-2026-12-23.json#L691) |
-| AI agents that buy from any shop | [Yes](AGENT_WALLET.md), with an MCP server as their wallet | Test, [paid](evidence/public-testnet-2026-12-23.json#L522) |
-| Paid tools over MCP | [Yes](PAID_MCP_TOOLS.md), also for clients that cannot pay | Test, paid ([agent](evidence/public-testnet-2026-12-23.json#L408), [proxy](evidence/public-testnet-2026-12-23.json#L465)) |
-| Paid tasks between agents over A2A | [Yes](PAID_AGENTS.md) | Test, [paid](evidence/public-testnet-2026-12-23.json#L579) |
-| Your own facilitator | [Yes](OFFICIAL_X402_SERVER.md#the-facilitator), in the shop or as a program of its own | Test, paid ([in the shop](evidence/public-testnet-2026-12-23.json#L180), [on its own](evidence/public-testnet-2026-12-23.json#L862)) |
+| Shops in Python with Flask or FastAPI | [Yes](PYTHON_X402_SERVER.md) | Test, paid ([Flask](evidence/public-testnet-2026-12-26.json#L845), [FastAPI](evidence/public-testnet-2026-12-26.json#L902)) |
+| Shops in Go | [Yes](GO_X402_SERVER.md) | Test, [paid](evidence/public-testnet-2026-12-26.json#L959) |
+| Buyers with `fetch` | [Yes](OFFICIAL_X402_CLIENT.md) | Test, paid ([ours](evidence/public-testnet-2026-12-26.json#L277), [official](evidence/public-testnet-2026-12-26.json#L334)) |
+| Buyers with axios | Yes, for [shops that you trust](OFFICIAL_X402_CLIENT.md#with-the-official-x402-client) | Test, [paid](evidence/public-testnet-2026-12-26.json#L391) |
+| Buyers in other languages | [Through a local proxy](OFFICIAL_X402_CLIENT.md#from-other-languages) | Test with Python, [paid](evidence/public-testnet-2026-12-26.json#L788) |
+| AI agents that buy from any shop | [Yes](AGENT_WALLET.md), with an MCP server as their wallet | Test, [paid](evidence/public-testnet-2026-12-26.json#L619) |
+| Paid tools over MCP | [Yes](PAID_MCP_TOOLS.md), also for clients that cannot pay | Test, paid ([agent](evidence/public-testnet-2026-12-26.json#L505), [proxy](evidence/public-testnet-2026-12-26.json#L562)) |
+| Paid tasks between agents over A2A | [Yes](PAID_AGENTS.md) | Test, [paid](evidence/public-testnet-2026-12-26.json#L676) |
+| Your own facilitator | [Yes](OFFICIAL_X402_SERVER.md#the-facilitator), in the shop or as a program of its own | Test, paid ([in the shop](evidence/public-testnet-2026-12-26.json#L277), [on its own](evidence/public-testnet-2026-12-26.json#L959)) |
 | Other tokens of the network, also with 18 decimals | [Yes](OFFICIAL_X402_SERVER.md#settings) | Test |
 | ZNN next to USDC in one shop | [Yes](OFFICIAL_X402_SERVER.md#next-to-usdc) | Test |
 | Extensions Bazaar, `payment-identifier` and `offer-receipt` | Yes | Test |
 | Extensions `sign-in-with-x`, `builder-code` and gas sponsoring | No, they are made for Ethereum or Solana | |
-| Payment flow `upfront` | Yes | Test, [paid](evidence/first-payment-2026-12-23.json#L29) |
+| Payment flow `upfront` | Yes | Test, [paid](evidence/public-testnet-2026-12-26.json#L220) |
 | Payment flow `authorization` | No, for [these reasons](SCHEME_EXACT_ZENON.md#open-questions) | |
 | Splits between several recipients | No. Such an offer is refused, as the specification demands | Test |
 | Schemes other than `exact` | No. For many small requests there are [credits](CREDITS.md) | |
@@ -42,10 +42,10 @@ nobody can look these payments up there any more. Each record has the block with
 | Windows | Yes, but not the [prepaid provider](PREPAID_PROVIDER.md) | Test |
 
 [One command](PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) made these payments, and does the
-same for you. It also paid for [credits](evidence/public-testnet-2026-12-23.json#L634)
-and for a [prepaid grant](evidence/public-testnet-2026-12-23.json#L917)
-with 100 requests, and without a proof of work [from fused QSR](evidence/public-testnet-2026-12-23.json#L977).
-The [record](evidence/public-testnet-2026-12-23.json) has every block and says what each payment was
+same for you. It also paid for [credits](evidence/public-testnet-2026-12-26.json#L731)
+and for a [prepaid grant](evidence/public-testnet-2026-12-26.json#L1014)
+with 100 requests, and without a proof of work [from fused QSR](evidence/public-testnet-2026-12-26.json#L1074).
+The [record](evidence/public-testnet-2026-12-26.json) has every block and says what each payment was
 for. One person owned both sides, and test coins have no value.
 
 ## The parts of the package

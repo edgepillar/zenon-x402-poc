@@ -98,9 +98,9 @@ On 26 December 2026, two and a half hours after the reset, a check with this pro
 passed at the public endpoint. It signed one payment with a new, empty key. The key had
 no Plasma, so the payment needed a proof of work. The facilitator accepted the chain
 identity, the asset, the signature, the proof of work and the price, and refused the
-payment only because the key has no coins. The payment was never sent. A provider
-has not sold on this network yet. With the profile before it,
-[one did](evidence/public-testnet-2026-12-23.json#L917).
+payment only because the key has no coins. The payment was never sent. Eleven hours after
+the reset, a provider sold its [grant](evidence/public-testnet-2026-12-26.json#L1014) with this
+profile, and with the one before it [another](evidence/public-testnet-2026-12-23.json#L917).
 
 A proof of work can take longer than the ten seconds between two momentums, so a
 payment may acknowledge an earlier momentum. It must pay the current price. A payer
