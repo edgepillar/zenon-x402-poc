@@ -8,6 +8,7 @@ import * as sdk from 'znn-typescript-sdk';
 
 import { paymentIntentDigest } from '../src/canonical.js';
 import { computeBlockHash, validateAccountBlockJson } from '../src/zenon-payment.js';
+import { PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-profile.js';
 
 const read = name => JSON.parse(readFileSync(new URL(`../docs/evidence/${name}`, import.meta.url), 'utf8'));
 const PREPAID = { grants: [{ consumedUnits: 100, heldUnits: 0 }], differentResults: 100, restartedAfter: 60, repeated: 100 };
@@ -96,4 +97,20 @@ test('our rules agree with the later payments on the public testnet', () => {
     }
   }
   assert.deepEqual(received.map(({ fromBlockHash }) => fromBlockHash), hashes);
+});
+
+test('our rules agree with the payments after the reset of the public testnet', () => {
+  const { first, runs, payments, received, ...record } = read('public-testnet-2026-12-26.json');
+  for (const payment of payments) checkPurchase(payment, record);
+  const hashes = payments.map(({ block }) => block.hash);
+  assert.deepEqual([...new Set([first.transaction, ...runs.flatMap(({ transactions }) => transactions)])], hashes);
+  assert(Date.parse(first.paidAt) >= payments[0].momentum.timestamp * 1000);
+  assert(received.every(({ fromBlockHash }) => hashes.includes(fromBlockHash)));
+
+  // The same wallet had paid on the network before this one, and its account began anew.
+  const earlier = read('public-testnet-2026-12-23.json');
+  const indexOf = ({ chain: { genesisMomentumHash } }) => PUBLIC_TESTNET_EPOCHS.findIndex(({ chainProfile }) => chainProfile.genesisMomentumHash === genesisMomentumHash);
+  assert(indexOf(earlier) >= 0);
+  assert.equal(indexOf(record), indexOf(earlier) + 1);
+  assert.deepEqual([payments[0].block.address, payments[0].block.height], [earlier.payer, 2]);
 });

@@ -41,7 +41,8 @@ them worked. The [record](docs/evidence/public-testnet-2026-12-23.json) has ever
 [this list](docs/X402_SUPPORT.md) links them. Five
 [later payments](docs/evidence/public-testnet-2026-12-24.json) ran the versions of the next two days.
 On 26 December the network [was reset](docs/PUBLIC_TESTNET_PAYMENT.md#when-the-network-was-reset). This
-version knows the new one, but nobody has paid there yet.
+version knows the new one, and made its
+[first payment](docs/evidence/public-testnet-2026-12-26.json#L27) there seven hours later.
 
 - **Payments with the official x402 packages.** [This list](docs/X402_SUPPORT.md) names each part
   of x402 and says whether it works with ZNN.

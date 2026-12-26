@@ -243,6 +243,11 @@ because the next momentum was near. That can take ten seconds. The
 ones of [every other way](#pay-in-every-other-way).
 
 These payments were on the network before the reset of 26 December 2026, so its explorer no longer shows
-them. One person owned both sides, and test coins have no value. So the payments show that the
+them. Seven hours after the reset, the first command made
+[this payment](evidence/public-testnet-2026-12-26.json#L27) on the new network, with the wallet from
+before and new coins from the faucet. About 1,200 other transactions were in the same momentum. The
+network was slower to show it, so the shop delivered 4.6 seconds after the time of the momentum.
+
+One person owned both sides, and test coins have no value. So the payments show that the
 software works on the real network, not that somebody bought something. They are also not the
 G1 acceptance of the prepaid API credit product. See the [roadmap](ROADMAP.md).
