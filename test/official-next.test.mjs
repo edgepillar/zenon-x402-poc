@@ -17,7 +17,7 @@ const FOLDER = join(ROOT, 'test-support', 'official-next'), PACKAGES = join(FOLD
 
 /** The build has no wallet, so the route opens it when it needs it. */
 const buyerRoute = url => `
-import { createZenonFetch } from 'zenon-x402-poc/src/zenon-fetch.js';
+import { createZenonFetch } from 'zenon-x402-poc/fetch';
 let pay;
 export async function GET() {
   pay ??= createZenonFetch({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: { payment: '100000' } } });

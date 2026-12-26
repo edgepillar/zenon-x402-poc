@@ -35,7 +35,7 @@ npm install github:edgepillar/zenon-x402-poc
 ```
 
 ```js
-import { createZenonCreditFetch } from 'zenon-x402-poc/src/zenon-credit-fetch.js';
+import { createZenonCreditFetch } from 'zenon-x402-poc/credit-fetch';
 
 const ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx';
 const fetchWithCredit = createZenonCreditFetch({

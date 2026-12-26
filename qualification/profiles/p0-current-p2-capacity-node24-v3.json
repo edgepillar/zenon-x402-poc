@@ -179,9 +179,9 @@
   "sources": [
     {
       "path": "package.json",
-      "bytes": 1828,
-      "LF": 43,
-      "sha256": "d22cebed6ee93d7330cf66629028fff207da906b85ad4008af3c182b3bafff5c"
+      "bytes": 3143,
+      "LF": 59,
+      "sha256": "3487670980570e7dee23990b60e7741edb0c2bb22bb11dcb5a21be5b16b48dc6"
     },
     {
       "path": "package-lock.json",

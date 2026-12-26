@@ -15,8 +15,8 @@ Save it there as `agent-wallet.mjs`:
 ```js
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { readPurchases } from 'zenon-x402-poc/src/purchases.js';
-import { createZenonFetch, readReceipt } from 'zenon-x402-poc/src/zenon-fetch.js';
+import { readPurchases } from 'zenon-x402-poc/purchases';
+import { createZenonFetch, readReceipt } from 'zenon-x402-poc/fetch';
 import { z } from 'zod';
 
 // The standard output belongs to the protocol.

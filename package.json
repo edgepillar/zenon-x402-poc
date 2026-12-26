@@ -9,6 +9,22 @@
   },
   "description": "Proof of concept: x402 v2 exact payments settled by signed Zenon account blocks",
   "type": "module",
+  "exports": {
+    "./fetch": { "types": "./src/zenon-fetch.d.ts", "default": "./src/zenon-fetch.js" },
+    "./credit-fetch": { "types": "./src/zenon-credit-fetch.d.ts", "default": "./src/zenon-credit-fetch.js" },
+    "./wallet": { "types": "./src/zenon-wallet.d.ts", "default": "./src/zenon-wallet.js" },
+    "./purchases": { "types": "./src/purchases.d.ts", "default": "./src/purchases.js" },
+    "./offers": { "types": "./src/offered-address.d.ts", "default": "./src/offered-address.js" },
+    "./exact/client": { "types": "./src/x402-exact-zenon-client-scheme.d.ts", "default": "./src/x402-exact-zenon-client-scheme.js" },
+    "./exact/server": { "types": "./src/x402-exact-zenon-server-scheme.d.ts", "default": "./src/x402-exact-zenon-server-scheme.js" },
+    "./facilitator": { "types": "./src/zenon-facilitator.d.ts", "default": "./src/zenon-facilitator.js" },
+    "./node-http": { "types": "./src/x402-node-http.d.ts", "default": "./src/x402-node-http.js" },
+    "./paid-replies": { "types": "./src/x402-paid-replies.d.ts", "default": "./src/x402-paid-replies.js" },
+    "./credits": { "types": "./src/x402-credits.d.ts", "default": "./src/x402-credits.js" },
+    "./sales": { "types": "./src/sales.d.ts", "default": "./src/sales.js" },
+    "./src/*": "./src/*",
+    "./package.json": "./package.json"
+  },
   "engines": {
     "node": ">=24"
   },

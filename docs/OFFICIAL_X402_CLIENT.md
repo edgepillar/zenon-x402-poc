@@ -10,7 +10,7 @@ npm install github:edgepillar/zenon-x402-poc
 ```
 
 ```js
-import { createZenonFetch } from 'zenon-x402-poc/src/zenon-fetch.js';
+import { createZenonFetch } from 'zenon-x402-poc/fetch';
 
 const ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx';
 const fetchWithPayment = createZenonFetch({ limits: { [ZNN]: { payment: '100000', day: '1000000' } } });
@@ -102,7 +102,7 @@ Paid: 0.001 ZNN
 
 It also shows the payments that a seller refused, with the reason, and those without an outcome.
 A `paid` line with `duplicate_settlement` is a payment whose reply got lost.
-A program gets the same list from `readPurchases()` of `zenon-x402-poc/src/purchases.js`.
+A program gets the same list from `readPurchases()` of `zenon-x402-poc/purchases`.
 
 The lines are in `.runtime/payments/purchases.jsonl`. Each has the complete payment, including its
 [secret salt](SCHEME_EXACT_ZENON.md#intent-digest-and-salt). The network shows only a hash of the
@@ -150,9 +150,9 @@ npm install @x402/fetch@2.35.0 github:edgepillar/zenon-x402-poc
 
 ```js
 import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
-import { onlyOwnOffers } from 'zenon-x402-poc/src/offered-address.js';
-import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
-import { openZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
+import { onlyOwnOffers } from 'zenon-x402-poc/offers';
+import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
+import { openZenonWallet } from 'zenon-x402-poc/wallet';
 
 const network = 'zenon:testnet', asset = 'zts1znnxxxxxxxxxxxxx9z4ulx';
 const wallet = openZenonWallet({ limits: { [asset]: { payment: '100000', day: '1000000' } } });

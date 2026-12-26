@@ -35,8 +35,8 @@ npm install @x402/core@2.35.0 @x402/express@2.35.0 express github:edgepillar/zen
 
 ```js
 import { x402ResourceServer } from '@x402/core/server';
-import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
-import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
+import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
 
 const server = new x402ResourceServer(createZenonFacilitator())
   .register('zenon:testnet', new ExactZenonServerScheme());
@@ -75,8 +75,8 @@ import express from 'express';
 import { HTTPFacilitatorClient, x402ResourceServer } from '@x402/core/server';
 import { ExactEvmScheme } from '@x402/evm/exact/server';
 import { paymentMiddleware } from '@x402/express';
-import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
-import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
+import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
 
 const server = new x402ResourceServer([
   new HTTPFacilitatorClient({ url: 'https://x402.org/facilitator' }), createZenonFacilitator(),
@@ -111,8 +111,8 @@ npm install @x402/next@2.35.0 github:edgepillar/zenon-x402-poc
 // app/report/route.js
 import { withX402, x402ResourceServer } from '@x402/next';
 import { NextResponse } from 'next/server';
-import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
-import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
+import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
 
 const server = new x402ResourceServer(createZenonFacilitator())
   .register('zenon:testnet', new ExactZenonServerScheme());
@@ -230,7 +230,7 @@ Sum: 0.015 ZNN from 15 payments of 4 buyers
 
 With a day behind it, such as `2026-12-23`, it lists every payment of this day with its buyer, the
 address that was paid for and the transaction. A program gets the same list from `readSales()` of
-`zenon-x402-poc/src/sales.js`. Both read what the facilitator has kept in `.runtime/facilitator`.
+`zenon-x402-poc/sales`. Both read what the facilitator has kept in `.runtime/facilitator`.
 
 On Zenon, money waits until its recipient receives it. `examples/wallet.mjs` does that with
 the words of the wallet that your shop is paid to, and shows its balance. The shop itself never
@@ -244,7 +244,7 @@ inside of your program.
 If you already run an official `x402Facilitator` for other networks, this adds Zenon to it:
 
 ```js
-import { createZenonFacilitatorScheme } from 'zenon-x402-poc/src/zenon-facilitator.js';
+import { createZenonFacilitatorScheme } from 'zenon-x402-poc/facilitator';
 
 facilitator.register('zenon:testnet', createZenonFacilitatorScheme());
 ```

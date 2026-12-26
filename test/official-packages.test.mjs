@@ -135,7 +135,7 @@ const receipts = createOfferReceiptExtension(createJWSOfferReceiptIssuer(kid, {
 `;
 const RECEIPT_BUYER = `
 import { extractReceiptFromResponse, verifyReceiptSignatureJWS } from '@x402/extensions/offer-receipt';
-import { createZenonFetch } from 'zenon-x402-poc/src/zenon-fetch.js';
+import { createZenonFetch } from 'zenon-x402-poc/fetch';
 const pay = createZenonFetch({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: { payment: '${PRICE}' } } });
 const reply = await pay(process.env.REPORT);
 const { x, crv, kty } = JSON.parse(process.env.RECEIPT_KEY);

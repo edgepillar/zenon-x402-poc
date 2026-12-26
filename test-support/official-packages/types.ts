@@ -7,18 +7,18 @@ import {
   HTTPFacilitatorClient, x402HTTPResourceServer, x402ResourceServer, type FacilitatorClient,
 } from '@x402/core/server';
 import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
-import { assertOfferFor, isOfferFor, onlyOwnOffers } from 'zenon-x402-poc/src/offered-address.js';
-import { readPurchases, type Purchase } from 'zenon-x402-poc/src/purchases.js';
-import { readSales, type Sale } from 'zenon-x402-poc/src/sales.js';
-import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey } from 'zenon-x402-poc/src/x402-credits.js';
-import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
-import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
-import { createListener, takePayment } from 'zenon-x402-poc/src/x402-node-http.js';
-import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/src/x402-paid-replies.js';
-import { createZenonCreditFetch } from 'zenon-x402-poc/src/zenon-credit-fetch.js';
-import { createZenonFacilitator, createZenonFacilitatorScheme } from 'zenon-x402-poc/src/zenon-facilitator.js';
-import { createZenonFetch, readReceipt, type Receipt } from 'zenon-x402-poc/src/zenon-fetch.js';
-import { openZenonWallet, type ZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
+import { assertOfferFor, isOfferFor, onlyOwnOffers } from 'zenon-x402-poc/offers';
+import { readPurchases, type Purchase } from 'zenon-x402-poc/purchases';
+import { readSales, type Sale } from 'zenon-x402-poc/sales';
+import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey } from 'zenon-x402-poc/credits';
+import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
+import { createListener, takePayment } from 'zenon-x402-poc/node-http';
+import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
+import { createZenonCreditFetch } from 'zenon-x402-poc/credit-fetch';
+import { createZenonFacilitator, createZenonFacilitatorScheme } from 'zenon-x402-poc/facilitator';
+import { createZenonFetch, readReceipt, type Receipt } from 'zenon-x402-poc/fetch';
+import { openZenonWallet, type ZenonWallet } from 'zenon-x402-poc/wallet';
 
 const ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx', network = 'zenon:testnet';
 
