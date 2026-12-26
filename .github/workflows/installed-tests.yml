@@ -134,3 +134,13 @@ jobs:
           test/zenon-credit-fetch.test.mjs
           test/zenon-fetch.test.mjs
           test/zenon-test-wallet.test.mjs
+
+      # The other tests of the prepaid provider run with Node.js 24.
+      - name: Sell a prepaid grant with Node.js 26
+        if: matrix.name == 'Node.js 26'
+        run: >-
+          node --test --test-concurrency=2 --test-timeout=600000
+          test/issued-provider-run.test.mjs
+          test/purchase-commands.test.mjs
+          test/service-credit-bounded-https-ingress-owner.test.js
+          test/service-credit-bounded-node-https-server-factory.test.js

@@ -244,6 +244,15 @@ momentum until the end, so that a newer one does not make it start again. On the
 momentums in about six seconds. The readers of the [strict buyer](API_CREDIT_OPERATOR_CLI.md) had room for 1,020
 transactions in a momentum, and now have it for 4,092.
 
+**The prepaid provider also runs on Node.js 26.** Node.js 26 has had long-term support since 28 October 2026, and
+the provider and the strict buyer refused everything but Node.js 24. Behind that check, only one thing was in the
+way: Node.js 26 keeps the listeners of an HTTP response in an object of another kind, and our HTTPS server dropped
+the connection at the first payment. It now knows both kinds. GitHub runs a complete sale and the tests of the
+provider's commands with Node.js 26 after each change. The retained records of the product are still from Node.js 24.
+
+**A trial says in its record why it stopped.** `scripts/try-public-testnet.mjs` now writes the sentence and the names
+of the error into `results.json`, also if it stops before the first payment.
+
 **The provider can select the current public testnet.** The network was reset on
 6 December, and none of the pinned profiles matched it any more. The newest one
 could not be selected at all, because its endpoint has no trailing slash. A

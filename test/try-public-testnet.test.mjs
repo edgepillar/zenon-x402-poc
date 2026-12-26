@@ -34,10 +34,18 @@ test('one command pays in every way', {
     assert.equal(await poor.exit, 1);
     return lines;
   };
+  const runs = join(directory, '.runtime', 'public-testnet');
+  const readLast = () => JSON.parse(readFileSync(join(runs, readdirSync(runs).sort().at(-1), 'results.json'), 'utf8'));
+  // Several problems of a node have the same sentence. The record also has the name of this one.
+  node.refuse('stats.syncInfo');
+  assert.match((await fails())[1], /^Stopped: The Zenon node did not answer as expected/);
+  assert.deepEqual([readLast().stopped.codes, readLast().ways], [['node_health_unavailable'], []]);
+  node.refuse(null);
   // Without coins, for example after a reset, it tries nothing.
   const [, stopped, , none] = await fails();
   assert.match(stopped, /^Stopped: The wallet has no test coins, .* Run "node examples\/first-payment\.mjs"/);
   assert.match(none, /^0 of 0 ways worked/);
+  assert.equal(`Stopped: ${readLast().stopped.error}`, stopped);
   // The coins for one payment are enough for one way. The next one fails with a reason that does not name a
   // folder of this computer.
   node.give(payer, '100000');
@@ -48,8 +56,8 @@ test('one command pays in every way', {
   node.give(payer, '1000000000');
   node.give(payer, '10000000000', sdk.QSR_ZTS.toString());
   const output = await start(SCRIPT, [], { HOME: process.env.HOME }).output(line => t.diagnostic(line));
-  const runs = join(directory, '.runtime', 'public-testnet'), last = readdirSync(runs).sort().at(-1);
-  const { ways, payTo } = JSON.parse(readFileSync(join(runs, last, 'results.json'), 'utf8'));
+  const { ways, payTo, stopped: end } = readLast();
+  assert.equal(end, undefined);
   assert.equal(payTo, seller);
   assert.deepEqual(ways.filter(({ error }) => error !== undefined), []);
   // Only what is not installed here is left out.
