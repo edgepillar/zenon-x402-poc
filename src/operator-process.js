@@ -57,7 +57,7 @@ export function startOperatorProcess({ cwd, entry, secretFlag, profile, secret }
       if (done) {
         const outcome = await exit;
         if (outcome.stderr.includes('_CONTEXT_REFUSED')) {
-          throw new Error(`This needs Node.js 24 on Linux or macOS, and here is ${process.versions.node} on ${process.platform}`);
+          throw new Error(`This needs Node.js 24 or 26 on Linux or macOS, and here is ${process.versions.node} on ${process.platform}`);
         }
         throw new Error(`The command closed its output: ${JSON.stringify(outcome)}`);
       }

@@ -114,6 +114,13 @@ function reasonOf(error) {
   return (explainFailure({ message: reason }) ?? reason).replaceAll(process.cwd(), '.');
 }
 
+/** The names of an error and of its causes. Several of them can have the same sentence. */
+function codesOf(error) {
+  const codes = [];
+  for (let cause = error; cause != null; cause = cause.cause) if (typeof cause.code === 'string') codes.push(cause.code);
+  return codes.length === 0 ? {} : { codes: [...new Set(codes)] };
+}
+
 const chosen = process.argv.slice(2).map(Number), results = [];
 let number = 0;
 /**
@@ -149,7 +156,7 @@ async function attempt(way, page, run, check = () => {}) {
     print(`   ${result.seconds} seconds`);
     for (const { hash } of result.transactions) print(`   ${EXPLORER}${hash}`);
   } catch (error) {
-    result.error = reasonOf(error);
+    Object.assign(result, { error: reasonOf(error), ...codesOf(error) });
     result.payments = readPurchases(inProject('.runtime/payments')).map(({ transaction, outcome, reason }) => ({ transaction, outcome, reason }));
     print(`   Failed: ${result.error}`);
     // Something of it may still run. The next way starts its shops anew.
@@ -309,7 +316,7 @@ try {
   });
 
   await attempt('One payment buys 100 requests from a prepaid provider', 'PREPAID_PROVIDER.md', async result => {
-    if (process.platform === 'win32' || process.versions.node.split('.')[0] !== '24') return 'The provider needs Node.js 24 on Linux or macOS';
+    if (process.platform === 'win32' || !['24', '26'].includes(process.versions.node.split('.')[0])) return 'The provider needs Node.js 24 or 26 on Linux or macOS';
     const [shop, purchase, settings] = ['my-shop', 'my-purchase', 'settings.json'].map(inProject), port = await freePort();
     const buy = (...args) => start('src/prepaid-buyer-cli.js', args, WALLET).output();
     writeFileSync(settings, JSON.stringify({
@@ -361,7 +368,8 @@ try {
     return hashes;
   });
 } catch (error) {
-  print(`Stopped: ${reasonOf(error)}`);
+  record.stopped = { at: new Date().toISOString(), error: reasonOf(error), ...codesOf(error) };
+  print(`Stopped: ${record.stopped.error}`);
   process.exitCode = 1;
 } finally { end(); }
 

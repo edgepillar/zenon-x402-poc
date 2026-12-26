@@ -822,6 +822,21 @@ function captureResponseBookkeeping(response) {
   return OBJECT_FREEZE({ eventsCount, maxListeners });
 }
 
+/**
+ * The listeners of a response. Node 24 keeps them in an object without a prototype, and Node 26 in an
+ * ordinary one. Neither may have a listener that would run code of somebody else at each change.
+ */
+function isListenerTable(value) {
+  const prototype = REFLECT_APPLY(REFLECT_GET_PROTOTYPE_OF, NATIVE_REFLECT, [value]);
+  if (prototype !== null && prototype !== OBJECT_PROTOTYPE) return false;
+  for (const owner of prototype === null ? [value] : [value, prototype]) {
+    for (const name of ['newListener', 'removeListener']) {
+      if (REFLECT_APPLY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR, NATIVE_REFLECT, [owner, name]) !== undefined) return false;
+    }
+  }
+  return true;
+}
+
 function captureResponseAdmission(response) {
   try {
     if (
@@ -872,18 +887,8 @@ function captureResponseAdmission(response) {
       || events.value === null
       || typeof events.value !== 'object'
       || REFLECT_APPLY(IS_PROXY, undefined, [events.value])
-      || REFLECT_APPLY(REFLECT_GET_PROTOTYPE_OF, NATIVE_REFLECT, [events.value]) !== null
+      || !isListenerTable(events.value)
       || !REFLECT_APPLY(OBJECT_IS_EXTENSIBLE, NATIVE_OBJECT, [events.value])
-      || REFLECT_APPLY(
-        REFLECT_GET_OWN_PROPERTY_DESCRIPTOR,
-        NATIVE_REFLECT,
-        [events.value, 'newListener'],
-      ) !== undefined
-      || REFLECT_APPLY(
-        REFLECT_GET_OWN_PROPERTY_DESCRIPTOR,
-        NATIVE_REFLECT,
-        [events.value, 'removeListener'],
-      ) !== undefined
     ) return null;
     return OBJECT_FREEZE({
       finished: OBJECT_FREEZE(finished),
@@ -2878,28 +2883,15 @@ function createBoundedHttpsIngressOwner(options, officialProfile, originalGrantR
         || eventsDescriptor.value === null
         || typeof eventsDescriptor.value !== 'object'
         || REFLECT_APPLY(IS_PROXY, undefined, [eventsDescriptor.value])
-        || REFLECT_APPLY(
-          REFLECT_GET_PROTOTYPE_OF,
-          NATIVE_REFLECT,
-          [eventsDescriptor.value],
-        ) !== null
-        || REFLECT_APPLY(
-          REFLECT_GET_OWN_PROPERTY_DESCRIPTOR,
-          NATIVE_REFLECT,
-          [eventsDescriptor.value, 'newListener'],
-        ) !== undefined
-        || REFLECT_APPLY(
-          REFLECT_GET_OWN_PROPERTY_DESCRIPTOR,
-          NATIVE_REFLECT,
-          [eventsDescriptor.value, 'removeListener'],
-        ) !== undefined
+        || !isListenerTable(eventsDescriptor.value)
       ) return null;
       const eventDescriptor = REFLECT_APPLY(
         REFLECT_GET_OWN_PROPERTY_DESCRIPTOR,
         NATIVE_REFLECT,
         [eventsDescriptor.value, name],
       );
-      if (eventDescriptor === undefined) {
+      // Node 26 keeps a place for each usual event, also without a listener.
+      if (eventDescriptor === undefined || (OBJECT_HAS_OWN(eventDescriptor, 'value') && eventDescriptor.value === undefined)) {
         return OBJECT_FREEZE({
           eventsDescriptor: OBJECT_FREEZE(eventsDescriptor),
           eventDescriptor: undefined,

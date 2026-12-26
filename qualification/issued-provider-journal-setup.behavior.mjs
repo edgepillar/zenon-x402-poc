@@ -24,7 +24,7 @@ function fixture(options={}){
 }
 
 check('journal-setup-invocation-selects-two-fds-and-no-service-or-secret-channel', () => {
-  for (const version of ['24.18.0', '24.19.0']) {
+  for (const version of ['24.18.0', '24.19.0', '26.15.0']) {
     assert.deepEqual(invocation(ARGV, version, 'node', 'linux', 'x64', FLAGS),
       { mode: 'INITIALIZE_JOURNAL', profileFd: 3, outputFd: 6, bootstrapMs: 1000 });
   }

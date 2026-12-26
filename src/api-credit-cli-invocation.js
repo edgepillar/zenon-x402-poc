@@ -1,7 +1,8 @@
 import { captureApiCreditCliArguments } from './api-credit-cli-arguments.js';
 
 const F = Object.freeze, REFUSED = F({ mode: 'RUNTIME_REFUSED' });
-const STABLE_NODE_24 = /^24\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/u;
+// The two lines of Node with long-term support that the tests run.
+const STABLE_NODE = /^2[46]\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/u;
 
 /** Fixed source-profile compatibility, not binary/package authentication or
  * native qualification. Only the native entry supplies process metadata;
@@ -11,7 +12,7 @@ export function captureApiCreditCliInvocation(argv, nodeVersion, releaseName, pl
   if (arguments.length !== 5) throw new TypeError('API_CREDIT_CLI_INVOCATION_INPUT');
   const args = captureApiCreditCliArguments(argv);
   if (args.mode === 'HELP') return args;
-  if (typeof nodeVersion !== 'string' || STABLE_NODE_24.exec(nodeVersion)?.[0] !== nodeVersion
+  if (typeof nodeVersion !== 'string' || STABLE_NODE.exec(nodeVersion)?.[0] !== nodeVersion
       || releaseName !== 'node'
       || platform !== 'linux' && platform !== 'darwin'
       || architecture !== 'x64' && architecture !== 'arm64') return REFUSED;

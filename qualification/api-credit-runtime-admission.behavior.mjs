@@ -11,7 +11,7 @@ const runtime=F(['24.19.0','node','linux','x64']);
 function refused(value){assert.deepEqual(value,{mode:'RUNTIME_REFUSED'});assert.equal(Object.isFrozen(value),true);assert.deepEqual(Reflect.ownKeys(value),['mode']);}
 
 check('runtime-admission-preserves-the-frozen-run-arguments-for-the-four-selected-posix-cpu-pairs',()=>{
- for(const platform of ['linux','darwin'])for(const cpu of ['x64','arm64'])for(const version of ['24.0.0','24.18.0','24.19.0','24.19.1','24.22.3']){
+ for(const platform of ['linux','darwin'])for(const cpu of ['x64','arm64'])for(const version of ['24.0.0','24.18.0','24.19.0','24.19.1','24.22.3','26.0.0','26.15.0']){
   const argv=runArgs(),v=admit(argv,version,'node',platform,cpu);assert.deepEqual(v,args(argv));assert.equal(v.mode,'RUN');assert.equal(Object.isFrozen(v),true);
  }
 });
@@ -21,7 +21,7 @@ check('runtime-admission-preserves-all-three-keyless-original-inspection-modes-o
  }
 });
 check('runtime-admission-refuses-non-node24-majors-and-non-release-version-strings',()=>{
- for(const node of ['25.0.0','23.11.0','22.19.0','24.019.0','24.19.00','24.19.-1','v24.19.0','>=24','24.19','24.19.0-rc.1','24.19.0+build','24.19.0\n',''])
+ for(const node of ['25.0.0','27.0.0','23.11.0','22.19.0','24.019.0','24.19.00','24.19.-1','v24.19.0','>=24','24.19','24.19.0-rc.1','24.19.0+build','24.19.0\n',''])
   refused(admit(runArgs(),node,'node','linux','x64'));
 });
 check('runtime-admission-refuses-a-different-runtime-release-even-when-the-version-string-matches',()=>{
@@ -66,7 +66,7 @@ check('provider-run-and-linux-journal-setup-share-the-stable-node24-policy',()=>
  const context={execArgv:[],nodeOptions:undefined,nodePath:undefined,preserveSymlinks:undefined};
  const args=runArgs();args[2]='--tls-fd';
  const journal=['--initialize-journal-fd','3','--output-fd','6','--bootstrap-ms','1000'];
- for(const version of ['24.0.0','24.19.1','24.22.3']){
+ for(const version of ['24.0.0','24.19.1','24.22.3','26.15.0']){
   assert.deepEqual(provider(args,version,'node','linux','x64',context),{
    mode:'RUN',profileFd:3,tlsFd:4,inputFd:5,outputFd:6,bootstrapMs:1000,
   });
