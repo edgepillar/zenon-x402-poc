@@ -124,9 +124,9 @@ export class StoredZenonPayments {
    * The payment is for another network than the one in the settings of this wallet, usually because
    * the public testnet was reset. No offer of a seller changes this.
    */
-  #isElsewhere({ accepted: { extra: { zenonChain } } }) {
+  #isElsewhere({ accepted }) {
     const { operatorTrustedChainProfile: own } = this.#client;
-    return own !== undefined && own.genesisMomentumHash !== zenonChain.genesisMomentumHash;
+    return own !== undefined && own.genesisMomentumHash !== accepted.extra.zenonChain.genesisMomentumHash;
   }
 
   #isInUse(path) { return performance.now() - (this.#inUse.get(path) ?? -Infinity) < WAIT_MS; }
