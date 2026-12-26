@@ -7,7 +7,7 @@ import * as sdk from 'znn-typescript-sdk';
 import { explainFailure } from '../src/explain-failure.js';
 import { validatePaymentRequiredForOfferSelection } from '../src/x402-wire.js';
 import { createZenonFacilitatorScheme } from '../src/zenon-facilitator.js';
-import { isNodeFailure } from '../src/zenon-payment.js';
+import { assertNoConflictingUnconfirmedBlocks, isNodeFailure } from '../src/zenon-payment.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { createLab, mnemonic } from '../test-support/command-lab.mjs';
 import { accepted, openShop } from '../test-support/in-process-shop.mjs';
@@ -43,6 +43,18 @@ test('every problem with the node has a sentence', () => {
   const codes = [...new Set(source.match(/(?<=')[a-z]+(?:_[a-z0-9]+)+(?=')/g))].filter(isNodeFailure);
   assert(codes.length > 20);
   for (const code of codes) assert.notEqual(explainFailure({ code }), null, code);
+});
+
+test('a strange answer about waiting blocks is the fault of the node, not of the buyer', async () => {
+  const hash = 'a'.repeat(64), page = (count, list) => ({ count, list });
+  for (const answer of [
+    null, {}, page(-1, []), page('1', [{ hash }]), page(1, null), page(1, []), page(1, [null]), page(1, [{}]), page(1, [{ hash: 5 }]),
+    page(2, [{ hash }, { hash }]), page(1_000, []),
+  ]) {
+    await assert.rejects(assertNoConflictingUnconfirmedBlocks({
+      ledger: { getUnconfirmedBlocksByAddress: async () => answer }, address: 'z1', transactionHash: hash,
+    }), ({ code }) => isNodeFailure(code), JSON.stringify(answer));
+  }
 });
 
 test('a seller whose node is one momentum behind learns that, and the payment stays good', { timeout: 60_000 }, async t => {
