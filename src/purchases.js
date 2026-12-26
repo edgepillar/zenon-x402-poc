@@ -38,7 +38,8 @@ export function findPaid(folder, url) {
  *
  * The `outcome` is `paid`, `refused` for the `reason` of the seller, or `open` as long as the
  * wallet does not know. A `paid` one with the reason `duplicate_settlement` was used, but its
- * reply got lost. The texts come from the seller.
+ * reply got lost. With the reason `network_changed`, the network was reset before the wallet knew more.
+ * The texts come from the seller.
  */
 export function readPurchases(folder = resolve('.runtime', 'payments')) {
   if (!existsSync(folder)) return [];

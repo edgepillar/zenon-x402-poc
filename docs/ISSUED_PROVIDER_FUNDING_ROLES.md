@@ -73,11 +73,11 @@ lists the epochs since 24 September 2026:
 
 | Field | Current epoch |
 | --- | --- |
-| `profileName` | `public-testnet-epoch-2026-12-06t15-42-58-810z-v1` |
-| `eventId` | `2026-12-06T15:42:58.810Z` |
+| `profileName` | `public-testnet-epoch-2026-12-26t12-15-56-694z-v1` |
+| `eventId` | `2026-12-26T12:15:56.694Z` |
 | `rpcEndpoint` | `wss://rpc.testnet.zenon.info/` |
 | Chain identifier | 73404 |
-| Genesis momentum | `e4dbf88a917a8c3c283b854ff5e378a860b5c9949ab495f4ddf8d7fa58dd0a47` |
+| Genesis momentum | `31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9` |
 
 The selection uses the acknowledgements of the reset-epoch profile. After the
 next reset the provider refuses the network until its epoch is listed. This
@@ -92,17 +92,19 @@ published genesis, and heights 1 and 2 of the node over TLS. The profile tests
 check the entry, the example settings and the table above.
 
 These values come from the node itself. Nobody recomputed the genesis hash from
-the published genesis, and a match does not authenticate the node. On
-22 December 2026 a read-only check with this profile passed at the public
-endpoint. It covered the chain identity, the asset and a Dynamic Plasma quote.
-It used no wallet and published nothing.
+the published genesis, and a match does not authenticate the node.
 
-A second check on the same day signed one payment with a new, empty key. The
-key had no Plasma, so the SDK first computed a proof of work, which took about a
-minute. The facilitator found the payment valid, and again 25 seconds later. The
-payment was never sent. A proof of work usually takes longer than the ten seconds
-between two momentums, so a payment may acknowledge an earlier momentum. It must
-pay the current price. A payer with fused Plasma needs no proof of work.
+On 26 December 2026, two and a half hours after the reset, a check with this profile
+passed at the public endpoint. It signed one payment with a new, empty key. The key had
+no Plasma, so the payment needed a proof of work. The facilitator accepted the chain
+identity, the asset, the signature, the proof of work and the price, and refused the
+payment only because the key has no coins. The payment was never sent. A provider
+has not sold on this network yet. With the profile before it,
+[one did](evidence/public-testnet-2026-12-23.json#L917).
+
+A proof of work can take longer than the ten seconds between two momentums, so a
+payment may acknowledge an earlier momentum. It must pay the current price. A payer
+with fused Plasma needs no proof of work.
 
 ## Selection and trust
 

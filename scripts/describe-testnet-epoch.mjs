@@ -7,11 +7,15 @@
 // first two momentums of their node. That is what an entry means: a node said so. Nobody
 // recomputes the genesis hash here.
 import assert from 'node:assert/strict';
+import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 
 import { PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-profile.js';
 
 const PLAN = 'https://testnet.zenon.info/node-plan.json', GENESIS = 'https://testnet.zenon.info/genesis.json';
 const NODE = 'https://rpc.testnet.zenon.info/';
+
+// The page has several addresses. Node.js gives each of them only half a second, which is sometimes too short.
+setDefaultAutoSelectFamilyAttemptTimeout(5_000);
 
 async function read(url, options) {
   const reply = await fetch(url, { signal: AbortSignal.timeout(20_000), ...options });

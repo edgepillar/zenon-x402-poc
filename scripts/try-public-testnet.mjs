@@ -208,6 +208,9 @@ try {
   for (const { amount, coin } of waiting) print(`Receiving ${showCoins(amount, coin)}`);
   await buyer.receive(...waiting.map(({ hash }) => hash));
   const { balance: { ZNN, QSR }, fused } = await buyer.status();
+  if (ZNN < BigInt(PRICE)) {
+    throw new Error('The wallet has no test coins, for example because the testnet was reset. Run "node examples/first-payment.mjs", which waits for new ones');
+  }
   print(`The buyer has ${showCoins(ZNN, 'ZNN')} and ${showCoins(QSR, 'QSR')}. ${showCoins(fused, 'QSR')} more are fused.\n`);
 
   await attempt('A program with createZenonFetch buys from an Express shop', 'OFFICIAL_X402_CLIENT.md', async () => {
