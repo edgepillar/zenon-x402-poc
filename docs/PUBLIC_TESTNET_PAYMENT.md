@@ -224,8 +224,8 @@ then stops and says that the node is on another network. This brings everything 
 
 Your wallet and your files stay as they are. If the wallet did not know the outcome of a payment before the
 reset, it notes `network_changed` for it and pays anew. This payment still counts for one more day of its
-limits. Credits that a buyer has not used up stay good. A [prepaid sale](PREPAID_PROVIDER.md) belongs to its network,
-so set it up again in a new folder.
+limits. Credits that a buyer has not used up stay good, and a paid [prepaid sale](PREPAID_PROVIDER.md) goes on. If
+nobody has paid for such a sale yet, set it up again in a new folder.
 
 ## What this does and does not show
 
