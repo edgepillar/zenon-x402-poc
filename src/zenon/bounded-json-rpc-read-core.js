@@ -47,7 +47,8 @@ const MAX_RESPONSE_BYTES = MAX_RESULT_BYTES + 4096;
 const MAX_DEPTH = 17;
 const MAX_VALUES = 16384 + 3;
 const MAX_CONTAINERS = 4096 + 1;
-const MAX_MEMBERS = 4096 + 3;
+// A momentum of the public testnet can have 2,800 transactions, with four members each.
+const MAX_MEMBERS = 16384 + 3;
 const MAX_STRING_BYTES = 65536;
 const MAX_KEY_BYTES = 128;
 const OPTION_FIELDS = freeze(['exchange']);

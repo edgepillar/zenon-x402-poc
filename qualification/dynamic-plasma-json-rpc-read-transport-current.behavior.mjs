@@ -410,14 +410,14 @@ test('envelope byte and structural budgets are finite and reject over-limit inpu
   assert.equal(await harness(() => Promise.resolve(atCap)).transport.callRead(request()), '{}');
   await unavailable(atCap + ' ');
   for (const raw of ['['.repeat(18) + '0' + ']'.repeat(18),
-    `[${Array(4100).fill('0').join(',')}]`, '"' + 'a'.repeat(65537) + '"',
+    `[${Array(16387).fill('0').join(',')}]`, '"' + 'a'.repeat(65537) + '"',
     '{"' + 'k'.repeat(129) + '":0}']) await unavailable(response(1, raw));
 });
 
 test('exact decoded UTF-8 and structural boundaries preserve the unmodified raw result', async () => {
   const exact = [
     '['.repeat(16) + '0' + ']'.repeat(16),
-    `[${Array(4096).fill('0').join(',')}]`,
+    `[${Array(16383).fill('0').join(',')}]`,
     '[' + Array(4095).fill('[]').join(',') + ']',
     '"' + 'a'.repeat(65536) + '"',
     '"' + '\u00e9'.repeat(32768) + '"',
@@ -429,7 +429,7 @@ test('exact decoded UTF-8 and structural boundaries preserve the unmodified raw 
   }
   for (const raw of [
     '['.repeat(17) + '0' + ']'.repeat(17),
-    `[${Array(4097).fill('0').join(',')}]`,
+    `[${Array(16384).fill('0').join(',')}]`,
     '[' + Array(4096).fill('[]').join(',') + ']',
     '"' + '\u00e9'.repeat(32768) + 'a"',
     '"' + '\\uD83D\\uDE00'.repeat(16384) + 'a"',

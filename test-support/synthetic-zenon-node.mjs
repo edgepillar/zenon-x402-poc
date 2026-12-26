@@ -34,6 +34,9 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
   const pricesAt = height => prices.findLast(({ from }) => from <= height);
   let frontier = 100, forkedAfter = Infinity, balance = 2n * BigInt(amount), plasma = 84_000, held = false, refused = null, change;
   const hashOf = height => known[height] ?? sha256(`synthetic ${height > forkedAfter ? 'fork ' : ''}momentum ${height}`);
+  // Transactions of other people, which say nothing about ours. A busy network has thousands in each momentum.
+  let crowd = 0;
+  const crowdIn = height => Array.from({ length: crowd }, (_, index) => ({ address: payee, hash: sha256(`other ${height} ${index}`), height: height * 10_000 + index }));
   const momentum = height => ({
     version: 1,
     chainIdentifier,
@@ -42,8 +45,8 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     height,
     timestamp: height,
     data: '',
-    content: published.filter(({ hash }) => included.get(hash) === height)
-      .map(({ address, hash, height: of }) => ({ address, hash, height: of })),
+    content: [...published.filter(({ hash }) => included.get(hash) === height)
+      .map(({ address, hash, height: of }) => ({ address, hash, height: of })), ...crowdIn(height)],
     changesHash: ZERO_HASH,
     publicKey: Buffer.alloc(32).toString('base64'),
     signature: Buffer.alloc(64).toString('base64'),
@@ -259,6 +262,8 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
       prices.push({ from: frontier, fusionPrice, workPrice });
       include();
     },
+    /** From now on each momentum also has so many transactions of others. */
+    setCrowd(value) { crowd = value; },
     /** While it holds payments, no momentum includes them. */
     hold(value) {
       held = value;

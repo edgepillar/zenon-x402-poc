@@ -236,6 +236,14 @@ answers them side by side. If a momentum arrived meanwhile, one answer had it an
 program took this for another network. It now drops these answers and asks once more. A
 [test](../test/busy-network.test.mjs) plays both moments.
 
+**A prepaid provider also sells on a full network.** On the same network its setup ended with "read transport
+unavailable". It read each momentum with all its transactions, up to 400 kB, and its strict readers take no more
+than 1,024 transactions. It only looks for one, so the others now stay in the
+[reader of the node](../src/service-credit-zenon-funding-websocket-read-transport-owner.js). It also looks at one
+momentum until the end, so that a newer one does not make it start again. On the real network it now reads 64 full
+momentums in about six seconds. The readers of the [strict buyer](API_CREDIT_OPERATOR_CLI.md) had room for 1,020
+transactions in a momentum, and now have it for 4,092.
+
 **The provider can select the current public testnet.** The network was reset on
 6 December, and none of the pinned profiles matched it any more. The newest one
 could not be selected at all, because its endpoint has no trailing slash. A
