@@ -1888,6 +1888,8 @@ test('response commit during setHeader cannot cross the final authority gate', a
   const socket = connect(started.callbacks);
   const request = new SyntheticRequest(socket);
   const response = new ServerResponse(request);
+  // As the server of Node does before it hands a response over.
+  response.on('finish', () => {});
   const nativeSetHeader = response.setHeader;
   const nativeWriteHead = response.writeHead;
   let commits = 0;
@@ -3107,6 +3109,36 @@ test('accessor-backed response event slots fail closed before native listener re
       started.owner.close(),
       error => exactError(error, CLOSE_UNCERTAIN),
     );
+  });
+});
+
+test('the listener table of Node 26 is an ordinary object with a place for each usual event', async t => {
+  const ordinary = () => ({ close: undefined, error: undefined, finish: undefined, prefinish: undefined, drain: undefined });
+  const listen = () => { throw new Error('a foreign listener must not run'); };
+  for (const [name, isTaken, change] of [
+    ['an ordinary table', true, () => {}],
+    ['a table with a foreign prototype', false, table => { Object.setPrototypeOf(table, { newListener: listen }); }],
+    ['a foreign listener for all objects', false, () => {
+      Object.defineProperty(Object.prototype, 'newListener', { configurable: true, value: listen });
+      return () => { delete Object.prototype.newListener; };
+    }],
+  ]) await t.test(name, async () => {
+    let calls = 0;
+    const started = await startedOwner({
+      downstream: lifecycle({ handle(_request, response) { calls += 1; response.end(); return Promise.resolve(); } }),
+    });
+    const socket = connect(started.callbacks), request = new SyntheticRequest(socket), response = new SyntheticResponse(socket);
+    response._events = ordinary();
+    const restore = change(response._events);
+    try { started.callbacks.request(request, response); } finally { restore?.(); }
+    await settle();
+    assert.equal(calls, isTaken ? 1 : 0);
+    assert.equal(socket.destroyed, !isTaken);
+    // A finished request leaves no listener behind.
+    for (const event of ['finish', 'close', 'error']) assert.equal(response._events[event], undefined);
+    const metrics = started.owner.snapshotMetrics();
+    assert.deepEqual([metrics.requestsAdmitted, metrics.requestsRejected], isTaken ? [1, 0] : [0, 1]);
+    await started.owner.close().then(() => assert(isTaken), error => assert(!isTaken && exactError(error, CLOSE_UNCERTAIN)));
   });
 });
 
