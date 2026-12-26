@@ -122,6 +122,23 @@ HTTPS tests now check closure before removing fixtures. The required
 [108-check workflow](../../.github/workflows/test.yml) does not run these
 tests. The earlier failure remains unattributed.
 
+### Installed runtime on 985b913b
+
+On 26 December 2026, [attempt 1](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51932003278/attempts/1)
+of the [manual workflow](https://github.com/edgepillar/zenon-x402-poc/blob/985b913bc5e799bcde3e0305907cdd91128f28b5/.github/workflows/package-smoke.yml)
+passed on [985b913b](https://github.com/edgepillar/zenon-x402-poc/commit/985b913bc5e799bcde3e0305907cdd91128f28b5).
+The [job log](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51932003278/job/160562913406)
+records `scope=runtime` with all eight options enabled on Ubuntu 24.04,
+Node 24.19.0, Zenon SDK 1.0.5 and x402 core 2.23.0. The job took 27 seconds.
+
+The packages, their 404 files and the four checks of the run below gave the same results. In
+between, about a hundred pull requests had changed the application sources. The first comparison
+again covered 280 of them. The [run before the last change](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51927139561/attempts/1)
+of this day passed too.
+The source plan SHA-256 was `d29ece5b18141d78840428578418fc84a4963fab8831c67cf4b1f25e7e7e5a4a`.
+The installation snapshot SHA-256 was `bceb4188be7ee84149aed4f875ba41d773f6d1a2d3030f887bbd6a0074844f85`.
+This result does not establish the full [G1 scenario](scenario.md).
+
 ### Installed runtime on ee747dc7
 
 On 22 December 2026, [attempt 1](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51071263454/attempts/1)
