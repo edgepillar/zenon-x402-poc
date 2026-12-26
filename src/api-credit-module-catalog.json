@@ -3069,8 +3069,8 @@
     },
     {
       "path": "src/zenon/bounded-json-rpc-read-core.js",
-      "bytes": 22292,
-      "sha256": "95ea8c3437ccf0953b6363eed1ce5ff9062170e8c8114365a5474a188e4e8196",
+      "bytes": 22382,
+      "sha256": "16c39a6cb2e109271b3752a688e3d071188c3e2e87682cf4071f1a27f228d93c",
       "format": "module"
     },
     {
@@ -3123,8 +3123,8 @@
     },
     {
       "path": "src/zenon/dynamic-plasma-observation-collector.js",
-      "bytes": 38492,
-      "sha256": "6bb665dd97e4b262941ed11fb7a9fb5c6d7a162004a39fcbfbfa8cd7b3f82d98",
+      "bytes": 38493,
+      "sha256": "edef76ea9d16095b8db79338a67ea687f58b5649b4f3cf7d4cbf1609b47445a9",
       "format": "module"
     },
     {

@@ -682,8 +682,8 @@ test('strict parser result-byte and aggregate-member limits have usable exact bo
   const h = harness({ a: changesToReplies(0, atByteCap) });
   assert.notEqual((await h.collector.collect(collectInput())).endpointObservations[0], null);
   await firstUnavailable(changesToReplies(0, `${atByteCap} `));
-  // 14 root members + 1020 array elements + 3060 header members = 4094.
-  const content = Array.from({ length: 1020 }, () => ({ address: ADDRESS, hash: GENESIS, height: 1 }));
+  // The momentum + 14 root members + 4092 array elements + 12276 header members = 16383 values.
+  const content = Array.from({ length: 4092 }, () => ({ address: ADDRESS, hash: GENESIS, height: 1 }));
   const valid = harness({ a: changesToReplies(0, rawMomentum({ content })) });
   assert.notEqual((await valid.collector.collect(collectInput())).endpointObservations[0], null);
   content.push({ address: ADDRESS, hash: GENESIS, height: 1 });
