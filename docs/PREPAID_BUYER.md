@@ -4,7 +4,7 @@ One payment in ZNN buys a fixed number of requests from a
 [prepaid provider](PREPAID_PROVIDER.md). Three commands make the key, pay and use
 the requests. This works only on the testnet.
 
-You need Node.js 24, the network lines in `.env` and a testnet wallet with enough
+You need Node.js 24 or 26, the network lines in `.env` and a testnet wallet with enough
 ZNN. Steps 1, 3 and 5 of [the first payment](PUBLIC_TESTNET_PAYMENT.md) show how to
 get them. `ZENON_PAY_TO` is not needed. If the provider has its own certificate,
 also trust it:

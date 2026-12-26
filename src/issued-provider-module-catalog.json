@@ -2445,8 +2445,8 @@
     },
     {
       "path": "src/api-credit-cli-invocation.js",
-      "bytes": 1163,
-      "sha256": "b3ea3bd3b948db015735873c3a879f13c9502cd7d153016bc9f359375dcd7343",
+      "bytes": 1228,
+      "sha256": "c1ab4e12df47f01554f563b1ad545846be2b4e1db71457365db864e6e9224c7d",
       "format": "module"
     },
     {
@@ -2529,8 +2529,8 @@
     },
     {
       "path": "src/issued-provider-cli.js",
-      "bytes": 4497,
-      "sha256": "f66371567f5e51daba86ac09fab20e5d62b9f63cf40980293320a5bd02061796",
+      "bytes": 4505,
+      "sha256": "6ed8286407b22d12bcf7a3f8424dc872fffda041253b4831b48aa21bbc6e82c5",
       "format": "module"
     },
     {
@@ -2721,8 +2721,8 @@
     },
     {
       "path": "src/service-credit-bounded-https-ingress-owner.js",
-      "bytes": 145224,
-      "sha256": "b25b6a239863eb1423e7401602753bc0f4fc14a50b15466b9452ce3dea2d438e",
+      "bytes": 145271,
+      "sha256": "250ba15e5b190394e1fd2ab34e89c3900a45af5bab73573facfbaefa17a2ae74",
       "format": "module"
     },
     {

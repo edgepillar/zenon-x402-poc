@@ -27,7 +27,7 @@ Everything here works only on the testnet.
 
 ## Try the mock demo
 
-Use Node.js 24 and npm.
+Use Node.js 24 or 26 and npm.
 
 ```sh
 git clone https://github.com/edgepillar/zenon-x402-poc.git

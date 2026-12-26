@@ -543,5 +543,5 @@ test('mistakes in the settings are explained', { timeout: 120_000 }, async t => 
   const entry = join(directory, 'refused.mjs');
   writeFileSync(entry, "console.error('ISSUED_PROVIDER_CONTEXT_REFUSED');");
   const { reply } = startOperatorProcess({ cwd: directory, entry, secretFlag: '--tls-fd', profile: {}, secret: '' });
-  await assert.rejects(reply(), { message: `This needs Node.js 24 on Linux or macOS, and here is ${process.versions.node} on ${process.platform}` });
+  await assert.rejects(reply(), { message: `This needs Node.js 24 or 26 on Linux or macOS, and here is ${process.versions.node} on ${process.platform}` });
 });

@@ -309,7 +309,7 @@ try {
   });
 
   await attempt('One payment buys 100 requests from a prepaid provider', 'PREPAID_PROVIDER.md', async result => {
-    if (process.platform === 'win32' || process.versions.node.split('.')[0] !== '24') return 'The provider needs Node.js 24 on Linux or macOS';
+    if (process.platform === 'win32' || !['24', '26'].includes(process.versions.node.split('.')[0])) return 'The provider needs Node.js 24 or 26 on Linux or macOS';
     const [shop, purchase, settings] = ['my-shop', 'my-purchase', 'settings.json'].map(inProject), port = await freePort();
     const buy = (...args) => start('src/prepaid-buyer-cli.js', args, WALLET).output();
     writeFileSync(settings, JSON.stringify({

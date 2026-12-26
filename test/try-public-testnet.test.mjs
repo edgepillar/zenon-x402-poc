@@ -54,7 +54,7 @@ test('one command pays in every way', {
   assert.deepEqual(ways.filter(({ error }) => error !== undefined), []);
   // Only what is not installed here is left out.
   const skipped = ways.flatMap(({ skipped: reason = [] }) => reason);
-  assert.deepEqual(skipped.filter(reason => !/is not (installed|downloaded)|needs Node\.js 24/.test(reason)), []);
+  assert.deepEqual(skipped.filter(reason => !/is not (installed|downloaded)|needs Node\.js 24 or 26/.test(reason)), []);
   assert.match(output.at(-1), new RegExp(`^${ways.length - skipped.length} of ${ways.length - skipped.length} ways worked`));
   // The record has every payment on the network. The seller has also received the one from before.
   const recorded = new Set(ways.flatMap(({ transactions = [] }) => transactions.map(({ hash }) => hash)));
