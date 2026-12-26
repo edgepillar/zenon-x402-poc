@@ -1,5 +1,5 @@
 import { createPrivateKey } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -13,6 +13,7 @@ import {
 } from './official-funding-post-custody-record.js';
 import { startOperatorProcess } from './operator-process.js';
 import { plainText } from './plain-text.js';
+import { saveFile } from './saved-file.js';
 import { openZenonFundingIntakeOfficialCustodySqliteStore } from './service-credit-zenon-funding-intake-sqlite-store.js';
 import { EVIDENCE_STATES, SettlementJournal } from './settlement-journal.js';
 import { issuedFundingGrantBoundRowDigest } from './x402-issued-funding-grant-recovery.js';
@@ -152,6 +153,11 @@ export async function runIssuedProvider({ directory, signal, report = () => {} }
 async function sellGrant({ directory, signal, report }) {
   const read = name => readFileSync(join(directory, name)), profile = JSON.parse(read('provider.json'));
   const { funding, transport } = profile, { resourceUrl, terms: { expiresAt } } = funding;
+  /** Which payment this provider has served already. A power cut can have left an empty file of an older version. */
+  function readPins() {
+    const text = existsSync(join(directory, RECOVERY)) ? read(RECOVERY).toString() : '';
+    return text === '' ? null : JSON.parse(text);
+  }
   const secret = tlsFrame({ key: read('tls-key.pem'), cert: read('tls-cert.pem') });
 
   /** Runs the provider command in one mode while `work` sends its control requests. The command must not end before. */
@@ -255,9 +261,7 @@ async function sellGrant({ directory, signal, report }) {
   }
   async function serve({ status, grantId }, end) {
     if (status !== 'ADMITTED') throw new Error(`the grant is not active: ${status}`);
-    if (!existsSync(join(directory, RECOVERY))) {
-      writeFileSync(join(directory, RECOVERY), JSON.stringify(issuedProviderRecoveryPins(profile)), { mode: 0o600, flag: 'wx' });
-    }
+    if (readPins() === null) saveFile(join(directory, RECOVERY), JSON.stringify(issuedProviderRecoveryPins(profile)));
     report(`Serving ${grantId} at ${new URL(resourceUrl).origin}`);
     if (!end.aborted) await new Promise(resolve => { end.addEventListener('abort', resolve, { once: true }); });
   }
@@ -292,8 +296,7 @@ async function sellGrant({ directory, signal, report }) {
         await withProvider(restored('JOURNAL', payment.pins), operate => operate(operation));
         payment = readPayment(profile);
       }
-      const pins = existsSync(join(directory, RECOVERY)) ? JSON.parse(read(RECOVERY)) : payment.pins;
-      await withProvider(restored('RECORDED', pins), async (operate, end) => {
+      await withProvider(restored('RECORDED', readPins() ?? payment.pins), async (operate, end) => {
         await operate('RESOLVE_INTERRUPTED');
         const grant = await operate('ADMIT_ORIGINAL');
         if (grant.status === 'ADMITTED') return serve(grant, end);

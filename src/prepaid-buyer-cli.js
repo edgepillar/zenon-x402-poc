@@ -1,5 +1,5 @@
 import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
@@ -109,7 +109,7 @@ async function buy(offerPath, limit) {
   const offer = JSON.parse(text), buyer = openBuyer(offer, limit);
   if (!signed) {
     const payment = JSON.stringify(await buyer.preparePayment());
-    writeFileSync(path('offer.json'), text, { mode: 0o600 });
+    save('offer.json', text);
     save('payment.json', payment);
   }
   const payment = JSON.parse(read('payment.json')), refusal = await send(buyer, payment);

@@ -151,8 +151,12 @@ test('a provider and a buyer trade 100 requests with their commands', { timeout:
   provider.kill('SIGKILL');
   assert.deepEqual(await provider.exit, ['SIGKILL', '']);
   await assert.rejects(buy('use', wallet, '1'), /Nothing answers at 127/);
+  // An older version could leave this file empty if the power failed.
+  const pins = readFileSync(join(shop, 'recovery.json'), 'utf8');
+  writeFileSync(join(shop, 'recovery.json'), '');
   provider = run();
   assert.equal(await provider.report('Serving '), serving);
+  assert.equal(readFileSync(join(shop, 'recovery.json'), 'utf8'), pins);
   await buy('use', wallet, '40');
   const receipts = results();
   assert.deepEqual(receipts.map(({ requestId }) => requestId), Array.from({ length: REQUESTS }, (_, index) => `request.${index + 1}`));
