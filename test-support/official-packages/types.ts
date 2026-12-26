@@ -17,7 +17,7 @@ import { createListener, takePayment } from 'zenon-x402-poc/src/x402-node-http.j
 import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/src/x402-paid-replies.js';
 import { createZenonCreditFetch } from 'zenon-x402-poc/src/zenon-credit-fetch.js';
 import { createZenonFacilitator, createZenonFacilitatorScheme } from 'zenon-x402-poc/src/zenon-facilitator.js';
-import { createZenonFetch } from 'zenon-x402-poc/src/zenon-fetch.js';
+import { createZenonFetch, readReceipt, type Receipt } from 'zenon-x402-poc/src/zenon-fetch.js';
 import { openZenonWallet, type ZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
 
 const ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx', network = 'zenon:testnet';
@@ -25,6 +25,7 @@ const ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx', network = 'zenon:testnet';
 // A buyer.
 const pay: typeof fetch = createZenonFetch({ limits: { [ZNN]: { payment: '100000', day: '1000000' } } });
 const reply: Response = await pay('https://seller.example/report', { method: 'POST', body: 'a question' });
+const receipt: Receipt | null = readReceipt(reply), reason: string | undefined = receipt?.errorReason;
 const wallet: ZenonWallet = openZenonWallet({ limits: { [ZNN]: {} }, environment: process.env, accountIndex: 1, folder: 'payments' });
 const client = new x402Client().register(network, new ExactZenonScheme(wallet));
 const payToo: typeof fetch = wrapFetchWithPayment(onlyOwnOffers(fetch, wallet), client);
@@ -61,6 +62,6 @@ if (X402Credits.isKey(key)) {
   const { status } = await credits.serve({ authorization, method: 'GET', url: 'https://seller.example/report' }, async () => ({ body: `${left}` }));
   const answer: Response = await createCreditFetch({ privateKey, credit })('https://seller.example/report', { request: '1' });
   const ask = createZenonCreditFetch({ credits: 'https://seller.example/credits', file: 'credit.json', limits: { [ZNN]: { day: '1000000' } } });
-  const report: Response = await ask('https://seller.example/report', { headers: { Accept: 'application/json' } });
-  console.log(creditKey(privateKey), status, answer.ok, reply.ok, report.ok, payToo, forgotten);
+  const report: Response = await ask('https://seller.example/report', { headers: new Headers({ Accept: 'application/json' }) });
+  console.log(creditKey(privateKey), reason, status, answer.ok, reply.ok, report.ok, payToo, forgotten);
 }

@@ -7,6 +7,9 @@ const TYPE = 'application/json';
  * who lost the reply would have paid for nothing. Here a used payment counts as paid again
  * if `isRepeatable(url)` allows it. The seller then has to give the same thing, not another
  * one: a kept reply, or a credit that is already open.
+ *
+ * This is only about payments on Zenon. Other networks have the same name for a payment that
+ * comes twice, but there it does not say that the payment succeeded.
  */
 export function acceptUsedPayments(client, isRepeatable = () => true) {
   return {
@@ -14,9 +17,10 @@ export function acceptUsedPayments(client, isRepeatable = () => true) {
     verify: (payload, requirements) => client.verify(payload, requirements),
     async settle(payload, requirements) {
       const result = await client.settle(payload, requirements);
-      if (result.errorReason !== 'duplicate_settlement' || !isRepeatable(new URL(payload.resource.url))) return result;
+      const { network } = requirements, isUsed = network.startsWith('zenon:') && result.errorReason === 'duplicate_settlement';
+      if (!isUsed || !isRepeatable(new URL(payload.resource.url))) return result;
       const { hash: transaction, address: payer } = payload.payload.transaction;
-      return { success: true, transaction, payer, network: requirements.network };
+      return { success: true, transaction, payer, network };
     },
   };
 }

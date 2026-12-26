@@ -1,9 +1,13 @@
 import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 
+import { saveFile } from './saved-file.js';
 import { createCreditFetch, creditKey } from './x402-credits.js';
 import { createFetchFor } from './zenon-fetch.js';
 import { openZenonWallet } from './zenon-wallet.js';
+
+// As `X402Credits` names a credit: the hash of the payment.
+const CREDIT = /^[0-9a-f]{64}$/;
 
 /**
  * A `fetch` for a seller of credits. It buys a credit with one payment, uses it for many
@@ -15,13 +19,12 @@ import { openZenonWallet } from './zenon-wallet.js';
  */
 export function createZenonCreditFetch({ credits, file, ...options }) {
   const wallet = openZenonWallet(options), pay = createFetchFor(wallet, options.limits);
-  const save = content => {
-    writeFileSync(`${file}.new`, JSON.stringify(content), { mode: 0o600 });
-    renameSync(`${file}.new`, file);
-  };
+  const save = content => saveFile(file, JSON.stringify(content));
   const open = ({ privateKey, credit }, left) => ({ left, ask: createCreditFetch({ privateKey: createPrivateKey(privateKey), credit }) });
 
-  async function buy(privateKey = generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' })) {
+  /** `known` is the key of a purchase that an earlier start has begun. */
+  async function buy(known) {
+    const privateKey = known ?? generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' });
     // The payment is for this key, so the key has to be safe before.
     save({ privateKey });
     const url = new URL(credits);
@@ -30,17 +33,21 @@ export function createZenonCreditFetch({ credits, file, ...options }) {
     wallet.reopenLast(url.href);
     const reply = await pay(url, { method: 'POST' });
     if (!reply.ok) throw new Error(`The seller of the credits answered ${reply.status} ${await reply.text()}`);
-    // An earlier start may also have used a part of it.
-    const { credit, requests, left = requests } = await reply.json();
+    const { credit, requests, left = requests } = await reply.json().catch(() => null) ?? {};
+    // Only a credit that works goes into the file.
+    if (!CREDIT.test(credit) || !(requests > 0)) {
+      throw new Error(`The seller took the payment and gave no credit for it. The next request asks again. To pay anew, delete ${file}`);
+    }
     save({ privateKey, credit });
-    if (!(requests > 0)) throw new Error('The seller sold a credit without requests');
-    return open({ privateKey, credit }, left);
+    // An earlier start may also have used a part of it, or all. Of a new one, nothing is used yet. A seller
+    // who says something else only wants the next payment.
+    return open({ privateKey, credit }, known === undefined ? requests : left);
   }
 
   async function start() {
     const kept = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
     // Nobody knows how many requests an earlier start has left.
-    return kept.credit === undefined ? buy(kept.privateKey) : open(kept, Infinity);
+    return CREDIT.test(kept.credit) ? open(kept, Infinity) : buy(kept.privateKey);
   }
 
   let current;

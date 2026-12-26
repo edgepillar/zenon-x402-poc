@@ -27,8 +27,9 @@ export function authorizeCreditRequest(privateKey, { credit, request, method = '
  */
 export function createCreditFetch({ privateKey, credit }) {
   return async (url, { method = 'GET', body, headers, request = randomUUID(), ...options } = {}) => {
-    const authorization = authorizeCreditRequest(privateKey, { credit, request, method, url, body });
-    const send = () => fetch(url, { ...options, method, body, headers: { ...headers, Authorization: authorization } });
+    const all = new Headers(headers);
+    all.set('Authorization', authorizeCreditRequest(privateKey, { credit, request, method, url, body }));
+    const send = () => fetch(url, { ...options, method, body, headers: all });
     return send().catch(send);
   };
 }

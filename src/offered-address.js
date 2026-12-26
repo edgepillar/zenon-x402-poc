@@ -1,4 +1,4 @@
-import { watchReply } from './watched-reply.js';
+import { readReceipt, watchReply } from './watched-reply.js';
 import { decodeB64Json } from './x402-wire.js';
 
 /**
@@ -46,7 +46,7 @@ export function onlyOwnOffers(fetch, wallet) {
       if (isSentOn(address, reply)) refuseSentOn(address, reply);
       assertOfferFor(reply.url, offer.resource);
     }
-    if (wallet === undefined || read(reply.headers, 'PAYMENT-RESPONSE')?.success !== true) return reply;
+    if (wallet === undefined || readReceipt(reply)?.success !== true) return reply;
     const payment = read(new Headers(init?.headers ?? input.headers), 'PAYMENT-SIGNATURE');
     return payment !== null && isZenon(payment.accepted) ? watchReply(reply, () => wallet.reopen(payment)) : reply;
   };

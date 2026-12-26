@@ -147,10 +147,18 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
   assert.deepEqual([name, code], ['Error', 'insufficient_payer_balance']);
   assert.match(message, /^The wallet does not have enough coins\. docs\/PUBLIC_TESTNET_PAYMENT\.md shows/);
 
-  // This shop gives no receipt.
-  lab.node.setBalance(1n);
-  steps.splice(0, Infinity, offer('/silent'), take(() => [200, {}, 'goods']));
-  assert.deepEqual(await buy([['/silent']]), [[200, 'goods']]);
+  // These shops deliver without a receipt, or with one that says nothing. The network has the payments, so
+  // each of them has an outcome, and the next purchase does not wait for it.
+  const odd = [{}, ...['', 'nonsense', 'null', '{}'].map(text => ({ 'PAYMENT-RESPONSE': Buffer.from(text).toString('base64') }))];
+  lab.node.setBalance(BigInt(odd.length));
+  steps.splice(0, Infinity, ...odd.flatMap((headers, index) => [offer(`/odd-${index}`), take(({ payload }) => {
+    lab.node.publish(payload.transaction);
+    lab.node.advance(1);
+    return [200, headers, 'goods'];
+  })]));
+  const start = performance.now();
+  assert.deepEqual(await buy(odd.map((_headers, index) => [`/odd-${index}`])), odd.map(() => [200, 'goods']));
+  assert(performance.now() - start < 30_000);
 });
 
 test('a request that ends does not wait for its payment', async t => {
@@ -193,4 +201,24 @@ test('a request also ends while a reply does not go on', { timeout: 30_000 }, as
     await assert.rejects(reply.text(), { name: 'TimeoutError' }, path);
   }
   assert.deepEqual(reopened, [`${origin}/paid`]);
+});
+
+test('a request that waits for the network ends at once', { timeout: 30_000 }, async t => {
+  const url = 'https://shop.example/paid', finished = [];
+  t.mock.method(globalThis, 'fetch', async (input, { signal }) => {
+    signal.throwIfAborted();
+    const headers = input.headers.has('PAYMENT-SIGNATURE')
+      ? { 'PAYMENT-RESPONSE': encodeB64Json({ success: false, errorReason: 'settlement_pending', network, transaction: '' }) }
+      : { 'PAYMENT-REQUIRED': encodeB64Json({ x402Version: 2, resource: { url }, accepts: [accepted] }) };
+    return Object.defineProperty(new Response(null, { status: 402, headers }), 'url', { value: url });
+  });
+  const pay = createFetchFor({
+    createPaymentPayload: async ({ x402Version, resource }) => ({ x402Version, resource, accepted, payload: { salt: 'b'.repeat(64), transaction: {} } }),
+    finish: async (_payment, receipt) => finished.push(receipt?.errorReason), isReplaced: () => false,
+  }, { [asset]: {} });
+  const from = performance.now();
+  await assert.rejects(pay(url, { signal: AbortSignal.timeout(200) }), { name: 'TimeoutError' });
+  // It would send the payment again only after three seconds.
+  assert(performance.now() - from < 2_000);
+  assert.deepEqual(finished, ['settlement_pending', undefined]);
 });

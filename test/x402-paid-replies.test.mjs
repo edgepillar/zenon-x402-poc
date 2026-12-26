@@ -81,3 +81,16 @@ test('only a used payment for a repeatable resource counts as paid again', async
   assert.equal((await settle('/credits?key=k')).success, false);
   assert.deepEqual([await client.getSupported(), await client.verify()], ['kinds', 'verified']);
 });
+
+test('a used payment of another network never counts as paid again', async () => {
+  // Other networks have the same name for a payment that comes twice. It says nothing about the first one.
+  const payments = {
+    'solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1': { transaction: 'AQAAAA==' },
+    'eip155:84532': { signature: '0x00', authorization: {} },
+  };
+  for (const [network, payload] of Object.entries(payments)) {
+    const refusal = { success: false, errorReason: 'duplicate_settlement', transaction: '', network };
+    const client = acceptUsedPayments({ settle: async () => refusal });
+    assert.equal(await client.settle({ resource: { url: 'https://seller.example/paid' }, payload }, { network }), refusal);
+  }
+});

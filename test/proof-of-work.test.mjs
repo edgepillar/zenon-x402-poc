@@ -123,6 +123,14 @@ test('a preparation ends when it is in vain, and with its program', { timeout: 6
       await sleep(600);
       return process.cpuUsage(before).user > 200_000;
     };
+    // The first of all takes a moment longer, because its program has to be ready. It is in vain before that.
+    const { compile } = WebAssembly, ready = Promise.withResolvers();
+    WebAssembly.compile = async bytes => { await ready.promise; return compile(bytes); };
+    prepareProofOfWork({ address: '${address}', hash: '${previousHash}', difficulty: 2 ** 52 });
+    await sleep(600);
+    const first = findProofOfWork('${previousHash}', 1_000);
+    ready.resolve();
+    const early = (await first).length, stopped = await isBusy();
     // Nobody finds a nonce for this.
     const prepare = () => prepareProofOfWork({ address: '${address}', hash: '${hash}', difficulty: 2 ** 52 });
     prepare();
@@ -130,8 +138,8 @@ test('a preparation ends when it is in vain, and with its program', { timeout: 6
     // Something else has used the account, so the work is needed for another place.
     const { length } = await findProofOfWork('${hash}', 1_000), needed = await isBusy();
     prepare();
-    console.log(prepared, length, needed, await isBusy());
+    console.log(early, stopped, prepared, length, needed, await isBusy());
   `;
   const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '--eval', program], { timeout: 20_000 });
-  assert.equal(stdout, 'true 16 false true\n');
+  assert.equal(stdout, '16 false true 16 false true\n');
 });

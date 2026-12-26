@@ -9,7 +9,5 @@ export interface ZenonCreditOptions extends ZenonWalletOptions {
 
 /** A `fetch` that buys credits, uses them, and buys the next ones within the `limits`. */
 export function createZenonCreditFetch(options: ZenonCreditOptions): (
-  url: string, init?: Omit<RequestInit, 'body' | 'headers'> & {
-    body?: string | Uint8Array; headers?: Record<string, string>; request?: string;
-  },
+  url: string, init?: Omit<RequestInit, 'body'> & { body?: string | Uint8Array; request?: string },
 ) => Promise<Response>;

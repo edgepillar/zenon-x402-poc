@@ -23,9 +23,7 @@ export function authorizeCreditRequest(privateKey: KeyObject, request: CreditReq
 
 /** A `fetch` that pays with a credit. Pass your own `request` id to repeat a request later. */
 export function createCreditFetch(credit: { privateKey: KeyObject; credit: string }): (
-  url: string, init?: Omit<RequestInit, 'body' | 'headers'> & {
-    body?: string | Uint8Array; headers?: Record<string, string>; request?: string;
-  },
+  url: string, init?: Omit<RequestInit, 'body'> & { body?: string | Uint8Array; request?: string },
 ) => Promise<Response>;
 
 /** The public key as it stands in the address of a credit. */

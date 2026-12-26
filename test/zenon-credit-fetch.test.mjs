@@ -3,7 +3,10 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
+import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
+import { createZenonCreditFetch } from '../src/zenon-credit-fetch.js';
+import { asset, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
+import { offerFor, openShop } from '../test-support/in-process-shop.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
 
 const PRICE = '100000';
@@ -68,7 +71,50 @@ test('the program of the page buys credits when it needs them, within its limits
   // A seller of empty credits gets no more than one payment.
   shop = await openShop({ CREDIT_REQUESTS: '0' });
   rmSync(file);
-  assert.match(await run([]).failure(), /The seller sold a credit without requests/);
+  assert.match(await run([]).failure(), /The seller took the payment and gave no credit for it\. .* To pay anew, delete credit\.json/);
   assert.equal(node.published.length, 7);
   await shop.stop();
+});
+
+test('a dishonest seller of credits gets one payment, and a bad credit is not kept', { timeout: 60_000 }, async t => {
+  const { settle, node, directory, settings } = await openShop(t), { fetch } = globalThis, name = 'a'.repeat(64);
+  const file = join(directory, 'credit.json'), kept = () => JSON.parse(readFileSync(file, 'utf8')).credit;
+  let sold;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const request = new Request(input, init), payment = request.headers.get('PAYMENT-SIGNATURE');
+    if (!request.url.startsWith('https://shop.example/')) return fetch(input, init);
+    const reply = async () => {
+      if (request.url.endsWith('/report')) return new Response(null, { status: 402 });
+      if (payment !== null) {
+        const receipt = await settle(decodeB64Json(payment));
+        // It gives the same credit again for a used payment.
+        const headers = { 'PAYMENT-RESPONSE': encodeB64Json(receipt.errorReason === 'duplicate_settlement' ? { success: true } : receipt) };
+        return new Response(sold, { headers });
+      }
+      const offer = { ...offerFor(), resource: { url: request.url } };
+      return new Response(null, { status: 402, headers: { 'PAYMENT-REQUIRED': encodeB64Json(offer) } });
+    };
+    return Object.defineProperty(await reply(), 'url', { value: request.url });
+  });
+  const start = () => createZenonCreditFetch({
+    credits: 'https://shop.example/credits', file, folder: join(directory, 'buyer'), limits: { [asset]: { day: '9' } },
+    environment: { ...settings, ZENON_MNEMONIC: mnemonic },
+  });
+  const ask = async pay => { try { return (await pay('https://shop.example/report')).status; } catch (error) { return error.message; } };
+
+  // Nobody can use these. The payment stays good for the right credit, also after a restart.
+  const nothing = `The seller took the payment and gave no credit for it. The next request asks again. To pay anew, delete ${file}`;
+  let pay = start();
+  for (sold of ['an error page', 'null', '{}', '{"requests":100}', '{"credit":"my\\ncredit","requests":100}', `{"credit":"${name}","requests":0}`]) {
+    assert.deepEqual([await ask(pay), kept(), node.published.length], [nothing, undefined, 1], sold);
+    pay = start();
+  }
+  // This one says that the credit is used up before anybody has used it. After the first payment, which
+  // comes from an earlier start, that may be right. Then it gets one more, and no other one.
+  sold = `{"credit":"${name}","requests":100,"left":0}`;
+  assert.deepEqual([await ask(pay), await ask(pay), kept(), node.published.length], [402, 402, name, 2]);
+  // A file of an older version can have a credit that never worked.
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), credit: 'bad' }));
+  sold = `{"credit":"${name}","requests":100}`;
+  assert.deepEqual([await ask(start()), kept(), node.published.length], [402, name, 2]);
 });

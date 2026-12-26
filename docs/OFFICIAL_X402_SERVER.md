@@ -259,7 +259,13 @@ limit the requests of each visitor in front of it.
 Each payment succeeds once. After that, the facilitator answers `duplicate_settlement`. It
 remembers used payments in `.runtime/facilitator`, with one small folder for each. Their
 number does not matter. Keep the folders of recent payments. Without its folder, the
-facilitator refuses a payment that is already on the network.
+facilitator refuses a payment that is already on the network. A million payments need about 6 GB and
+three million small files. This removes the folders that are older than 30 days, and the list of what you have
+sold then starts later:
+
+```sh
+find .runtime/facilitator -mindepth 2 -maxdepth 2 -type d -mtime +30 -exec rm -r {} +
+```
 
 Problems have the names of the x402 specification where it has one, such as
 `insufficient_funds`. The others start with `invalid_exact_zenon_`. The message next

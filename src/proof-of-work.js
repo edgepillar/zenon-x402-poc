@@ -11,10 +11,14 @@ const PAUSE_MS = 500;
 const NO_WORK = { workers: [] };
 let compiled, latest = NO_WORK;
 
+/** Prepared for a place that is not the next one after all, so nobody will ask for it. */
+const isInVain = work => work !== latest && !work.isNeeded;
+
 /** Each processor but one starts at a random nonce, and the first result counts. */
 async function search(work) {
   compiled ??= WebAssembly.compile(searchProgram());
   const program = await compiled, { hash, difficulty } = work;
+  if (isInVain(work)) throw new Error('Nobody needs this work any more');
   // The options and the environment of the main program are not for them. With "--eval", they would not even start.
   const options = { workerData: { program, hash, difficulty }, execArgv: [], env: {} };
   work.workers = Array.from({ length: Math.max(1, availableParallelism() - 1) }, () => new Worker(SCRIPT, options));
@@ -34,12 +38,11 @@ async function search(work) {
  */
 function workFor(hash, difficulty, isNeeded) {
   if (latest.hash !== hash || latest.difficulty < difficulty) {
-    // The prepared work was for another place, so nobody will ask for it.
-    if (isNeeded && !latest.isNeeded) for (const worker of latest.workers) worker.terminate();
-    const work = { hash, difficulty, isNeeded, workers: [] };
+    const work = { hash, difficulty, isNeeded, workers: [] }, before = latest;
+    latest = work;
+    if (isInVain(before)) for (const worker of before.workers) worker.terminate();
     work.nonce = search(work);
     work.nonce.catch(() => { if (latest === work) latest = NO_WORK; });
-    latest = work;
   } else if (isNeeded && !latest.isNeeded) {
     latest.isNeeded = true;
     for (const worker of latest.workers) worker.ref();

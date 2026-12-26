@@ -58,8 +58,11 @@ node node_modules/zenon-x402-poc/examples/settings.mjs .env
   shop answers 402 with the reason `duplicate_settlement`: it has your money, and it gives nothing
   more for it. The request after that pays anew. If a shop uses the extension `payment-identifier`
   of x402, each payment gets an identifier for this.
-- **Status 402 after a payment.** The seller refused the payment. Read the reason in the
-  `PAYMENT-RESPONSE` header. If there is none, the new offer in `PAYMENT-REQUIRED` can have an `error`.
+- **Status 402 after a payment.** The seller refused the payment. `readReceipt(reply)`, from the same
+  module as `createZenonFetch`, reads the `PAYMENT-RESPONSE` header. The reason is its `errorReason`. If
+  there is no receipt, the new offer in `PAYMENT-REQUIRED` can have an `error`.
+- **A strange receipt.** A shop can deliver and send a receipt that nobody can read, or none.
+  `readReceipt` then returns `null`, and the wallet asks the network whether the payment is there.
 - **Time.** Give a request a `signal`, for example `AbortSignal.timeout(60_000)`, if your program cannot
   wait. It ends the payment, the request and a reply that does not go on. The payment then waits for the
   next request to the same address.

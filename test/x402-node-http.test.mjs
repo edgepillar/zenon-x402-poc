@@ -44,6 +44,22 @@ test('a failure is a 500, and a text is sent as it is', async t => {
   assert.equal(log.mock.callCount(), 1);
 });
 
+test('an answer that nobody can send does not end the server', async t => {
+  t.mock.method(console, 'error', () => {});
+  const answers = {
+    '/nothing': undefined, '/no-status': { body: {} }, '/number': { status: 200, body: { amount: 1n } },
+    '/header': { status: 200, headers: { 'X-About': 'two\nlines' }, body: {} }, '/good': { status: 200, body: {} },
+  };
+  const ask = await serve(t, async (_request, { pathname }) => {
+    if (pathname === '/null') throw null;
+    return answers[pathname];
+  });
+  for (const path of ['/null', '/nothing', '/no-status', '/number', '/header']) {
+    assert.deepEqual(await ask(path), [500, 'application/json', '{"error":"internal_error"}'], path);
+  }
+  assert.deepEqual(await ask('/good'), [200, 'application/json', '{}']);
+});
+
 test('the official server decides what a request gets', async () => {
   const settled = { success: true, transaction: 'a'.repeat(64), headers: { 'PAYMENT-RESPONSE': 'receipt' } };
   const verified = { type: 'payment-verified', paymentPayload: 'payment', paymentRequirements: 'offer', beforeHandlerSettlement: 'before' };

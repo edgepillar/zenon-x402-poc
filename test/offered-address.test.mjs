@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { isOfferFor, onlyOwnOffers } from '../src/offered-address.js';
 import { encodeB64Json } from '../src/x402-wire.js';
+import { readReceipt } from '../src/zenon-fetch.js';
 
 const ADDRESS = 'https://shop.example/report?day=1';
 
@@ -46,4 +47,17 @@ test('a paid reply that breaks off leaves its payment for the next request', asy
   await assert.rejects(buy('refused', { receipt: { success: false } }), { message: 'terminated' });
   await assert.rejects(buy('dollars', { by: 'eip155:8453' }), { message: 'terminated' });
   assert.deepEqual(reopened, ['broken', 'request']);
+});
+
+test('a receipt that nobody can read does not cost the reply', async () => {
+  const wallet = { reopen: () => assert.fail('nobody knows whether this was paid') };
+  const encode = text => Buffer.from(text).toString('base64');
+  for (const receipt of ['', 'not base64!', ...['nonsense', 'null', '"text"', '[]', '{}', '{"success":"yes"}'].map(encode)]) {
+    const reply = new Response('goods', { headers: { 'PAYMENT-RESPONSE': receipt } });
+    assert.equal(readReceipt(reply), null, receipt);
+    assert.equal(await (await onlyOwnOffers(async () => reply, wallet)(ADDRESS)).text(), 'goods', receipt);
+  }
+  const refusal = { success: false, errorReason: 'insufficient_funds' };
+  assert.deepEqual(readReceipt(new Response('', { headers: { 'PAYMENT-RESPONSE': encodeB64Json(refusal) } })), refusal);
+  assert.equal(readReceipt(new Response()), null);
 });

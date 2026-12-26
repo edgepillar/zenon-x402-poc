@@ -1,5 +1,5 @@
 import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
@@ -10,6 +10,7 @@ import { envInt, loadDotEnv } from './env.js';
 import { explainFailure } from './explain-failure.js';
 import { PrepaidBuyer, capabilityPublicKey } from './prepaid-buyer.js';
 import { useAllProcessors } from './proof-of-work.js';
+import { saveFile } from './saved-file.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
 import { ExactZenonClient } from './zenon-payment.js';
 import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-execution-policy-selector.js';
@@ -25,11 +26,7 @@ const AWAY = ['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'UND_ERR_SOCKE
 const [command, directory, ...values] = process.argv.slice(2);
 const path = name => join(directory, name);
 const read = name => readFileSync(path(name), 'utf8');
-/** The file is complete, or it is not there. So a program that stops meanwhile can start again. */
-function save(name, text) {
-  writeFileSync(path(`${name}.new`), text, { mode: 0o600, flush: true });
-  renameSync(path(`${name}.new`), path(name));
-}
+const save = (name, text) => saveFile(path(name), text);
 
 /**
  * The wallet, the network and its acknowledgements are those of `npm run buyer`. The
