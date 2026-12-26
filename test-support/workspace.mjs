@@ -36,10 +36,22 @@ export function readTls({ keyPath, certPath }) {
   return Object.freeze({ key: readFileSync(keyPath), cert: readFileSync(certPath) });
 }
 
+// The system gives higher ports to connections. One of them could take a port in the moment before a program
+// opens it. Each test process starts with other ones, because several run at the same time.
+const FIRST_PORT = 20_000, PORTS = 12_000;
+let next = (process.pid * 10) % PORTS;
+
+const isFree = port => new Promise(resolve => {
+  const server = createServer().once('error', () => resolve(false));
+  server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)));
+});
+
+/** A port for a program that starts soon. */
 export async function freePort() {
-  const server = createServer();
-  await new Promise((resolve, reject) => { server.once('error', reject).listen(0, '127.0.0.1', resolve); });
-  const { port } = server.address();
-  await new Promise(resolve => { server.close(resolve); });
-  return port;
+  for (let tries = 0; tries < PORTS; tries += 1) {
+    const port = FIRST_PORT + next;
+    next = (next + 1) % PORTS;
+    if (await isFree(port)) return port;
+  }
+  throw new Error('No port is free');
 }

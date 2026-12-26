@@ -260,7 +260,9 @@ async function answerWithin(timeoutMs, answer, lost) {
  * longer than the next momentum.
  */
 function pricedAdvice(advice, { version, nextFusionPrice, nextWorkPrice }) {
-  if (version !== 2 || (nextFusionPrice === LOWEST_PRICE && nextWorkPrice === LOWEST_PRICE)) return advice;
+  // A node can also leave the prices out. Usually they are the lowest.
+  const isKnown = [nextFusionPrice, nextWorkPrice].every(price => Number.isSafeInteger(price) && price >= LOWEST_PRICE);
+  if (version !== 2 || !isKnown || (nextFusionPrice === LOWEST_PRICE && nextWorkPrice === LOWEST_PRICE)) return advice;
   const { basePlasma, availablePlasma } = advice, safePrice = nextFusionPrice * MARGIN;
   const fusedFor = price => Math.ceil(basePlasma * price / LOWEST_PRICE);
   // Without a proof of work, the SDK fuses `basePlasma`.

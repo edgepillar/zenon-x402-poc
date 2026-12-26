@@ -451,6 +451,13 @@ network about such a payment, only a credit that works is kept, and a new one co
 [test](../test/strange-shops.test.mjs) lets thousands of shops answer something strange at random. None of
 them gets a second payment, and an offer that nobody can read is refused with a sentence.
 
+**A strange node costs nothing.** We let the node answer something strange at random while payments were
+checked, sent and signed, thousands of times. No payment counted that the network did not have, and every
+good one stayed good. Two faults showed up. A strange answer about waiting blocks was called an invalid
+payment, so the buyer heard that it was to blame, and the seller heard nothing. And the test wallet could
+not receive coins from a node that leaves out the prices for Plasma. A
+[test](../test/strange-nodes.test.mjs) repeats a short trial.
+
 **A power cut costs no sale.** The run command of the prepaid provider notes which payment it serves. If the
 power failed in this moment, the file could stay empty, and the paid sale did not open again. The buyer had
 the same weakness with its copy of the offer. Both files are now complete or not there. The words of a new
