@@ -5,6 +5,7 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as sdk from 'znn-typescript-sdk';
 
+import { explainFailure } from '../src/explain-failure.js';
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { createLab } from '../test-support/command-lab.mjs';
@@ -88,4 +89,75 @@ test('the test wallet pays them too', options, async t => {
   await receive();
   assert.deepEqual(node.published.map(({ difficulty }) => difficulty > 0), [true, true, false]);
   assert.equal((await wallet.status()).balance.ZNN, 7n);
+});
+
+/** Changes the answers to the first question of each connection for `method`, and counts all of them. */
+function changeFirst(node, method, change) {
+  let connection = 0, asked = 0;
+  node.distort((answer, name) => {
+    if (name !== method) return answer;
+    asked += 1;
+    if (connection === node.connections()) return change(answer, false);
+    connection = node.connections();
+    return change(answer, true);
+  });
+  return () => asked;
+}
+const behind = (answer, momentums) => ({ ...answer, state: 1, targetHeight: answer.currentHeight + momentums });
+
+test('a node that still applies the newest momentum stops nobody', options, async t => {
+  // On the public testnet, with 2,000 blocks in each momentum, this happened to three of a hundred connections.
+  const { node, settings, pay, verify, settle } = await openShop(t);
+  let isApplying = false;
+  const countAsked = changeFirst(node, 'stats.syncInfo', (answer, isFirst) => {
+    if (isFirst) {
+      isApplying = true;
+      return behind(answer, 1);
+    }
+    if (!isApplying) return answer;
+    isApplying = false;
+    node.advance(1);
+    return node.call('stats.syncInfo');
+  });
+  const payment = await pay();
+  assert.equal((await verify(payment)).isValid, true);
+  assert.equal((await settle(payment)).success, true);
+  assert.equal(node.published.length, 1);
+  // What the shop and the buyer asked together with the first question is from before that momentum.
+  assert.equal(countAsked(), 3 * node.connections());
+
+  const { policy, chainProfile } = selectOperatorTrustedExecutionPolicy(settings);
+  const wallet = new ZenonTestWallet({ mnemonic: ZenonTestWallet.createMnemonic(), policy, chainProfile, rpcUrl: node.rpcUrl });
+  assert.equal(typeof (await wallet.status()).balance.ZNN, 'bigint');
+  assert.equal(countAsked(), 3 * node.connections() - 1);
+});
+
+test('a momentum between two early answers stops nobody', options, async t => {
+  const { node, pay, verify, settle } = await openShop(t);
+  // A node of another network says the same each time.
+  node.distort((answer, method) => (method === 'ledger.getMomentumsByHeight' ? { ...answer, count: 1 } : answer));
+  await assert.rejects(pay(), { code: 'operator_trusted_chain_observation_unavailable' });
+
+  const from = node.connections(), countAsked = changeFirst(node, 'ledger.getMomentumsByHeight', (answer, isFirst) => (
+    isFirst ? { ...answer, count: answer.count - 1 } : answer
+  ));
+  const payment = await pay();
+  assert.equal((await verify(payment)).isValid, true);
+  assert.equal((await settle(payment)).success, true);
+  assert.equal(node.published.length, 1);
+  assert(countAsked() >= 2 * (node.connections() - from));
+});
+
+test('nobody pays through a node that stays behind', options, async t => {
+  const { node, pay } = await openShop(t);
+  for (const [momentums, questions] of [[1, 10], [3, 10], [4, 1], [1_000, 1]]) {
+    const countAsked = changeFirst(node, 'stats.syncInfo', answer => behind(answer, momentums));
+    await assert.rejects(pay(`${momentums} behind`), error => {
+      assert.equal(error.code, 'node_not_synchronized');
+      assert.match(explainFailure(error), /has not received the newest momentum yet/);
+      return true;
+    });
+    assert.equal(countAsked(), questions);
+  }
+  assert.equal(node.published.length, 0);
 });

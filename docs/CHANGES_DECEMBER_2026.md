@@ -225,6 +225,17 @@ our payments led to an explorer that no longer has them, so they lead to the
 reset between the last two networks. Seven hours after the real one, the wallet from before made its
 [first payment](evidence/public-testnet-2026-12-26.json#L27) on the new network.
 
+**A full network no longer stops a wallet or a shop.** During a load test on the public testnet, with up to
+2,000 transactions in each momentum, `scripts/try-public-testnet.mjs` stopped before its first payment. The node
+had heard of the next momentum and was still applying it, and for that moment it said that it was behind. Three
+of 109 connections met such a moment, and each time the program gave up. It now asks again after 0.3 seconds, up
+to ten times. A node that is more than three momentums behind still counts as not ready at once.
+
+The same test showed a second problem. A buyer and a shop send their first questions together, and the node
+answers them side by side. If a momentum arrived meanwhile, one answer had it and the next one did not, and the
+program took this for another network. It now drops these answers and asks once more. A
+[test](../test/busy-network.test.mjs) plays both moments.
+
 **The provider can select the current public testnet.** The network was reset on
 6 December, and none of the pinned profiles matched it any more. The newest one
 could not be selected at all, because its endpoint has no trailing slash. A
