@@ -83,12 +83,13 @@ function openFundingObserver({ intakeStore, authorityRecord, observerRoot }) {
 
 /** Reads the chain once. False means that this attempt recorded nothing. */
 async function observe(observer, { authorityRecord, sourceBinding, source }) {
-  const readTransportOwner = createZenonFundingWebSocketReadTransportOwner(source);
+  const { state: { revision, target: { transactionId } } } = observer.load();
+  const readTransportOwner = createZenonFundingWebSocketReadTransportOwner(source, { transactionHash: transactionId.replace(/^zenontx:/, '') });
   try {
     const owner = createZenonFundingObservationSourceOwner(Object.freeze({
       fundingObserverStore: observer, authorityRecord, sourceBinding, limits: LIMITS, readTransportOwner,
     }));
-    await owner.observe({ expectedRevision: observer.load().state.revision });
+    await owner.observe({ expectedRevision: revision });
     return true;
   } catch (error) {
     if (!TRY_AGAIN.includes(error.code)) throw error;

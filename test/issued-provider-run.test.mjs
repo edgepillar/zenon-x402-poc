@@ -241,6 +241,26 @@ test('a payment with enough confirmations at once needs no further check', { tim
   assert.deepEqual(await provider.exit, [0, '']);
 });
 
+test('a provider sells on a full network, and also when it is far behind', { timeout: 180_000 }, async t => {
+  const sale = await createShop(t), { node, port, cert, setUp, run } = sale, buyer = createBuyer(sale);
+  // More does not fit into a momentum of the public testnet.
+  node.setCrowd(2_800);
+  await setUp();
+  // The provider reads all momentums since its setup, up to 64 at a time.
+  node.advance(100);
+  const provider = run();
+  await provider.report('Waiting for the payment');
+  assert.equal((await buyer.pay(await buyer.prepare(await buyer.challenge()))).statusCode, 202);
+  // A momentum arrives during each look at the chain.
+  const momentums = setInterval(() => node.advance(1), 300);
+  t.after(() => clearInterval(momentums));
+  const [, grantId] = (await provider.report('Serving ')).split(' ');
+  assert.equal((await createServiceClient(port, cert)(serviceAuthorization(grantId, 'request.0'))).statusCode, 200);
+  provider.kill('SIGTERM');
+  assert.deepEqual(await provider.exit, [0, '']);
+  assert.equal(node.published.length, 1);
+});
+
 test('a sale continues when the provider stopped before or during the payment', { timeout: 300_000 }, async t => {
   const sale = await createShop(t), { node, port, cert, setUp, run } = sale, buyer = createBuyer(sale);
   await setUp();
