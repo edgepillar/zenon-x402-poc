@@ -247,8 +247,9 @@ transactions in a momentum, and now have it for 4,092.
 **The prepaid provider also runs on Node.js 26.** Node.js 26 has had long-term support since 28 October 2026, and
 the provider and the strict buyer refused everything but Node.js 24. Behind that check, only one thing was in the
 way: Node.js 26 keeps the listeners of an HTTP response in an object of another kind, and our HTTPS server dropped
-the connection at the first payment. It now knows both kinds. GitHub runs a complete sale and the tests of the
-provider's commands with Node.js 26 after each change. The retained records of the product are still from Node.js 24.
+the connection at the first payment. It now knows both kinds. All other tests passed with Node.js 26 without a
+change, and GitHub now runs them with both versions. Two files stay with the version of their records, 24.19.0. The
+retained records of the product are still from Node.js 24.
 
 **A trial says in its record why it stopped.** `scripts/try-public-testnet.mjs` now writes the sentence and the names
 of the error into `results.json`, also if it stops before the first payment.

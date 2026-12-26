@@ -105,9 +105,10 @@ node scripts/run-tests.mjs
 ```
 
 Pass file names to run only those files, or `--shard 1/4` for one of four parts.
-GitHub Actions runs all four parts on pull requests and `main`. Use Node.js
-24.19.0 for a complete run, because two files check the pinned runtime. No test
-needs a live node, a wallet or a real key.
+GitHub Actions runs all four parts with Node.js 24 and 26 on pull requests and
+`main`. Use Node.js 24.19.0 for a complete run, because two files belong to records
+of this version and do not run with another one. No test needs a live node, a wallet
+or a real key.
 
 ### Capacity checks and runtime dependencies
 
