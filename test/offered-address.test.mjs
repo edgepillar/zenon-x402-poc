@@ -14,7 +14,7 @@ test('an offer is for the address that the buyer asked for, with or without its 
 
 test('a client that does not look at the address gets no offer of another shop for ZNN', async () => {
   const ask = ({ status = 402, url = 'https://other.example/report', network = 'zenon:testnet', headers } = {}) => {
-    const challenge = { x402Version: 2, resource: { url }, accepts: [{ network: 'eip155:8453' }, { network }] };
+    const challenge = { x402Version: 2, resource: { url }, accepts: [{ network: 'eip155:8453', asset: 'USDC' }, { network, asset: 'ZNN' }] };
     const reply = new Response('a body', { status, headers: headers ?? { 'PAYMENT-REQUIRED': encodeB64Json(challenge) } });
     Object.defineProperty(reply, 'url', { value: ADDRESS });
     return onlyOwnOffers(async (...call) => { assert.deepEqual(call, [ADDRESS, { method: 'POST' }]); return reply; })(ADDRESS, { method: 'POST' });
@@ -23,6 +23,23 @@ test('a client that does not look at the address gets no offer of another shop f
   // The payment for another coin does not name what it pays for, so its shop may not know its own address.
   for (const change of [{ url: ADDRESS }, { network: 'eip155:84532' }, { status: 200 }, { headers: {} }]) {
     assert.equal(await (await ask(change)).text(), 'a body');
+  }
+});
+
+test('an offer that nobody can read gets a sentence, and a strange address does not matter for another coin', async () => {
+  const usd = { network: 'eip155:8453', asset: 'USDC' }, zenon = { network: 'zenon:testnet', asset: 'ZNN' };
+  const ask = offer => {
+    const header = typeof offer === 'string' ? offer : encodeB64Json(offer);
+    const reply = new Response('a body', { status: 402, headers: { 'PAYMENT-REQUIRED': header } });
+    return onlyOwnOffers(async () => Object.defineProperty(reply, 'url', { value: ADDRESS }))(ADDRESS);
+  };
+  const unreadable = { message: 'The shop wants a payment, but nobody can read its offer' };
+  for (const offer of ['', 'hello', 'bnVsbA==', {}, { accepts: {} }, { accepts: [null] }, { accepts: [{}] }, { accepts: [{ ...zenon, asset: 5 }] }]) {
+    await assert.rejects(ask(offer), unreadable, JSON.stringify(offer));
+  }
+  for (const resource of [undefined, null, {}, { url: 5 }, { url: '/report' }]) {
+    await assert.rejects(ask({ resource, accepts: [usd, zenon] }), { message: /^The offer is for .*, not for https:/ }, JSON.stringify(resource));
+    assert.equal((await ask({ resource, accepts: [usd] })).status, 402);
   }
 });
 
@@ -56,6 +73,12 @@ test('a receipt that nobody can read does not cost the reply', async () => {
     const reply = new Response('goods', { headers: { 'PAYMENT-RESPONSE': receipt } });
     assert.equal(readReceipt(reply), null, receipt);
     assert.equal(await (await onlyOwnOffers(async () => reply, wallet)(ADDRESS)).text(), 'goods', receipt);
+  }
+  // Some shops leave out the end of the text, as the official client allows.
+  const [short, long] = [{ success: true, transaction: 'a' }, { success: true, transaction: 'ab' }].map(receipt => encodeB64Json(receipt));
+  assert.notEqual(short.replaceAll('=', '') + long.replaceAll('=', ''), short + long);
+  for (const receipt of [short, long]) {
+    assert.equal(readReceipt(new Response('', { headers: { 'PAYMENT-RESPONSE': receipt.replaceAll('=', '') } })).success, true);
   }
   const refusal = { success: false, errorReason: 'insufficient_funds' };
   assert.deepEqual(readReceipt(new Response('', { headers: { 'PAYMENT-RESPONSE': encodeB64Json(refusal) } })), refusal);
