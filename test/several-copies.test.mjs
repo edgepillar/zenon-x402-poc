@@ -51,7 +51,7 @@ test('facilitators that share a folder write one after the other', { timeout: 60
   const children = COPIES.map(() => fork(join(ROOT, 'test-support/journal-copy.mjs'), [folder]));
   t.after(() => {
     for (const child of children) child.kill('SIGKILL');
-    removeFolder(folder);
+    return removeFolder(folder);
   });
   const answer = child => new Promise(resolve => { child.once('message', resolve); });
   await Promise.all(children.map(answer));
@@ -67,7 +67,7 @@ test('copies of a shop give one reply for each payment, and charge each request 
   const children = COPIES.map(name => fork(join(ROOT, 'test-support/shop-copy.mjs'), [folder, name]));
   t.after(() => {
     for (const child of children) child.kill('SIGKILL');
-    removeFolder(folder);
+    return removeFolder(folder);
   });
   const answer = child => new Promise((resolve, reject) => {
     child.once('message', resolve).once('exit', code => reject(new Error(`A copy ended with ${code}`)));
