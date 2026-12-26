@@ -1,8 +1,16 @@
 import { plainText } from './plain-text.js';
+import { PUBLIC_TESTNET_EPOCHS } from './zenon/operator-trusted-testnet-profile.js';
 
 const SETTINGS = 'The network settings are missing or do not match. The command examples/settings.mjs writes those of the public testnet into a file';
 const NETWORK = 'The node is on another network than the one that this version knows. The public testnet is reset from time to time. '
   + 'See "When the network was reset" in docs/PUBLIC_TESTNET_PAYMENT.md';
+/** Whoever has updated this repository still has the settings from before. */
+function otherNetwork() {
+  const { ZENON_CHAIN_PROFILE_NAME: name } = process.env, { profileName, eventId } = PUBLIC_TESTNET_EPOCHS.at(-1);
+  if (name === profileName || !PUBLIC_TESTNET_EPOCHS.some(epoch => epoch.profileName === name)) return NETWORK;
+  return 'The settings are for a public testnet that no longer exists. In your settings file, change these two lines to '
+    + `ZENON_CHAIN_PROFILE_NAME=${profileName} and ZENON_DYNAMIC_PLASMA_EPOCH_EVENT_ID=${eventId}`;
+}
 const NODE = 'The Zenon node did not answer as expected. Try again in a minute';
 const BEHIND = 'The Zenon node has not received the newest momentum yet, which usually takes a few seconds. If this stays, it is behind the network';
 const DISK = 'The disk is full';
@@ -21,7 +29,7 @@ const SENTENCES = new Map([
     'operator_trusted_local_devnet_rpc_policy_mismatch', 'operator_trusted_local_devnet_rpc_invalid', 'invalid_rpc_timeout',
     'invalid_rpc_url', 'invalid_rpc_protocol', 'rpc_url_must_not_contain_credentials_or_parameters',
   ]],
-  [NETWORK, [
+  [otherNetwork, [
     'operator_trusted_chain_observation_unavailable', 'operator_trusted_chain_observation_invalid', 'node_chain_identifier_mismatch',
     'connected_node_chain_profile_mismatch',
   ]],
@@ -56,6 +64,9 @@ const SENTENCES = new Map([
   [({ message }) => message, ['spending_limit']],
   ['The network does not know the token of this offer', ['asset_not_found']],
   ['The shop is on another Zenon network than this wallet', ['operator_trusted_profile_mismatch']],
+  ['The offer of the shop is for another Zenon network than the one of its facilitator. After a reset of the testnet, start both again', [
+    'operator_trusted_chain_policy_invalid',
+  ]],
   [({ cause }) => `This wallet cannot pay the offer of the shop${cause === undefined ? '' : `: ${cause.message}`}`, ['malformed_requirements']],
 ].flatMap(([sentence, codes]) => codes.map(code => [code, sentence])));
 

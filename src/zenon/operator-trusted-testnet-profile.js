@@ -372,6 +372,31 @@ export const PUBLIC_TESTNET_EPOCHS = FREEZE([
       independentlyVerified: false,
     }),
   }),
+  FREEZE({
+    profileName: 'public-testnet-epoch-2026-12-26t12-15-56-694z-v1',
+    eventId: '2026-12-26T12:15:56.694Z',
+    rpcEndpoint: 'wss://rpc.testnet.zenon.info/',
+    chainProfile: FREEZE({
+      version: 1,
+      chainIdentifier: '73404',
+      genesisMomentumHash: '31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9',
+    }),
+    provenance: FREEZE({
+      nodePlanUrl: 'https://testnet.zenon.info/node-plan.json',
+      genesisUrl: 'https://testnet.zenon.info/genesis.json',
+      nodePlanGenesisStartAt: '2026-12-26T12:18:00.000Z',
+      nodePlanGoZenonRepository: 'https://github.com/0x3639/go-zenon-v1.git',
+      nodePlanGoZenonCommit: '5bc3368fc87ada94394dfddb98320757bac3db65',
+      genesisTimestampSec: 1798287480,
+      dynamicPlasmaEnforcementHeight: 10,
+      observedAt: '2026-12-26',
+      observationHeight: 2,
+      observationHash: '6bc32814019d2cec20f7a89d100acf96e52078358d185517a1d835f3f74ed8db',
+      derivation: 'height-1 hash with height-2 previousHash linkage',
+      genesisMomentumHashRecomputedFromPinnedSource: false,
+      independentlyVerified: false,
+    }),
+  }),
 ]);
 
 function fail(code) {

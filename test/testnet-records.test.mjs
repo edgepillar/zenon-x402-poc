@@ -2,7 +2,7 @@
 // testnet accepted: the first one with coins, and one or two for each way to pay.
 import assert from 'node:assert/strict';
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import * as sdk from 'znn-typescript-sdk';
 
@@ -40,6 +40,16 @@ function checkPurchase(payment, record) {
   checkPayment(payment, record, paymentIntentDigest({ x402Version, resource }, accepted, salt));
   assert.deepEqual([accepted.payTo, accepted.amount, accepted.asset], [record.payTo, record.amount, record.asset]);
 }
+
+test('the pages link the line of a payment in its record', () => {
+  const pages = ['README.md', 'STATUS.md', ...readdirSync(new URL('../docs/', import.meta.url)).filter(name => name.endsWith('.md')).map(name => `docs/${name}`)];
+  const links = pages.flatMap(page => [...readFileSync(new URL(`../${page}`, import.meta.url), 'utf8').matchAll(/evidence\/([\w.-]+\.json)#L(\d+)\)/g)]);
+  assert(links.length > 20);
+  for (const [link, name, line] of links) {
+    const text = readFileSync(new URL(`../docs/evidence/${name}`, import.meta.url), 'utf8').split('\n')[line - 1];
+    assert.match(text, /^ +"hash": "[0-9a-f]{64}",?$/, link);
+  }
+});
 
 test('our rules agree with the first payment on the public testnet', () => {
   const { receipt, intentDigest, ...payment } = read('first-payment-2026-12-23.json');

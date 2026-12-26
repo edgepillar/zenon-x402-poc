@@ -73,11 +73,11 @@ lists the epochs since 24 September 2026:
 
 | Field | Current epoch |
 | --- | --- |
-| `profileName` | `public-testnet-epoch-2026-12-06t15-42-58-810z-v1` |
-| `eventId` | `2026-12-06T15:42:58.810Z` |
+| `profileName` | `public-testnet-epoch-2026-12-26t12-15-56-694z-v1` |
+| `eventId` | `2026-12-26T12:15:56.694Z` |
 | `rpcEndpoint` | `wss://rpc.testnet.zenon.info/` |
 | Chain identifier | 73404 |
-| Genesis momentum | `e4dbf88a917a8c3c283b854ff5e378a860b5c9949ab495f4ddf8d7fa58dd0a47` |
+| Genesis momentum | `31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9` |
 
 The selection uses the acknowledgements of the reset-epoch profile. After the
 next reset the provider refuses the network until its epoch is listed. This

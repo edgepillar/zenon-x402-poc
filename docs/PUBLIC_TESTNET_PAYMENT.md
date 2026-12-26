@@ -100,7 +100,7 @@ a laptop with nothing else to do, a payment is on the network after about five s
 momentum usually takes it. On a busy computer the proof of work takes longer.
 
 On 24 December 2026 a buyer with fused QSR made
-[this payment](https://explorer.testnet.zenon.info/transaction/22ae59c6d2969295ad91de6ef601fffbf9345186cfd6e90560b277c3e002041f)
+[this payment](evidence/public-testnet-2026-12-24.json#L132)
 at a shop on the same laptop. It reached the shop's facilitator 3.6 seconds after the buyer had opened
 its wallet. The next momentum came 1.3 seconds later, and the buyer had what it paid for half a second
 after that, so 5.4 seconds in all. A payment that just misses a momentum takes about nine seconds
@@ -212,11 +212,20 @@ run that failed: the node answered too late, although the block was on its way. 
 
 ## When the network was reset
 
-The public testnet is wiped from time to time. Every command then stops and says that the
-node is on another network. Update this repository. If the new network is not in it yet, the
-[provider notes](ISSUED_PROVIDER_FUNDING_ROLES.md#public-testnet-epochs) show how to add it.
-Test coins do not survive a reset, so ask the faucet again. Then both commands above show whether
-everything still works.
+The public testnet is wiped from time to time, the last time on 26 December 2026. Every command
+then stops and says that the node is on another network. This brings everything back:
+
+1. Update this repository. If the new network is not in it yet, the
+   [provider notes](ISSUED_PROVIDER_FUNDING_ROLES.md#public-testnet-epochs) show how to add it.
+2. A settings file such as `.env` names the old network. A buyer stops again and prints the two lines that have
+   to change. A facilitator prints them at the next payment. Then start the shop and its facilitator again.
+3. Test coins do not survive a reset. The first command above waits until the faucet has sent new ones. Fused QSR
+   is gone too.
+
+Your wallet and your files stay as they are. If the wallet did not know the outcome of a payment before the
+reset, it notes `network_changed` for it and pays anew. This payment still counts for one more day of its
+limits. Credits that a buyer has not used up stay good. A [prepaid sale](PREPAID_PROVIDER.md) belongs to its network,
+so set it up again in a new folder.
 
 ## What this does and does not show
 
@@ -225,7 +234,7 @@ buyers against a synthetic node, which also plays the faucet. It interrupts the 
 command during a payment and starts it again.
 
 On 23 December 2026 the first command made
-[this payment](https://explorer.testnet.zenon.info/transaction/0283ee71f1b0085e73935a237857bd647a39591f859bcaf4d65267c49e78af8f)
+[this payment](evidence/first-payment-2026-12-23.json#L29)
 with coins from the faucet. It took two and a half minutes from an empty folder to the
 receipt. The shop delivered 1.9 seconds after its facilitator had received the payment,
 because the next momentum was near. That can take ten seconds. The
@@ -233,6 +242,7 @@ because the next momentum was near. That can take ten seconds. The
 [test](../test/testnet-records.test.mjs) checks our rules against this payment and against the
 ones of [every other way](#pay-in-every-other-way).
 
-One person owned both sides, and test coins have no value. So the payments show that the
+These payments were on the network before the reset of 26 December 2026, so its explorer no longer shows
+them. One person owned both sides, and test coins have no value. So the payments show that the
 software works on the real network, not that somebody bought something. They are also not the
 G1 acceptance of the prepaid API credit product. See the [roadmap](ROADMAP.md).

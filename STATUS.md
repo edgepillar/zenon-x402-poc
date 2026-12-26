@@ -35,11 +35,13 @@ and its historical evidence.
 
 All of this runs with a synthetic Zenon node after every change. On 23 December 2026 it also ran on
 the public testnet with free coins. [One command](docs/PUBLIC_TESTNET_PAYMENT.md) made the
-[first payment](https://explorer.testnet.zenon.info/transaction/0283ee71f1b0085e73935a237857bd647a39591f859bcaf4d65267c49e78af8f).
+[first payment](docs/evidence/first-payment-2026-12-23.json#L29).
 [Another one](docs/PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) then paid in 15 ways, and all of
 them worked. The [record](docs/evidence/public-testnet-2026-12-23.json) has every block, and
-[this list](docs/X402_SUPPORT.md) links the transactions. Five
+[this list](docs/X402_SUPPORT.md) links them. Five
 [later payments](docs/evidence/public-testnet-2026-12-24.json) ran the versions of the next two days.
+On 26 December the network [was reset](docs/PUBLIC_TESTNET_PAYMENT.md#when-the-network-was-reset). This
+version knows the new one, but nobody has paid there yet.
 
 - **Payments with the official x402 packages.** [This list](docs/X402_SUPPORT.md) names each part
   of x402 and says whether it works with ZNN.
@@ -52,7 +54,7 @@ them worked. The [record](docs/evidence/public-testnet-2026-12-23.json) has ever
   any time and continue without a second payment. The
   [purchase test](test/purchase-commands.test.mjs) and the
   [native application test](test/issued-provider-native-application.test.mjs) use synthetic keys
-  and observations. On the public testnet, [one payment](https://explorer.testnet.zenon.info/transaction/7e7a4dc336715a873f9221fd134868e9b1453dc10703895f57b8312f1fbd4a97)
+  and observations. On the public testnet, [one payment](docs/evidence/public-testnet-2026-12-23.json#L917)
   bought one grant. The provider was killed after 60 requests, and another process served the other 40
   and repeated all 100 results. The ledger shows one grant with 100 used units. G1 remains open until
   the owner of this repository decides.

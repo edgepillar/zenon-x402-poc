@@ -120,6 +120,15 @@ export class StoredZenonPayments {
   /** As `ExactZenonClient.placeOf` describes. Without an answer of the node, a payment counts as published. */
   async #placeOf(payment) { return this.#client.placeOf(payment).catch(() => 'published'); }
 
+  /**
+   * The payment is for another network than the one in the settings of this wallet, usually because
+   * the public testnet was reset. No offer of a seller changes this.
+   */
+  #isElsewhere({ accepted: { extra: { zenonChain } } }) {
+    const { operatorTrustedChainProfile: own } = this.#client;
+    return own !== undefined && own.genesisMomentumHash !== zenonChain.genesisMomentumHash;
+  }
+
   #isInUse(path) { return performance.now() - (this.#inUse.get(path) ?? -Infinity) < WAIT_MS; }
 
   async createPaymentPayload(paymentRequired, accepted = paymentRequired.accepts[0]) {
@@ -149,10 +158,15 @@ export class StoredZenonPayments {
       }
       return null;
     }
-    const { intentDigest, salt } = stored.payload, place = await this.#placeOf(stored);
-    if (place !== 'replaced' && intentDigest === paymentIntentDigest(paymentRequired, accepted, salt)) return stored;
-    if (place === 'published' && !this.#isPaid(stored)) {
-      throw new Error(`The offer has changed since the payment in ${path}. Ask the seller before you delete it to pay anew`);
+    const { intentDigest, salt } = stored.payload, isForOffer = intentDigest === paymentIntentDigest(paymentRequired, accepted, salt);
+    const place = !isForOffer && this.#isElsewhere(stored) ? 'elsewhere' : await this.#placeOf(stored);
+    if (place !== 'replaced' && isForOffer) return stored;
+    if (!this.#isPaid(stored)) {
+      if (place === 'published') {
+        throw new Error(`The offer has changed since the payment in ${path}. Ask the seller before you delete it to pay anew`);
+      }
+      // Nobody will ever know what became of it.
+      if (place === 'elsewhere') keepPurchase(this.#folder, stored, { success: false, errorReason: 'network_changed' });
     }
     await this.#release(path, place);
     rmSync(path);

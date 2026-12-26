@@ -141,7 +141,7 @@ the computer could read. Now [one short command](../examples/certificate.mjs) ma
 wallet with coins and three terminals. The
 [command](PUBLIC_TESTNET_PAYMENT.md) does all of this and only needs its user to ask
 the public faucet for free test coins. On 23 December 2026 it made the
-[first payment](https://explorer.testnet.zenon.info/transaction/0283ee71f1b0085e73935a237857bd647a39591f859bcaf4d65267c49e78af8f)
+[first payment](evidence/first-payment-2026-12-23.json#L29)
 in two and a half minutes, including the faucet.
 
 **One command tries every way to pay on the real network.** The tests use a synthetic node. After
@@ -213,6 +213,16 @@ about the type of a connection token. Any well-formed lookup, even with a made-u
 proof, made the provider refuse all later requests until a restart. No holder
 could look up a grant either. A made-up proof now gets 401, and the holder gets
 the recorded grant.
+
+**A reset of the testnet does not stop a wallet.** The public testnet was reset on 26 December 2026, for the
+first time since people could pay with this repository. Its programs refused the new network, as they
+should, and this version knows it. Playing the reset with our own files showed what came next. A payment
+without an outcome from the old network blocked its address for ever, and the wallet told its user to ask
+the seller. It now notes `network_changed` and pays anew. Whoever updated this repository and kept the settings
+file got the advice to update it. The programs now print the two lines that have to change. And the links to
+our payments led to an explorer that no longer has them, so they lead to the
+[records](evidence/public-testnet-2026-12-23.json) now. A [test](../test/network-reset.test.mjs) plays a
+reset between the last two networks.
 
 **The provider can select the current public testnet.** The network was reset on
 6 December, and none of the pinned profiles matched it any more. The newest one
