@@ -794,6 +794,17 @@ function runPublication(scope, zenon, timeoutMs, operation, execute) {
   });
 }
 
+const CATCH_UP_TRIES = 10, CATCH_UP_PAUSE_MS = 300, CATCH_UP_MOMENTUMS = 3;
+/**
+ * A node that has heard of a new momentum first has to apply it. On a busy network this takes long enough
+ * that somebody asks meanwhile, and then the node says that it is behind.
+ */
+function isCatchingUp(syncInfo, { SyncState }) {
+  const { state, currentHeight, targetHeight } = syncInfo ?? {};
+  return (state === SyncState.Syncing || state === SyncState.SyncDone) && validSafeInteger(currentHeight, { min: 1 }) &&
+    currentHeight < targetHeight && targetHeight - currentHeight <= CATCH_UP_MOMENTUMS;
+}
+
 /**
  * Check node health and apply exactly one injected chain-trust mechanism.
  * Network information and the frontier Momentum are node self-reports. The
@@ -828,8 +839,12 @@ export async function assertZenonNodeReady(
     // Sequential calls are intentional. Promise.all could abandon sibling SDK
     // continuations when one shared-client request fails first.
     networkInfo = await callRead('stats.networkInfo', () => zenon.stats.networkInfo());
-    syncInfo = await callRead('stats.syncInfo', () => zenon.stats.syncInfo());
-    frontierMomentum = await callRead('ledger.getFrontierMomentum', () => zenon.ledger.getFrontierMomentum());
+    for (let tries = 1; ; tries += 1) {
+      syncInfo = await callRead('stats.syncInfo', () => zenon.stats.syncInfo());
+      frontierMomentum = await callRead('ledger.getFrontierMomentum', () => zenon.ledger.getFrontierMomentum());
+      if (tries === CATCH_UP_TRIES || !isCatchingUp(syncInfo, sdk)) break;
+      await new Promise(resolve => { setTimeout(resolve, CATCH_UP_PAUSE_MS); });
+    }
   } catch (error) {
     if (error?.code === LIVE_RUNTIME_ERROR_CODES.READ_TIMEOUT ||
         error?.code === LIVE_RUNTIME_ERROR_CODES.POISONED) throw error;
@@ -1036,17 +1051,23 @@ const NODE_QUESTIONS = Object.freeze([
  * The session still asks one after the other and checks each answer, but most of the waiting
  * is over by then. An answer counts once: whoever asks again, for example to notice a change,
  * gets a newer one. An answer that nobody asks for changes nothing.
+ *
+ * The node answers these questions side by side. If a momentum arrives meanwhile, one answer can
+ * have it and the next one not. `forget` drops such answers, and then the session asks again.
  */
 function createAskAhead(client) {
   const early = new Map(), { sendRequest } = client;
   const send = (method, params) => REFLECT_APPLY(sendRequest, client, [method, params]);
   client.sendRequest = (method, params) => early.get(JSON.stringify([method, params]))?.shift() ?? send(method, params);
-  return questions => {
-    for (const [method, params] of questions) {
-      const question = JSON.stringify([method, params]), answer = send(method, params);
-      answer.catch(() => {}); // Whoever asks for it sees the failure.
-      early.set(question, [...early.get(question) ?? [], answer]);
-    }
+  return {
+    ask(questions) {
+      for (const [method, params] of questions) {
+        const question = JSON.stringify([method, params]), answer = send(method, params);
+        answer.catch(() => {}); // Whoever asks for it sees the failure.
+        early.set(question, [...early.get(question) ?? [], answer]);
+      }
+    },
+    forget(questions) { for (const question of questions) early.delete(JSON.stringify(question)); },
   };
 }
 
@@ -1139,9 +1160,9 @@ async function withOwnedZenonSession({
             error?.code === LIVE_RUNTIME_ERROR_CODES.POISONED) throw error;
         safetyError('node_connection_unavailable', error);
       }
-      const askAhead = asksAhead ? createAskAhead(zenon.client) : undefined;
+      const ahead = asksAhead ? createAskAhead(zenon.client) : undefined, askAhead = ahead?.ask;
       askAhead?.([...NODE_QUESTIONS, ...questions]);
-      const readiness = await assertZenonNodeReady(
+      const checkNode = () => assertZenonNodeReady(
         zenon,
         sdk,
         authenticateChainProfile,
@@ -1154,6 +1175,13 @@ async function withOwnedZenonSession({
           operatorTrustedChainPolicy,
         },
       );
+      let readiness;
+      try { readiness = await checkNode(); } catch (error) {
+        // The early answers can belong to two momentums, and then they do not fit together.
+        if (ahead === undefined || error?.code !== 'operator_trusted_chain_observation_unavailable') throw error;
+        ahead.forget(NODE_QUESTIONS);
+        readiness = await checkNode();
+      }
       checkEntry();
       sdk.Zenon.setChainID(readiness.chainId);
       let readinessFinished = false;

@@ -34,14 +34,14 @@ const SENTENCES = new Map([
     'connected_node_chain_profile_mismatch',
   ]],
   [NODE, [
-    'node_connection_unavailable', 'node_health_unavailable', 'node_not_synchronized', 'live_rpc_read_timeout',
+    'node_connection_unavailable', 'node_health_unavailable', 'live_rpc_read_timeout',
     'live_runtime_poisoned_restart_required', 'sdk_connection_cleanup_failed', 'node_network_identity_unavailable',
     'dynamic_plasma_compatibility_guard_failed', 'asset_lookup_failed', 'account_lookup_failed', 'frontier_lookup_failed',
     'payer_balance_lookup_failed', 'payer_balance_observation_unavailable', 'unconfirmed_lookup_failed', 'unconfirmed_snapshot_changed',
     'incomplete_unconfirmed_snapshot', 'malformed_unconfirmed_blocks', 'too_many_unconfirmed_blocks', 'malformed_node_network_info',
     'malformed_frontier_momentum', 'malformed_frontier_account_block', 'malformed_observed_account_block', 'malformed_confirmation_detail', 'observed_transaction_mismatch',
   ]],
-  [BEHIND, ['node_behind_payment']],
+  [BEHIND, ['node_behind_payment', 'node_not_synchronized']],
   ['The network is busy, and its price for Plasma has just risen. Try again in a minute', ['insufficient_plasma']],
   // The second one is the message of SQLite.
   [DISK, ['ENOSPC', 'database or disk is full']],
