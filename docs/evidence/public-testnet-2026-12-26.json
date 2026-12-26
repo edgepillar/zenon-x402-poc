@@ -1,0 +1,81 @@
+{
+  "description": "Payments with coins on the public Zenon testnet after its reset of 26 December 2026. `first` is the one that examples/first-payment.mjs made, with the official x402 client and server of this repository.",
+  "limits": "Both accounts belong to one test wallet, and the coins have no value. The blocks and momentums are what the public node wss://rpc.testnet.zenon.info/ returned after the payment. Anyone can ask it, or the explorer, until the testnet is reset.",
+  "network": "zenon:testnet",
+  "chain": {
+    "version": 1,
+    "chainIdentifier": "73404",
+    "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+  },
+  "payer": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+  "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+  "amount": "100000",
+  "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+  "first": {
+    "commit": "54c2ef5b75a641c4c32faef4c99e904ca8acab8b",
+    "node": "26.15.0",
+    "transaction": "afa588aedbcb338b37f17db3f35acd090fa4b052fffc00accde479192b9f34b7",
+    "paidAt": "2026-12-26T19:17:04.608Z"
+  },
+  "runs": [],
+  "payments": [
+    {
+      "block": {
+        "version": 1,
+        "chainIdentifier": 73404,
+        "blockType": 2,
+        "hash": "afa588aedbcb338b37f17db3f35acd090fa4b052fffc00accde479192b9f34b7",
+        "previousHash": "62e9d72fd64048fb442c880c59f42d3dd70c3c1620d9a6a2c31dd0413246c745",
+        "height": 2,
+        "momentumAcknowledged": {
+          "hash": "c3ca14600d348d3bc4cdd72a8125b47346508d798d8ee013f786e924d2ad8089",
+          "height": 2200
+        },
+        "address": "z1qp4xw2uutc7huqp3cz0ea8vflr8rt04826rzqt",
+        "toAddress": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+        "amount": "100000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "data": "meisDvciMFwfnompwYUAocTvBdO/fPdME8/q/rfytBI=",
+        "fusedPlasma": 0,
+        "difficulty": 34764000,
+        "nonce": "499f7a351092d427",
+        "publicKey": "8ndcOoFSEoXRiP4LOnNcjlkAW37aRwQr1bF+xMbmyCo=",
+        "signature": "D1dG7XYW9ZQbrpmYhan+jt4w/crBUwEKhSOwK+reKsDYBIcScZewJu5z9eLWs5k8ENw/9II5QJ5ahwEIUkPKDA=="
+      },
+      "momentum": {
+        "height": 2202,
+        "hash": "54e577a4b18b6b209d84f25728ba6352d88949ac96a17e37bf0af343f56a1136",
+        "timestamp": 1798312620
+      },
+      "purchase": {
+        "x402Version": 2,
+        "resource": {
+          "url": "https://127.0.0.1:60463/paid",
+          "description": "One JSON document",
+          "mimeType": "application/json"
+        },
+        "accepted": {
+          "scheme": "exact",
+          "network": "zenon:testnet",
+          "amount": "100000",
+          "asset": "zts1znnxxxxxxxxxxxxx9z4ulx",
+          "payTo": "z1qz2eqll6qnu5zadruemkqlmyrswuqm069fwzu2",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "paymentFlow": "upfront",
+            "poc": true,
+            "settlement": "account-block",
+            "zenonChain": {
+              "version": 1,
+              "chainIdentifier": "73404",
+              "genesisMomentumHash": "31be176083f8df9f416786d2d5519d9b3df4f467839e9015568307b040fa54f9"
+            }
+          }
+        },
+        "salt": "b8370ca9087e217fc4f63c788228608214fef0914a6079a332f728b0cf4af67c"
+      }
+    }
+  ],
+  "received": []
+}

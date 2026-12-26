@@ -222,7 +222,8 @@ the seller. It now notes `network_changed` and pays anew. Whoever updated this r
 file got the advice to update it. The programs now print the two lines that have to change. And the links to
 our payments led to an explorer that no longer has them, so they lead to the
 [records](evidence/public-testnet-2026-12-23.json) now. A [test](../test/network-reset.test.mjs) plays a
-reset between the last two networks.
+reset between the last two networks. Seven hours after the real one, the wallet from before made its
+[first payment](evidence/public-testnet-2026-12-26.json#L27) on the new network.
 
 **The provider can select the current public testnet.** The network was reset on
 6 December, and none of the pinned profiles matched it any more. The newest one
