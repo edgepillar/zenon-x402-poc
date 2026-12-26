@@ -46,6 +46,8 @@ test('a server with Next sells and buys for ZNN', {
   rmSync(installed);
   for (const name of ['package.json', 'src']) cpSync(join(ROOT, name), join(installed, name), { recursive: true });
   symlinkSync(join(ROOT, 'node_modules'), join(installed, 'node_modules'));
+  // Without this file, the project would be a part of this repository, and Node.js would take its own files.
+  writeFileSync(join(project, 'package.json'), '{ "name": "shop", "private": true }');
   const programs = programsOf(PAGE, [['z1...', PAYEE], ['https://shop.example', shop]]);
   for (const name of ['report', 'buy']) mkdirSync(join(project, 'app', name), { recursive: true });
   writeFileSync(join(project, 'app/buy/route.js'), buyerRoute(`${shop}/report?day=2`));
