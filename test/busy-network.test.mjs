@@ -150,8 +150,9 @@ test('a momentum between two early answers stops nobody', options, async t => {
 
 test('nobody pays through a node that stays behind', options, async t => {
   const { node, pay } = await openShop(t);
-  for (const [momentums, questions] of [[1, 10], [3, 10], [4, 1], [1_000, 1]]) {
-    const countAsked = changeFirst(node, 'stats.syncInfo', answer => behind(answer, momentums));
+  const ALONE = 3; // It has too few peers.
+  for (const [momentums, questions, state] of [[1, 10], [3, 10], [4, 1], [1_000, 1], [1, 1, ALONE]]) {
+    const countAsked = changeFirst(node, 'stats.syncInfo', answer => ({ ...behind(answer, momentums), ...state && { state } }));
     await assert.rejects(pay(`${momentums} behind`), error => {
       assert.equal(error.code, 'node_not_synchronized');
       assert.match(explainFailure(error), /has not received the newest momentum yet/);
