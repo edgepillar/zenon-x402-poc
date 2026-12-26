@@ -24,8 +24,8 @@ Save this as `tools.mjs`, and write the address that receives the money into `pa
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createPaymentWrapper, x402ResourceServer } from '@x402/mcp';
-import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
-import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
+import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
 import { z } from 'zod';
 
 // The standard output belongs to the protocol.
@@ -59,8 +59,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { x402Client } from '@x402/core/client';
 import { x402MCPClient } from '@x402/mcp';
-import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
-import { openZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
+import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
+import { openZenonWallet } from 'zenon-x402-poc/wallet';
 
 const network = 'zenon:testnet', asset = 'zts1znnxxxxxxxxxxxxx9z4ulx';
 const wallet = openZenonWallet({ limits: { [asset]: { payment: '100000', day: '1000000' } } });
@@ -118,8 +118,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { x402Client } from '@x402/core/client';
 import { x402MCPClient } from '@x402/mcp';
-import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
-import { openZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
+import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
+import { openZenonWallet } from 'zenon-x402-poc/wallet';
 
 // The standard output belongs to the protocol.
 console.log = console.error;

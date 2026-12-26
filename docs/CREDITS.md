@@ -35,7 +35,7 @@ npm install github:edgepillar/zenon-x402-poc
 ```
 
 ```js
-import { createZenonCreditFetch } from 'zenon-x402-poc/src/zenon-credit-fetch.js';
+import { createZenonCreditFetch } from 'zenon-x402-poc/credit-fetch';
 
 const ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx';
 const fetchWithCredit = createZenonCreditFetch({
@@ -64,6 +64,9 @@ settings are those of the [page for buyers](OFFICIAL_X402_CLIENT.md).
 - **Lost purchases.** If the reply to the payment is lost, the buyer sends the same payment
   again. It opens the same credit, never a second one. The buyer of this repository also does that
   after a restart, if it had paid but had not yet kept the credit.
+- **No credit.** If the seller takes the payment and gives no credit that works, your program gets an
+  error. The next request asks again with the same payment. Ask the seller before you delete the file to
+  pay anew.
 - **The end.** A used-up credit gets 402 with `no_requests_left`. The buyer then buys a new
   one with a new key.
 

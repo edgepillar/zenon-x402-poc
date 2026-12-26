@@ -1,11 +1,15 @@
+import { decodePaymentSignatureHeader } from '@x402/core/http';
+
 import { watchReply } from './watched-reply.js';
-import { decodeB64Json } from './x402-wire.js';
+import { readOffer, readReceipt } from './x402-headers.js';
 
 /**
  * Whether an offer is for the address that the buyer asked for. If it is not, the seller could
  * use the payment to get something from another one. A seller may leave out the query.
  */
-export function isOfferFor(address, { url }) {
+export function isOfferFor(address, resource) {
+  const url = resource?.url;
+  if (typeof url !== 'string' || !URL.canParse(url)) return false;
   const asked = new URL(address), offered = new URL(url);
   if (offered.search === '') asked.search = '';
   return offered.href === asked.href;
@@ -13,7 +17,7 @@ export function isOfferFor(address, { url }) {
 
 /** Fails if an offer is for another address than the one that the buyer asked for. */
 export function assertOfferFor(address, resource) {
-  if (!isOfferFor(address, resource)) throw new Error(`The offer is for ${resource.url}, not for ${address}`);
+  if (!isOfferFor(address, resource)) throw new Error(`The offer is for ${resource?.url ?? 'nothing'}, not for ${address}`);
 }
 
 /**
@@ -38,16 +42,15 @@ export function refuseSentOn(address, { url }) {
  */
 export function onlyOwnOffers(fetch, wallet) {
   const isZenon = ({ network }) => network.startsWith('zenon:');
-  const read = (headers, name) => (headers.has(name) ? decodeB64Json(headers.get(name)) : null);
   return async (input, init) => {
-    const reply = await fetch(input, init), offer = reply.status === 402 ? read(reply.headers, 'PAYMENT-REQUIRED') : null;
+    const reply = await fetch(input, init), offer = reply.status === 402 && reply.headers.has('PAYMENT-REQUIRED') ? readOffer(reply) : null;
     if (offer?.accepts.some(isZenon)) {
       const address = input instanceof Request ? input.url : input;
       if (isSentOn(address, reply)) refuseSentOn(address, reply);
       assertOfferFor(reply.url, offer.resource);
     }
-    if (wallet === undefined || read(reply.headers, 'PAYMENT-RESPONSE')?.success !== true) return reply;
-    const payment = read(new Headers(init?.headers ?? input.headers), 'PAYMENT-SIGNATURE');
+    if (wallet === undefined || readReceipt(reply)?.success !== true) return reply;
+    const paid = new Headers(init?.headers ?? input.headers).get('PAYMENT-SIGNATURE'), payment = paid === null ? null : decodePaymentSignatureHeader(paid);
     return payment !== null && isZenon(payment.accepted) ? watchReply(reply, () => wallet.reopen(payment)) : reply;
   };
 }

@@ -46,5 +46,31 @@ with 100 requests, and without a proof of work [from fused QSR](https://explorer
 The [record](evidence/public-testnet-2026-12-23.json) has every block and says what each payment was
 for. One person owned both sides, and test coins have no value.
 
+## The parts of the package
+
+```sh
+npm install github:edgepillar/zenon-x402-poc
+```
+
+npm writes the exact state into your `package-lock.json`, so nothing changes until you install it again.
+Each part has a name and types for TypeScript:
+
+| Name | For | What it gives |
+| --- | --- | --- |
+| `zenon-x402-poc/fetch` | Buyers | `createZenonFetch`, a `fetch` that pays |
+| `zenon-x402-poc/credit-fetch` | Buyers | `createZenonCreditFetch`, a `fetch` that buys [credits](CREDITS.md) |
+| `zenon-x402-poc/wallet` | Buyers | `openZenonWallet`, a wallet with limits for the official client |
+| `zenon-x402-poc/exact/client` | Buyers | `ExactZenonScheme` for the official client |
+| `zenon-x402-poc/offers` | Buyers | `onlyOwnOffers` for the official `fetch` wrapper |
+| `zenon-x402-poc/purchases` | Buyers | `readPurchases`, what a wallet has paid for |
+| `zenon-x402-poc/exact/server` | Shops | `ExactZenonServerScheme` for the official server |
+| `zenon-x402-poc/facilitator` | Shops | `createZenonFacilitator`, and the scheme for a facilitator that you already have |
+| `zenon-x402-poc/paid-replies` | Shops | `PaidReplies` and `acceptUsedPayments`, for replies that get lost |
+| `zenon-x402-poc/credits` | Shops | `X402Credits`, many requests for one payment |
+| `zenon-x402-poc/node-http` | Shops | `createListener` and `takePayment`, for plain Node |
+| `zenon-x402-poc/sales` | Shops | `readSales`, what a shop has sold |
+
+The paths below `zenon-x402-poc/src/` still work for older programs. They can change at any time.
+
 One thing is missing outside of the code: a place in the specification. The
 [draft](SCHEME_EXACT_ZENON.md) is complete, but nobody has proposed it to the x402 project.

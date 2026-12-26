@@ -77,16 +77,24 @@ test('no changed payment is good for anything', { timeout: 120_000 }, async t =>
 });
 
 test('a facilitator tells a mistake of its caller from its own', async t => {
-  const server = createFacilitatorServer({ verify: async () => { throw new Error('the node is away'); } });
+  const server = createFacilitatorServer({
+    getSupported: async () => { throw new Error('no network yet'); },
+    verify: async () => { throw new Error('the node is away'); },
+    settle: async () => { throw null; },
+  });
   t.mock.method(console, 'error', () => {});
   await new Promise(resolve => { server.listen(0, '127.0.0.1', resolve); });
   t.after(() => server.close());
-  const ask = body => new Promise((resolve, reject) => {
-    const options = { host: '127.0.0.1', port: server.address().port, path: '/verify', method: 'POST', agent: false };
+  const ask = (body, path = '/verify', method = 'POST') => new Promise((resolve, reject) => {
+    const options = { host: '127.0.0.1', port: server.address().port, path, method, agent: false };
     request(options, reply => resolve(reply.resume().statusCode)).once('error', reject).end(body);
   });
   for (const body of ['', 'null', '1', '[]', '{}', '{"paymentPayload":{}}', '{"paymentPayload":{},"paymentRequirements":[]}', '{"paymentPayload":null,"paymentRequirements":{}}']) {
     assert.equal(await ask(body), 400, body);
   }
-  assert.equal(await ask('{"paymentPayload":{},"paymentRequirements":{}}'), 500);
+  const empty = '{"paymentPayload":{},"paymentRequirements":{}}';
+  assert.equal(await ask(' '.repeat(65_536) + empty), 413);
+  // None of these ends the server.
+  assert.deepEqual([await ask('', '/supported', 'GET'), await ask(empty, '/settle'), await ask(empty)], [500, 500, 500]);
+  assert.deepEqual([await ask('', '/settle', 'GET'), await ask(empty, '/other')], [404, 404]);
 });

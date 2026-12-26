@@ -33,9 +33,9 @@ import { AgentEvent, DefaultRequestHandler, InMemoryTaskStore } from '@a2a-js/sd
 import { UserBuilder, agentCardHandler, jsonRpcHandler } from '@a2a-js/sdk/server/express';
 import { x402ResourceServer } from '@x402/core/server';
 import express from 'express';
-import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
-import { acceptUsedPayments } from 'zenon-x402-poc/src/x402-paid-replies.js';
-import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
+import { acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
+import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
 
 const AGENT = 'https://agent.example';
 const payments = new x402ResourceServer(acceptUsedPayments(createZenonFacilitator()))
@@ -119,8 +119,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Message } from '@a2a-js/sdk';
 import { ClientFactory, ServiceParameters, withA2AExtensions } from '@a2a-js/sdk/client';
 import { x402Client } from '@x402/core/client';
-import { ExactZenonScheme } from 'zenon-x402-poc/src/x402-exact-zenon-client-scheme.js';
-import { openZenonWallet } from 'zenon-x402-poc/src/zenon-wallet.js';
+import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
+import { openZenonWallet } from 'zenon-x402-poc/wallet';
 
 const AGENT = 'https://agent.example';
 const network = 'zenon:testnet', asset = 'zts1znnxxxxxxxxxxxxx9z4ulx';

@@ -439,8 +439,30 @@ node, in seven minutes. Every purchase was paid once. After the first minutes, t
 of a buyer no longer grew. The shop keeps about 6 KB in three small files for each payment.
 
 **A request ends when its program says so.** A `fetch` with a `signal` went on until its payment was
-signed, which can take a while without fused QSR. It now ends at once. The next request to the same
-address uses the payment that was on its way.
+signed, which can take a while without fused QSR. It now ends at once, also while it waits three seconds
+to send the payment again. The next request to the same address uses the payment that was on its way.
+
+**A strange shop costs no more than one payment.** A review of the code listed faults, and we tried each of
+them. A buyer of credits kept whatever the seller called a credit, and it then failed for ever. A seller who
+said of each new credit that it is already used up got the whole limit of the day with one request. A receipt
+that said nothing, such as `null`, left its payment open, and the next purchase had to wait. With the official
+`fetch` wrapper, an unreadable receipt even cost the reply that was already paid. Now the wallet asks the
+network about such a payment, only a credit that works is kept, and a new one counts as unused. A
+[test](../test/strange-shops.test.mjs) lets thousands of shops answer something strange at random. None of
+them gets a second payment, and an offer that nobody can read is refused with a sentence.
+
+**A power cut costs no sale.** The run command of the prepaid provider notes which payment it serves. If the
+power failed in this moment, the file could stay empty, and the paid sale did not open again. The buyer had
+the same weakness with its copy of the offer. Both files are now complete or not there. The words of a new
+wallet are on the disk before its address is shown.
+
+**A used payment counts again only on Zenon.** A shop that keeps its replies lets a buyer send the same
+payment again. Other networks use the same name, `duplicate_settlement`, for a payment that comes twice. In
+a shop that also takes Solana, such a payment would have counted as a new one.
+
+**One bad answer does not end a shop.** If the program of a seller gave a reply without a status, or with a
+header that nobody can send, the whole server ended. The facilitator command had the same weakness while it
+listed what it supports. Both now answer with 500 and go on.
 
 **Everything may break at once.** Four buyers bought at a shop while answers of the node got lost,
 connections ended in the middle, momentums came late, the node forgot payments that no momentum had yet,

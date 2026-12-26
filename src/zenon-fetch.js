@@ -7,7 +7,10 @@ import { assertOfferFor, isSentOn, refuseSentOn } from './offered-address.js';
 import { isUndecided } from './stored-zenon-payments.js';
 import { watchReply } from './watched-reply.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
+import { readOffer, readReceipt } from './x402-headers.js';
 import { openZenonWallet } from './zenon-wallet.js';
+
+export { readReceipt };
 
 const NETWORK = 'zenon:testnet';
 const PAUSE_MS = 3_000;
@@ -102,13 +105,6 @@ export function createFetchFor(wallet, limits) {
     try { return client.getPaymentRequiredResponse(name => headers.get(name)).error; } catch { return undefined; }
   }
 
-  function readOffer({ headers }) {
-    let offer = null;
-    try { offer = client.getPaymentRequiredResponse(name => headers.get(name)); } catch { /* The next line says it. */ }
-    if (typeof offer?.resource?.url !== 'string') throw new Error('The shop wants a payment, but nobody can read its offer');
-    return offer;
-  }
-
   /**
    * `signal` is the one of the caller. That of a `Request` only follows it, and Node.js forgets to do that
    * once nobody needs the request any more. A caller would then wait for ever for a reply that stopped.
@@ -134,7 +130,10 @@ export function createFetchFor(wallet, limits) {
         throw error;
       });
       if (reply !== null) {
-        const { settleResponse } = await client.processPaymentResult(payment, name => reply.headers.get(name), reply.status);
+        // The official client also takes a receipt that says nothing. Then only the network knows the outcome.
+        const hidden = readReceipt(reply) === null ? 'PAYMENT-RESPONSE' : null;
+        const getHeader = name => (name === hidden ? null : reply.headers.get(name));
+        const { settleResponse } = await client.processPaymentResult(payment, getHeader, reply.status);
         const isReplaced = wallet.isReplaced(payment), reason = reasonOf(reply, settleResponse);
         const isUnclear = settleResponse === undefined ? NO_ANSWER.includes(reason) : reason !== undefined && isUndecided(reason);
         const isOpen = reason === 'settlement_pending' || (isUnclear && performance.now() < from + NODE_MS);
@@ -144,7 +143,8 @@ export function createFetchFor(wallet, limits) {
         discard(reply);
         if (isReplaced) return buy(request, signal, deadline);
       }
-      await sleep(PAUSE_MS);
+      // If the request ends meanwhile, the next one fails at once.
+      await sleep(PAUSE_MS, undefined, { signal }).catch(() => {});
     }
   }
 

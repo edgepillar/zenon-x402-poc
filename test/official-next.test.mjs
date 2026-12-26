@@ -17,7 +17,7 @@ const FOLDER = join(ROOT, 'test-support', 'official-next'), PACKAGES = join(FOLD
 
 /** The build has no wallet, so the route opens it when it needs it. */
 const buyerRoute = url => `
-import { createZenonFetch } from 'zenon-x402-poc/src/zenon-fetch.js';
+import { createZenonFetch } from 'zenon-x402-poc/fetch';
 let pay;
 export async function GET() {
   pay ??= createZenonFetch({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: { payment: '100000' } } });
@@ -46,6 +46,8 @@ test('a server with Next sells and buys for ZNN', {
   rmSync(installed);
   for (const name of ['package.json', 'src']) cpSync(join(ROOT, name), join(installed, name), { recursive: true });
   symlinkSync(join(ROOT, 'node_modules'), join(installed, 'node_modules'));
+  // Without this file, the project would be a part of this repository, and Node.js would take its own files.
+  writeFileSync(join(project, 'package.json'), '{ "name": "shop", "private": true }');
   const programs = programsOf(PAGE, [['z1...', PAYEE], ['https://shop.example', shop]]);
   for (const name of ['report', 'buy']) mkdirSync(join(project, 'app', name), { recursive: true });
   writeFileSync(join(project, 'app/buy/route.js'), buyerRoute(`${shop}/report?day=2`));

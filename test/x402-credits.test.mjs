@@ -136,3 +136,18 @@ test('a program uses a credit like fetch, also over a bad connection', async t =
   assert.deepEqual(await ask('/report', { request: 'mine' }), [200, '2 ']);
   assert.equal(credits.open({ transaction, key, requests: 5 }).left, 3);
 });
+
+test('a credit takes the headers of its caller in every form of fetch', async t => {
+  const sent = [], pay = createCreditFetch({ privateKey, credit: transaction });
+  t.mock.method(globalThis, 'fetch', async (address, init) => {
+    const { headers } = new Request(address, init);
+    sent.push([headers.get('X-About'), headers.get('Authorization')]);
+    return new Response();
+  });
+  const about = { 'X-About': 'zenon' };
+  for (const headers of [about, new Headers(about), Object.entries(about), { ...about, authorization: 'Bearer another' }]) {
+    await pay(url, { headers, request: 'mine' });
+  }
+  const authorization = authorizeCreditRequest(privateKey, { credit: transaction, request: 'mine', url });
+  assert.deepEqual(sent, Array(4).fill(['zenon', authorization]));
+});

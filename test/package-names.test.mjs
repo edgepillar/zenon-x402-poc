@@ -1,0 +1,38 @@
+// Other projects use the parts of this package by the names in its package.json.
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import { ROOT } from '../test-support/command-lab.mjs';
+
+const { name, exports } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+const parts = Object.entries(exports).filter(([, target]) => typeof target === 'object');
+
+test('each part of the package has a name, its types and what they promise', async () => {
+  for (const [part, target] of parts) {
+    assert.deepEqual(Object.keys(target), ['types', 'default'], part);
+    const promised = [...readFileSync(join(ROOT, target.types), 'utf8').matchAll(/^export (?:class|function|const) (\w+)/gm)].map(([, word]) => word);
+    const given = await import(name + part.slice(1));
+    assert.deepEqual(promised.sort(), Object.keys(given).sort(), part);
+    // Programs from before these names keep working.
+    assert.equal(await import(`${name}/${target.default.slice(2)}`), given, part);
+  }
+});
+
+test('every module with types for other projects has a name', () => {
+  const typed = readdirSync(join(ROOT, 'src')).filter(file => file.endsWith('.d.ts')).map(file => `./src/${file}`);
+  const named = parts.map(([, { types }]) => types), internal = ['./src/service-credit-pilot-original-payment-checkpoint.d.ts'];
+  assert.deepEqual(typed.filter(file => !named.includes(file)), internal);
+});
+
+test('the guides use names that exist', () => {
+  let uses = 0;
+  for (const page of readdirSync(join(ROOT, 'docs')).filter(file => file.endsWith('.md'))) {
+    for (const [, path] of readFileSync(join(ROOT, 'docs', page), 'utf8').matchAll(/from '[^']*zenon-x402-poc\/([^']+)'/g)) {
+      uses += 1;
+      assert.equal(`./${path}` in exports || existsSync(join(ROOT, path)), true, `${page}: ${path}`);
+    }
+  }
+  assert(uses > 10);
+});

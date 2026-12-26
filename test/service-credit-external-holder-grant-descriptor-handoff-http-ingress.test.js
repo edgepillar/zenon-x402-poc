@@ -10,6 +10,7 @@ import {
   createServiceCreditExternalHolderGrantDescriptorSigningBytes,
 } from '../src/service-credit-external-holder-grant-descriptor-handoff.js';
 import { deriveServiceCreditCapabilityCommitment } from '../src/service-credit-capability.js';
+import { assertPublicNames } from '../test-support/public-names.mjs';
 
 const { createServiceCreditExternalHolderGrantDescriptorHandoffHttpIngress } = ingressModule;
 
@@ -511,7 +512,7 @@ test('the dormant ingress has no package export or active import reachability', 
   const packageJson = JSON.parse(packageText);
   assert.equal(packageText.includes(ingressName), false);
   assert.equal(packageText.includes(pilotName), false);
-  assert.equal(packageJson.exports, undefined);
+  assertPublicNames(packageJson.exports);
   assert.equal(packageJson.bin, undefined);
   for (const script of Object.values(packageJson.scripts)) {
     assert.equal(script.includes(ingressName), false);

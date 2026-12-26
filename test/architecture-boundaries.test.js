@@ -29,6 +29,7 @@ import {
   validatePaymentRequired,
   validateRequirement,
 } from '../src/x402-wire.js';
+import { assertPublicNames } from '../test-support/public-names.mjs';
 
 const PROFILE = Object.freeze({
   version: 1,
@@ -179,7 +180,7 @@ test('retained-transition inspector stays source-only and test-imported', () => 
     'test/live-evidence-reset-epoch-exact-hash-transition-inspector.test.js';
   const packageText = readFileSync(new URL('../package.json', import.meta.url), 'utf8');
   const packageJson = JSON.parse(packageText);
-  assert.equal(packageJson.exports, undefined);
+  assertPublicNames(packageJson.exports);
   assert.equal(packageJson.bin, undefined);
   assert.equal(packageText.includes(inspectorName), false);
 
@@ -433,7 +434,7 @@ test('standard buyer, server and demo entry points do not mount the opt-in servi
   }
   assert.doesNotMatch(packageText, /native\/provider-attestor|provider-attestor-release-candidate/);
   assert.equal(packageJson.bin, undefined);
-  assert.equal(packageJson.exports, undefined);
+  assertPublicNames(packageJson.exports);
 
   const sourceRoot = new URL('../src/', import.meta.url);
   const scriptEntries = ['buyer', 'server', 'demo'].map(name => {
@@ -880,7 +881,7 @@ test('fixed-POST Zenon funding HTTPS intake remains unmounted and BOUND-only', (
   assert.equal(packageText.includes(postName), false);
   assert.equal(packageText.includes(ownerName), false);
   assert.equal(packageText.includes(clientName), false);
-  assert.equal(packageJson.exports, undefined);
+  assertPublicNames(packageJson.exports);
   assert.equal(packageJson.bin, undefined);
   for (const script of Object.values(packageJson.scripts)) {
     assert.equal(script.includes(postName), false);
@@ -988,7 +989,7 @@ test('original funding delegates recovery and submission without granting replay
   const packageJson = JSON.parse(packageText);
   assert.equal(packageText.includes(storeName), false);
   assert.equal(packageText.includes(ownerName), false);
-  assert.equal(packageJson.exports, undefined);
+  assertPublicNames(packageJson.exports);
   assert.equal(packageJson.bin, undefined);
   for (const script of Object.values(packageJson.scripts)) {
     assert.equal(script.includes(storeName), false);
@@ -1360,7 +1361,7 @@ test('Zenon HTTPS operator pilot is inert, single-use, default-off, and test-imp
   );
   for (const boundaryAssertion of [
     'assert.equal(packageText.includes(pilotName), false);',
-    'assert.equal(packageJson.exports, undefined);',
+    'assertPublicNames(packageJson.exports);',
     'assert.equal(packageJson.bin, undefined);',
     'assert.equal(script.includes(pilotName), false);',
     'assert.deepEqual(ingressImporters.sort(), [pilotName]);',

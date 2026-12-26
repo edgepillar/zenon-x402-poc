@@ -15,8 +15,8 @@ Save it there as `agent-wallet.mjs`:
 ```js
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { readPurchases } from 'zenon-x402-poc/src/purchases.js';
-import { createZenonFetch } from 'zenon-x402-poc/src/zenon-fetch.js';
+import { readPurchases } from 'zenon-x402-poc/purchases';
+import { createZenonFetch, readReceipt } from 'zenon-x402-poc/fetch';
 import { z } from 'zod';
 
 // The standard output belongs to the protocol.
@@ -34,8 +34,8 @@ server.tool('fetch_and_pay', 'Asks for a web address. If it costs something, thi
   body: z.string().optional(),
 }, async ({ url, method, body }) => {
   const reply = await fetchWithPayment(url, { method, body });
-  const receipt = JSON.parse(atob(reply.headers.get('PAYMENT-RESPONSE') ?? 'e30='));
-  const payment = receipt.success ? `Paid with the transaction ${receipt.transaction}\n` : '';
+  const receipt = readReceipt(reply);
+  const payment = receipt?.success ? `Paid with the transaction ${receipt.transaction}\n` : '';
   // A long page would fill the memory of the agent.
   return show(`Status ${reply.status}\n${payment}\n${(await reply.text()).slice(0, 50_000)}`);
 });

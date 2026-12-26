@@ -3857,6 +3857,7 @@ const NODE_FAILURES = new Set([
   'observed_transaction_mismatch',
   'malformed_confirmation_detail',
   'unconfirmed_lookup_failed',
+  'malformed_unconfirmed_blocks',
   'unconfirmed_snapshot_changed',
   'incomplete_unconfirmed_snapshot',
   'too_many_unconfirmed_blocks',

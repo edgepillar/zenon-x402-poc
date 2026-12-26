@@ -37,7 +37,7 @@ const znn = amount => showCoins(amount, 'ZNN');
 
 const folder = resolve('.runtime', 'first-payment'), file = name => join(folder, name);
 mkdirSync(folder, { recursive: true, mode: 0o700 });
-if (!existsSync(file('wallet.txt'))) writeFileSync(file('wallet.txt'), ZenonTestWallet.createMnemonic(), { mode: 0o600 });
+if (!existsSync(file('wallet.txt'))) writeFileSync(file('wallet.txt'), ZenonTestWallet.createMnemonic(), { mode: 0o600, flush: true });
 const mnemonic = readFileSync(file('wallet.txt'), 'utf8').trim();
 const open = accountIndex => new ZenonTestWallet({ mnemonic, accountIndex, policy, chainProfile, rpcUrl });
 // Both belong to you: the first account buys, the second one sells.

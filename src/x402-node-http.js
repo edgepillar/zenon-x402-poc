@@ -3,25 +3,25 @@
  * use none of the frameworks with an official middleware.
  */
 
+/** Whatever is wrong with a reply shows here, before anything of it is on its way. */
+function send(response, { status, headers, type = 'application/json', body }) {
+  const content = typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body);
+  response.writeHead(status, { 'Content-Type': type, ...headers }).end(content);
+}
+
 /**
  * A request listener. `answer(request, url)` returns `{ status, headers, type, body }`. A
  * body that is neither text nor a buffer becomes JSON. A failure ends in a 500, not in the
- * end of the process.
+ * end of the process. So does a reply that nobody can send, for example without a status.
  */
 export function createListener(origin, answer) {
   return async (request, response) => {
-    let reply = { status: 400, body: { error: 'invalid_request' } };
     // A client can also send a complete address or "*". Only a path stays below our origin.
-    if (request.url.startsWith('/')) {
-      try { reply = await answer(request, new URL(origin + request.url)); }
-      catch (error) {
-        console.error(`The request failed: ${error.message}`);
-        reply = { status: 500, body: { error: 'internal_error' } };
-      }
+    if (!request.url.startsWith('/')) return send(response, { status: 400, body: { error: 'invalid_request' } });
+    try { return send(response, await answer(request, new URL(origin + request.url))); } catch (error) {
+      console.error(`The request failed: ${error?.message ?? error}`);
+      return send(response, { status: 500, body: { error: 'internal_error' } });
     }
-    const { status, headers, type = 'application/json', body } = reply;
-    response.writeHead(status, { 'Content-Type': type, ...headers });
-    response.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body));
   };
 }
 
