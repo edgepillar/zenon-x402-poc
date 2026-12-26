@@ -449,6 +449,11 @@ that said nothing, such as `null`, left its payment open, and the next purchase 
 `fetch` wrapper, an unreadable receipt even cost the reply that was already paid. Now the wallet asks the
 network about such a payment, only a credit that works is kept, and a new one counts as unused.
 
+**A power cut costs no sale.** The run command of the prepaid provider notes which payment it serves. If the
+power failed in this moment, the file could stay empty, and the paid sale did not open again. The buyer had
+the same weakness with its copy of the offer. Both files are now complete or not there. The words of a new
+wallet are on the disk before its address is shown.
+
 **A used payment counts again only on Zenon.** A shop that keeps its replies lets a buyer send the same
 payment again. Other networks use the same name, `duplicate_settlement`, for a payment that comes twice. In
 a shop that also takes Solana, such a payment would have counted as a new one.

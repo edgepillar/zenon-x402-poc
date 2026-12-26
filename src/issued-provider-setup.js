@@ -195,6 +195,6 @@ export async function setUpIssuedProvider({ directory, settings: input, chain, c
     ['provider.json', text],
     ['attestation-key.pem', attestationKey.export({ format: 'pem', type: 'pkcs8' })],
     ['offer.json', JSON.stringify(offer, null, 2)],
-  ]) writeFileSync(join(root, file), content, { mode: 0o600, flag: 'wx' });
+  ]) writeFileSync(join(root, file), content, { mode: 0o600, flag: 'wx', flush: true });
   return { directory: root, offer };
 }

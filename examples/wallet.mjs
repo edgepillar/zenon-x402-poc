@@ -41,7 +41,7 @@ function readFuse([command, value, ...rest]) {
 
 function createWallet(file) {
   const mnemonic = ZenonTestWallet.createMnemonic(), { address } = new ZenonTestWallet({ mnemonic });
-  writeFileSync(file, `# A wallet for test coins. Whoever has these words has its coins.\nZENON_MNEMONIC="${mnemonic}"\n`, { mode: 0o600, flag: 'wx' });
+  writeFileSync(file, `# A wallet for test coins. Whoever has these words has its coins.\nZENON_MNEMONIC="${mnemonic}"\n`, { mode: 0o600, flag: 'wx', flush: true });
   print(`The new wallet is in ${file}. Its address: ${address}`);
   print(`Ask ${FAUCET} for coins for this address. They count after the next start of this command with the file`);
 }
