@@ -32,7 +32,7 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
   // Dynamic Plasma starts with its lowest prices. Each entry is good from its height on.
   const prices = [{ from: PRICES_FROM, fusionPrice: LOWEST_PRICE, workPrice: LOWEST_PRICE }];
   const pricesAt = height => prices.findLast(({ from }) => from <= height);
-  let frontier = 100, forkedAfter = Infinity, balance = 2n * BigInt(amount), plasma = 84_000, held = false, refused = null;
+  let frontier = 100, forkedAfter = Infinity, balance = 2n * BigInt(amount), plasma = 84_000, held = false, refused = null, change;
   const hashOf = height => known[height] ?? sha256(`synthetic ${height > forkedAfter ? 'fork ' : ''}momentum ${height}`);
   const momentum = height => ({
     version: 1,
@@ -224,6 +224,10 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
       return null;
     },
   };
+  /** Like a real node, it answers a question that nobody can read with an error. */
+  function answerTo(method, params) {
+    try { return methods[method](params); } catch (error) { return new Error(`invalid argument: ${error.message}`); }
+  }
   function moveTo(height) {
     const news = published.filter(({ hash }) => included.get(hash) > frontier && included.get(hash) <= height);
     frontier = height;
@@ -262,6 +266,8 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     },
     /** From now on the node answers this method with an error. */
     refuse(method) { refused = method; },
+    /** From now on the node answers with `value(result, method)`. Without it, the node is honest again. */
+    distort(value) { change = value; },
     checkpoint: () => ({ height: frontier, hash: hashOf(frontier) }),
     /**
      * From here on the node follows another chain with other momentums above this height. They have the same
@@ -288,7 +294,8 @@ function createChain({ zenonChain, payee, asset, amount, dynamicPlasma, empty })
     },
     answer(text) {
       const { id, method, params = [] } = JSON.parse(text), known = Object.hasOwn(methods, method) && method !== refused;
-      const result = known ? methods[method](params) : new Error('This node has no such method');
+      const honest = known ? answerTo(method, params) : new Error('This node has no such method');
+      const result = change === undefined ? honest : change(honest, method);
       return JSON.stringify({ jsonrpc: '2.0', id, ...result instanceof Error
         ? { error: { code: known ? -32_000 : -32_601, message: result.message } } : { result } });
     },

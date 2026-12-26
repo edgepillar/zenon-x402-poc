@@ -9,12 +9,12 @@ import timers from 'node:timers/promises';
 import { onlyOwnOffers } from '../src/offered-address.js';
 import { createFetchFor } from '../src/zenon-fetch.js';
 import { asset, network } from '../test-support/command-lab.mjs';
+import { JUNK, createDice } from '../test-support/strange.mjs';
 import { PAYEE } from '../test-support/workspace.mjs';
 
 const ROUNDS = 3_000, LONGEST_MS = 11 * 60_000, url = 'https://shop.example/paid';
 const accepted = { scheme: 'exact', network, asset, amount: '1', payTo: PAYEE, maxTimeoutSeconds: 60, extra: { paymentFlow: 'upfront' } };
 const offer = { x402Version: 2, resource: { url }, accepts: [accepted] }, good = { success: true, transaction: 'a', network };
-const JUNK = [null, 0, 1, -1, '', 'text', '\0', true, [], [null], {}, { a: null }, 'constructor', '__proto__'];
 const REASONS = [
   'settlement_pending', 'insufficient_funds', 'duplicate_settlement', 'unexpected_settle_error', 'unexpected_verify_error', 'fetch failed',
   'invalid_exact_zenon_chain_state', 'x'.repeat(3_000), ...JUNK,
@@ -26,28 +26,7 @@ const SENTENCES = [
   /^No payment requirements with a recognized paymentFlow/, /^No client registered for x402 version/,
 ];
 
-/** The same numbers again for the same seed. */
-function createDice(seed) {
-  const roll = () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let mixed = Math.imul(seed ^ (seed >>> 15), seed | 1);
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
-  };
-  return { roll, pick: list => list[Math.floor(roll() * list.length)] };
-}
-
-function createShop({ roll, pick }) {
-  /** Changes or removes one value somewhere. */
-  function spoil(value) {
-    const copy = structuredClone(value), places = [];
-    const walk = node => { for (const key of Object.keys(node)) { places.push([node, key]); if (typeof node[key] === 'object') walk(node[key]); } };
-    walk(copy);
-    const [node, key] = pick(places);
-    if (roll() < 0.3) delete node[key];
-    else node[key] = pick(JUNK);
-    return copy;
-  }
+function createShop({ roll, pick, spoil }) {
   function encode(value) {
     const text = Buffer.from(JSON.stringify(value)).toString('base64');
     return pick([text, text, text, text.replace(/=+$/, ''), 'junk!', '', 'bm90IEpTT04=']);

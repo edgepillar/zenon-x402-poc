@@ -30,7 +30,7 @@ export async function openShop(t, { day = '3', settings } = {}) {
   return {
     ...lab, folder, wallet, openWallet,
     pay: name => wallet.createPaymentPayload(offerFor(name)),
-    verify: payment => facilitator.verify(payment, accepted),
-    settle: payment => facilitator.settle(payment, accepted),
+    verify: payment => facilitator.verify(payment, payment.accepted),
+    settle: payment => facilitator.settle(payment, payment.accepted),
   };
 }
