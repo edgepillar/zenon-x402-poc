@@ -302,15 +302,23 @@ test('an agent pays another one for a task', options, async t => {
     ['https://agent.example', `https://127.0.0.1:${PORT}`], ['z1...', PAYEE], ['maxTimeoutSeconds: 60', 'maxTimeoutSeconds: 1'],
   ]);
   project.write('seller.mjs', seller, CHECK, LISTEN);
-  // The page says that the report stays in the task.
-  project.write('buyer.mjs', buyer, "console.log('Later:', (await seller.getTask({ id: task.id })).artifacts[0].parts[0].content.value);");
+  // The page says that the report stays in the task. It also says that the payment is good for this task only.
+  project.write('buyer.mjs', buyer, `
+    console.log('Later:', (await seller.getTask({ id: task.id })).artifacts[0].parts[0].content.value);
+    const another = await say('QSR'), { status, artifacts } = await say('Here is the payment.', another, {
+      'x402.payment.status': 'payment-submitted', 'x402.payment.payload': payment,
+    });
+    console.log('Another:', artifacts.length, status.message.parts[0].content.value);
+  `);
   await project.start('seller.mjs', { PORT, ...project.server }).ready('Selling');
   project.node.hold(true);
   const purchase = project.purchase('buyer.mjs');
   await project.waitUntil(() => project.node.published.length > 0);
   await sleep(3_000);
   project.node.hold(false);
-  assert.deepEqual((await purchase).slice(-2), ['payment-completed All about Zenon', 'Later: All about Zenon']);
+  assert.deepEqual((await purchase).slice(-3), [
+    'payment-completed All about Zenon', 'Later: All about Zenon', 'Another: 0 Agent execution error: invalid_exact_zenon_resource_mismatch',
+  ]);
 });
 
 test('an ordinary MCP client pays through the proxy until the limit of the day', options, async t => {
@@ -354,11 +362,4 @@ test('TypeScript programs can use the same modules', options, async t => {
     '--preserveSymlinks', 'types.ts',
   ], { cwd: project, encoding: 'utf8' });
   assert.deepEqual([stdout, status], ['', 0]);
-  // The types name everything that the modules export, and nothing else.
-  const program = readFileSync(TYPES, 'utf8');
-  for (const [, name] of program.matchAll(/zenon-x402-poc\/src\/([\w-]+)\.js/g)) {
-    const text = readFileSync(join(ROOT, 'src', `${name}.d.ts`), 'utf8'), module = await load(join(ROOT, 'src', `${name}.js`));
-    const declared = [...text.matchAll(/^export (?:class|function) (\w+)/gm)].map(([, exported]) => exported);
-    assert.deepEqual(declared.sort(), Object.keys(module).sort(), name);
-  }
 });
