@@ -23,19 +23,28 @@ test('one command pays in every way', {
   copyFileSync(server.TLS_KEY_FILE, join(first, 'tls-key.pem'));
   const [payer, seller] = [0, 1].map(index => sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(index).getAddress().toString());
 
-  // Without coins, a way fails with a reason that does not name a folder of this computer.
-  const poor = start(SCRIPT, ['1'], {}), lines = [];
-  for await (const line of poor.lines) lines.push(line);
-  assert.equal(await poor.exit, 1);
-  assert.equal(lines.some(line => line.startsWith('   Failed: The wallet does not have enough coins')), true, lines.join('\n'));
-  assert.match(lines.at(-1), /^0 of 1 ways worked/);
-
-  node.give(payer, '1000000000');
-  node.give(payer, '10000000000', sdk.QSR_ZTS.toString());
-
   // The network adds momentums by itself.
   const clock = setInterval(() => node.advance(1), 500);
   t.after(() => clearInterval(clock));
+  const fails = async (...ways) => {
+    const poor = start(SCRIPT, ways, {}), lines = [];
+    for await (const line of poor.lines) lines.push(line);
+    assert.equal(await poor.exit, 1);
+    return lines;
+  };
+  // Without coins, for example after a reset, it tries nothing.
+  const [, stopped, , none] = await fails();
+  assert.match(stopped, /^Stopped: The wallet has no test coins, .* Run "node examples\/first-payment\.mjs"/);
+  assert.match(none, /^0 of 0 ways worked/);
+  // The coins for one payment are enough for one way. The next one fails with a reason that does not name a
+  // folder of this computer.
+  node.give(payer, '100000');
+  const lines = await fails('1', '2');
+  assert.equal(lines.some(line => line.startsWith('   Failed: The wallet does not have enough coins')), true, lines.join('\n'));
+  assert.match(lines.at(-1), /^1 of 2 ways worked/);
+
+  node.give(payer, '1000000000');
+  node.give(payer, '10000000000', sdk.QSR_ZTS.toString());
   const output = await start(SCRIPT, [], { HOME: process.env.HOME }).output(line => t.diagnostic(line));
   const runs = join(directory, '.runtime', 'public-testnet'), last = readdirSync(runs).sort().at(-1);
   const { ways, payTo } = JSON.parse(readFileSync(join(runs, last, 'results.json'), 'utf8'));
@@ -45,7 +54,7 @@ test('one command pays in every way', {
   const skipped = ways.flatMap(({ skipped: reason = [] }) => reason);
   assert.deepEqual(skipped.filter(reason => !/is not (installed|downloaded)|needs Node\.js 24/.test(reason)), []);
   assert.match(output.at(-1), new RegExp(`^${ways.length - skipped.length} of ${ways.length - skipped.length} ways worked`));
-  // The record has every payment on the network.
+  // The record has every payment on the network. The seller has also received the one from before.
   const recorded = new Set(ways.flatMap(({ transactions = [] }) => transactions.map(({ hash }) => hash)));
   const sales = node.published.filter(({ toAddress }) => toAddress === seller);
   assert.deepEqual([...recorded].sort(), sales.map(({ hash }) => hash).sort());

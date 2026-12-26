@@ -76,10 +76,13 @@ const OFFICIAL = [
   ['No network/scheme registered for x402 version: 2', 'The shop makes no offer that this wallet can pay'],
 ];
 
+/** The official `fetch` and axios wrappers put this in front of our message and drop the rest of the error. */
+const WRAPPED = /^Failed to create payment payload: /;
+
 /** One sentence about a usual problem, or null. */
 export function explainFailure(error) {
   for (let cause = error; cause != null; cause = cause.cause ?? cause.errors?.[0]) {
-    const sentence = SENTENCES.get(cause.code) ?? SENTENCES.get(cause.message)
+    const sentence = SENTENCES.get(cause.code) ?? SENTENCES.get(String(cause.message).replace(WRAPPED, ''))
       ?? OFFICIAL.find(([start]) => String(cause.message).startsWith(start))?.[1]
       // The SDK gives this name to an answer of the node.
       ?? (cause.name === 'ZnnClientException' ? `The Zenon node refused a question: ${plainText(cause.message)}` : undefined);

@@ -35,6 +35,7 @@ test('a usual problem gets a sentence, also deep inside of other errors', () => 
   assert.match(explainFailure(new Error('All payment requirements were rejected by spendControls: only ...')), /^This wallet has no limit/);
   assert.match(explainFailure(new Error('No network/scheme registered for x402 version: 2 which ...')), /^The shop makes no offer/);
   assert.equal(explainFailure(Object.assign(new Error('no such method'), { name: 'ZnnClientException', code: -32_601 })), 'The Zenon node refused a question: no such method');
+  assert.match(explainFailure(new Error('Failed to create payment payload: insufficient_payer_balance')), /^The wallet does not have enough coins/);
   for (const error of [undefined, null, new Error('something else'), { code: 'constructor' }]) assert.equal(explainFailure(error), null);
 });
 
