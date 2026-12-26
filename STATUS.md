@@ -64,39 +64,17 @@ and which faults were found on the way.
 
 ## Hosted runs and evidence
 
-**All 44 installed runtime tests passed on [ee747dc7](https://github.com/edgepillar/zenon-x402-poc/commit/ee747dc7ca40c8694c75c93b9ec717501123951e).**
-The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51071263454/job/157692157207)
-enabled all eight options. Both roles reported `READY`. All 404 selected
+**All 44 installed runtime tests passed on [985b913b](https://github.com/edgepillar/zenon-x402-poc/commit/985b913bc5e799bcde3e0305907cdd91128f28b5).**
+The [manual Ubuntu run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/51932003278/job/160562913406) of
+26 December 2026 enabled all eight options. Both roles reported `READY`. All 404 selected
 package files matched before and after the 17 official x402 mock cases
 and 27 synthetic Zenon funding cases. These included payer recovery,
-SQLite reopen and loopback HTTPS replay. See the [run evidence](docs/linux-acceptance/hosted.md#installed-runtime-on-ee747dc7).
+SQLite reopen and loopback HTTPS replay. See the [run evidence](docs/linux-acceptance/hosted.md#installed-runtime-on-985b913b).
 G1 still requires one grant, 100 distinct requests, exact replay and
 recovery of the same results in a fresh process.
 
-**The [second hosted runtime attempt](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50749382311/attempts/1)
-failed in the Zenon funding step on [8f4d6f31](https://github.com/edgepillar/zenon-x402-poc/commit/8f4d6f314da30a0ed9f3e79aa64333b513b545b6).**
-With all eight options enabled, both roles reported `READY`. The installed
-SDK and other export checks, application probes, startup refusal checks
-and all **17 official x402 mock interop cases** passed. The last suite
-started was payer recovery. The job never verified the 27 funding cases
-as a group. Both final integrity checks passed. The original cause remains unknown.
-
-**The [first hosted runtime attempt](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50727604745/attempts/1)
-failed during SDK import on [86508443](https://github.com/edgepillar/zenon-x402-poc/commit/865084436bc0d6c99ee79dfeb30b59e1974dc39c).**
-Both roles reported `READY`. The export probe stopped at `load-sdk` with
-an unknown cause. All eight options were selected and **0 of 44 installed
-test cases ran**. The package recheck and final checkout check passed.
-
-**Manual package admission passed on [81e64bd5](https://github.com/edgepillar/zenon-x402-poc/commit/81e64bd5dbc7960752f891ef8f394d9281d5376d).**
-The [hosted run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50726099381/attempts/1)
-installed 112 packages and matched 404 files against both catalogs. The buyer
-and provider each reported `READY`. The installation recheck and final Git
-checkout check passed. The job linked installed sources without evaluating
-them. This run selected admission only.
-
-The [earlier run](https://github.com/edgepillar/zenon-x402-poc/actions/runs/50719193504/attempts/1)
-on [01c64020](https://github.com/edgepillar/zenon-x402-poc/commit/01c6402059b237c0895b08fccae40f5bca2cf97b)
-passed the package and role checks but failed at the final checkout check.
+The [record of the hosted runs](docs/linux-acceptance/hosted.md#hosted-package-admission) also has the
+earlier ones, with the first admission on 81e64bd5 and two failed attempts of 21 December 2026.
 
 | Lane | Published scope and acceptance boundary |
 | --- | --- |
