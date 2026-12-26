@@ -447,7 +447,9 @@ them. A buyer of credits kept whatever the seller called a credit, and it then f
 said of each new credit that it is already used up got the whole limit of the day with one request. A receipt
 that said nothing, such as `null`, left its payment open, and the next purchase had to wait. With the official
 `fetch` wrapper, an unreadable receipt even cost the reply that was already paid. Now the wallet asks the
-network about such a payment, only a credit that works is kept, and a new one counts as unused.
+network about such a payment, only a credit that works is kept, and a new one counts as unused. A
+[test](../test/strange-shops.test.mjs) lets thousands of shops answer something strange at random. None of
+them gets a second payment, and an offer that nobody can read is refused with a sentence.
 
 **A power cut costs no sale.** The run command of the prepaid provider notes which payment it serves. If the
 power failed in this moment, the file could stay empty, and the paid sale did not open again. The buyer had

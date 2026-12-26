@@ -5,8 +5,9 @@ import { sha256Hex } from './canonical.js';
 import { explainFailure } from './explain-failure.js';
 import { assertOfferFor, isSentOn, refuseSentOn } from './offered-address.js';
 import { isUndecided } from './stored-zenon-payments.js';
-import { readReceipt, watchReply } from './watched-reply.js';
+import { watchReply } from './watched-reply.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
+import { readOffer, readReceipt } from './x402-headers.js';
 import { openZenonWallet } from './zenon-wallet.js';
 
 export { readReceipt };
@@ -102,13 +103,6 @@ export function createFetchFor(wallet, limits) {
   function reasonOf({ status, headers }, receipt) {
     if (receipt !== undefined || status !== 402) return receipt?.errorReason;
     try { return client.getPaymentRequiredResponse(name => headers.get(name)).error; } catch { return undefined; }
-  }
-
-  function readOffer({ headers }) {
-    let offer = null;
-    try { offer = client.getPaymentRequiredResponse(name => headers.get(name)); } catch { /* The next line says it. */ }
-    if (typeof offer?.resource?.url !== 'string') throw new Error('The shop wants a payment, but nobody can read its offer');
-    return offer;
   }
 
   /**
