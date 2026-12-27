@@ -24,6 +24,8 @@ export interface PracticeNetwork {
 /** Starts a Zenon network that exists only on this computer, for tests and for practice. */
 export function startPracticeNetwork(options?: {
   port?: number;
+  /** One second by default. The real network needs ten. */
+  momentumSeconds?: number;
   saved?: object;
   onPayment?: (payment: PracticePayment) => void;
 }): Promise<PracticeNetwork>;
