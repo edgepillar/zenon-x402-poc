@@ -562,3 +562,8 @@ the provider command on a synthetic node.
 **The guides work with npm 12.** The newest npm no longer takes packages from GitHub by itself. Everybody who had
 followed its advice to update got `EALLOWGIT` from the first command of each guide. The commands now
 [allow it](X402_SUPPORT.md#the-parts-of-the-package) for this one package.
+
+**A shop runs on a server.** The guides ended with a shop in a terminal. [A new page](SHOP_ON_A_SERVER.md) runs it in
+containers or as a service of Linux, with a certificate from Caddy, and GitHub does the same after every change. The
+facilitator only listened on 127.0.0.1, so a shop in Python or Go in another container could not reach it. It now has a
+setting for that.

@@ -148,7 +148,8 @@ Your program needs the settings of the public testnet. This writes them into a f
 node node_modules/zenon-x402-poc/examples/settings.mjs .env
 ```
 
-The [example](../examples/official-server.mjs) shows a plain Node server without a framework.
+The [example](../examples/official-server.mjs) shows a plain Node server without a framework. If your
+shop is ready, [another page](SHOP_ON_A_SERVER.md) shows how to run it on a server.
 
 - **Price.** Name the token and its atomic units, for example
   `{ amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' }` for 0.001 ZNN. A price
@@ -299,8 +300,8 @@ facilitator. They have to share its folder, `.runtime/facilitator` or the one th
 `folder`. A payment that reaches two copies at the same moment then still succeeds only once.
 They also have to share the files of `PaidReplies` and [`X402Credits`](CREDITS.md), if you use
 them. If two copies get the same request at the same moment, both do the work. It still counts
-once, and the buyer gets the same reply from both. In containers, all of this needs a common
-volume.
+once, and the buyer gets the same reply from both. [In containers](SHOP_ON_A_SERVER.md), all of this
+needs a common volume.
 
 Servers on several computers have no common folder. They need one facilitator that runs on its
 own, and they cannot use `PaidReplies` or `X402Credits` together. Servers in
@@ -312,14 +313,14 @@ node node_modules/zenon-x402-poc/src/facilitator-cli.js
 ```
 
 It answers `GET /supported`, `POST /verify` and `POST /settle` as the x402 specification
-describes. `FACILITATOR_PORT` changes its port, 8403. In your servers, replace
-`createZenonFacilitator()` by `new HTTPFacilitatorClient({ url, timeoutMs })` from
-`@x402/core/server`. Let `timeoutMs` be about 30 seconds longer than the `maxTimeoutSeconds` of
-your offers.
+describes. `FACILITATOR_PORT` changes its port, 8403, and `FACILITATOR_HOST` the address on which it
+listens, 127.0.0.1. In your servers, replace `createZenonFacilitator()` by
+`new HTTPFacilitatorClient({ url, timeoutMs })` from `@x402/core/server`. Let `timeoutMs` be about 30
+seconds longer than the `maxTimeoutSeconds` of your offers.
 
-It listens on 127.0.0.1 without authentication. For servers on other computers, put a proxy with
-TLS and a password in front of it. The official client sends the password if you pass it as
-`createAuthHeaders`.
+It has no authentication. For servers on other computers, put a proxy with TLS and a password in
+front of it. For those in [other containers](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go), it can listen on
+their network. The official client sends the password if you pass it as `createAuthHeaders`.
 
 ## What the test shows
 

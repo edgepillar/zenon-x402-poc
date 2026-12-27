@@ -13,10 +13,11 @@ import { PAYEE } from './workspace.mjs';
 export const UNUSUAL_TEXT = 'Rapport d\u2019\u00e9t\u00e9 <\u5e02\u5834> & \u043e\u0442\u0447\u0451\u0442 "\u{1f600}"';
 
 /**
- * Buys the report of a shop in another language with the official client. The payment is good
- * for this address only, and only once. The shop may still be starting.
+ * Buys the report of a shop with the official client. The payment is good for this address only, and
+ * only once, unless the shop `keepsReplies`. The shop may still be starting. Returns a function that
+ * sends the same payment again and checks the answer.
  */
-export async function buyReport({ directory, node, settings, tls, waitUntil }, url, price) {
+export async function buyReport({ directory, node, settings, tls, waitUntil }, url, price, { keepsReplies = false } = {}) {
   const ask = (address, headers = {}) => new Promise((resolve, reject) => {
     get(address, { ca: tls.cert, headers }, resolve).once('error', reject);
   });
@@ -31,7 +32,8 @@ export async function buyReport({ directory, node, settings, tls, waitUntil }, u
   let unpaid;
   await waitUntil(async () => {
     unpaid = await ask(url).catch(() => undefined);
-    return unpaid !== undefined;
+    // A proxy says 502 as long as its shop does not answer.
+    return ![undefined, 502].includes(unpaid?.statusCode);
   });
   const offer = client.getPaymentRequiredResponse(headerOf(unpaid)), before = node.published.length;
   // Flask shows the letters of an address instead of their codes. It is the same address.
@@ -48,6 +50,12 @@ export async function buyReport({ directory, node, settings, tls, waitUntil }, u
   const paid = node.published.slice(before).map(({ hash, toAddress, amount }) => [hash, toAddress, amount]);
   assert.deepEqual(paid, [[transaction, PAYEE, price]]);
 
-  const again = await ask(url, payment);
-  assert.deepEqual([again.statusCode, client.getPaymentSettleResponse(headerOf(again)).errorReason], [402, 'duplicate_settlement']);
+  async function repeat() {
+    const count = node.published.length, again = await ask(url, payment), { errorReason } = client.getPaymentSettleResponse(headerOf(again));
+    assert.deepEqual([again.statusCode, errorReason], keepsReplies ? [200, undefined] : [402, 'duplicate_settlement']);
+    if (keepsReplies) assert.deepEqual(await json(again), { report: '...' });
+    assert.equal(node.published.length, count);
+  }
+  if (!keepsReplies) await repeat();
+  return repeat;
 }
