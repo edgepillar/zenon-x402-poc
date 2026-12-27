@@ -30,6 +30,8 @@ get free test coins. This one writes the settings into a file for `node --env-fi
 node node_modules/zenon-x402-poc/examples/settings.mjs .env
 ```
 
+You can also [practice without coins](PRACTICE_NETWORK.md) first, on a network that exists only on your computer.
+
 - **Limits.** The wallet never spends more than `limits` allows, in atomic units: here
   0.001 ZNN for one payment and 0.01 ZNN in 24 hours. It refuses every token without an
   entry. A payment that the seller refused counts too, because the seller could still send

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 /** The parts for other projects. Everything else in `src` is internal, also what is only an experiment. */
 const PUBLIC = [
-  'offered-address', 'purchases', 'sales', 'x402-credits', 'x402-exact-zenon-client-scheme', 'x402-exact-zenon-server-scheme',
+  'offered-address', 'practice-network', 'purchases', 'sales', 'x402-credits', 'x402-exact-zenon-client-scheme', 'x402-exact-zenon-server-scheme',
   'x402-node-http', 'x402-paid-replies', 'x402-paywall', 'zenon-credit-fetch', 'zenon-facilitator', 'zenon-fetch', 'zenon-wallet',
 ];
 

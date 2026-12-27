@@ -119,9 +119,9 @@ test('the wallet lists what it has paid for', async t => {
     await sleep(5); // The list has the order of the outcomes.
     return payment;
   };
-  const { accepted: { asset, payTo } } = await pay('first', '5', { success: true });
+  const { accepted: { asset, payTo, extra: { zenonChain: { genesisMomentumHash: genesis } } } } = await pay('first', '5', { success: true });
   const purchase = (number, name, amount, outcome) => ({
-    url: `${url}/${name}`, description: name, amount, asset, payTo, transaction: String(number).padStart(64, '0'), ...outcome,
+    url: `${url}/${name}`, description: name, amount, asset, payTo, transaction: String(number).padStart(64, '0'), genesis, ...outcome,
   });
   const list = () => readPurchases(folder).map(({ at, ...rest }) => {
     assert.equal(Math.abs(Date.now() - Date.parse(at)) < 60_000, true);

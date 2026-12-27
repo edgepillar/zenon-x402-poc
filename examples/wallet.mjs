@@ -20,10 +20,12 @@ import { readPurchases } from '../src/purchases.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 import { ZenonTestWallet, showAmount, showCoins } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
+import { PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 
 const ENOUGH = 12; // The Plasma of one payment at the lowest price.
 const AT_ONCE = 50; // If the command stops, the network has the transfers so far.
+const CURRENT = PUBLIC_TESTNET_EPOCHS.at(-1).chainProfile.genesisMomentumHash;
 const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/', FAUCET = 'https://faucet.zenonhub.io/';
 
 // The SDK writes a few lines for each connection. Only our own lines matter here.
@@ -48,11 +50,12 @@ function createWallet(file) {
 
 function showPurchases(folder) {
   const sums = { paid: new Map(), open: new Map() };
-  for (const { at, outcome, reason, url, description, amount, asset, transaction } of readPurchases(folder)) {
+  for (const { at, outcome, reason, url, description, amount, asset, transaction, genesis } of readPurchases(folder)) {
     const time = new Date(at).toLocaleString('sv'), why = reason === undefined ? '' : `: ${plainText(reason)}`;
     print(`${time}  ${outcome} ${showAmount(amount, asset)} for ${plainText(url)}${why}`);
     if (description) print(`  ${plainText(description)}`);
-    if (outcome === 'paid') print(`  ${EXPLORER}${transaction}`);
+    // The explorer knows only the current network, and not one from before a reset or one for practice.
+    if (outcome === 'paid') print(`  ${genesis === CURRENT ? EXPLORER : 'Transaction '}${transaction}`);
     sums[outcome]?.set(asset, (sums[outcome].get(asset) ?? 0n) + BigInt(amount));
   }
   const show = sum => [...sum].map(([asset, amount]) => showAmount(amount, asset)).join(', ');

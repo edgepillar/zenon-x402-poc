@@ -588,3 +588,8 @@ to the limits. Somebody who opened a paid page through it in a browser would hav
 **Shops and buyers run with Bun and Deno.** Bun already ran them, but nobody had tried it. With Deno, every program ended with
 advice about its network settings, because the check of these settings did not take the environment of Deno.
 [Both](X402_SUPPORT.md#with-bun-or-deno) now run the tests that start programs, after every change.
+
+**A shop can be tried without coins.** The only way to try one was the public testnet, with a wallet, a faucet with a check
+for people, and ten seconds for each payment. A test of somebody's own shop could not do that at all.
+[A practice network](PRACTICE_NETWORK.md) now runs on one computer, with a wallet that has coins and with the rules of the
+real network. It is the network that the tests of this repository have used all along.

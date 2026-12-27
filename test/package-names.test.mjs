@@ -1,7 +1,7 @@
 // Other projects use the parts of this package by the names in its package.json.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import test from 'node:test';
 
 import { ROOT } from '../test-support/command-lab.mjs';
@@ -24,6 +24,16 @@ test('every module with types for other projects has a name', () => {
   const typed = readdirSync(join(ROOT, 'src')).filter(file => file.endsWith('.d.ts')).map(file => `./src/${file}`);
   const named = parts.map(([, { types }]) => types), internal = ['./src/service-credit-pilot-original-payment-checkpoint.d.ts'];
   assert.deepEqual(typed.filter(file => !named.includes(file)), internal);
+});
+
+// The tests run in the repository, where every file exists. npm installs only `src`, `examples` and the guides.
+test('the parts and the examples need no file that npm leaves out', () => {
+  const files = new Set([...parts.map(([, target]) => join(ROOT, target.default)), ...readdirSync(join(ROOT, 'examples')).map(file => join(ROOT, 'examples', file))]);
+  for (const file of files) {
+    for (const [, path] of readFileSync(file, 'utf8').matchAll(/(?:\bfrom |\bimport |\bimport\()'(\.[^']+)'/g)) files.add(join(dirname(file), path));
+  }
+  assert(files.size > 50);
+  assert.deepEqual([...files].map(file => relative(ROOT, file)).filter(file => !/^(?:src|examples)\b/.test(file)), []);
 });
 
 test('the guides use names that exist', () => {
