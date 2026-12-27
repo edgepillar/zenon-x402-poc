@@ -5,7 +5,8 @@
 //
 // The limits are in atomic units: 100000 is 0.001 ZNN. The settings and the wallet are those of
 // `npm run buyer`. The proxy writes its address into `.runtime/paying-proxy.txt`. Put it in
-// front of the address of the seller. See docs/OFFICIAL_X402_CLIENT.md.
+// front of the address of the seller. It listens only for programs of this computer, unless
+// `PAYING_PROXY_HOST` names another address. See docs/OFFICIAL_X402_CLIENT.md.
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -25,7 +26,7 @@ const without = (headers, ...names) => [...headers].filter(([name]) => !CONNECTI
 
 explainFailures();
 loadDotEnv();
-const [payment, day] = process.argv.slice(2), port = envInt('PAYING_PROXY_PORT', 8405);
+const [payment, day] = process.argv.slice(2), port = envInt('PAYING_PROXY_PORT', 8405), host = process.env.PAYING_PROXY_HOST || '127.0.0.1';
 if (![payment, day].every(limit => /^\d+$/.test(limit))) {
   console.error('Usage: node examples/paying-proxy.mjs <limit for one payment> <limit for 24 hours>');
   process.exit(1);
@@ -35,7 +36,7 @@ const pay = createZenonFetch({ limits: { [await resolveZenonAsset(process.env.ZE
 // Whoever knows the address can spend, up to the limits. Pages in a browser can also reach this
 // computer, so they must not be able to guess it. It stays the same after a restart.
 const known = existsSync(FILE) ? /[0-9a-f]{32}/.exec(readFileSync(FILE, 'utf8')) : null;
-const path = `/${known?.[0] ?? randomBytes(16).toString('hex')}/`, address = `http://127.0.0.1:${port}${path}`;
+const path = `/${known?.[0] ?? randomBytes(16).toString('hex')}/`, address = `http://${host}:${port}${path}`;
 
 const answer = (response, status, error) => response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error }));
 
@@ -61,7 +62,7 @@ const server = createServer(async (request, response) => {
     return answer(response, 502, message);
   }
 });
-server.listen(port, '127.0.0.1', () => {
+server.listen(port, host, () => {
   mkdirSync('.runtime', { recursive: true, mode: 0o700 });
   writeFileSync(FILE, `${address}\n`, { mode: 0o600 });
   console.log(`Paying at ${address}`);

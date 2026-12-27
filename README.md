@@ -40,6 +40,9 @@ The mock demo shows the HTTP 402 challenge, a mock settlement, and the protected
 response in one process. It uses a local fetch adapter and requires no package
 installation, wallet, listener, or network connection.
 
+For a whole purchase, with signed blocks, a shop with HTTPS and a wallet with limits, use the
+[practice network](docs/PRACTICE_NETWORK.md). It needs no coins either.
+
 For the separate prepaid credit example, use `npm run --silent demo:service-credit`.
 It demonstrates three unique requests and exact replay against a mock grant.
 

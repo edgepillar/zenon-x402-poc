@@ -22,7 +22,7 @@ worked on the network before, [three days earlier](evidence/public-testnet-2026-
 | Shops in Go | [Yes](GO_X402_SERVER.md) | Test, [paid](evidence/public-testnet-2026-12-26.json#L959) |
 | Buyers with `fetch` | [Yes](OFFICIAL_X402_CLIENT.md) | Test, paid ([ours](evidence/public-testnet-2026-12-26.json#L277), [official](evidence/public-testnet-2026-12-26.json#L334)) |
 | Buyers with axios | Yes, for [shops that you trust](OFFICIAL_X402_CLIENT.md#with-the-official-x402-client) | Test, [paid](evidence/public-testnet-2026-12-26.json#L391) |
-| Buyers in other languages | [Through a local proxy](OFFICIAL_X402_CLIENT.md#from-other-languages) | Test with Python, [paid](evidence/public-testnet-2026-12-26.json#L788) |
+| Buyers in other languages | [Through a local proxy](OFFICIAL_X402_CLIENT.md#from-other-languages), also [from containers](OFFICIAL_X402_CLIENT.md#from-another-container) | Test with Python, [paid](evidence/public-testnet-2026-12-26.json#L788) |
 | AI agents that buy from any shop | [Yes](AGENT_WALLET.md), with an MCP server as their wallet | Test, [paid](evidence/public-testnet-2026-12-26.json#L619) |
 | Paid tools over MCP | [Yes](PAID_MCP_TOOLS.md), also [from your server](PAID_MCP_TOOLS.md#sell-it-from-your-server) and for clients that cannot pay | Test, paid ([agent](evidence/public-testnet-2026-12-26.json#L505), [proxy](evidence/public-testnet-2026-12-26.json#L562)) |
 | Paid tasks between agents over A2A | [Yes](PAID_AGENTS.md) | Test, [paid](evidence/public-testnet-2026-12-26.json#L676) |

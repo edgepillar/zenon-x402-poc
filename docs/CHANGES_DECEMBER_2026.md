@@ -602,3 +602,7 @@ the agent and the proxy of that page also buy at an address.
 [wallet for agents](AGENT_WALLET.md) and the [proxy](PAID_MCP_TOOLS.md#let-any-mcp-client-pay) then finished the payment, and
 the reply went to nobody. The next call paid again. Now it uses the first payment. If you have saved one of these
 programs before, copy it once more.
+
+**An agent in a container can pay.** The [paying proxy](OFFICIAL_X402_CLIENT.md#from-another-container) only listened on
+127.0.0.1, so a program in another container could not reach it. It now has a setting for that, and the guide has the
+container for it.

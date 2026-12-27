@@ -78,6 +78,15 @@ test('programs in any language pay through the proxy', { timeout: 120_000 }, asy
   assert.equal(performance.now() - asked < 60_000, true, 'the payment of the first request was still locked');
   assert.equal(JSON.parse(Buffer.from(patient.headers['payment-response'], 'base64')).transaction, node.published[1].hash);
 
+  // For another container, it listens on another name. Here this name also leads to this computer.
+  const other = start('examples/paying-proxy.mjs', ['1', '2'], {
+    PAYING_PROXY_PORT: String(await freePort()), PAYING_PROXY_HOST: 'localhost', ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath,
+  }, join(directory, 'observers'));
+  await other.ready('Paying at http://localhost:');
+  const named = readFileSync(join(directory, 'observers', '.runtime', 'paying-proxy.txt'), 'utf8').trim();
+  assert.equal((await ask(`${named}https://${host}/`, { method: 'POST', body: gzipSync('') })).statusCode, 201);
+  await other.kill();
+
   // The limit and the address are still the same after a restart.
   await proxy.kill();
   await open('1', '2').ready('Paying at ');

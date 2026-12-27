@@ -100,11 +100,13 @@ async function makeFolder(lab, name) {
   return folder;
 }
 
-/** The node of the test only listens to this computer. This is a way to it for containers. */
-async function openNode(t, { settings }) {
-  const inside = Number(new URL(settings.ZENON_RPC_URL).port), way = createServer(socket => {
-    const node = connect(inside, '127.0.0.1');
-    for (const [from, to] of [[socket, node], [node, socket]]) from.on('error', () => to.destroy()).pipe(to);
+const portOf = ({ settings }) => Number(new URL(settings.ZENON_RPC_URL).port);
+
+/** The node and the shops of a test only listen to this computer. This is a way to such a port for containers. */
+async function openPort(t, inside) {
+  const way = createServer(socket => {
+    const target = connect(inside, '127.0.0.1');
+    for (const [from, to] of [[socket, target], [target, socket]]) from.on('error', () => to.destroy()).pipe(to);
   });
   await new Promise(resolve => { way.listen(0, '0.0.0.0', resolve); });
   t.after(() => way.close());
@@ -129,6 +131,13 @@ async function trustCaddy(lab, exec) {
   return { ...lab, tls: { cert } };
 }
 
+/** What a container needs for the ports of `FORWARD`. */
+const wayOut = FORWARD => ({
+  extra_hosts: ['host.docker.internal:host-gateway'],
+  environment: { NODE_OPTIONS: '--import /forward.mjs', FORWARD },
+  volumes: [`${join(ROOT, 'test-support', 'forward.mjs')}:/forward.mjs:ro`],
+});
+
 /**
  * Sells with the containers of the page. `usesNode` is the one with the facilitator, and `change` can
  * take other services. Another program can use the ports 80 and 443 of this computer.
@@ -137,15 +146,7 @@ async function withContainers(t, lab, folder, usesNode, sell, change = compose =
   const [http, https] = [await freePort(), await freePort()];
   const [compose, services] = parts('yaml', ['shop.example', 'localhost'], ['"80:80"', `"${http}:80"`], ['"443:443"', `"${https}:443"`]);
   writeFileSync(join(folder, 'compose.yaml'), change(compose, services));
-  writeFileSync(join(folder, 'compose.override.yaml'), JSON.stringify({
-    services: {
-      [usesNode]: {
-        extra_hosts: ['host.docker.internal:host-gateway'],
-        environment: { NODE_OPTIONS: '--import /forward.mjs', FORWARD: await openNode(t, lab) },
-        volumes: [`${join(ROOT, 'test-support', 'forward.mjs')}:/forward.mjs:ro`],
-      },
-    },
-  }));
+  writeFileSync(join(folder, 'compose.override.yaml'), JSON.stringify({ services: { [usesNode]: wayOut(await openPort(t, portOf(lab))) } }));
   const docker = (...args) => run('docker', ['compose', ...args], { cwd: folder });
   // The folder has to exist until the containers have gone.
   await until(() => docker('down', '--volumes', '--timeout', '1'), () => docker('logs'), async () => {
@@ -217,5 +218,32 @@ testOnServer('the shop of the page runs as a service', async t => {
     await sudo('systemctl', 'kill', '--signal', 'KILL', 'shop');
     await assert.rejects(repeat());
     await lab.waitUntil(() => repeat().then(() => true, () => false));
+  });
+});
+
+testOnServer('an agent in a container pays through the proxy in another one', async t => {
+  const lab = await createLab(t), folder = await makeFolder(lab, 'agent'), PORT = await freePort(), page = 'OFFICIAL_X402_CLIENT.md';
+  const shop = `https://127.0.0.1:${PORT}/paid`;
+  await lab.start('examples/official-server.mjs', [], { PORT: String(PORT), ...lab.server }).ready('Selling ');
+  writeFileSync(join(folder, 'network.env'), envFile(lab.settings));
+  writeFileSync(join(folder, 'wallet.env'), `ZENON_MNEMONIC="${mnemonic}"\n`);
+  writeFileSync(join(folder, 'wallet.Dockerfile'), programsOf(page, [], 'dockerfile')[0]);
+  writeFileSync(join(folder, 'compose.yaml'), programsOf(page, [], 'yaml')[0]);
+  // The agent is the program of the page. It starts once.
+  writeFileSync(join(folder, 'agent.py'), programsOf(page, [['.runtime/', '/payments/'], ['https://seller.example/report', shop]], 'python')[0]);
+  writeFileSync(join(folder, 'Dockerfile'), 'FROM python:3.13-slim\nCOPY agent.py /\nCMD ["python", "/agent.py"]\n');
+  // The user of the container can read it.
+  writeFileSync(join(folder, 'shop-cert.pem'), lab.tls.cert);
+  const { volumes, environment, ...way } = wayOut(`${await openPort(t, portOf(lab))},${await openPort(t, PORT)}`);
+  writeFileSync(join(folder, 'compose.override.yaml'), JSON.stringify({ services: { wallet: {
+    ...way, environment: { ...environment, NODE_EXTRA_CA_CERTS: '/tls-cert.pem' }, volumes: [...volumes, './shop-cert.pem:/tls-cert.pem:ro'],
+  } } }));
+  const docker = (...args) => run('docker', ['compose', ...args], { cwd: folder });
+  await until(() => docker('down', '--volumes', '--timeout', '1'), () => docker('logs'), async () => {
+    await docker('build');
+    await docker('up', '--detach', 'wallet');
+    await lab.waitUntil(async () => (await docker('logs', 'wallet')).includes('Paying at http://wallet:8405/'));
+    assert.equal(JSON.parse(await docker('run', '--rm', 'agent')).message, 'Paid with Zenon');
+    assert.equal(lab.node.published.length, 1);
   });
 });
