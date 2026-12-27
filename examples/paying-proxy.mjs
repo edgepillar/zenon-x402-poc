@@ -37,12 +37,16 @@ const pay = createZenonFetch({ limits: { [await resolveZenonAsset(process.env.ZE
 const known = existsSync(FILE) ? /[0-9a-f]{32}/.exec(readFileSync(FILE, 'utf8')) : null;
 const path = `/${known?.[0] ?? randomBytes(16).toString('hex')}/`, address = `http://127.0.0.1:${port}${path}`;
 
+const answer = (response, status, error) => response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error }));
+
 const server = createServer(async (request, response) => {
   const { method, url } = request, gone = new AbortController();
   // If the program gives up, its payment waits for the next request to the same address.
   response.once('close', () => gone.abort());
   try {
     if (!url.startsWith(path)) return response.writeHead(404).end();
+    // Only browsers send this. A page that came through the proxy would know its address and could spend.
+    if (request.headers['sec-fetch-site'] !== undefined) return answer(response, 403, 'This proxy only pays for programs, not for a browser');
     const reply = await pay(url.slice(path.length), {
       method, headers: without(Object.entries(request.headers), 'host', 'accept-encoding'), signal: gone.signal,
       body: ['GET', 'HEAD'].includes(method) ? undefined : await buffer(request),
@@ -54,7 +58,7 @@ const server = createServer(async (request, response) => {
     if (response.headersSent || gone.signal.aborted) return response.destroy();
     const message = explainFailure(error) ?? error.message;
     console.error(`${url.slice(path.length)}: ${message}`);
-    return response.writeHead(502, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: message }));
+    return answer(response, 502, message);
   }
 });
 server.listen(port, '127.0.0.1', () => {

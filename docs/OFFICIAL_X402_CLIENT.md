@@ -141,7 +141,8 @@ back with the receipt in its `PAYMENT-RESPONSE` header. If the proxy cannot pay,
 - **Time.** A payment can take a minute or more. If your program gives up earlier, the payment
   waits for its next request to the same address.
 - **Secret.** Whoever knows the address of the proxy can spend up to the limits. The random part
-  in it keeps web pages in your browser from guessing it.
+  in it keeps web pages in your browser from guessing it. The proxy also refuses every browser, because a
+  page that came through it could read this address.
 
 ## With the official x402 client
 

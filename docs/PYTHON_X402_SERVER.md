@@ -103,6 +103,9 @@ can be a Python program too. It pays [through a proxy](OFFICIAL_X402_CLIENT.md#f
 - **Next to USDC.** Give the server both facilitators and both schemes, as in
   [this shop](OFFICIAL_X402_SERVER.md#next-to-usdc).
 - **On a server.** [This page](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go) runs the shop with FastAPI in containers.
+- **People with a browser.** They see a page of the official package for wallets of Ethereum, which cannot pay in
+  ZNN. Give the route a page of your own, for example
+  `"custom_paywall_html": "<h1>My report</h1><p>0.001 ZNN, for programs and AI agents</p>"`.
 - **Status 500.** The offer has a mistake. The log says which one.
 - **Lost replies.** A payment succeeds once. A buyer who lost the reply and sends the same
   payment again gets 402 with the reason `duplicate_settlement`. Keep your replies by the hash of

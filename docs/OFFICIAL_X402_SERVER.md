@@ -49,6 +49,7 @@ The official middlewares take this server object, for example with Express:
 ```js
 import express from 'express';
 import { paymentMiddleware } from '@x402/express';
+import { zenonPaywall } from 'zenon-x402-poc/paywall';
 
 const app = express();
 app.use(paymentMiddleware({
@@ -58,7 +59,7 @@ app.use(paymentMiddleware({
       price: { amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
     },
   },
-}, server));
+}, server, undefined, zenonPaywall));
 app.get('/report', (request, response) => { response.json({ report: '...' }); });
 ```
 
@@ -179,6 +180,12 @@ shop is ready, [another page](SHOP_ON_A_SERVER.md) shows how to run it on a serv
   For a test wallet without an app, [one command](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet)
   does it.
 - **Time.** `maxTimeoutSeconds` can be 300 at most for an offer in ZNN.
+- **People with a browser.** A browser cannot pay. `zenonPaywall` is the page that somebody sees who
+  opens your address in one: what it costs, and that a program or an AI agent can buy it. Without it, the
+  official server shows a note for you as the developer. The adapters for Hono, Fastify and Next.js take it in
+  the same place, and a plain Node server with `registerPaywallProvider`, as in the
+  [example](../examples/official-server.mjs). Next to the wallets of `@x402/paywall`, add it to
+  `createPaywall()` with `withNetwork(zenonPaywall)`.
 - **Extensions.** Extensions of x402, for example the directory Bazaar, payment identifiers or
   signed receipts, work as on other networks.
 - **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price

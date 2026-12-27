@@ -15,6 +15,7 @@ import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
 import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
 import { createListener, takePayment } from 'zenon-x402-poc/node-http';
 import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
+import { zenonPaywall } from 'zenon-x402-poc/paywall';
 import { createZenonCreditFetch } from 'zenon-x402-poc/credit-fetch';
 import { createZenonFacilitator, createZenonFacilitatorScheme } from 'zenon-x402-poc/facilitator';
 import { createZenonFetch, readReceipt, type Receipt } from 'zenon-x402-poc/fetch';
@@ -44,6 +45,7 @@ const server = new x402ResourceServer([facilitator, another]).register(network, 
 const shop = new x402HTTPResourceServer(server, {
   'GET /report': { accepts: { scheme: 'exact', network, payTo: 'z1', price: { amount: '100000', asset: ZNN } } },
 });
+shop.registerPaywallProvider(zenonPaywall);
 const replies = new PaidReplies('replies.sqlite'), credits = new X402Credits('credits.sqlite');
 createServer(createListener('https://seller.example', async (request, url) => {
   const { settlement, reply: refusal } = await takePayment(shop, request, url);

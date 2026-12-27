@@ -32,6 +32,7 @@ import express from 'express';
 import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
 import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
 import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
+import { zenonPaywall } from 'zenon-x402-poc/paywall';
 
 const server = new x402ResourceServer(acceptUsedPayments(createZenonFacilitator()))
   .register('zenon:testnet', new ExactZenonServerScheme());
@@ -48,7 +49,7 @@ app.use(paymentMiddleware({
       price: { amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
     },
   },
-}, server));
+}, server, undefined, zenonPaywall));
 app.get('/report', async (request, response) => {
   const { payload } = decodePaymentSignatureHeader(request.get('PAYMENT-SIGNATURE'));
   const { status, type, body } = await replies.serve(payload.transaction.hash, () => ({
