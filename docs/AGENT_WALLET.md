@@ -21,6 +21,8 @@ import { z } from 'zod';
 
 // The standard output belongs to the protocol.
 console.log = console.error;
+// The client chooses where this program starts. The wallet and its limits always stay in this folder.
+process.chdir(import.meta.dirname);
 
 // At most 0.001 ZNN for one payment, and 0.01 ZNN in 24 hours.
 const limits = { zts1znnxxxxxxxxxxxxx9z4ulx: { payment: '100000', day: '1000000' } };
@@ -66,13 +68,14 @@ await server.connect(new StdioServerTransport());
    node --env-file=wallet.env node_modules/zenon-x402-poc/examples/wallet.mjs
    ```
 
-3. Add the program to the agent. With Claude Code:
+3. Add the program to the agent, for example to Claude Code. It then has the wallet in every folder.
 
    ```sh
-   claude mcp add zenon-wallet -- node --env-file=network.env --env-file=wallet.env agent-wallet.mjs
+   claude mcp add --scope user zenon-wallet -- node --env-file="$PWD/network.env" --env-file="$PWD/wallet.env" "$PWD/agent-wallet.mjs"
    ```
 
-   Other programs that speak MCP take the same command in their settings.
+   Other programs that speak MCP take the same command in their settings. Write the whole paths there in
+   the place of `$PWD`, because these programs start their tools in a folder of their own.
 
 Now ask the agent for something that costs money, for example "What does
 https://seller.example/report say?" The [page for sellers](OFFICIAL_X402_SERVER.md) shows how to make
@@ -90,10 +93,10 @@ such a shop.
   most 100000, and nothing is paid.
 - **Time.** A payment takes ten seconds or more. If the agent gives up earlier, its next request to
   the same address uses the same payment.
-- **Several sessions.** Each session of an agent starts its own copy of the program. In the same
-  folder, the copies take turns with the wallet and share its limits.
+- **Several sessions.** Each session of an agent starts its own copy of the program. The copies take
+  turns with the wallet and share its limits, wherever the agents work.
 - **What it bought.** Ask the agent, or run
-  `node node_modules/zenon-x402-poc/examples/wallet.mjs purchases` in the same folder.
+  `node node_modules/zenon-x402-poc/examples/wallet.mjs purchases` in the folder of the program.
 
 Tools that cost money themselves are another matter. [This page](PAID_MCP_TOOLS.md) shows how to
 sell and buy them.

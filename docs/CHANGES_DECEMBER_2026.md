@@ -567,3 +567,8 @@ followed its advice to update got `EALLOWGIT` from the first command of each gui
 containers or as a service of Linux, with a certificate from Caddy, and GitHub does the same after every change. The
 facilitator only listened on 127.0.0.1, so a shop in Python or Go in another container could not reach it. It now has a
 setting for that.
+
+**The limits of an agent's wallet hold everywhere.** A program that speaks MCP starts its tools where it likes. The
+[wallet for agents](AGENT_WALLET.md) and the [proxy for MCP clients](PAID_MCP_TOOLS.md#let-any-mcp-client-pay) kept their
+payments in that folder, so an agent that worked in another folder could spend the limit of the day once more. Both now
+always use their own folder. If you have saved one of them before, add the line with `process.chdir`.

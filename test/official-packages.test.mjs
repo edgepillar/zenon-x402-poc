@@ -260,17 +260,22 @@ test('an agent with a wallet buys from a shop', options, async t => {
   project.write('shop.mjs', server, app, LISTEN);
   await project.start('shop.mjs', { PORT, ...project.server }).ready('Selling');
   project.write('agent-wallet.mjs', program);
-  const client = new Client({ name: 'agent', version: '1.0.0' }), disturbances = [];
-  client.onerror = error => { disturbances.push(error.message); };
-  t.after(() => client.close());
-  await client.connect(new StdioClientTransport({
-    command: process.execPath, args: ['--env-file=network.env', 'agent-wallet.mjs'], cwd: project.folder,
-    env: { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }, stderr: 'ignore',
-  }));
-  const call = async (name, input) => {
-    const { content: [{ text }], isError = false } = await client.callTool({ name, arguments: input });
-    return [text, isError];
-  };
+  const disturbances = [];
+  /** An agent that works in this folder. It chooses where its tools start. */
+  async function openAgent(cwd) {
+    const client = new Client({ name: 'agent', version: '1.0.0' });
+    client.onerror = error => { disturbances.push(error.message); };
+    t.after(() => client.close());
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [`--env-file=${join(project.folder, 'network.env')}`, join(project.folder, 'agent-wallet.mjs')], cwd,
+      env: { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }, stderr: 'ignore',
+    }));
+    return async (name, input) => {
+      const { content: [{ text }], isError = false } = await client.callTool({ name, arguments: input });
+      return [text, isError];
+    };
+  }
+  const call = await openAgent(project.folder);
   const url = `https://127.0.0.1:${PORT}/report`;
   assert.deepEqual(JSON.parse((await call('list_purchases'))[0]), []);
   assert.match((await call('fetch_and_pay', { url: `https://127.0.0.1:${PORT}/nothing` }))[0], /^Status 404\n\n/);
@@ -283,9 +288,13 @@ test('an agent with a wallet buys from a shop', options, async t => {
 
   // The wallet allows ten of these purchases a day. The agent learns why the next one fails.
   for (let index = 0; index < 9; index += 1) assert.match((await call('fetch_and_pay', { url }))[0], /^Status 200\nPaid /);
-  assert.deepEqual(await call('fetch_and_pay', { url }), [
-    'The price is 100000, and 1000000 of the 1000000 for 24 hours are already spent or reserved', true,
-  ]);
+  const limit = ['The price is 100000, and 1000000 of the 1000000 for 24 hours are already spent or reserved', true];
+  assert.deepEqual(await call('fetch_and_pay', { url }), limit);
+  // An agent in another folder has the same wallet with the same limits.
+  const elsewhere = await openAgent(project.directory);
+  assert.deepEqual(await elsewhere('fetch_and_pay', { url }), limit);
+  assert.equal(JSON.parse((await elsewhere('list_purchases'))[0]).length, 10);
+  assert.equal(existsSync(join(project.directory, '.runtime')), false);
   assert.equal((await call('fetch_and_pay', { url: url.replace('https', 'http') }))[1], true);
   assert.equal(project.node.published.length, 10);
   assert.deepEqual(disturbances, []);
@@ -332,7 +341,10 @@ test('an ordinary MCP client pays through the proxy until the limit of the day',
   client.onerror = error => { disturbances.push(error.message); };
   t.after(() => client.close());
   await client.connect(new StdioClientTransport({
-    command: process.execPath, args: ['proxy.mjs', process.execPath, '--env-file=network.env', 'tools.mjs'], cwd: project.folder,
+    command: process.execPath,
+    args: [join(project.folder, 'proxy.mjs'), process.execPath, `--env-file=${join(project.folder, 'network.env')}`, join(project.folder, 'tools.mjs')],
+    // The client works in another folder.
+    cwd: project.directory,
     env: { ...project.settings, ZENON_MNEMONIC: mnemonic }, stderr: 'ignore',
   }));
   assert.deepEqual((await client.listTools()).tools.map(({ name }) => name), ['report']);
@@ -342,6 +354,7 @@ test('an ordinary MCP client pays through the proxy until the limit of the day',
   assert.deepEqual(replies.map(([, receipt]) => receipt).sort(), project.node.published.map(({ hash }) => `Paid with ${hash}`).sort());
   await assert.rejects(call('three'), /The price is 100000, and 200000 of the 200000 for 24 hours are already spent or reserved/);
   assert.equal(project.node.published.length, 2);
+  assert.equal(existsSync(join(project.directory, '.runtime')), false);
   // Nothing but the protocol comes through the pipe.
   assert.deepEqual(disturbances, []);
 
