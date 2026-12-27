@@ -123,7 +123,7 @@ function readTls({ TLS_CERT_FILE: cert, TLS_KEY_FILE: key }) {
 }
 
 export async function prepareServerCli({
-  env = process.env,
+  env = { ...process.env },
   loadRuntime = loadServerRuntime,
 } = {}) {
   const { mode, operatorTrust } = selectOperatorTrustedCliExecution(env);
@@ -156,7 +156,7 @@ export async function prepareServerCli({
 }
 
 export async function runServerCli({
-  env = process.env,
+  env,
   loadRuntime,
   onOperatorTrustWarning = warning => writeSync(2, `${warning}\n`),
   onOutput = (...args) => console.log(...args),
@@ -164,6 +164,8 @@ export async function runServerCli({
 } = {}) {
   const { loadDotEnv } = await import('./env.js');
   loadDotEnv();
+  // The checks take only a plain object. In Deno, `process.env` is none.
+  env ??= { ...process.env };
 
   const { app, mode, operatorTrust, requirement } = await prepareServerCli({
     env,

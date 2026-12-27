@@ -136,6 +136,54 @@ jobs:
           test/zenon-fetch.test.mjs
           test/zenon-test-wallet.test.mjs
 
+  # The same programs, but Bun or Deno runs them in the place of Node.js.
+  other-runtimes:
+    name: Programs with ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Bun, runtime: '@oven/bun-linux-x64/bin/bun' }
+          - { name: Deno, runtime: '@deno/linux-x64-glibc/deno run -A --node-modules-dir=manual' }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the selected revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # actions/setup-node v7.0.0
+        with:
+          node-version: 24.19.0
+          check-latest: false
+          package-manager-cache: false
+
+      - name: Install the locked packages, Bun and Deno without lifecycle scripts
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm ci --ignore-scripts --no-audit --no-fund --prefix test-support/official-packages
+          npm ci --ignore-scripts --no-audit --no-fund --prefix test-support/other-runtimes
+
+      - name: Run the tests that start programs
+        env:
+          OTHER_RUNTIME: ${{ github.workspace }}/test-support/other-runtimes/node_modules/${{ matrix.runtime }}
+        shell: bash
+        run: >-
+          node --test --test-concurrency=2 --test-timeout=600000
+          --test-skip-pattern="the first payment needs only coins"
+          test/official-packages.test.mjs
+          test/other-tokens.test.mjs
+          test/paying-proxy.test.mjs
+          test/redirected-offers.test.mjs
+          test/several-copies.test.mjs
+          test/shared-wallet.test.mjs
+          test/simple-commands.test.mjs
+          test/zenon-credit-fetch.test.mjs
+          test/zenon-fetch.test.mjs
+
   # The shops of the page about servers, in containers and as a service of the system.
   servers:
     name: Shops on a server

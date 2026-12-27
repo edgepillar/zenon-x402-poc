@@ -26,7 +26,11 @@ for (const [url, init] of JSON.parse(process.argv[2])) {
   try {
     const reply = await pay(url, init.abort ? { signal: AbortSignal.timeout(init.abort) } : init);
     console.log('RESULT', JSON.stringify([reply.status, await reply.text()]));
-  } catch (error) { console.log('RESULT', JSON.stringify([error.name, error.message, ...typeof error.code === 'string' ? [error.code] : []])); }
+  } catch (error) {
+    // Node.js, Bun and Deno have other words for their own errors.
+    const isOwn = ['TypeError', 'TimeoutError'].includes(error.name);
+    console.log('RESULT', JSON.stringify(isOwn ? [error.name] : [error.name, error.message, ...typeof error.code === 'string' ? [error.code] : []]));
+  }
 }
 `;
 
@@ -101,7 +105,7 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
   ]), [
     [200, 'free'], [402, 'not x402'], ['Error', `The offer is for https://other.example/paid, not for ${origin}/other`],
     ['Error', `The offer is for ${origin}/other?day=2, not for ${origin}/other?day=1`],
-    [200, 'goods'], [402, ''], ['TimeoutError', 'The operation was aborted due to timeout'],
+    [200, 'goods'], [402, ''], ['TimeoutError'],
   ]);
   // The first purchase needed seven requests with the same content and the same payment.
   const [[question, first]] = payments, slow = payments.at(-1);
@@ -124,7 +128,7 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
     offer('/forgetful'), take(() => undefined), take(used), offer('/forgetful'), take(sell),
   );
   assert.deepEqual(await buy([['/broken'], ['/broken'], ['/broken'], ['/forgetful'], ['/forgetful']]), [
-    ['TypeError', 'terminated'], [200, 'goods'], [200, 'goods'], [402, ''], [200, 'goods'],
+    ['TypeError'], [200, 'goods'], [200, 'goods'], [402, ''], [200, 'goods'],
   ]);
   const names = new Map(), order = payments.slice(bought).map(([, hash]) => names.get(hash) ?? names.set(hash, names.size).get(hash));
   assert.deepEqual(order, [0, 0, 1, 2, 2, 3]);

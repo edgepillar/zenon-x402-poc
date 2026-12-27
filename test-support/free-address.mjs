@@ -23,4 +23,6 @@ export async function assertNothingIsFree({ tls }, port) {
     // It has no content, but it tells that the shop has done the work.
     if (method === 'HEAD') assert.notEqual(reply.statusCode, 200);
   }
+  // None of them has ended the shop.
+  assert.equal((await ask('GET', '/report')).statusCode, 402);
 }

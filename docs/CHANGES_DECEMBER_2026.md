@@ -584,3 +584,7 @@ no way to pay in ZNN. In Python and Go it even asked for a wallet of Ethereum. S
 
 **The paying proxy refuses browsers.** Whoever knows [its address](OFFICIAL_X402_CLIENT.md#from-other-languages) can spend up
 to the limits. Somebody who opened a paid page through it in a browser would have shown this address to the page.
+
+**Shops and buyers run with Bun and Deno.** Bun already ran them, but nobody had tried it. With Deno, every program ended with
+advice about its network settings, because the check of these settings did not take the environment of Deno.
+[Both](X402_SUPPORT.md#with-bun-or-deno) now run the tests that start programs, after every change.

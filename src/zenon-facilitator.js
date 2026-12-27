@@ -18,7 +18,8 @@ import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-e
 export function createZenonFacilitatorScheme({
   environment = process.env, folder = resolve('.runtime', 'facilitator'), onProblem,
 } = {}) {
-  const { chainProfile, policy, rpcUrl, warning } = selectOperatorTrustedExecutionPolicy(environment);
+  // The check takes only a plain object. In Deno, `process.env` is none.
+  const { chainProfile, policy, rpcUrl, warning } = selectOperatorTrustedExecutionPolicy({ ...environment });
   process.emitWarning(warning.replace(/^Warning: /, ''));
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const directory = realpathSync(folder);

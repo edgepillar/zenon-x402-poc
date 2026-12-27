@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "description": "Other programs than Node.js that run the shops and buyers of a test",
+  "dependencies": {
+    "bun": "1.5.0",
+    "deno": "2.9.10"
+  }
+}
