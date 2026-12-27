@@ -1,6 +1,6 @@
 // Runs the shops of docs/SHOP_ON_A_SERVER.md as they stand there. The first test only needs the official
 // packages. The others install this repository from GitHub, start containers and add a service to the
-// system. They run if SHOP_PACKAGE says what npm has to install, as the job "Shops on a server" does.
+// system. They only exist if SHOP_PACKAGE says what npm has to install, as the job "Shops on a server" does.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -17,7 +17,7 @@ import { PAYEE, freePort } from '../test-support/workspace.mjs';
 const PAGE = 'SHOP_ON_A_SERVER.md', PRICE = '100000', { SHOP_PACKAGE } = process.env;
 const PACKAGES = join(ROOT, 'test-support', 'official-packages', 'node_modules');
 const SOLD = /0\.001 ZNN from 1 payment of 1 buyer$/m, SALES = 'node_modules/zenon-x402-poc/examples/sales.mjs';
-const onServer = { timeout: 240_000, skip: SHOP_PACKAGE === undefined && 'This changes the computer. See the first lines' };
+const testOnServer = SHOP_PACKAGE === undefined ? () => {} : (name, work) => test(name, { timeout: 240_000 }, work);
 
 const parts = (language, ...values) => programsOf(PAGE, values, language);
 const [program] = parts('js', ['z1...', PAYEE]);
@@ -139,7 +139,7 @@ async function withContainers(t, lab, folder, usesNode, sell, change = compose =
   });
 }
 
-test('the shop of the page runs in containers', onServer, async t => {
+testOnServer('the shop of the page runs in containers', async t => {
   const lab = await createLab(t), folder = await makeFolder(lab, 'shop');
   lab.node.setBalance(10n * BigInt(PRICE));
   writeFileSync(join(folder, 'Dockerfile'), parts('dockerfile')[0]);
@@ -158,7 +158,7 @@ test('the shop of the page runs in containers', onServer, async t => {
   });
 });
 
-test('the Python shop of the page runs in containers', onServer, async t => {
+testOnServer('the Python shop of the page runs in containers', async t => {
   const lab = await createLab(t), folder = await makeFolder(lab, 'python');
   lab.node.setBalance(10n * BigInt(PRICE));
   const [forNode, forPython] = parts('dockerfile'), line = 'COPY shop.mjs ./\n';
@@ -175,7 +175,7 @@ test('the Python shop of the page runs in containers', onServer, async t => {
   }, (compose, services) => compose.replace(/^services:\n {2}shop:\n[\s\S]*?(?=^ {2}caddy:)/m, services));
 });
 
-test('the shop of the page runs as a service', onServer, async t => {
+testOnServer('the shop of the page runs as a service', async t => {
   const lab = await createLab(t), folder = await makeFolder(lab, 'service'), sudo = (...args) => run('sudo', args);
   lab.node.setBalance(10n * BigInt(PRICE));
   await sudo('ln', '-sf', process.execPath, '/usr/bin/node');
