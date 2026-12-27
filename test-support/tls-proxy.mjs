@@ -10,7 +10,10 @@ export async function startTlsProxy(t, tls, port) {
     }, reply => {
       response.writeHead(reply.statusCode, reply.headers);
       reply.pipe(response);
-    }).once('error', () => response.destroy()));
+    }).once('error', () => {
+      if (response.headersSent) response.destroy();
+      else response.writeHead(502).end();
+    }));
   });
   await new Promise(resolve => { proxy.listen(0, '127.0.0.1', resolve); });
   t.after(() => proxy.close());

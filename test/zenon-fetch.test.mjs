@@ -82,7 +82,8 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
     () => [402, {}, 'not x402'],
     offer('/other', { url: 'https://other.example/paid' }),
     offer('/other?day=2'),
-    offer('/paid'), take(() => undefined), take(pending), ...silent.map(take), take(sell),
+    // While the shop starts again, the proxy in front of it answers.
+    offer('/paid'), take(() => undefined), take(() => [502, {}, 'Bad Gateway']), take(pending), ...silent.map(take), take(sell),
     offer('/paid'), take(() => [402, receipt({ success: false, errorReason: 'insufficient_funds' })]),
     offer('/slow', identified), ...Array(9).fill(take(pending)),
   ];
@@ -102,10 +103,10 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
     ['Error', `The offer is for ${origin}/other?day=2, not for ${origin}/other?day=1`],
     [200, 'goods'], [402, ''], ['TimeoutError', 'The operation was aborted due to timeout'],
   ]);
-  // The first purchase needed six requests with the same content and the same payment.
+  // The first purchase needed seven requests with the same content and the same payment.
   const [[question, first]] = payments, slow = payments.at(-1);
   assert.equal(question, 'a question');
-  assert.deepEqual(payments.slice(0, 6), Array(6).fill([question, first, undefined]));
+  assert.deepEqual(payments.slice(0, 7), Array(7).fill([question, first, undefined]));
   assert.equal(new Set(payments.map(([, hash]) => hash)).size, 3);
 
   // After a restart, the unfinished payment still has the same identifier.

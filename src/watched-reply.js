@@ -1,3 +1,12 @@
+/** A proxy answers like this while the shop behind it does not, for example because the shop starts again. */
+export const isWithoutShop = ({ status }) => [502, 503, 504].includes(status);
+
+/**
+ * Lets go of a reply without its content. Nobody waits for the end of this: Next.js hands out
+ * replies whose content it shares, and there it never comes.
+ */
+export function discard({ body }) { body?.cancel().catch(() => {}); }
+
 /** The same reply, but `onLost` learns it if the connection ends before the end of the content. */
 export function watchReply(reply, onLost) {
   if (reply.body === null) return reply;

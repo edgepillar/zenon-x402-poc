@@ -5,7 +5,7 @@ import { sha256Hex } from './canonical.js';
 import { explainFailure } from './explain-failure.js';
 import { assertOfferFor, isSentOn, refuseSentOn } from './offered-address.js';
 import { isUndecided } from './stored-zenon-payments.js';
-import { watchReply } from './watched-reply.js';
+import { discard, isWithoutShop, watchReply } from './watched-reply.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
 import { readOffer, readReceipt } from './x402-headers.js';
 import { openZenonWallet } from './zenon-wallet.js';
@@ -15,7 +15,7 @@ export { readReceipt };
 const NETWORK = 'zenon:testnet';
 const PAUSE_MS = 3_000;
 const PATIENCE_MS = 10 * 60_000;
-const NODE_MS = 60_000; // For a seller whose node or facilitator does not answer.
+const NODE_MS = 60_000; // For a seller who does not answer, or whose node or facilitator does not.
 const NO_ANSWER = ['unexpected_settle_error', 'unexpected_verify_error'];
 
 /**
@@ -31,12 +31,6 @@ const PaymentIdentifier = {
     return { ...payment, extensions: { [this.key]: { info: { id } } } };
   },
 };
-
-/**
- * Lets go of a reply without its content. Nobody waits for the end of this: Next.js hands out
- * replies whose content it shares, and there it never comes.
- */
-function discard({ body }) { body?.cancel().catch(() => {}); }
 
 /** Gives a usual problem a sentence that says what to do. Its `code` stays. */
 function explain(error) {
@@ -80,8 +74,8 @@ function requestTo(shop, request) {
  *
  * Until the seller has an outcome, it sends the same payment again, for up to ten minutes:
  * after a lost connection, and while the network needs more time. If the node or the facilitator of
- * the seller does not answer, it does that for one minute. If it gives up, the payment stays in the wallet, and
- * the next request to this address uses it.
+ * the seller does not answer, or a proxy answers for the seller, it does that for one minute. If it gives up,
+ * the payment stays in the wallet, and the next request to this address uses it.
  *
  * If the content of the paid reply breaks off, reading it fails as usual. The next request to this
  * address then uses the same payment, in case the seller has kept the reply.
@@ -135,7 +129,8 @@ export function createFetchFor(wallet, limits) {
         const getHeader = name => (name === hidden ? null : reply.headers.get(name));
         const { settleResponse } = await client.processPaymentResult(payment, getHeader, reply.status);
         const isReplaced = wallet.isReplaced(payment), reason = reasonOf(reply, settleResponse);
-        const isUnclear = settleResponse === undefined ? NO_ANSWER.includes(reason) : reason !== undefined && isUndecided(reason);
+        const isUnclear = settleResponse === undefined
+          ? isWithoutShop(reply) || NO_ANSWER.includes(reason) : reason !== undefined && isUndecided(reason);
         const isOpen = reason === 'settlement_pending' || (isUnclear && performance.now() < from + NODE_MS);
         const isPaid = settleResponse?.success === true || (settleResponse === undefined && reply.ok && await wallet.delivered(payment));
         if (isPaid) return watchReply(reply, () => wallet.reopen(payment));

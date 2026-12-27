@@ -237,5 +237,6 @@ Until then the shop runs, but no payment succeeds.
 The [test](../test/shop-on-a-server.test.mjs) runs all of this after every change, on a computer of GitHub and with a
 synthetic Zenon node. The shop in a container, the one in Python and the service each sell a report through Caddy. A new
 container takes the place of the first one, and the service is killed and comes back. The buyer still gets the same
-reply. A shop that has to stop while a buyer waits for the network ends after this reply. A real name and its certificate
-are not part of the test.
+reply. A shop that has to stop while a buyer waits for the network ends after this reply. If it crashes at this moment,
+the program of the [page for buyers](OFFICIAL_X402_CLIENT.md) gets its report from the next one. A real name and its
+certificate are not part of the test.

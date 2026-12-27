@@ -124,7 +124,8 @@ test('a program uses a credit like fetch, also over a bad connection', async t =
     const reply = await credits.serve({ authorization, method, url: href, body }, async () => ({ body: `${served += 1} ${body}` }));
     // The first reply never arrives.
     if ((lost -= 1) === 0) request.socket.destroy();
-    return reply;
+    // The next request is charged. Then the shop ends, and the proxy in front of it answers.
+    return lost === -2 ? { status: 502, body: 'Bad Gateway' } : reply;
   }));
 
   const fetchWithCredit = createCreditFetch({ privateKey, credit: transaction }), ask = async (path, options) => {

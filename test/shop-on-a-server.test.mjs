@@ -7,10 +7,11 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { connect, createServer } from 'node:net';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 import { buyReport } from '../test-support/buy-report.mjs';
-import { ROOT, createLab, createProject, programsOf } from '../test-support/command-lab.mjs';
+import { ROOT, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
 
@@ -62,9 +63,24 @@ test('the shop of the page keeps its replies and stops when it is told to', {
   lab.node.hold(false);
   const repeatSecond = await sold;
   await stopped;
-  await open();
+  const next = await open();
   await repeat();
   await repeatSecond();
+
+  // The shop crashes while the program of the page for buyers waits. That gets the report from the new one.
+  const [buyer] = programsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/report', `${origin}/report`]]);
+  writeFileSync(join(project, 'buyer.mjs'), `${buyer}\nconsole.log(reply.status, await reply.text());`);
+  lab.node.hold(true);
+  const purchase = lab.start(join(project, 'buyer.mjs'), [], {
+    ...lab.settings, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath,
+  }, project).output();
+  await lab.waitUntil(() => lab.node.published.length === 3);
+  await next.kill();
+  lab.node.hold(false);
+  await sleep(1_000);
+  await open();
+  assert.equal((await purchase).at(-1), '200 {"report":"..."}');
+  assert.equal(lab.node.published.length, 3);
 });
 
 /** Runs a command and returns what it prints. If it fails, the error has all of it. */
