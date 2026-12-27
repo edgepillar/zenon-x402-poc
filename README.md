@@ -46,8 +46,9 @@ It demonstrates three unique requests and exact replay against a mock grant.
 
 ### Offline checks
 
-Start from a Git checkout with Node.js 24, npm and Python 3.10 or later
-available as `python3`. These commands work without installing dependencies.
+Start from a Git checkout with Node.js 24 or 26, npm and Python 3.10 or later
+available as `python3`. The Python of macOS is older. These commands work without
+installing dependencies.
 
 ```sh
 npm run check:baseline

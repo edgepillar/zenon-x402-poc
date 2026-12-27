@@ -886,6 +886,20 @@ def run_group(recovery, exchange):
     return {"suites": results, "dataCases": sum(results.values()), **extra}
 
 
+def read_plan():
+    """The capacity profile belongs to Node.js 24. The two groups also run with 26, and then without its plan."""
+    version = subprocess.run(("node", "--version"), cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             check=True).stdout.decode("ascii").strip().removeprefix("v")
+    major = version.split(".")[0]
+    if major not in ("24", "26"):
+        sys.exit(f"This needs Node.js 24 or 26, and here is {version}")
+    if major == "26":
+        return {"node": version, "result": "NEEDS_NODE_24"}
+    plan = receipt(("sh", "scripts/test-current.sh", "--plan"))
+    validate_plan(plan)
+    return plan
+
+
 def main():
     args = sys.argv[1:]
     if args not in ([], ["--list-suites"], ["--javascript-only"], ["--recovery-contracts"], ["--integration"],
@@ -905,9 +919,9 @@ def main():
             if os.environ["VERIFY_PR_PARENTS"] == "true":
                 source["parents"] = [os.environ["PR_BASE_REVISION"], os.environ["PR_HEAD_REVISION"]]
         stage = "capacity-plan"
-        plan = receipt(("sh", "scripts/test-current.sh", "--plan"))
-        validate_plan(plan)
+        plan = read_plan()
         if integration:
+            validate_plan(plan)
             scope = "OFFLINE_INTEGRATION"
             stage = "source-tree"
             require(selected_tree() == tree, "checkout changed before recovery")
@@ -920,7 +934,7 @@ def main():
             recovery_only = "--recovery-contracts" in args
             scope = "RECOVERY_CONTRACTS_DATA" if recovery_only else "LINUX_ACCEPTANCE_DATA"
             result = run_group(recovery_only, not args or "--with-exchange" in args)
-    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         reason = str(error) if isinstance(error, ValueError) else "producer unavailable"
         sys.exit(f"{stage} failed ({reason})")
     print(json.dumps({"scope": scope, "platform": sys.platform,

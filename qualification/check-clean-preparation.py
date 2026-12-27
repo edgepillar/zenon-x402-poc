@@ -810,6 +810,9 @@ def run_example(args, stream, mark_stage=lambda _stage: None):
 
 
 if __name__ == "__main__":
+    # The Python of macOS is older.
+    if sys.version_info < (3, 10):
+        sys.exit("This needs Python 3.10 or later, and here is " + sys.version.split()[0])
     stages = []
     try:
         print(json.dumps(run_example(sys.argv[1:], sys.stdin.buffer, stages.append)))
