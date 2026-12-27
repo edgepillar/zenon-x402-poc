@@ -1,11 +1,14 @@
 import { createHash, createPublicKey, randomUUID, sign, verify } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { inTransaction, openSharedDatabase } from './shared-database.js';
+import { discard, isWithoutShop } from './watched-reply.js';
 
 const SPKI_ED25519_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const KEY = /^[\w-]{43}$/;
 const AUTHORIZATION = /^Credits ([0-9a-f]{64})\.([\w-]{1,64})\.([\w-]{86})$/;
 const TYPE = 'application/json';
+const PAUSE_MS = 3_000, TRIES = 6;
 
 const refuse = (status, error) => ({ status, type: TYPE, body: Buffer.from(JSON.stringify({ error })) });
 
@@ -23,14 +26,21 @@ export function authorizeCreditRequest(privateKey, { credit, request, method = '
 
 /**
  * A `fetch` that pays with a credit. After a lost connection it sends the same request once
- * more, which costs nothing. Pass your own `request` id to repeat a request later.
+ * more, which costs nothing. While a proxy answers for a seller who starts again, it does that for up to
+ * 15 seconds. Pass your own `request` id to repeat a request later.
  */
 export function createCreditFetch({ privateKey, credit }) {
   return async (url, { method = 'GET', body, headers, request = randomUUID(), ...options } = {}) => {
     const all = new Headers(headers);
     all.set('Authorization', authorizeCreditRequest(privateKey, { credit, request, method, url, body }));
     const send = () => fetch(url, { ...options, method, body, headers: all });
-    return send().catch(send);
+    for (let left = TRIES; ; left -= 1) {
+      const reply = await send().catch(send);
+      if (left === 1 || !isWithoutShop(reply)) return reply;
+      discard(reply);
+      // If the request ends meanwhile, the next one fails at once.
+      await sleep(PAUSE_MS, undefined, { signal: options.signal ?? undefined }).catch(() => {});
+    }
   };
 }
 

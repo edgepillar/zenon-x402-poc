@@ -572,3 +572,8 @@ setting for that.
 [wallet for agents](AGENT_WALLET.md) and the [proxy for MCP clients](PAID_MCP_TOOLS.md#let-any-mcp-client-pay) kept their
 payments in that folder, so an agent that worked in another folder could spend the limit of the day once more. Both now
 always use their own folder. If you have saved one of them before, add the line with `process.chdir`.
+
+**A buyer waits for a shop that starts again.** Behind a proxy, a shop that is away does not mean a lost connection. The
+proxy answers with 502, and a program that had just paid gave up with it. It now sends the same payment again for up to a
+minute. A request with [credits](CREDITS.md) had the same problem: whoever repeated it could pay for it twice. It is now
+repeated as the same request, which counts once.

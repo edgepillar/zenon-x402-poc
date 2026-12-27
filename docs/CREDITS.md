@@ -60,7 +60,8 @@ settings are those of the [page for buyers](OFFICIAL_X402_CLIENT.md).
   the method, the address and the body.
 - **Counting.** The seller charges each id once. If a reply is lost, the buyer sends the
   same request again and gets the same reply. If the seller failed, the repeated request
-  runs again and costs nothing.
+  runs again and costs nothing. While the seller starts again behind a proxy, which then says 502,
+  503 or 504, the buyer repeats its request for up to 15 seconds.
 - **Lost purchases.** If the reply to the payment is lost, the buyer sends the same payment
   again. It opens the same credit, never a second one. The buyer of this repository also does that
   after a restart, if it had paid but had not yet kept the credit.
