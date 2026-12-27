@@ -252,6 +252,12 @@ the connection at the first payment. It now knows both kinds. All other tests pa
 change, and GitHub now runs them with both versions. Two files stay with the version of their records, 24.19.0. The
 retained records of the product are still from Node.js 24.
 
+**The commands of the start page say what they need.** We ran them in a fresh copy with a current Node.js and the
+Python of macOS. `npm test` ended with `RUNTIME_NOT_SELECTED`, because it belongs to records of exactly Node.js
+24.19.0. It now names this version and the command that runs all tests. The two groups of offline checks also run
+with Node.js 26, without the plan of that record. With a Python before 3.10, the example of the start page ended
+with a word that said nothing, and now it names the version that it needs.
+
 **A trial says in its record why it stopped.** `scripts/try-public-testnet.mjs` now writes the sentence and the names
 of the error into `results.json`, also if it stops before the first payment.
 

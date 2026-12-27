@@ -1,6 +1,19 @@
 #!/bin/sh
 set -eu
 
+# These controls belong to records of one version of Node.js. Say so before they refuse another one.
+version=$(node --version)
+case "${1-}:$version" in
+  --plan:v24.* | :v24.19.0) ;;
+  --plan:*)
+    echo "This plan belongs to Node.js 24, and here is $version." >&2
+    exit 1 ;;
+  :*)
+    echo "npm test runs recorded controls, which need exactly Node.js 24.19.0, and here is $version." >&2
+    echo "To run all tests with Node.js 24 or 26: npm ci --ignore-scripts, then node scripts/run-tests.mjs" >&2
+    exit 1 ;;
+esac
+
 exec node --permission \
   --allow-fs-read=./package.json \
   --allow-fs-read=./package-lock.json \
