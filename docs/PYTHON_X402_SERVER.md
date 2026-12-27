@@ -100,6 +100,7 @@ def report():
 Then [buy the report](OFFICIAL_X402_CLIENT.md) from `https://127.0.0.1:8402/report`. The buyer
 can be a Python program too. It pays [through a proxy](OFFICIAL_X402_CLIENT.md#from-other-languages).
 
+- **Without coins.** Start the facilitator in the folder of a [practice network](PRACTICE_NETWORK.md) to try the shop there.
 - **Next to USDC.** Give the server both facilitators and both schemes, as in
   [this shop](OFFICIAL_X402_SERVER.md#next-to-usdc).
 - **On a server.** [This page](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go) runs the shop with FastAPI in containers.

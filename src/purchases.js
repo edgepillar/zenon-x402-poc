@@ -56,6 +56,7 @@ export function readPurchases(folder = resolve('.runtime', 'payments')) {
     asset: accepted.asset,
     payTo: accepted.payTo,
     transaction: payload.transaction.hash,
+    genesis: accepted.extra?.zenonChain?.genesisMomentumHash,
   }));
   // A program that stopped in between has left a line and the file.
   return [...new Map(purchases.map(purchase => [purchase.transaction, purchase])).values()]

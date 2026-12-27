@@ -16,6 +16,7 @@ import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
 import { createListener, takePayment } from 'zenon-x402-poc/node-http';
 import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
 import { zenonPaywall } from 'zenon-x402-poc/paywall';
+import { startPracticeNetwork, type PracticePayment } from 'zenon-x402-poc/practice';
 import { createZenonCreditFetch } from 'zenon-x402-poc/credit-fetch';
 import { createZenonFacilitator, createZenonFacilitatorScheme } from 'zenon-x402-poc/facilitator';
 import { createZenonFetch, readReceipt, type Receipt } from 'zenon-x402-poc/fetch';
@@ -67,3 +68,12 @@ if (X402Credits.isKey(key)) {
   const report: Response = await ask('https://seller.example/report', { headers: new Headers({ Accept: 'application/json' }) });
   console.log(creditKey(privateKey), reason, status, answer.ok, reply.ok, report.ok, payToo, forgotten);
 }
+
+// Both on a network for practice.
+const practice = await startPracticeNetwork({ onPayment: ({ amount }) => console.log(BigInt(amount)) });
+openZenonWallet({ limits: { [ZNN]: {} }, environment: practice.settings });
+createZenonFacilitator({ environment: practice.settings });
+practice.give('z1', 100n);
+const paid: PracticePayment[] = practice.payments();
+const continued = await startPracticeNetwork({ saved: practice.state(), port: 8406 });
+console.log(practice.tls.cert, paid.length, continued.stop());

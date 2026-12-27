@@ -15,6 +15,8 @@ export interface Purchase {
   payTo: string;
   /** The hash of the block that pays. */
   transaction: string;
+  /** The hash of the first momentum of the network. After a reset, the testnet is another network. */
+  genesis: string;
 }
 
 /** What a wallet has paid for, the oldest first. `folder` is the one of the wallet, `.runtime/payments` by default. */

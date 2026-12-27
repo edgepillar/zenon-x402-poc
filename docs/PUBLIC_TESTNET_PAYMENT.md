@@ -1,5 +1,7 @@
 # Make one payment on the public testnet
 
+This page is about the real testnet. To try a shop without coins first, use [a practice network](PRACTICE_NETWORK.md).
+
 One command makes a real x402 payment, from an empty folder to a receipt. You need
 Node.js 24 or later and a browser. The coins are free and have no value. On Windows, type
 the commands of these pages into the Git Bash that comes with Git.

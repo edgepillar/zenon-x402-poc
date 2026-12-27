@@ -1,9 +1,7 @@
 // What a node of the network checks before it takes a block. The order and the words are those of
 // go-zenon: `rpc/api/ledger.go`, `verifier/account_block.go`, `vm/vm.go` and `vm/plasma.go`.
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { Address, EMPTY_ADDRESS, EMPTY_ZTS, QSR_ZTS } from 'znn-typescript-sdk';
-
-import { accountBlockHashHex } from './phase2a-account-block-preimage.js';
+import { Address, EMPTY_ADDRESS, EMPTY_ZTS, QSR_ZTS, TokenStandard } from 'znn-typescript-sdk';
 
 const SEND = 2, RECEIVE = 3, ZERO_HASH = '0'.repeat(64), NO_ADDRESS = EMPTY_ADDRESS.toString(), NO_TOKEN = EMPTY_ZTS.toString();
 const PLASMA_OF_A_BLOCK = 21_000, PLASMA_OF_A_CALL = 52_500, PLASMA_OF_A_BYTE = 68, NAME_OF_A_CALL = 4;
@@ -44,6 +42,18 @@ function provesWork({ address, previousHash, nonce, difficulty }) {
   const place = sha3(bytesOf(address), Buffer.from(previousHash, 'hex'));
   return sha3(Buffer.from(nonce, 'hex'), place).readBigUInt64LE() >= 2n ** 64n - 2n ** 64n / BigInt(difficulty);
 }
+
+/** A number as the network writes it: the highest byte first. */
+const number = (value, bytes = 8) => Buffer.from(BigInt(value).toString(16).padStart(2 * bytes, '0'), 'hex');
+const hex = (text, bytes = 32) => Buffer.from(text.padStart(2 * bytes, '0'), 'hex');
+
+/** What the hash of a block covers. A block that somebody signs has no descendants. */
+const hashOf = block => sha3(
+  number(block.version), number(block.chainIdentifier), number(block.blockType), hex(block.previousHash), number(block.height),
+  hex(block.momentumAcknowledged.hash), number(block.momentumAcknowledged.height), bytesOf(block.address), bytesOf(block.toAddress),
+  number(block.amount, 32), TokenStandard.parse(block.tokenStandard).getBytes(), hex(block.fromBlockHash), sha3(Buffer.alloc(0)),
+  sha3(Buffer.from(block.data, 'base64')), number(block.fusedPlasma), number(block.difficulty), hex(block.nonce, 8),
+).toString('hex');
 
 function isSigned({ hash, publicKey, signature }) {
   const key = createPublicKey({ format: 'jwk', key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(publicKey, 'base64').toString('base64url') } });
@@ -95,7 +105,7 @@ const rulesFor = (block, chain) => {
     [() => isSend && isContract(toAddress) && (tokenStandard !== QSR_ZTS.toString() || amount < MIN_FUSED || amount % QSR_UNIT !== 0n), 'invalid token or amount'],
     [() => isSend && tokenStandard !== NO_TOKEN && amount > chain.balance, 'insufficient balance for transfer'],
     [() => block.hash === ZERO_HASH, 'account-block hash must not be zero'],
-    [() => accountBlockHashHex(block) !== block.hash, 'account-block hash is different than the one computed'],
+    [() => hashOf(block) !== block.hash, 'account-block hash is different than the one computed'],
     [() => block.signature === '', 'account-block signature is missing'],
     [() => block.publicKey === '', 'account-block publicKey is missing'],
     [() => !isSigned(block), 'account-block signature is invalid'],

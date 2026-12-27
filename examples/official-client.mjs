@@ -29,6 +29,9 @@ const client = new x402HTTPClient(
 );
 
 const unpaid = await fetch(url);
+if (unpaid.status !== 402) {
+  throw Object.assign(new Error(`${url} asks for no payment. It answers with the status ${unpaid.status}`), { code: 'no_offer' });
+}
 const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(name));
 assertOfferFor(url, challenge.resource);
 const payment = await client.createPaymentPayload(challenge);

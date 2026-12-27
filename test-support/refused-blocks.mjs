@@ -3,8 +3,8 @@
 import { createHash } from 'node:crypto';
 import { EMPTY_ADDRESS, EMPTY_ZTS, EmbeddedApi, KeyStore, PLASMA_ADDRESS, QSR_ZTS, TokenStandard, ZNN_ZTS } from 'znn-typescript-sdk';
 
+import { DIFFICULTY_OF_PLASMA, plasmaFor } from '../src/practice-block-rules.js';
 import { findProofOfWork } from '../src/proof-of-work.js';
-import { DIFFICULTY_OF_PLASMA, plasmaFor } from './block-rules.mjs';
 import { accountBlockHashHex } from './phase2a-account-block-preimage.js';
 
 const NOBODY = 'f'.repeat(64), ZERO = '0'.repeat(64);
