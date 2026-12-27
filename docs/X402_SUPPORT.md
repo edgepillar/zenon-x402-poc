@@ -39,6 +39,7 @@ worked on the network before, [three days earlier](evidence/public-testnet-2026-
 | Public facilitators, such as the one of x402.org | No, none of them has added it | |
 | Shops in Java | No. The official Java package speaks only version 1 of x402 | |
 | Shops in containers or as a service of Linux | [Yes](SHOP_ON_A_SERVER.md) | Test |
+| Programs with Bun or Deno in the place of Node.js | [Yes](#with-bun-or-deno) | Test |
 | Linux and macOS | Yes | Test |
 | Windows | Yes, but not the [prepaid provider](PREPAID_PROVIDER.md) | Test |
 
@@ -91,6 +92,25 @@ Each part has a name and types for TypeScript:
 | `zenon-x402-poc/sales` | Shops | `readSales`, what a shop has sold |
 
 The paths below `zenon-x402-poc/src/` still work for older programs. They can change at any time.
+
+### With Bun or Deno
+
+Bun 1.5 and Deno 2.9 run the shops and the buyers of these pages, and so does the
+[facilitator](OFFICIAL_X402_SERVER.md#the-facilitator) as a program of its own. With Deno, use Express or Hono for a
+shop, and Node.js for [tools over MCP](PAID_MCP_TOOLS.md). The [prepaid provider](PREPAID_PROVIDER.md) needs Node.js.
+
+Bun installs this package without an option, and it reads the file `.env` by itself:
+
+```sh
+bun add github:edgepillar/zenon-x402-poc
+bun shop.mjs
+```
+
+Deno cannot install a package from GitHub, so npm does that as [above](#the-parts-of-the-package):
+
+```sh
+deno run -A --env-file=.env shop.mjs
+```
 
 One thing is missing outside of the code: a place in the specification. The
 [draft](SCHEME_EXACT_ZENON.md) is complete, but nobody has proposed it to the x402 project.

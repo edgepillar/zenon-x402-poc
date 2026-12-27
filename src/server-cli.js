@@ -126,6 +126,8 @@ export async function prepareServerCli({
   env = process.env,
   loadRuntime = loadServerRuntime,
 } = {}) {
+  // Some checks take only a plain object. In Deno, `process.env` is none.
+  env = { ...env };
   const { mode, operatorTrust } = selectOperatorTrustedCliExecution(env);
   const policy = operatorTrust?.policy;
 

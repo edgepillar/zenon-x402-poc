@@ -18,7 +18,7 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-import { ROOT, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
+import { ROOT, createLab, createProject, isDeno, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { PAYEE, createWorkspace, freePort } from '../test-support/workspace.mjs';
@@ -140,7 +140,7 @@ import { createZenonFetch } from 'zenon-x402-poc/fetch';
 const pay = createZenonFetch({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: { payment: '${PRICE}' } } });
 const reply = await pay(process.env.REPORT);
 const { x, crv, kty } = JSON.parse(process.env.RECEIPT_KEY);
-console.log('RECEIPT', JSON.stringify(await verifyReceiptSignatureJWS(extractReceiptFromResponse(reply), { x, crv, kty })));
+console.log('RECEIPT', JSON.stringify(await verifyReceiptSignatureJWS(extractReceiptFromResponse(reply), { x, crv, kty, alg: 'EdDSA' })));
 `;
 const USDC_BUYER = `
 import { x402Client } from '@x402/core/client';
@@ -211,12 +211,13 @@ test('shops with Hono and Fastify sell to a buyer with axios', options, async t 
 
 // Versions before 2.29.0 have this fault.
 if (older === null) test('no spelling of its address gets the report for nothing', options, async t => {
-  const project = await openProject(t), [express, ...others] = await Promise.all([freePort(), freePort(), freePort()]);
+  const project = await openProject(t), [express, hono, fastify] = await Promise.all([freePort(), freePort(), freePort()]);
   project.write('shop.mjs', ...serverPrograms().slice(0, 2), LISTEN);
   project.write('others.mjs', honoAndFastify(PAYEE, PRICE));
   await project.start('shop.mjs', { PORT: String(express), ...project.server }).ready('Selling');
-  await project.start('others.mjs', { PORTS: others.join(), ...project.server }).ready('Selling');
-  for (const port of [express, ...others]) await assertNothingIsFree(project, port);
+  await project.start('others.mjs', { PORTS: `${hono},${fastify}`, ...project.server }).ready('Selling');
+  // The guide names Express and Hono for Deno.
+  for (const port of [express, hono, ...isDeno ? [] : [fastify]]) await assertNothingIsFree(project, port);
 });
 
 test('shops behind a proxy name the address that buyers ask for', options, async t => {
@@ -241,7 +242,8 @@ test('shops behind a proxy name the address that buyers ask for', options, async
 // The server of a stranger must never see the wallet of the agent.
 const CHECK = "if (process.env.ZENON_MNEMONIC !== undefined) throw new Error('This server sees the wallet');";
 
-test('the agent buys a call of the paid tool', options, async t => {
+// Its program starts the tools with a flag of Node.js.
+test('the agent buys a call of the paid tool', { ...options, skip: isDeno ? 'Not with Deno' : options.skip }, async t => {
   const project = await openProject(t);
   const [tools, agent] = officialProgramsOf('PAID_MCP_TOOLS.md', [["'z1...'", `'${PAYEE}'`]]);
   project.write('agent.mjs', agent);

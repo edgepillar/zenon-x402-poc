@@ -13,7 +13,8 @@ import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-e
  */
 export function openZenonWallet({ limits, environment = process.env, accountIndex, folder } = {}) {
   if (limits === undefined) throw new Error('Name what this wallet may spend in "limits"');
-  const { policy, rpcUrl, warning } = selectOperatorTrustedExecutionPolicy(environment);
+  // The check takes only a plain object. In Deno, `process.env` is none.
+  const { policy, rpcUrl, warning } = selectOperatorTrustedExecutionPolicy({ ...environment });
   process.emitWarning(warning.replace(/^Warning: /, ''));
   useAllProcessors();
   const client = new ExactZenonClient({

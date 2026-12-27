@@ -34,7 +34,7 @@ const save = (name, text) => saveFile(path(name), text);
  * grant belongs to the key of the buyer.
  */
 function openWallet() {
-  const { env } = process, { policy, rpcUrl } = selectOperatorTrustedExecutionPolicy(env);
+  const { env } = process, { policy, rpcUrl } = selectOperatorTrustedExecutionPolicy({ ...env });
   useAllProcessors();
   return new ExactZenonClient({
     operatorTrustedChainPolicy: policy, rpcUrl, environment: env, salted: false,

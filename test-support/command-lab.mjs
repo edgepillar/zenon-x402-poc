@@ -43,6 +43,11 @@ export function createProject(directory, packages = []) {
   return project;
 }
 
+// OTHER_RUNTIME="<program> <flags>" starts the programs with Bun or Deno, which also need a place for their files.
+const [RUNTIME, ...FLAGS] = process.env.OTHER_RUNTIME?.split(' ') ?? [process.execPath];
+export const isDeno = /deno/.test(RUNTIME);
+const BASE = { PATH: process.env.PATH, ...process.env.OTHER_RUNTIME === undefined ? {} : { HOME: process.env.HOME } };
+
 /** Ends a program and everything that it has started. */
 function endAll({ pid, exitCode, signalCode }) {
   if (process.platform !== 'win32') try { process.kill(-pid, 'SIGKILL'); } catch { /* All of them have ended. */ }
@@ -58,8 +63,8 @@ function endAll({ pid, exitCode, signalCode }) {
 export const createStarter = ({
   home, directory, settings, atEnd, onError = text => process.stderr.write(text),
 }) => (file, args, env, cwd = directory) => {
-  const child = spawn(process.execPath, [resolve(home, file), ...args], {
-    cwd, env: { PATH: process.env.PATH, ...settings, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+  const child = spawn(RUNTIME, [...FLAGS, resolve(home, file), ...args], {
+    cwd, env: { ...BASE, ...settings, ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
   });
   let errors = '';
   child.stderr.setEncoding('utf8').on('data', text => {

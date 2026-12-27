@@ -35,7 +35,7 @@ export async function prepareBuyerCli({
   env = process.env,
   loadRuntime = loadBuyerRuntime,
 } = {}) {
-  const { mode, operatorTrust } = selectOperatorTrustedCliExecution(env);
+  const { mode, operatorTrust } = selectOperatorTrustedCliExecution({ ...env });
   const policy = operatorTrust?.policy;
 
   const { Client, paidFetch, reconcilePayment } = await loadRuntime(mode);
