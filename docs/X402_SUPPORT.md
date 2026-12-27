@@ -51,10 +51,14 @@ for. One person owned both sides, and test coins have no value.
 ## The parts of the package
 
 ```sh
-npm install github:edgepillar/zenon-x402-poc
+npm install --allow-git=root github:edgepillar/zenon-x402-poc
 ```
 
 npm writes the exact state into your `package-lock.json`, so nothing changes until you install it again.
+This package comes from GitHub, and npm 12 refuses that with `EALLOWGIT` unless you allow it. `--allow-git=root`
+allows it for one command. For `npm ci`, for example on your server, put the line `allow-git=root` into the file
+`.npmrc` next to your `package.json`. The first installation also needs `git`, and `npm ci` does not.
+
 Each part has a name and types for TypeScript:
 
 | Name | For | What it gives |

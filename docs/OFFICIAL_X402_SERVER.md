@@ -30,8 +30,10 @@ This works only on the testnet.
 Add this repository and the official packages to your project.
 
 ```sh
-npm install @x402/core@2.35.0 @x402/express@2.35.0 express github:edgepillar/zenon-x402-poc
+npm install --allow-git=root @x402/core@2.35.0 @x402/express@2.35.0 express github:edgepillar/zenon-x402-poc
 ```
+
+npm 12 [needs the option](X402_SUPPORT.md#the-parts-of-the-package), because this package comes from GitHub.
 
 ```js
 import { x402ResourceServer } from '@x402/core/server';
@@ -104,7 +106,7 @@ app.get('/report', (request, response) => { response.json({ report: '...' }); })
 A route of Next sells with its own package:
 
 ```sh
-npm install @x402/next@2.35.0 github:edgepillar/zenon-x402-poc
+npm install --allow-git=root @x402/next@2.35.0 github:edgepillar/zenon-x402-poc
 ```
 
 ```js
