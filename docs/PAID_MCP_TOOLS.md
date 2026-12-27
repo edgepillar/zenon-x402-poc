@@ -30,6 +30,8 @@ import { z } from 'zod';
 
 // The standard output belongs to the protocol.
 console.log = console.error;
+// The client chooses where this program starts. What it has sold stays in this folder.
+process.chdir(import.meta.dirname);
 
 const payments = new x402ResourceServer(createZenonFacilitator())
   .register('zenon:testnet', new ExactZenonServerScheme());
@@ -123,6 +125,8 @@ import { openZenonWallet } from 'zenon-x402-poc/wallet';
 
 // The standard output belongs to the protocol.
 console.log = console.error;
+// The client chooses where this program starts. The wallet and its limits always stay in this folder.
+process.chdir(import.meta.dirname);
 
 const network = 'zenon:testnet', asset = 'zts1znnxxxxxxxxxxxxx9z4ulx';
 const wallet = openZenonWallet({ limits: { [asset]: { payment: '100000', day: '1000000' } } });
@@ -154,8 +158,10 @@ It ends with its client. Give your client this command instead of the one of the
 example in Claude Code:
 
 ```sh
-claude mcp add reports -- node --env-file=network.env --env-file=wallet.env paying-proxy.mjs node --env-file=network.env tools.mjs
+claude mcp add --scope user reports -- node --env-file="$PWD/network.env" --env-file="$PWD/wallet.env" "$PWD/paying-proxy.mjs" node --env-file="$PWD/network.env" "$PWD/tools.mjs"
 ```
+
+Every file needs its whole path, because the client can start the proxy in any folder.
 
 The client starts the program, so `ZENON_MNEMONIC` has to be in a file, here `wallet.env`. Use
 a wallet that has nothing but test coins. [One command](AGENT_WALLET.md#connect-it-to-the-agent)
