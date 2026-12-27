@@ -60,6 +60,16 @@ This package comes from GitHub, and npm 12 refuses that with `EALLOWGIT` unless 
 allows it for one command. For `npm ci`, for example on your server, put the line `allow-git=root` into the file
 `.npmrc` next to your `package.json`. The first installation also needs `git`, and `npm ci` does not.
 
+The guides use npm. With pnpm 12, add this package with `pnpm add --ignore-scripts`, because pnpm otherwise ends with
+an error about scripts that nothing here needs. Yarn 4 has to know the repository first, and the commands of the
+guides need a folder `node_modules`:
+
+```sh
+yarn config set nodeLinker node-modules
+yarn config set approvedGitRepositories --json '["https://github.com/edgepillar/zenon-x402-poc.git"]'
+yarn add zenon-x402-poc@github:edgepillar/zenon-x402-poc
+```
+
 Each part has a name and types for TypeScript:
 
 | Name | For | What it gives |
