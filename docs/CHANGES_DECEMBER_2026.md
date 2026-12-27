@@ -593,3 +593,12 @@ advice about its network settings, because the check of these settings did not t
 for people, and ten seconds for each payment. A test of somebody's own shop could not do that at all.
 [A practice network](PRACTICE_NETWORK.md) now runs on one computer, with a wallet that has coins and with the rules of the
 real network. It is the network that the tests of this repository have used all along.
+
+**MCP tools can be sold from a server.** The guide only had a tool that runs on the computer of the agent, whose owner can
+change it. [A new program](PAID_MCP_TOOLS.md#sell-it-from-your-server) sells the tool over HTTP and keeps its replies, and
+the agent and the proxy of that page also buy at an address.
+
+**An agent that gives up does not pay twice.** MCP clients stop waiting after some time, often a minute. The
+[wallet for agents](AGENT_WALLET.md) and the [proxy](PAID_MCP_TOOLS.md#let-any-mcp-client-pay) then finished the payment, and
+the reply went to nobody. The next call paid again. Now it uses the first payment. If you have saved one of these
+programs before, copy it once more.

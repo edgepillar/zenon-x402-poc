@@ -20,7 +20,7 @@ Everything here works only on the testnet.
 | pay from your own program | [A `fetch` that pays](docs/OFFICIAL_X402_CLIENT.md), within limits that you set, with [a list](docs/OFFICIAL_X402_CLIENT.md#what-your-program-has-bought) of what it bought, and [a proxy for other languages](docs/OFFICIAL_X402_CLIENT.md#from-other-languages) |
 | take ZNN in your server | [The official x402 server](docs/OFFICIAL_X402_SERVER.md) with [a list](docs/OFFICIAL_X402_SERVER.md#what-you-have-sold) of what you sold, for example with Express or [Next.js](docs/OFFICIAL_X402_SERVER.md#with-nextjs), also [next to USDC](docs/OFFICIAL_X402_SERVER.md#next-to-usdc), from [Python](docs/PYTHON_X402_SERVER.md) or from [Go](docs/GO_X402_SERVER.md). [It runs](docs/SHOP_ON_A_SERVER.md) in containers or as a service of Linux |
 | give an AI agent a wallet | [An MCP server](docs/AGENT_WALLET.md) with which it buys from any shop, within limits that you set |
-| sell tools to AI agents, or buy them | [Paid MCP tools](docs/PAID_MCP_TOOLS.md), with a proxy for clients that cannot pay, and [paid tasks](docs/PAID_AGENTS.md) between agents over A2A |
+| sell tools to AI agents, or buy them | [Paid MCP tools](docs/PAID_MCP_TOOLS.md), also [from your server](docs/PAID_MCP_TOOLS.md#sell-it-from-your-server), with a proxy for clients that cannot pay, and [paid tasks](docs/PAID_AGENTS.md) between agents over A2A |
 | sell many requests for one payment | [Credits](docs/CREDITS.md), which renew themselves |
 | sell to one buyer with a complete record | [A prepaid provider](docs/PREPAID_PROVIDER.md) and [its buyer](docs/PREPAID_BUYER.md) |
 | know which parts of x402 work | [The list](docs/X402_SUPPORT.md) of what is tested and what is missing |

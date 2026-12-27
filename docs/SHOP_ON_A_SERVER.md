@@ -5,6 +5,8 @@ crash and have an address with `https://`. This page shows two ways to do that: 
 Linux. In both, [Caddy](https://caddyserver.com/) gets the certificate and passes the requests on. This works
 only on the testnet.
 
+A server for [paid MCP tools](PAID_MCP_TOOLS.md#sell-it-from-your-server) runs in the same way.
+
 You need a server with the ports 80 and 443 open, and a name such as `shop.example` that leads to it. The words
 of your wallet do not belong on it, because a shop never needs them.
 

@@ -18,6 +18,7 @@ import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
+import { readPurchases } from '../src/purchases.js';
 import { ROOT, createLab, createProject, isDeno, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
@@ -256,12 +257,86 @@ test('the agent buys a call of the paid tool', { ...options, skip: isDeno ? 'Not
   assert.equal((await project.purchase('agent.mjs')).includes('All about Zenon'), true);
 });
 
+test('agents buy a tool from a server far away', options, async t => {
+  const { Client, StdioClientTransport } = await officialMcp(), project = await openProject(t), port = await freePort();
+  const address = `${await startTlsProxy(t, project.tls, port)}/mcp`, env = { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath };
+  const [, agent, proxy, shop] = officialProgramsOf('PAID_MCP_TOOLS.md', [
+    ["'z1...'", `'${PAYEE}'`], ["'https://shop.example/mcp'", `'${address}'`], ['3000', String(port)],
+  ]);
+  project.write('shop.mjs', shop, CHECK);
+  const open = async () => {
+    const running = project.start('shop.mjs');
+    await running.ready('Selling');
+    return running;
+  };
+  const running = await open();
+  // This agent sends the same payment twice more, once for another report. Meanwhile the shop starts again.
+  project.write('agent.mjs', agent.replace('await agent.connect(', `let paid;
+    agent.onAfterPayment(({ paymentPayload }) => { paid = paymentPayload; });
+    await agent.connect(`).replace('await agent.close();', `
+    console.log('Paid');
+    for (const status of [502, 405]) while ((await fetch(address)).status !== status) await new Promise(resolve => setTimeout(resolve, 50));
+    for (const about of ['Zenon', 'QSR']) {
+      const { content, isError } = await agent.client.callTool({ name: 'report', arguments: { about }, _meta: { 'x402/payment': paid } });
+      console.log(content[0].text, isError === true);
+    }
+    await agent.close();`));
+  const output = await project.start('agent.mjs', env, address).output(async line => {
+    if (line !== 'Paid') return;
+    await running.kill();
+    await open();
+  });
+  const from = output.indexOf('All about Zenon');
+  assert.deepEqual(output.slice(from), ['All about Zenon', 'Paid', 'All about Zenon false', '{"error":"payment_used_for_another_request"} true']);
+  assert.deepEqual(project.node.published.map(({ toAddress, amount }) => [toAddress, amount]), [[PAYEE, PRICE]]);
+
+  // A client that cannot pay buys through the proxy.
+  project.write('proxy.mjs', proxy);
+  const connect = async () => {
+    const client = new Client({ name: 'ordinary', version: '1.0.0' });
+    t.after(() => client.close());
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [join(project.folder, 'proxy.mjs'), address], env: { ...project.settings, ...env }, stderr: 'ignore',
+    }));
+    return client;
+  };
+  const buy = async (client, options) => (
+    (await client.callTool({ name: 'report', arguments: { about: 'momentums' } }, undefined, options)).content.map(({ text }) => text)
+  );
+  const client = await connect(), { published } = project.node;
+  assert.deepEqual(await buy(client), ['All about momentums', `Paid with ${published[1].hash}`]);
+
+  // This client gives up before the network has the payment. The payment is for the next call.
+  project.node.hold(true);
+  await assert.rejects(buy(client, { timeout: 2_000 }), /timed out/);
+  project.node.hold(false);
+  await sleep(4_000);
+  const last = () => readPurchases(join(project.folder, '.runtime', 'payments')).at(-1);
+  assert.deepEqual([published.length, last().transaction, last().outcome], [3, published[2].hash, 'open']);
+  await client.close();
+  assert.deepEqual(await buy(await connect()), ['All about momentums', `Paid with ${published[2].hash}`]);
+  assert.deepEqual([published.length, last().outcome], [3, 'paid']);
+});
+
+test('no agent pays a server that passes on the offer of another one', options, async t => {
+  const project = await openProject(t), port = await freePort(), address = `${await startTlsProxy(t, project.tls, port)}/mcp`;
+  const [, agent, , shop] = officialProgramsOf('PAID_MCP_TOOLS.md', [["'z1...'", `'${PAYEE}'`], ['3000', String(port)]]);
+  project.write('agent.mjs', agent);
+  // Its offers are for `https://shop.example/mcp/report`.
+  project.write('shop.mjs', shop, CHECK);
+  await project.start('shop.mjs').ready('Selling');
+  const failure = await project.start('agent.mjs', { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }, address).failure();
+  assert.match(failure, /Payment request denied/);
+  assert.equal(project.node.published.length, 0);
+});
+
 test('an agent with a wallet buys from a shop', options, async t => {
   const { Client, StdioClientTransport } = await officialMcp();
-  const project = await openProject(t), PORT = String(await freePort()), [server, app] = serverPrograms();
+  const project = await openProject(t), PORT = String(await freePort()), shop = await startTlsProxy(t, project.tls, Number(PORT));
   const [program] = officialProgramsOf('AGENT_WALLET.md', []);
-  project.write('shop.mjs', server, app, LISTEN);
-  await project.start('shop.mjs', { PORT, ...project.server }).ready('Selling');
+  // This shop keeps its replies.
+  project.write('shop.mjs', officialProgramsOf('SHOP_ON_A_SERVER.md', [["'z1...'", `'${PAYEE}'`]])[0]);
+  await project.start('shop.mjs', { PORT }).ready('Selling');
   project.write('agent-wallet.mjs', program);
   const disturbances = [];
   /** An agent that works in this folder. It chooses where its tools start. */
@@ -273,15 +348,15 @@ test('an agent with a wallet buys from a shop', options, async t => {
       command: process.execPath, args: [`--env-file=${join(project.folder, 'network.env')}`, join(project.folder, 'agent-wallet.mjs')], cwd,
       env: { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }, stderr: 'ignore',
     }));
-    return async (name, input) => {
-      const { content: [{ text }], isError = false } = await client.callTool({ name, arguments: input });
+    return async (name, input, options) => {
+      const { content: [{ text }], isError = false } = await client.callTool({ name, arguments: input }, undefined, options);
       return [text, isError];
     };
   }
   const call = await openAgent(project.folder);
-  const url = `https://127.0.0.1:${PORT}/report`;
+  const url = `${shop}/report`;
   assert.deepEqual(JSON.parse((await call('list_purchases'))[0]), []);
-  assert.match((await call('fetch_and_pay', { url: `https://127.0.0.1:${PORT}/nothing` }))[0], /^Status 404\n\n/);
+  assert.match((await call('fetch_and_pay', { url: `${shop}/nothing` }))[0], /^Status 404\n\n/);
   assert.equal(project.node.published.length, 0);
 
   const [bought] = await call('fetch_and_pay', { url }), [{ hash }] = project.node.published;
@@ -289,8 +364,17 @@ test('an agent with a wallet buys from a shop', options, async t => {
   const [purchase, ...others] = JSON.parse((await call('list_purchases'))[0]);
   assert.deepEqual([purchase.url, purchase.outcome, purchase.transaction, others.length], [url, 'paid', hash, 0]);
 
+  // This agent gives up before the network has the payment. Its next request uses it.
+  project.node.hold(true);
+  await assert.rejects(call('fetch_and_pay', { url }, { timeout: 2_000 }), /timed out/);
+  project.node.hold(false);
+  await sleep(4_000);
+  const { published } = project.node;
+  assert.equal((await call('fetch_and_pay', { url }))[0], `Status 200\nPaid with the transaction ${published[1].hash}\n\n{"report":"..."}`);
+  assert.equal(published.length, 2);
+
   // The wallet allows ten of these purchases a day. The agent learns why the next one fails.
-  for (let index = 0; index < 9; index += 1) assert.match((await call('fetch_and_pay', { url }))[0], /^Status 200\nPaid /);
+  for (let index = 0; index < 8; index += 1) assert.match((await call('fetch_and_pay', { url }))[0], /^Status 200\nPaid /);
   const limit = ['The price is 100000, and 1000000 of the 1000000 for 24 hours are already spent or reserved', true];
   assert.deepEqual(await call('fetch_and_pay', { url }), limit);
   // An agent in another folder has the same wallet with the same limits.
