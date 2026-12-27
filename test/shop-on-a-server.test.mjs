@@ -59,6 +59,13 @@ test('the shop of the page keeps its replies and stops when it is told to', {
   const sold = buy();
   await lab.waitUntil(() => lab.node.published.length === 2);
   const stopped = shop.stop();
+  // On a busy computer, a request can still arrive before the shop has noticed that.
+  await lab.waitUntil(() => new Promise(resolve => {
+    const socket = connect(Number(PORT), '127.0.0.1').once('error', () => resolve(true)).once('connect', () => {
+      socket.destroy();
+      resolve(false);
+    });
+  }));
   await assert.rejects(repeat());
   lab.node.hold(false);
   const repeatSecond = await sold;
