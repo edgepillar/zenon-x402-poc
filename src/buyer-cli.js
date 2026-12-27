@@ -32,10 +32,10 @@ async function loadBuyerRuntime(mode) {
 }
 
 export async function prepareBuyerCli({
-  env = process.env,
+  env = { ...process.env },
   loadRuntime = loadBuyerRuntime,
 } = {}) {
-  const { mode, operatorTrust } = selectOperatorTrustedCliExecution({ ...env });
+  const { mode, operatorTrust } = selectOperatorTrustedCliExecution(env);
   const policy = operatorTrust?.policy;
 
   const { Client, paidFetch, reconcilePayment } = await loadRuntime(mode);
@@ -82,7 +82,7 @@ async function payOnce({ client, paidFetch, reconcilePayment }, url, limits, onO
 }
 
 export async function runBuyerCli({
-  env = process.env,
+  env,
   argv = process.argv,
   loadRuntime,
   onOperatorTrustWarning = warning => process.stderr.write(`${warning}\n`),
@@ -90,6 +90,8 @@ export async function runBuyerCli({
 } = {}) {
   const { loadDotEnv } = await import('./env.js');
   loadDotEnv();
+  // The checks take only a plain object. In Deno, `process.env` is none.
+  env ??= { ...process.env };
 
   const prepared = await prepareBuyerCli({
     env,
