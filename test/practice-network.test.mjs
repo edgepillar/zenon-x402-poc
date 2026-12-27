@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { parseEnv } from 'node:util';
 import { WebSocket } from 'ws';
 
@@ -86,6 +87,14 @@ test('the test of the page buys from the shop of the page for sellers', official
   assert.equal(status, 0, stdout);
   // The files of the shop are not in the project.
   assert.equal(existsSync(join(project, '.runtime')), false);
+});
+
+test('the network can be as slow as the real one', async t => {
+  const [fast, slow] = await Promise.all([startPracticeNetwork(), startPracticeNetwork({ momentumSeconds: 10 })]);
+  t.after(() => Promise.all([fast.stop(), slow.stop()]));
+  const height = network => network.state().chain.frontier, before = [fast, slow].map(height);
+  await sleep(2_500);
+  assert.deepEqual([height(fast) > before[0], height(slow) === before[1]], [true, true]);
 });
 
 test('another wallet gets coins, and no message ends the network', { timeout: 60_000 }, async t => {

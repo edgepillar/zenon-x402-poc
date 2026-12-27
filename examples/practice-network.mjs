@@ -6,7 +6,8 @@
 // It makes the folder `practice` with the settings, a wallet with coins and a certificate. Programs that
 // start in this folder trade with each other. The network stays in it too, so the next start goes on from
 // there. Remove the folder to begin anew. With the port of your shop behind it, the command also adds the
-// HTTPS that a payment needs. See docs/PRACTICE_NETWORK.md.
+// HTTPS that a payment needs. `PRACTICE_MOMENTUM_SECONDS=10` makes the network as slow as the real one.
+// See docs/PRACTICE_NETWORK.md.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -29,6 +30,7 @@ const saved = isNew ? undefined : JSON.parse(readFileSync(state, 'utf8'));
 const port = saved?.port ?? envInt('PRACTICE_NETWORK_PORT', 8406);
 const network = await startPracticeNetwork({
   port,
+  momentumSeconds: envInt('PRACTICE_MOMENTUM_SECONDS', 1),
   saved,
   onPayment({ amount, asset, payer, payTo }) {
     save();

@@ -113,5 +113,14 @@ Deno cannot install a package from GitHub, so npm does that as [above](#the-part
 deno run -A --env-file=.env shop.mjs
 ```
 
+Both have a server of their own, which can run a shop with Hono. `Bun.serve` closes a connection after ten seconds
+without an answer, and a payment usually takes longer. The buyer has then paid and gets no reply, so give it more time:
+
+```js
+Bun.serve({ port: 3000, idleTimeout: 120, fetch: app.fetch });
+```
+
+`Deno.serve({ port: 3000 }, app.fetch)` needs no such setting, and neither does `app.listen` of Express.
+
 One thing is missing outside of the code: a place in the specification. The
 [draft](SCHEME_EXACT_ZENON.md) is complete, but nobody has proposed it to the x402 project.

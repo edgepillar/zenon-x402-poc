@@ -19,7 +19,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { readPurchases } from '../src/purchases.js';
-import { ROOT, createLab, createProject, isDeno, mnemonic, programsOf } from '../test-support/command-lab.mjs';
+import { ROOT, createLab, createProject, isBun, isDeno, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { PAYEE, createWorkspace, freePort } from '../test-support/workspace.mjs';
@@ -208,6 +208,26 @@ test('shops with Hono and Fastify sell to a buyer with axios', options, async t 
   const output = await project.start('axios-buyer.mjs', { PORTS, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }).output();
   assert.deepEqual(output.filter(line => /^\d/.test(line)), ['200 from Hono', '200 from Fastify']);
   assert.deepEqual(project.node.published.map(({ toAddress, amount }) => [toAddress, amount]), Array(2).fill([PAYEE, PRICE]));
+});
+
+// Bun closes a connection after ten seconds if nobody tells it to wait. The page has the lines for both.
+if (isBun || isDeno) test('a shop on the own server of Bun or Deno waits for the network', options, async t => {
+  const project = await openProject(t), port = await freePort(), address = await startTlsProxy(t, project.tls, port);
+  const page = readFileSync(join(ROOT, 'docs', 'X402_SUPPORT.md'), 'utf8'), [line] = (isBun ? /^Bun\.serve\(.*\);$/m : /Deno\.serve\([^`]*\)/).exec(page);
+  const shop = honoAndFastify(PAYEE, PRICE), start = shop.indexOf('serve({ fetch: hono.fetch');
+  assert.notEqual(start, -1);
+  project.write('shop.mjs', shop.slice(0, start).replace('honoRoutes = routes', `honoRoutes = { 'GET /report': { resource: '${address}/report', ...routes['GET /report'] } }`),
+    `const app = hono;\n${line.replace('port: 3000', `port: ${port}, hostname: '127.0.0.1'`)};\nconsole.log('Selling');`);
+  await project.start('shop.mjs', { PORTS: '0,0', ...project.server }).ready('Selling');
+  const [buyer] = officialProgramsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/report', `${address}/report`]]);
+  // Every connection that breaks would show here.
+  project.write('buyer.mjs', `const { fetch } = globalThis; let requests = 0; globalThis.fetch = (...args) => { requests += 1; return fetch(...args); };`,
+    buyer.replace(/^import .*$/m, "const { createZenonFetch } = await import('zenon-x402-poc/fetch');"), SHOW, "console.log('Requests:', requests);");
+  project.node.hold(true);
+  const purchase = project.purchase('buyer.mjs');
+  await sleep(14_000);
+  project.node.hold(false);
+  assert.deepEqual((await purchase).slice(-2), ['200 {"report":"from Hono"}', 'Requests: 2']);
 });
 
 // Versions before 2.29.0 have this fault.

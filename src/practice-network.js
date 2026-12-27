@@ -15,17 +15,16 @@ const { WebSocketServer } = createRequire(createRequire(import.meta.resolve('znn
 const ZNN = sdk.ZNN_ZTS.toString(), QSR = sdk.QSR_ZTS.toString(), SEND = 2;
 const START = { [ZNN]: '100000000000', [QSR]: '100000000000' }; // 1000 of each
 const DIGEST_BYTES = 32;
-const MOMENTUM_MS = 1_000;
 
 /**
  * Starts a Zenon network that exists only on this computer, for tests and for practice. Its node checks each
- * block like a real one and includes it after a second. The settings name the oldest public testnet, which is
+ * block like a real one and includes it in the next momentum, which comes after `momentumSeconds`. The settings name the oldest public testnet, which is
  * gone, so no block from here is good for any other network.
  *
  * `saved` is the `state()` of an earlier network, which goes on with its wallet and all payments. `onPayment` hears
  * of each payment in a momentum. A network without `port` takes a free one.
  */
-export async function startPracticeNetwork({ port = 0, saved, onPayment = () => {} } = {}) {
+export async function startPracticeNetwork({ port = 0, momentumSeconds = 1, saved, onPayment = () => {} } = {}) {
   const mnemonic = saved?.mnemonic ?? ZenonTestWallet.createMnemonic();
   const [buyer, seller] = [0, 1].map(accountIndex => new ZenonTestWallet({ mnemonic, accountIndex }).address);
   const chain = createChain({
@@ -47,7 +46,7 @@ export async function startPracticeNetwork({ port = 0, saved, onPayment = () => 
   // The digest of its offer makes a transfer a payment.
   const isPayment = ({ blockType, data }) => blockType === SEND && Buffer.from(data, 'base64').length === DIGEST_BYTES;
   chain.follow(undefined, blocks => { for (const block of blocks.filter(isPayment)) onPayment(show(block)); });
-  const clock = setInterval(() => chain.advance(1), MOMENTUM_MS);
+  const clock = setInterval(() => chain.advance(1), momentumSeconds * 1_000);
 
   return {
     settings: {

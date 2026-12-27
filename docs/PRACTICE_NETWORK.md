@@ -117,7 +117,9 @@ The node of the practice network checks each payment with the rules of the real 
 use the same node, and [a program](../scripts/compare-synthetic-node.mjs) compares it with the public testnet. Some
 things are easier here:
 
-- A momentum comes every second, and not every ten seconds.
+- A momentum comes every second, and not every ten seconds. `PRACTICE_MOMENTUM_SECONDS=10` in front of the command
+  makes the network as slow as the real one. Try your shop with it once, because servers and proxies can give up while
+  a buyer waits. In a test, use `startPracticeNetwork({ momentumSeconds: 10 })`.
 - The [proof of work](PUBLIC_TESTNET_PAYMENT.md#the-proof-of-work) is 210 times smaller. It takes no time.
 - The node always answers, no momentum is full, and nobody resets the network.
 - There are only transfers and fused QSR, and no other contract.
