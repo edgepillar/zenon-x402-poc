@@ -45,7 +45,7 @@ export function createProject(directory, packages = []) {
 
 // OTHER_RUNTIME="<program> <flags>" starts the programs with Bun or Deno, which also need a place for their files.
 const [RUNTIME, ...FLAGS] = process.env.OTHER_RUNTIME?.split(' ') ?? [process.execPath];
-export const isDeno = /deno/.test(RUNTIME);
+export const isBun = /bun/.test(RUNTIME), isDeno = /deno/.test(RUNTIME);
 const BASE = { PATH: process.env.PATH, ...process.env.OTHER_RUNTIME === undefined ? {} : { HOME: process.env.HOME } };
 
 /** Ends a program and everything that it has started. */
