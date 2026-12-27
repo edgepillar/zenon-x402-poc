@@ -1,0 +1,239 @@
+# Run your shop on a server
+
+A shop with the [official x402 server](OFFICIAL_X402_SERVER.md) has to run all the time, start again after a
+crash and have an address with `https://`. This page shows two ways to do that: containers, and a service of
+Linux. In both, [Caddy](https://caddyserver.com/) gets the certificate and passes the requests on. This works
+only on the testnet.
+
+You need a server with the ports 80 and 443 open, and a name such as `shop.example` that leads to it. The words
+of your wallet do not belong on it, because a shop never needs them.
+
+## The shop
+
+Make a folder on your own computer. The first line is for [npm 12](X402_SUPPORT.md#the-parts-of-the-package),
+and the last one writes the settings of the public testnet.
+
+```sh
+echo "allow-git=root" > .npmrc
+npm init -y
+npm install @x402/core@2.35.0 @x402/express@2.35.0 express github:edgepillar/zenon-x402-poc
+node node_modules/zenon-x402-poc/examples/settings.mjs .env
+```
+
+Save this as `shop.mjs`, and write the address that receives the money into `payTo`:
+
+```js
+import { decodePaymentSignatureHeader } from '@x402/core/http';
+import { x402ResourceServer } from '@x402/core/server';
+import { paymentMiddleware } from '@x402/express';
+import express from 'express';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
+import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
+import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
+
+const server = new x402ResourceServer(acceptUsedPayments(createZenonFacilitator()))
+  .register('zenon:testnet', new ExactZenonServerScheme());
+// The same payment gets the same reply, also after a new start of the shop.
+const replies = new PaidReplies('.runtime/replies.sqlite');
+
+const app = express();
+// Caddy says for which address a buyer has asked. Only a proxy on this computer or in its own network may do that.
+app.set('trust proxy', ['loopback', 'uniquelocal']);
+app.use(paymentMiddleware({
+  'GET /report': {
+    accepts: {
+      scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60,
+      price: { amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
+    },
+  },
+}, server));
+app.get('/report', async (request, response) => {
+  const { payload } = decodePaymentSignatureHeader(request.get('PAYMENT-SIGNATURE'));
+  const { status, type, body } = await replies.serve(payload.transaction.hash, () => ({
+    body: JSON.stringify({ report: '...' }),
+  }));
+  response.status(status).type(type).send(body);
+});
+
+const { HOST = '127.0.0.1', PORT = '3000' } = process.env;
+const listener = app.listen(Number(PORT), HOST, () => console.log('Selling'));
+// Whoever has paid still gets the reply before the shop stops.
+process.once('SIGTERM', () => listener.close(() => replies.close()));
+```
+
+## In containers
+
+Save this as `Dockerfile`:
+
+```dockerfile
+FROM node:24-slim
+WORKDIR /shop
+COPY package.json package-lock.json .npmrc ./
+RUN npm ci --omit=dev --ignore-scripts
+COPY shop.mjs ./
+# The shop keeps the used payments and its replies here.
+RUN mkdir .runtime && chown node .runtime
+USER node
+CMD ["node", "shop.mjs"]
+```
+
+The smaller image `node:24-alpine` works too. Save this as `compose.yaml`, with the name of your server:
+
+```yaml
+services:
+  shop:
+    build: .
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+    volumes:
+      - payments:/shop/.runtime
+    restart: unless-stopped
+    # A buyer can still wait for the network. Docker alone gives only ten seconds.
+    stop_grace_period: 90s
+  caddy:
+    image: caddy:2
+    command: caddy reverse-proxy --from shop.example --to shop:3000
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - certificates:/data
+    restart: unless-stopped
+volumes:
+  payments:
+  certificates:
+```
+
+Copy the folder to the server, without `node_modules`, and start it there:
+
+```sh
+docker compose up --detach --build
+```
+
+The same command brings a new version of your files. `docker compose logs shop` shows
+[problems](OFFICIAL_X402_SERVER.md#if-payments-fail), and this shows your sales:
+
+```sh
+docker compose exec shop node node_modules/zenon-x402-poc/examples/sales.mjs
+```
+
+### A shop in Python or Go
+
+Such a shop uses the facilitator, which then has a container of its own. It listens on 127.0.0.1, and other
+containers cannot reach that. `FACILITATOR_HOST` changes it. Everybody who can reach the facilitator can use it, so
+do not give it a port of the server.
+
+For the [shop with FastAPI](PYTHON_X402_SERVER.md#with-fastapi), change the address in `shop.py` to
+`http://facilitator:8403` and save this as `shop.Dockerfile`:
+
+```dockerfile
+FROM python:3.13-slim
+WORKDIR /shop
+RUN pip install --no-cache-dir "x402[httpx]==2.32.0" fastapi uvicorn
+COPY shop.py zenon_x402.py ./
+USER nobody
+CMD ["uvicorn", "shop:app", "--host", "0.0.0.0", "--port", "3000", "--forwarded-allow-ips", "*"]
+```
+
+The facilitator gets the `Dockerfile` from above, without the line about `shop.mjs`. In `compose.yaml`, these two
+take the place of `shop`:
+
+```yaml
+services:
+  facilitator:
+    build: .
+    command: node node_modules/zenon-x402-poc/src/facilitator-cli.js
+    env_file: .env
+    environment:
+      FACILITATOR_HOST: 0.0.0.0
+    volumes:
+      - payments:/shop/.runtime
+    restart: unless-stopped
+    stop_grace_period: 90s
+  shop:
+    build:
+      context: .
+      dockerfile: shop.Dockerfile
+    depends_on:
+      - facilitator
+    restart: unless-stopped
+```
+
+## As a service of Linux
+
+This needs Node.js 24 or 26 as `/usr/bin/node`, and [Caddy](https://caddyserver.com/docs/install). Copy the folder
+to `/srv/shop`, without `node_modules`, and install the packages there with `npm ci --omit=dev --ignore-scripts`. The
+shop gets a user of its own, who can only change one folder:
+
+```sh
+sudo useradd --system shop
+sudo install --directory --owner shop --mode 700 /srv/shop/.runtime
+sudo chown root /srv/shop/.env
+```
+
+Save this as `/etc/systemd/system/shop.service`:
+
+```ini
+[Unit]
+Description=A shop that takes ZNN
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=shop
+WorkingDirectory=/srv/shop
+EnvironmentFile=/srv/shop/.env
+ExecStart=/usr/bin/node shop.mjs
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/shop/.runtime
+
+[Install]
+WantedBy=multi-user.target
+```
+
+And this as `/etc/caddy/Caddyfile`, with the name of your server:
+
+```text
+shop.example {
+	reverse_proxy 127.0.0.1:3000
+}
+```
+
+Then start both:
+
+```sh
+sudo systemctl enable --now shop
+sudo systemctl reload caddy
+```
+
+`journalctl --unit shop` shows problems. The command for your sales reads the folder of the shop, so its user has to
+start it:
+
+```sh
+cd /srv/shop && sudo -u shop node node_modules/zenon-x402-poc/examples/sales.mjs
+```
+
+## What to keep
+
+The folder `.runtime`, which is the volume `payments` in containers, has everything that the shop remembers.
+
+- **Used payments.** Without them, the facilitator refuses a payment that is already on the network. So nobody gets
+  anything for free, but the list of your sales starts again.
+- **Replies.** Without them, a buyer who has lost the reply cannot get it again.
+- **[Credits](CREDITS.md).** Without them, your buyers lose the requests that they have paid for. If you sell credits,
+  keep copies of this folder. Stop the shop before you copy it, because a copy of an open database can be broken.
+
+If the public testnet was reset, [the settings have to change](PUBLIC_TESTNET_PAYMENT.md#when-the-network-was-reset).
+Until then the shop runs, but no payment succeeds.
+
+## What the test shows
+
+The [test](../test/shop-on-a-server.test.mjs) runs all of this after every change, on a computer of GitHub and with a
+synthetic Zenon node. The shop in a container, the one in Python and the service each sell a report through Caddy. A new
+container takes the place of the first one, and the service is killed and comes back. The buyer still gets the same
+reply. A shop that has to stop while a buyer waits for the network ends after this reply. A real name and its certificate
+are not part of the test.

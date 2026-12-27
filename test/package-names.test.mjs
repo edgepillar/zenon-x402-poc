@@ -39,8 +39,13 @@ test('the guides use names that exist', () => {
 
 // npm 12 takes no package from GitHub without this option. Older ones at most warn about it.
 test('each command of the guides that installs this package works with npm 12', () => {
-  const commands = readdirSync(join(ROOT, 'docs')).filter(file => file.endsWith('.md'))
-    .flatMap(page => readFileSync(join(ROOT, 'docs', page), 'utf8').match(/^.*npm install .*github:edgepillar.*$/gm) ?? []);
-  assert(commands.length > 8);
-  for (const command of commands) assert.match(command, /^npm install --allow-git=root /);
+  let commands = 0;
+  for (const page of readdirSync(join(ROOT, 'docs')).filter(file => file.endsWith('.md'))) {
+    const text = readFileSync(join(ROOT, 'docs', page), 'utf8'), isAllowed = text.includes('\necho "allow-git=root" > .npmrc\n');
+    for (const [command] of text.matchAll(/^.*npm install .*github:edgepillar.*$/gm)) {
+      commands += 1;
+      if (!isAllowed) assert.match(command, /^npm install --allow-git=root /, page);
+    }
+  }
+  assert(commands > 9);
 });

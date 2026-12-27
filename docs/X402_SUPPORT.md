@@ -38,6 +38,7 @@ worked on the network before, [three days earlier](evidence/public-testnet-2026-
 | Facilitators for several networks | [Yes](OFFICIAL_X402_SERVER.md#the-facilitator), one line adds Zenon | Test |
 | Public facilitators, such as the one of x402.org | No, none of them has added it | |
 | Shops in Java | No. The official Java package speaks only version 1 of x402 | |
+| Shops in containers or as a service of Linux | [Yes](SHOP_ON_A_SERVER.md) | Test |
 | Linux and macOS | Yes | Test |
 | Windows | Yes, but not the [prepaid provider](PREPAID_PROVIDER.md) | Test |
 

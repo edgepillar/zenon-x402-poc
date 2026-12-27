@@ -1,0 +1,205 @@
+// Runs the shops of docs/SHOP_ON_A_SERVER.md as they stand there. The first test only needs the official
+// packages. The others install this repository from GitHub, start containers and add a service to the
+// system. They run if SHOP_PACKAGE says what npm has to install, as the job "Shops on a server" does.
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
+import { join } from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+
+import { buyReport } from '../test-support/buy-report.mjs';
+import { ROOT, createLab, createProject, programsOf } from '../test-support/command-lab.mjs';
+import { startTlsProxy } from '../test-support/tls-proxy.mjs';
+import { PAYEE, freePort } from '../test-support/workspace.mjs';
+
+const PAGE = 'SHOP_ON_A_SERVER.md', PRICE = '100000', { SHOP_PACKAGE } = process.env;
+const PACKAGES = join(ROOT, 'test-support', 'official-packages', 'node_modules');
+const SOLD = /0\.001 ZNN from 1 payment of 1 buyer$/m, SALES = 'node_modules/zenon-x402-poc/examples/sales.mjs';
+const onServer = { timeout: 240_000, skip: SHOP_PACKAGE === undefined && 'This changes the computer. See the first lines' };
+
+const parts = (language, ...values) => programsOf(PAGE, values, language);
+const [program] = parts('js', ['z1...', PAYEE]);
+const envFile = settings => Object.entries(settings).map(([name, value]) => `${name}=${value}\n`).join('');
+
+test('the page and the other tests use the same versions of the official packages', () => {
+  const read = (...path) => readFileSync(join(ROOT, ...path), 'utf8'), page = read('docs', PAGE);
+  const { dependencies } = JSON.parse(read('test-support', 'official-packages', 'package.json'));
+  const shown = [...page.matchAll(/(@x402\/\w+)@([\d.]+)/g)];
+  assert.equal(shown.length, 2);
+  for (const [, name, version] of shown) assert.equal(version, dependencies[name], name);
+  const [, python] = /\nx402==(\S+)/.exec(read('test-support', 'official-python', 'requirements.txt'));
+  assert(page.includes(`"x402[httpx]==${python}"`));
+});
+
+test('the shop of the page keeps its replies and stops when it is told to', {
+  timeout: 120_000, skip: existsSync(PACKAGES) ? false : 'The official packages are not installed',
+}, async t => {
+  const lab = await createLab(t), PORT = String(await freePort());
+  lab.node.setBalance(10n * BigInt(PRICE));
+  const project = createProject(lab.directory, readdirSync(PACKAGES).filter(name => !name.startsWith('.')).map(name => join(PACKAGES, name)));
+  const file = join(project, 'shop.mjs');
+  // The service has made this folder before.
+  mkdirSync(join(project, '.runtime'), { mode: 0o700 });
+  writeFileSync(file, program);
+  const open = async () => {
+    const shop = lab.start(file, [], { PORT }, project);
+    await shop.ready('Selling');
+    return shop;
+  };
+  const shop = await open(), origin = await startTlsProxy(t, lab.tls, Number(PORT));
+  const buy = () => buyReport(lab, `${origin}/report`, PRICE, { keepsReplies: true });
+  const repeat = await buy();
+  await repeat();
+
+  // Somebody has paid and waits for the momentum when the shop has to stop. It ends after this reply.
+  lab.node.hold(true);
+  const sold = buy();
+  await lab.waitUntil(() => lab.node.published.length === 2);
+  const stopped = shop.stop();
+  await assert.rejects(repeat());
+  lab.node.hold(false);
+  const repeatSecond = await sold;
+  await stopped;
+  await open();
+  await repeat();
+  await repeatSecond();
+});
+
+/** Runs a command and returns what it prints. If it fails, the error has all of it. */
+async function run(command, args, options) {
+  try { return (await promisify(execFile)(command, args, { maxBuffer: 1 << 26, ...options })).stdout; } catch (error) {
+    throw new Error([`${command} ${args.join(' ')}`, error.stdout, error.stderr].join('\n'));
+  }
+}
+
+/** The folder that the first commands of the page make. The shop then gets the node of the test. */
+async function makeFolder(lab, name) {
+  const folder = join(lab.directory, name), [commands] = parts('sh', ['github:edgepillar/zenon-x402-poc', SHOP_PACKAGE]);
+  mkdirSync(folder);
+  await run('sh', ['-ec', commands], { cwd: folder });
+  writeFileSync(join(folder, 'shop.mjs'), program);
+  writeFileSync(join(folder, '.env'), envFile(lab.settings));
+  return folder;
+}
+
+/** The node of the test only listens to this computer. This is a way to it for containers. */
+async function openNode(t, { settings }) {
+  const inside = Number(new URL(settings.ZENON_RPC_URL).port), way = createServer(socket => {
+    const node = connect(inside, '127.0.0.1');
+    for (const [from, to] of [[socket, node], [node, socket]]) from.on('error', () => to.destroy()).pipe(to);
+  });
+  await new Promise(resolve => { way.listen(0, '0.0.0.0', resolve); });
+  t.after(() => way.close());
+  return `${inside}:${way.address().port}`;
+}
+
+/** Does `work`, then `end`. If the work fails, `show` prints what helps to understand it. */
+async function until(end, show, work) {
+  try { return await work(); } catch (error) {
+    console.error(await show().catch(problem => problem.message));
+    throw error;
+  } finally { await end(); }
+}
+
+/** Caddy signs the certificate for `localhost` itself. Returns a lab whose buyers trust it. */
+async function trustCaddy(lab, exec) {
+  let cert;
+  await lab.waitUntil(async () => {
+    cert = await exec('cat', '/data/caddy/pki/authorities/local/root.crt').catch(() => undefined);
+    return cert !== undefined;
+  });
+  return { ...lab, tls: { cert } };
+}
+
+/**
+ * Sells with the containers of the page. `usesNode` is the one with the facilitator, and `change` can
+ * take other services. Another program can use the ports 80 and 443 of this computer.
+ */
+async function withContainers(t, lab, folder, usesNode, sell, change = compose => compose) {
+  const [http, https] = [await freePort(), await freePort()];
+  const [compose, services] = parts('yaml', ['shop.example', 'localhost'], ['"80:80"', `"${http}:80"`], ['"443:443"', `"${https}:443"`]);
+  writeFileSync(join(folder, 'compose.yaml'), change(compose, services));
+  writeFileSync(join(folder, 'compose.override.yaml'), JSON.stringify({
+    services: {
+      [usesNode]: {
+        extra_hosts: ['host.docker.internal:host-gateway'],
+        environment: { NODE_OPTIONS: '--import /forward.mjs', FORWARD: await openNode(t, lab) },
+        volumes: [`${join(ROOT, 'test-support', 'forward.mjs')}:/forward.mjs:ro`],
+      },
+    },
+  }));
+  const docker = (...args) => run('docker', ['compose', ...args], { cwd: folder });
+  // The folder has to exist until the containers have gone.
+  await until(() => docker('down', '--volumes', '--timeout', '1'), () => docker('logs'), async () => {
+    await docker('up', '--detach', '--build');
+    const buyer = await trustCaddy(lab, (...args) => docker('exec', 'caddy', ...args));
+    await sell(docker, options => buyReport(buyer, `https://localhost:${https}/report`, PRICE, options));
+  });
+}
+
+test('the shop of the page runs in containers', onServer, async t => {
+  const lab = await createLab(t), folder = await makeFolder(lab, 'shop');
+  lab.node.setBalance(10n * BigInt(PRICE));
+  writeFileSync(join(folder, 'Dockerfile'), parts('dockerfile')[0]);
+  await withContainers(t, lab, folder, 'shop', async (docker, buy) => {
+    const repeat = await buy({ keepsReplies: true });
+    await repeat();
+    assert.equal((await docker('exec', 'shop', 'id', '-un')).trim(), 'node');
+
+    // It stops at once if nobody waits, and a new container still knows its payments.
+    const from = performance.now();
+    await docker('stop', 'shop');
+    assert(performance.now() - from < 8_000);
+    await docker('up', '--detach', '--force-recreate', 'shop');
+    assert.match(await docker('exec', 'shop', 'node', SALES), SOLD);
+    await lab.waitUntil(() => repeat().then(() => true, () => false));
+  });
+});
+
+test('the Python shop of the page runs in containers', onServer, async t => {
+  const lab = await createLab(t), folder = await makeFolder(lab, 'python');
+  lab.node.setBalance(10n * BigInt(PRICE));
+  const [forNode, forPython] = parts('dockerfile'), line = 'COPY shop.mjs ./\n';
+  assert(forNode.includes(line));
+  writeFileSync(join(folder, 'Dockerfile'), forNode.replace(line, ''));
+  writeFileSync(join(folder, 'shop.Dockerfile'), forPython);
+  const [scheme, , shop] = programsOf('PYTHON_X402_SERVER.md', [['http://127.0.0.1:8403', 'http://facilitator:8403'], ['z1...', PAYEE]], 'python');
+  assert.match(shop, /FastAPI/);
+  writeFileSync(join(folder, 'zenon_x402.py'), scheme);
+  writeFileSync(join(folder, 'shop.py'), shop);
+  await withContainers(t, lab, folder, 'facilitator', async (docker, buy) => {
+    await buy();
+    assert.match(await docker('exec', 'facilitator', 'node', SALES), SOLD);
+  }, (compose, services) => compose.replace(/^services:\n {2}shop:\n[\s\S]*?(?=^ {2}caddy:)/m, services));
+});
+
+test('the shop of the page runs as a service', onServer, async t => {
+  const lab = await createLab(t), folder = await makeFolder(lab, 'service'), sudo = (...args) => run('sudo', args);
+  lab.node.setBalance(10n * BigInt(PRICE));
+  await sudo('ln', '-sf', process.execPath, '/usr/bin/node');
+  await sudo('cp', '-R', folder, '/srv/shop');
+  await sudo('chown', '-R', 'root', '/srv/shop');
+  const commands = parts('sh'), command = start => commands.find(text => text.includes(start));
+  await run('sh', ['-ec', command('sudo useradd')]);
+  writeFileSync(join(lab.directory, 'shop.service'), parts('ini')[0]);
+  await sudo('cp', join(lab.directory, 'shop.service'), '/etc/systemd/system/shop.service');
+  const caddyfile = join(lab.directory, 'Caddyfile'), caddy = 'caddy-of-the-service', name = `localhost:${await freePort()}`;
+  // Without the first line, Caddy also needs the port 80.
+  writeFileSync(caddyfile, `{\n\tauto_https disable_redirects\n}\n${parts('text', ['shop.example', name])[0]}`);
+  const end = () => Promise.all([sudo('systemctl', 'disable', '--now', 'shop'), run('docker', ['rm', '--force', caddy])]);
+  await until(end, () => sudo('journalctl', '--unit', 'shop', '--no-pager'), async () => {
+    await run('sh', ['-ec', command('systemctl enable').split('\n')[0]]);
+    await run('docker', ['run', '--detach', '--name', caddy, '--network', 'host', '--volume', `${caddyfile}:/etc/caddy/Caddyfile:ro`, 'caddy:2']);
+    const buyer = await trustCaddy(lab, (...args) => run('docker', ['exec', caddy, ...args]));
+    const repeat = await buyReport(buyer, `https://${name}/report`, PRICE, { keepsReplies: true });
+    await repeat();
+    assert.match(await run('sh', ['-ec', command('sudo -u shop')]), SOLD);
+
+    // It comes back after a crash.
+    await sudo('systemctl', 'kill', '--signal', 'KILL', 'shop');
+    await assert.rejects(repeat());
+    await lab.waitUntil(() => repeat().then(() => true, () => false));
+  });
+});
