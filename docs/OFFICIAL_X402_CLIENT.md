@@ -6,7 +6,7 @@ the testnet.
 ## In your own program
 
 ```sh
-npm install github:edgepillar/zenon-x402-poc
+npm install --allow-git=root github:edgepillar/zenon-x402-poc
 ```
 
 ```js
@@ -146,7 +146,7 @@ The official client can pay on several networks. Add Zenon to it, for example wi
 `fetch` wrapper:
 
 ```sh
-npm install @x402/fetch@2.35.0 github:edgepillar/zenon-x402-poc
+npm install --allow-git=root @x402/fetch@2.35.0 github:edgepillar/zenon-x402-poc
 ```
 
 ```js

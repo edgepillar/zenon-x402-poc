@@ -31,7 +31,7 @@ remaining requests, but it cannot touch the wallet.
 ## In your own program
 
 ```sh
-npm install github:edgepillar/zenon-x402-poc
+npm install --allow-git=root github:edgepillar/zenon-x402-poc
 ```
 
 ```js

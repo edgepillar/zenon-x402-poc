@@ -7,7 +7,7 @@ lists what the wallet has bought. You set the limits. This works only on the tes
 The program needs these packages, in a folder of its own:
 
 ```sh
-npm install @modelcontextprotocol/sdk zod@3 github:edgepillar/zenon-x402-poc
+npm install --allow-git=root @modelcontextprotocol/sdk zod@3 github:edgepillar/zenon-x402-poc
 ```
 
 Save it there as `agent-wallet.mjs`:

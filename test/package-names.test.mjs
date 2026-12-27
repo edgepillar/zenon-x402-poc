@@ -36,3 +36,11 @@ test('the guides use names that exist', () => {
   }
   assert(uses > 10);
 });
+
+// npm 12 takes no package from GitHub without this option. Older ones at most warn about it.
+test('each command of the guides that installs this package works with npm 12', () => {
+  const commands = readdirSync(join(ROOT, 'docs')).filter(file => file.endsWith('.md'))
+    .flatMap(page => readFileSync(join(ROOT, 'docs', page), 'utf8').match(/^.*npm install .*github:edgepillar.*$/gm) ?? []);
+  assert(commands.length > 8);
+  for (const command of commands) assert.match(command, /^npm install --allow-git=root /);
+});

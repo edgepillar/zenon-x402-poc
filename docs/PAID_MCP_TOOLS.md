@@ -7,7 +7,7 @@ testnet. To let an agent buy from websites and APIs, [give it a wallet](AGENT_WA
 The programs below need these packages:
 
 ```sh
-npm install @x402/mcp@2.35.0 @x402/core@2.35.0 @modelcontextprotocol/sdk zod@3 github:edgepillar/zenon-x402-poc
+npm install --allow-git=root @x402/mcp@2.35.0 @x402/core@2.35.0 @modelcontextprotocol/sdk zod@3 github:edgepillar/zenon-x402-poc
 ```
 
 They also need the settings of the public testnet. This writes them into `network.env`:

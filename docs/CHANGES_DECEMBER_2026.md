@@ -558,3 +558,7 @@ covers the challenge, the payment, its receipt and a metered request. A small
 [Zenon scheme](UPSTREAM_X402.md#proposed-package-api) now connects the wallet
 of this repository to the official client. Its test signs a real block and pays
 the provider command on a synthetic node.
+
+**The guides work with npm 12.** The newest npm no longer takes packages from GitHub by itself. Everybody who had
+followed its advice to update got `EALLOWGIT` from the first command of each guide. The commands now
+[allow it](X402_SUPPORT.md#the-parts-of-the-package) for this one package.
