@@ -14,6 +14,7 @@ import { explainFailures } from '../src/explain-failure.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { createListener, takePayment } from '../src/x402-node-http.js';
 import { PaidReplies, acceptUsedPayments } from '../src/x402-paid-replies.js';
+import { zenonPaywall } from '../src/x402-paywall.js';
 import { createZenonFacilitator } from '../src/zenon-facilitator.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 
@@ -45,6 +46,8 @@ const shop = new x402HTTPResourceServer(
     },
   },
 );
+// What a person sees who opens the address in a browser.
+shop.registerPaywallProvider(zenonPaywall);
 await shop.initialize();
 
 const tls = { cert: readFileSync(env.TLS_CERT_FILE), key: readFileSync(env.TLS_KEY_FILE) };

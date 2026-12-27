@@ -24,6 +24,7 @@ import Fastify from 'fastify';
 import { Hono } from 'hono';
 import { ExactZenonServerScheme } from 'zenon-x402-poc/src/x402-exact-zenon-server-scheme.js';
 import { createZenonFacilitator } from 'zenon-x402-poc/src/zenon-facilitator.js';
+import { zenonPaywall } from 'zenon-x402-poc/src/x402-paywall.js';
 
 const { PORTS, TLS_CERT_FILE, TLS_KEY_FILE } = process.env, [honoPort, fastifyPort] = PORTS.split(',').map(Number);
 const tls = { cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE) };
@@ -33,11 +34,11 @@ const routes = { 'GET /report': { accepts: { scheme: 'exact', network: 'zenon:te
 const honoRoutes = routes;
 
 const hono = new Hono();
-hono.use(payHono(honoRoutes, server));
+hono.use(payHono(honoRoutes, server, undefined, zenonPaywall));
 hono.get('/report', context => context.json({ report: 'from Hono' }));
 serve({ fetch: hono.fetch, port: honoPort, hostname: '127.0.0.1', createServer, serverOptions: tls });
 const fastify = Fastify({ https: tls });
-payFastify(fastify, routes, server);
+payFastify(fastify, routes, server, undefined, zenonPaywall);
 fastify.get('/report', async () => ({ report: 'from Fastify' }));
 await fastify.listen({ port: fastifyPort, host: '127.0.0.1' });
 console.log('Selling');

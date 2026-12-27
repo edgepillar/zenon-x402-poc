@@ -9,6 +9,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { assertOwnPage } from '../test-support/browser.mjs';
 import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { ROOT, createLab, programsOf } from '../test-support/command-lab.mjs';
@@ -16,6 +17,8 @@ import { PAYEE, freePort } from '../test-support/workspace.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 
 const FOLDER = join(ROOT, 'test-support', 'official-go'), PAGE = 'GO_X402_SERVER.md', PRICE = '100000';
+/** What the page says about people with a browser. */
+const ownPage = () => /`(CustomPaywallHTML: .*)`/.exec(readFileSync(join(ROOT, 'docs', PAGE), 'utf8'))[1];
 /** Go never downloads anything during the test. */
 const go = (cwd, ...args) => spawnSync('go', args, {
   cwd, encoding: 'utf8', env: { ...process.env, GOPROXY: 'off', GOTOOLCHAIN: 'local', GOFLAGS: '-mod=readonly' },
@@ -49,11 +52,12 @@ test('a shop with the official Go package sells for ZNN', {
   }
   await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
   // The digest of the payment covers the texts of the offer, so Go and JavaScript have to agree on them.
-  writeFileSync(join(folder, 'main.go'), programs[1].replace('{Accepts:', `{Description: ${JSON.stringify(UNUSUAL_TEXT)}, Accepts:`));
+  writeFileSync(join(folder, 'main.go'), programs[1].replace('{Accepts:', `{Description: ${JSON.stringify(UNUSUAL_TEXT)}, ${ownPage()}, Accepts:`));
   const shop = start();
   await buyReport(lab, `https://127.0.0.1:${PORT}/report?city=Z%C3%BCrich&tag=a%26b`, PRICE);
 
   await assertNothingIsFree(lab, Number(PORT));
+  await assertOwnPage(lab, `https://127.0.0.1:${PORT}/report`, '<h1>My report</h1>');
 
   // A proxy adds TLS to the same shop. The page shows another last line for it.
   shop.kill();

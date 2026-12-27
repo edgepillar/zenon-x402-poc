@@ -577,3 +577,10 @@ always use their own folder. If you have saved one of them before, add the line 
 proxy answers with 502, and a program that had just paid gave up with it. It now sends the same payment again for up to a
 minute. A request with [credits](CREDITS.md) had the same problem: whoever repeated it could pay for it twice. It is now
 repeated as the same request, which counts once.
+
+**A person who opens a paid address in a browser sees what it is.** The page of the official packages had no price and
+no way to pay in ZNN. In Python and Go it even asked for a wallet of Ethereum. Shops now have
+[a page of their own](OFFICIAL_X402_SERVER.md#settings), and the guides for the other languages say where to put one.
+
+**The paying proxy refuses browsers.** Whoever knows [its address](OFFICIAL_X402_CLIENT.md#from-other-languages) can spend up
+to the limits. Somebody who opened a paid page through it in a browser would have shown this address to the page.

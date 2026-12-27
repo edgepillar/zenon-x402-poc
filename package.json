@@ -18,6 +18,7 @@
     "./exact/client": { "types": "./src/x402-exact-zenon-client-scheme.d.ts", "default": "./src/x402-exact-zenon-client-scheme.js" },
     "./exact/server": { "types": "./src/x402-exact-zenon-server-scheme.d.ts", "default": "./src/x402-exact-zenon-server-scheme.js" },
     "./facilitator": { "types": "./src/zenon-facilitator.d.ts", "default": "./src/zenon-facilitator.js" },
+    "./paywall": { "types": "./src/x402-paywall.d.ts", "default": "./src/x402-paywall.js" },
     "./node-http": { "types": "./src/x402-node-http.d.ts", "default": "./src/x402-node-http.js" },
     "./paid-replies": { "types": "./src/x402-paid-replies.d.ts", "default": "./src/x402-paid-replies.js" },
     "./credits": { "types": "./src/x402-credits.d.ts", "default": "./src/x402-credits.js" },

@@ -2427,8 +2427,8 @@
     },
     {
       "path": "package.json",
-      "bytes": 3143,
-      "sha256": "3487670980570e7dee23990b60e7741edb0c2bb22bb11dcb5a21be5b16b48dc6",
+      "bytes": 3236,
+      "sha256": "e9a4f06e7744f91f2bc92fedcc218a76b0918ccd6164848a5e6cfef1748e855e",
       "format": "json"
     },
     {

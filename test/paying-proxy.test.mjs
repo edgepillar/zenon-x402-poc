@@ -60,6 +60,12 @@ test('programs in any language pay through the proxy', { timeout: 120_000 }, asy
   assert.equal((await ask(`http://127.0.0.1:${PAYING_PROXY_PORT}/${'0'.repeat(32)}/${shop}`)).statusCode, 404);
   assert.equal(node.published.length, 1);
 
+  // Browsers say where a request comes from. `fetch` in Node.js sends only the other header.
+  const fromBrowser = await ask(address + shop, { headers: { 'Sec-Fetch-Site': 'none', 'Sec-Fetch-Mode': 'navigate' } });
+  assert.deepEqual([fromBrowser.statusCode, await json(fromBrowser)], [403, { error: 'This proxy only pays for programs, not for a browser' }]);
+  assert.equal((await ask(`${address}https://${host}/`, { method: 'POST', headers: { 'Sec-Fetch-Mode': 'cors' }, body: gzipSync('') })).statusCode, 201);
+  assert.equal(node.published.length, 1);
+
   // A program that gives up too early does not pay twice.
   node.hold(true);
   const impatient = request(address + shop).once('error', () => {}).end();

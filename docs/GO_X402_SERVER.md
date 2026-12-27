@@ -151,6 +151,9 @@ pays [through a proxy](OFFICIAL_X402_CLIENT.md#from-other-languages).
 - **Next to USDC.** Use `Facilitators` in the place of `Facilitator`, add the scheme for the other
   network to `Schemes`, and add its offer to `Accepts`.
 - **On a server.** The facilitator can run [in a container](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go) next to the shop.
+- **People with a browser.** They see a page of the official package for wallets of Ethereum, which cannot pay in
+  ZNN. Give the route a page of your own next to `Accepts`, for example
+  `CustomPaywallHTML: "<h1>My report</h1><p>0.001 ZNN, for programs and AI agents</p>"`.
 - **Lost replies.** A payment succeeds once. A buyer who lost the reply and sends the same
   payment again gets 402 with the reason `duplicate_settlement`.
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 /** The parts for other projects. Everything else in `src` is internal, also what is only an experiment. */
 const PUBLIC = [
   'offered-address', 'purchases', 'sales', 'x402-credits', 'x402-exact-zenon-client-scheme', 'x402-exact-zenon-server-scheme',
-  'x402-node-http', 'x402-paid-replies', 'zenon-credit-fetch', 'zenon-facilitator', 'zenon-fetch', 'zenon-wallet',
+  'x402-node-http', 'x402-paid-replies', 'x402-paywall', 'zenon-credit-fetch', 'zenon-facilitator', 'zenon-fetch', 'zenon-wallet',
 ];
 
 /** Fails if `package.json` gives a name to anything else. The last two keep the paths of older programs and tools. */

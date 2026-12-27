@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import { assertOwnPage } from '../test-support/browser.mjs';
 import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { ROOT, createLab, programsOf } from '../test-support/command-lab.mjs';
@@ -15,6 +16,8 @@ import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 
 const FOLDER = join(ROOT, 'test-support', 'official-python'), PYTHON = join(FOLDER, '.venv', 'bin', 'python');
 const PAGE = 'PYTHON_X402_SERVER.md', PRICE = '100000';
+/** What the page says about people with a browser. */
+const ownPage = () => /`("custom_paywall_html": .*)`/.exec(readFileSync(join(ROOT, 'docs', PAGE), 'utf8'))[1];
 const SHOPS = {
   Flask: ['--cert', '--key', 'flask', '--app', 'shop', 'run'],
   FastAPI: ['--ssl-certfile', '--ssl-keyfile', 'uvicorn', 'shop:app'],
@@ -42,11 +45,12 @@ for (const [index, [name, [certificate, key, ...command]]] of Object.entries(SHO
     return shop;
   }
   // The digest of the payment covers the texts of the offer, so Python and JavaScript have to agree on them.
-  const described = shops[index].replace('"accepts": {', `"description": ${JSON.stringify(UNUSUAL_TEXT)}, "accepts": {`);
+  const described = shops[index].replace('"accepts": {', `"description": ${JSON.stringify(UNUSUAL_TEXT)}, ${ownPage()}, "accepts": {`);
   const shop = start(described, '--port', PORT, certificate, lab.certPath, key, lab.server.TLS_KEY_FILE);
   await buyReport(lab, `https://127.0.0.1:${PORT}/report?city=Z%C3%BCrich&tag=a%26b`, PRICE);
 
   await assertNothingIsFree(lab, Number(PORT));
+  await assertOwnPage(lab, `https://127.0.0.1:${PORT}/report`, '<h1>My report</h1>');
 
   // A proxy adds TLS to the same shop. Only Flask needs the last program of the page.
   shop.kill();

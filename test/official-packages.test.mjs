@@ -19,6 +19,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { ROOT, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
+import { assertOwnPage } from '../test-support/browser.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { PAYEE, createWorkspace, freePort } from '../test-support/workspace.mjs';
 import { LISTEN, SHOW, axiosBuyer, honoAndFastify } from '../test-support/programs.mjs';
@@ -95,8 +96,8 @@ test('the installed official packages are the locked ones', { skip: options.skip
 });
 
 test('the programs for buyers and sellers trade with each other', options, async t => {
-  const [server, app] = serverPrograms();
-  await sellReports(await openProject(t), {}, server, app);
+  const [server, app] = serverPrograms(), project = await openProject(t);
+  await assertOwnPage(project, await sellReports(project, {}, server, app), '<p class="price">0.001 ZNN</p>');
 });
 
 /** A facilitator for USDC that believes everything. Returns its address and the payments that it settled. */
