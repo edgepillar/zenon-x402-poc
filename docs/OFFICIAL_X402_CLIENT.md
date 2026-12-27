@@ -142,9 +142,58 @@ back with the receipt in its `PAYMENT-RESPONSE` header. If the proxy cannot pay,
 
 - **Time.** A payment can take a minute or more. If your program gives up earlier, the payment
   waits for its next request to the same address.
+- **Containers.** The proxy listens on 127.0.0.1, which another container cannot reach. `PAYING_PROXY_HOST`
+  changes that. [The part below](#from-another-container) shows it.
 - **Secret.** Whoever knows the address of the proxy can spend up to the limits. The random part
   in it keeps web pages in your browser from guessing it. The proxy also refuses every browser, because a
   page that came through it could read this address.
+
+### From another container
+
+An agent that runs in Docker gets the proxy as a container next to it. Put the [settings](#in-your-own-program) into
+`network.env` and [a new wallet](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet) into `wallet.env`. Save this as
+`wallet.Dockerfile`:
+
+```dockerfile
+FROM node:24-slim
+WORKDIR /wallet
+COPY package.json package-lock.json .npmrc ./
+RUN npm ci --omit=dev --ignore-scripts
+RUN mkdir .runtime && chown node .runtime
+USER node
+CMD ["node", "node_modules/zenon-x402-poc/examples/paying-proxy.mjs", "100000", "1000000"]
+```
+
+This is the service in your `compose.yaml`. The proxy listens on the name of its own service, and only your other
+services can reach that. Do not give it a port of the computer.
+
+```yaml
+services:
+  wallet:
+    build:
+      context: .
+      dockerfile: wallet.Dockerfile
+    env_file:
+      - network.env
+      - wallet.env
+    environment:
+      PAYING_PROXY_HOST: wallet
+    volumes:
+      - payments:/wallet/.runtime
+    restart: unless-stopped
+  agent:
+    build: .
+    depends_on:
+      - wallet
+    volumes:
+      - payments:/payments:ro
+volumes:
+  payments:
+```
+
+The agent finds the address of the proxy in `/payments/paying-proxy.txt`. Only root and the user 1000 can read this file.
+The volume also has the list of purchases, but not the words of the wallet. The file `.npmrc` has the line `allow-git=root`, as on [the page about
+servers](SHOP_ON_A_SERVER.md#the-shop).
 
 ## With the official x402 client
 
@@ -207,6 +256,7 @@ reaches both limits and buys three resources at once with one wallet.
 [Another test](../test/official-packages.test.mjs) runs both programs above as they stand.
 Their seller is the Express program of the [page for sellers](OFFICIAL_X402_SERVER.md). The
 [first program](../test/zenon-fetch.test.mjs) also meets a shop that loses connections, needs
-more time or offers something else. The tests use the versions 2.35.0 and 2.23.0 of the official
+more time or offers something else. An agent in a container [pays through the proxy](../test/shop-on-a-server.test.mjs) in
+another one. The tests use the versions 2.35.0 and 2.23.0 of the official
 packages. A real payment is not part of them. [Another page](X402_SUPPORT.md) lists the payments on
 the public testnet.

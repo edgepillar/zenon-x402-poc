@@ -34,8 +34,9 @@ server.tool('fetch_and_pay', 'Asks for a web address. If it costs something, thi
   url: z.string().startsWith('https://'),
   method: z.enum(['GET', 'POST']).default('GET'),
   body: z.string().optional(),
-}, async ({ url, method, body }) => {
-  const reply = await fetchWithPayment(url, { method, body });
+}, async ({ url, method, body }, { signal }) => {
+  // If the agent gives up, its next request to this address uses the payment.
+  const reply = await fetchWithPayment(url, { method, body, signal });
   const receipt = readReceipt(reply);
   const payment = receipt?.success ? `Paid with the transaction ${receipt.transaction}\n` : '';
   // A long page would fill the memory of the agent.
