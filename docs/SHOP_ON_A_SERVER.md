@@ -11,11 +11,13 @@ of your wallet do not belong on it, because a shop never needs them.
 ## The shop
 
 Make a folder on your own computer. The first line is for [npm 12](X402_SUPPORT.md#the-parts-of-the-package),
-and the last one writes the settings of the public testnet.
+the third one takes a [repaired version](../SECURITY.md#what-npm-audit-reports) of a package, and the last one
+writes the settings of the public testnet.
 
 ```sh
 echo "allow-git=root" > .npmrc
 npm init -y
+npm pkg set overrides.ws=^8.23.0
 npm install @x402/core@2.35.0 @x402/express@2.35.0 express github:edgepillar/zenon-x402-poc
 node node_modules/zenon-x402-poc/examples/settings.mjs .env
 ```

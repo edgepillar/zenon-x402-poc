@@ -90,7 +90,7 @@ proof and bounded results.
 
 ## What `npm audit` reports
 
-On 23 December 2026 it names ten packages because of four advisories.
+On 27 December 2026 it names ten packages because of four advisories.
 
 - `ws` 8.21.3 ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr))
   connects the SDK to the node. The node that you choose could exhaust the memory of the
@@ -104,6 +104,14 @@ On 23 December 2026 it names ten packages because of four advisories.
 
 These versions belong to the pinned profile of the acceptance runs. Read the report again
 before you use this code for anything else.
+
+A project that installs this package gets an older `ws`, 8.18.3, because the SDK asks for it and npm
+follows only the settings of your own project. It has two more advisories of the same kind. This gives
+your project a repaired version before you install the package:
+
+```sh
+npm pkg set overrides.ws=^8.23.0
+```
 
 ## Known limits
 
