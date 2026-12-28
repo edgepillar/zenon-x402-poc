@@ -103,21 +103,34 @@ export function createFetchFor(wallet, limits) {
     try { return client.getPaymentRequiredResponse(name => headers.get(name)).error; } catch { return undefined; }
   }
 
-  /** The seller has no such offer any more. It has not looked at the payment. */
-  function hasChanged({ status, headers }, { accepted }) {
-    if (status !== 402) return false;
-    try { return !client.getPaymentRequiredResponse(name => headers.get(name)).accepts.some(offer => isDeepStrictEqual(offer, accepted)); } catch { return false; }
+  /**
+   * The seller has no such offer any more, and says nothing about the payment. The wallet has to keep the payment
+   * as an open one: it then asks the network before it signs another one in its place. A seller who says that the payment
+   * was used could otherwise get a second one.
+   */
+  function hasChanged({ status, headers }, payment) {
+    if (status !== 402 || wallet.unfinished(payment) === null) return false;
+    try {
+      return !client.getPaymentRequiredResponse(name => headers.get(name)).accepts.some(offer => isDeepStrictEqual(offer, payment.accepted));
+    } catch { return false; }
   }
 
   /**
    * `signal` is the one of the caller. That of a `Request` only follows it, and Node.js forgets to do that
    * once nobody needs the request any more. A caller would then wait for ever for a reply that stopped.
+   * `earlier` are the payments of this call for offers that have changed.
    */
-  async function buy(request, signal, end, prices = 1) {
+  async function buy(request, signal, end, earlier = []) {
     const unpaid = await fetch(request.clone(), { signal });
     if (unpaid.status !== 402 || !unpaid.headers.has('PAYMENT-REQUIRED')) return unpaid;
+    let challenge;
+    try { challenge = readOffer(unpaid); } catch (error) {
+      discard(unpaid);
+      throw error;
+    }
+    // The wallet knows an open payment by the address in its offer. For another one, it would not look for it.
+    if (earlier.some(({ resource }) => resource.url !== challenge.resource?.url)) return unpaid;
     discard(unpaid);
-    const challenge = readOffer(unpaid);
     assertOfferFor(unpaid.url, challenge.resource);
     const direct = requestTo(unpaid, request);
     // The next request to this address can use a payment that comes too late for this one.
@@ -144,12 +157,12 @@ export function createFetchFor(wallet, limits) {
         const isOpen = reason === 'settlement_pending' || (isUnclear && performance.now() < from + NODE_MS);
         const isPaid = settleResponse?.success === true || (settleResponse === undefined && reply.ok && await wallet.delivered(payment));
         if (isPaid) return watchReply(reply, () => wallet.reopen(payment));
-        if (settleResponse === undefined && prices < PRICES && !isLate && hasChanged(reply, payment)) {
+        if (settleResponse === undefined && earlier.length + 1 < PRICES && !isLate && hasChanged(reply, payment)) {
           discard(reply);
-          return buy(request, signal, deadline, prices + 1);
+          return buy(request, signal, deadline, [...earlier, payment]);
         }
         // A seller who has asked for another payment first may have used the earlier one.
-        if (isLate || (isReplaced ? prices > 1 : !isOpen)) return reply;
+        if (isLate || (isReplaced ? earlier.length > 0 : !isOpen)) return reply;
         discard(reply);
         if (isReplaced) return buy(request, signal, deadline);
       }
