@@ -9,13 +9,14 @@ import { createZenonFetch } from '../src/zenon-fetch.js';
 import { asset, mnemonic } from '../test-support/command-lab.mjs';
 import { offerFor, openShop } from '../test-support/in-process-shop.mjs';
 
-const options = { timeout: 60_000 }, URL = 'https://shop.example/rate';
+const options = { timeout: 60_000 }, URL = 'https://shop.example/rate?of=ZNN';
 
 /**
  * A shop whose offers have the price that `priceOf` returns for each request. `trick` sees each payment first. `error` are the
- * words for a payment at another price, by default those of the official server. The buyer has so many `accounts`.
+ * words for a payment at another price, by default those of the official server. `addressOf` is the address in the offer. The
+ * buyer has so many `accounts`.
  */
-async function openTradingFloor(t, priceOf, { trick = () => {}, error = 'No matching payment requirements', accounts = 1 } = {}) {
+async function openTradingFloor(t, priceOf, { trick = () => {}, error = 'No matching payment requirements', addressOf = () => URL, accounts = 1 } = {}) {
   const { node, settle, directory, settings } = await openShop(t), { fetch } = globalThis, offered = [];
   node.setBalance(1_000n);
   t.mock.method(globalThis, 'fetch', async (input, init) => {
@@ -29,7 +30,7 @@ async function openTradingFloor(t, priceOf, { trick = () => {}, error = 'No matc
         const receipt = await settle(payment), headers = { 'PAYMENT-RESPONSE': encodeB64Json(receipt) };
         return receipt.success ? new Response('goods', { headers }) : new Response(null, { status: 402, headers });
       }
-      return new Response(null, { status: 402, headers: { 'PAYMENT-REQUIRED': encodeB64Json({ ...offerFor('rate'), accepts, error: payment ? error : undefined }) } });
+      return new Response(null, { status: 402, headers: { 'PAYMENT-REQUIRED': encodeB64Json({ ...offerFor('rate'), resource: { url: addressOf(offered.length) }, accepts, error: payment ? error : undefined }) } });
     };
     return Object.defineProperty(await reply(), 'url', { value: request.url });
   });
@@ -65,13 +66,24 @@ test('a buyer gives up if the price never stays', options, async t => {
   assert.deepEqual([await ask(), amounts(), offered], [[402, ''], [], ['1', '2', '3', '4', '5', '6']]);
 });
 
+for (const accounts of [1, 3]) {
+  test(`a seller who uses a payment and changes its address too gets no second, from ${accounts} account(s)`, { timeout: 120_000 }, async t => {
+    // The query may be missing in an offer, but then the wallet would look for another payment.
+    const { ask, amounts } = await openTradingFloor(t, payment => (payment ? 6 : 5), {
+      accounts, addressOf: count => (count > 1 ? URL.split('?')[0] : URL), trick: (payment, settle) => settle(payment),
+    });
+    await ask();
+    assert.deepEqual(amounts(), ['5']);
+  });
+}
+
 const raises = (price = 5) => payment => (payment && price === 5 ? (price = 6) : price);
-for (const [accounts, error] of [[1], [3], [3, 'price_changed']]) {
-  const buyer = `from ${accounts} account(s)${error === undefined ? '' : ', with a reason of its own'}`;
+for (const [accounts, error] of [[1], [3], [1, 'duplicate_settlement'], [3, 'duplicate_settlement'], [3, 'price_changed']]) {
+  const buyer = `from ${accounts} account(s)${error === undefined ? '' : `, and says ${error}`}`;
   test(`a seller who uses a payment and asks for another one gets no second, ${buyer}`, options, async t => {
     const { ask, amounts } = await openTradingFloor(t, raises(), { accounts, error, trick: (payment, settle) => settle(payment) });
     await ask();
-    assert.deepEqual(amounts(), ['5']);
+    assert.deepEqual(amounts(), ['5'], error);
   });
 
   test(`a seller who keeps a payment until it has another one can use only one of them, ${buyer}`, options, async t => {
@@ -82,6 +94,7 @@ for (const [accounts, error] of [[1], [3], [3, 'price_changed']]) {
         else assert.equal((await settle(kept)).success, true);
       },
     });
-    assert.deepEqual([await ask(), amounts()], [[402, ''], ['5']]);
+    // With a reason of its own, it gets no other payment in the same call.
+    assert.deepEqual([await ask(), amounts()], [[402, ''], error === undefined ? ['5'] : []]);
   });
 }
