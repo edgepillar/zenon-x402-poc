@@ -307,5 +307,60 @@ var priceOfWords = x402http.DynamicPriceFunc(func(_ context.Context, request x40
 Put it into the route of `main.go` with `Price: priceOfWords`. The import of `x402` can go there, because nothing else needs it. A
 payment is only good for the address with its query. So nobody can pay for ten words and ask for a thousand.
 
-If the price follows a rate, it can change between your offer and the payment. So give the route two offers in `Accepts`, one with
-the price of now and one with the price from before the last change, as in [this shop](OFFICIAL_X402_SERVER.md#changing-prices).
+If the price follows a rate, it can change between your offer and the payment. So also accept the price from before the last
+change. This is `rates.go`, and it sells for one cent:
+
+```go
+package main
+
+import (
+	"context"
+	"math"
+	"strconv"
+	"sync/atomic"
+	"time"
+
+	x402 "github.com/x402-foundation/x402/go/v2"
+	x402http "github.com/x402-foundation/x402/go/v2/http"
+)
+
+// readRate returns dollars for one ZNN, from a source that you trust.
+func readRate() (float64, error) { return 0.5, nil }
+
+// rates has the rate of now, and the one before.
+var rates atomic.Pointer[[2]float64]
+
+// followRate runs beside the shop. If the source does not answer, the last rate stays.
+func followRate() {
+	for ; ; time.Sleep(5 * time.Minute) {
+		if rate, err := readRate(); err == nil {
+			before := rate
+			if known := rates.Load(); known != nil {
+				before = known[0]
+			}
+			rates.Store(&[2]float64{rate, before})
+		}
+	}
+}
+
+// oneCent has two offers, the first one for the rate of now.
+func oneCent(payTo string) (offers x402http.PaymentOptions) {
+	for age := range 2 {
+		price := x402http.DynamicPriceFunc(func(context.Context, x402http.HTTPRequestContext) (x402.Price, error) {
+			amount := strconv.FormatFloat(math.Ceil(0.01/rates.Load()[age]*1e8), 'f', 0, 64)
+			return x402.AssetAmount{Amount: amount, Asset: "zts1znnxxxxxxxxxxxxx9z4ulx"}, nil
+		})
+		offers = append(offers, x402http.PaymentOption{Scheme: "exact", Network: "zenon:testnet", PayTo: payTo, MaxTimeoutSeconds: 60, Price: price})
+	}
+	return offers
+}
+```
+
+In `main.go`, the route has `Accepts: oneCent("z1...")`. Start the rate before the shop, and wait for the first one:
+
+```go
+	go followRate()
+	for rates.Load() == nil {
+		time.Sleep(100 * time.Millisecond)
+	}
+```

@@ -4,6 +4,7 @@
 //   cd test-support/official-go && go mod download
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { randomInt } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,12 +12,14 @@ import test from 'node:test';
 
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
+import { PRICES, cheatShopAt } from '../test-support/cheating-buyers.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
-import { ROOT, createLab, programsOf } from '../test-support/command-lab.mjs';
+import { ROOT, createLab, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
+import { lateBuyer } from '../test-support/programs.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 
-const FOLDER = join(ROOT, 'test-support', 'official-go'), PAGE = 'GO_X402_SERVER.md', PRICE = '100000';
+const FOLDER = join(ROOT, 'test-support', 'official-go'), PAGE = 'GO_X402_SERVER.md', PRICE = '100000', STEPS = Number(process.env.TRIAL_STEPS ?? 100);
 /** What the page says about people with a browser. */
 const ownPage = () => /`(CustomPaywallHTML: .*)`/.exec(readFileSync(join(ROOT, 'docs', PAGE), 'utf8'))[1];
 /** Go never downloads anything during the test. */
@@ -100,4 +103,49 @@ test('a shop with the official Go package sells for ZNN', {
   start();
   await buyReport(lab, `https://127.0.0.1:${PORT}/report?words=7`, '700');
   await buyReport(lab, `https://127.0.0.1:${PORT}/report?words=-7`, PRICE);
+});
+
+test('a shop in Go follows a rate, and no buyer gets more than they have paid for', {
+  timeout: 300_000, skip: go(FOLDER, 'mod', 'download').status === 0 ? false : 'The official Go package is not there',
+}, async t => {
+  const lab = await createLab(t), [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), folder = join(lab.directory, 'cheated');
+  lab.node.setBalance(100_000_000n);
+  mkdirSync(folder);
+  const programs = programsOf(PAGE, [
+    ['127.0.0.1:8403', `127.0.0.1:${FACILITATOR_PORT}`], ['127.0.0.1:8402', `127.0.0.1:${PORT}`], ['z1...', PAYEE],
+  ], 'go');
+  const [rates, waiting] = ['func readRate()', 'go followRate()'].map(text => programs.find(program => program.includes(text)));
+  // The rate comes from a file. As long as it is the same, the shop has nothing new.
+  writeFileSync(join(folder, 'rate.txt'), '0.5');
+  writeFileSync(join(folder, 'rates.go'), rates.replace('5 * time.Minute', '100 * time.Millisecond').replace('import (\n', 'import (\n\t"errors"\n\t"os"\n').replace('{ return 0.5, nil }', `{
+\tcontent, _ := os.ReadFile("rate.txt")
+\trate, err := strconv.ParseFloat(string(content), 64)
+\tif known := rates.Load(); err == nil && known != nil && known[0] == rate {
+\t\terr = errors.New("nothing new")
+\t}
+\treturn rate, err
+}`));
+  // The shop of the page with more routes. Each has the handler of the page.
+  const [, handler] = /(\tshop\.HandleFunc\([\s\S]*?\n\t\}\)\n)/.exec(programs[1]), [, route] = /("GET \/report": \{Accepts: x402http\.PaymentOptions\{\{[\s\S]*?\n\t\t\}\}\})/.exec(programs[1]);
+  const paths = Object.entries(PRICES), routes = paths.map(([path, price]) => route.replace('/report', path).replace(`"${PRICE}"`, `"${price}"`).replace('MaxTimeoutSeconds: 60', 'MaxTimeoutSeconds: 5'));
+  const main = programs[1].replace(handler, [...paths.map(([path]) => path), '/quote'].map(path => handler.replace('/report', path)).join('') + waiting)
+    .replace(route, [...routes, `"GET /quote": {Accepts: oneCent("${PAYEE}")}`].join(', '));
+  for (const [name, program] of Object.entries({ 'zenon.go': programs[0], 'main.go': main })) writeFileSync(join(folder, name), program);
+  for (const name of ['go.mod', 'go.sum']) copyFileSync(join(FOLDER, name), join(folder, name));
+  copyFileSync(lab.certPath, join(folder, 'tls-cert.pem'));
+  copyFileSync(lab.server.TLS_KEY_FILE, join(folder, 'tls-key.pem'));
+  const { status, stderr } = go(folder, 'build', '-o', 'shop', '.');
+  assert.equal(status, 0, stderr);
+  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
+  const shop = spawn('./shop', { cwd: folder, stdio: 'ignore' });
+  t.after(() => shop.kill());
+
+  await buyReport(lab, `https://127.0.0.1:${PORT}/quote`, '2000000');
+  writeFileSync(join(folder, 'buyer.mjs'), lateBuyer(`https://127.0.0.1:${PORT}/quote`, '1'));
+  const output = await lab.start(join(folder, 'buyer.mjs'), [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath }, folder).output();
+  assert.equal(output.at(-1), '2000000,2000000 1000000,2000000 200 ...');
+
+  const counts = await cheatShopAt(`https://127.0.0.1:${PORT}`, lab, { seed: randomInt(2 ** 31), steps: STEPS });
+  t.diagnostic(JSON.stringify(counts));
+  assert(counts.delivered > 0);
 });

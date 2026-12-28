@@ -14,8 +14,8 @@ import { takePayment } from '../src/x402-node-http.js';
 import { PaidReplies, acceptUsedPayments } from '../src/x402-paid-replies.js';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { createZenonFacilitator } from '../src/zenon-facilitator.js';
-import { openZenonWallet } from '../src/zenon-wallet.js';
-import { asset, mnemonic, network } from '../test-support/command-lab.mjs';
+import { assertAllPaid, createCheats } from '../test-support/cheating-buyers.mjs';
+import { asset, network } from '../test-support/command-lab.mjs';
 import { openShop } from '../test-support/in-process-shop.mjs';
 import { createDice } from '../test-support/strange.mjs';
 import { PAYEE } from '../test-support/workspace.mjs';
@@ -58,43 +58,15 @@ test('no buyer gets more than they have paid for', { timeout: 600_000 }, async t
   }
   let copies = [openCopy(), openCopy()];
 
-  // Programs with the same words that do not know of each other. So two of them can sign for the same place.
-  let programs = 0;
-  const openProgram = accountIndex => openZenonWallet({
-    limits: { [asset]: {} }, accountIndex, folder: join(directory, 'buyers', String(programs += 1)), environment: { ...settings, ZENON_MNEMONIC: mnemonic },
-  });
-  const payments = [], offers = {};
+  const offers = {};
   for (const path of PATHS) offers[path] = decodeB64Json((await copies[0].ask(path)).headers['PAYMENT-REQUIRED']);
-  async function sign(path) {
-    // The address may have a query that the offer does not know, or that only the offer has.
-    const offer = structuredClone(offers[path]);
-    if (roll() < 0.2) offer.resource.url += '?for=me';
-    const count = pick([1, 1, 1, 2]), accountIndex = pick([0, 0, 1]);
-    const signed = await Promise.allSettled(Array.from({ length: count }, () => openProgram(accountIndex).createPaymentPayload(offer)));
-    for (const { value } of signed) if (value !== undefined) payments.push({ path, payment: value });
-    story.push(`signs ${count} for ${path} with account ${accountIndex}`);
-  }
-  /** A payment, or something that has parts of two. */
-  function forge() {
-    const { payment } = pick(roll() < 0.6 ? payments.slice(-3) : payments);
-    if (roll() < 0.6) return payment;
-    const forged = structuredClone(payment), other = structuredClone(pick(payments).payment), path = pick(PATHS);
-    for (const change of [pick(['resource', 'accepted', 'transaction', 'salt', 'digest', 'query']), pick(['resource', 'none'])]) {
-      if (change === 'resource') forged.resource = pick([offers[path].resource, other.resource]);
-      if (change === 'accepted') forged.accepted = pick([offers[path].accepts[0], other.accepted]);
-      if (change === 'transaction') forged.payload.transaction = other.payload.transaction;
-      if (change === 'salt') forged.payload.salt = other.payload.salt;
-      if (change === 'digest') forged.payload.intentDigest = other.payload.intentDigest;
-      if (change === 'query') forged.resource.url = `${forged.resource.url.split('?')[0]}${pick(['', '?for=me', '?', '#a', '/'])}`;
-    }
-    return forged;
-  }
+  const { payments, sign, forge } = createCheats({ dice: { roll, pick }, offers, directory, settings });
 
   for (let step = 0; step < STEPS; step += 1) {
     const action = payments.length === 0 ? 'sign' : pick(['sign', 'show', 'show', 'show', 'show', 'publish', 'restart', 'wait']);
     // A wallet signs only after the last block of its account has a momentum.
     if (action === 'sign') node.advance(1);
-    if (action === 'sign') await sign(pick(PATHS));
+    if (action === 'sign') story.push(await sign());
     if (action === 'show') {
       const shown = Array.from({ length: pick([1, 1, 2, 3]) }, forge), sameFor = roll() < 0.5 ? shown[0] : undefined;
       const answers = await Promise.all(shown.map(payment => {
@@ -112,13 +84,8 @@ test('no buyer gets more than they have paid for', { timeout: 600_000 }, async t
     if (action === 'wait') node.advance(1);
 
     const where = () => `seed ${seed}, step ${step}\n${story.slice(-12).join('\n')}`;
-    const blocks = new Map(node.published.map(block => [block.hash, block])), intended = new Map(payments.map(({ path, payment }) => [payment.payload.transaction.hash, path]));
     assert.equal(new Set(made.map(({ hash }) => hash)).size, made.length, `One payment has bought two things: ${where()}`);
-    for (const { path, hash } of delivered) {
-      const block = blocks.get(hash);
-      assert(block !== undefined && node.isIncluded(block), `Nobody has paid for ${path}: ${where()}`);
-      assert.deepEqual([block.toAddress, block.amount, intended.get(hash)], [PAYEE, PRICES[path], path], where());
-    }
+    assertAllPaid({ delivered, payments, prices: PRICES, node, where });
     const goodsOf = Map.groupBy(delivered, ({ hash }) => hash);
     for (const [hash, list] of goodsOf) {
       assert.equal(new Set(list.map(({ goods }) => goods)).size, 1, `${hash} has two replies: ${where()}`);
