@@ -3483,7 +3483,7 @@ export class ExactZenonFacilitator {
         }
       }
 
-      const included = await waitForMomentumInclusion({
+      const wait = () => waitForMomentumInclusion({
         lookup,
         initialObserved: observed,
         timeoutSeconds: requirements.maxTimeoutSeconds,
@@ -3491,6 +3491,8 @@ export class ExactZenonFacilitator {
         lifecycleObserver: this.lifecycleObserver,
         lifecycleObservations: FACILITATOR_LIFECYCLE_OBSERVATIONS.get(this),
       });
+      // Meanwhile, others can use a connection. The runtime of a single connection cannot do that.
+      const included = await (this.runtime.whileWaiting?.(wait) ?? wait());
       if (!included) {
         return failed(
           requirements,

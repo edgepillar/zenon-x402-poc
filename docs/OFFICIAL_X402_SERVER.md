@@ -379,8 +379,9 @@ import { createZenonFacilitatorScheme } from 'zenon-x402-poc/facilitator';
 facilitator.register('zenon:testnet', createZenonFacilitatorScheme());
 ```
 
-It settles up to 16 payments at the same time, each with its own connection to the
-node. Others wait for their turn. If the node does not answer in time, only that
+It works on up to 16 payments at the same time, each with its own connection to the
+node. Others wait for their turn. A payment that only waits for its momentum gives its place to another one, and up to
+240 can wait like this. So 250 buyers who pay at the same moment all get their reply after the same momentum. If the node does not answer in time, only that
 payment fails, and the buyer can send it again. If the payment got lost on its way to the
 network, the facilitator then sends the same block once more. A worthless payment also
 occupies a connection for a few seconds until it is refused. If your server is public,
@@ -455,6 +456,17 @@ caddy reverse-proxy --from facilitator.example --to 127.0.0.1:8403
 ```
 
 For servers in [other containers](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go), it can listen on their network.
+
+One facilitator can also serve the shops of other people. It has no wallet and cannot change where a payment goes, so they
+only trust it to say the truth about their payments:
+
+- **Tokens.** Give each shop its own token. `FACILITATOR_TOKEN` takes several of them, with commas in between. To lock out
+  one shop, remove its token and start the facilitator again.
+- **Used payments.** Do not accept them, as described below, unless you know that every shop keeps its replies.
+- **Its folder.** The payments of all shops are in `.runtime/facilitator`. `node examples/sales.mjs` lists them, and each has the
+  address of its shop.
+- **Load.** Use a node of your own if many shops share it. Each payment also waits for the disk several times, so that a
+  power cut costs no sale. On a slow disk, that takes longer than everything else.
 
 A payment succeeds once, so a buyer who lost the reply gets nothing for it any more. A shop that keeps its replies can do
 better: with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`, a used payment succeeds again, and the shop gives the reply that it

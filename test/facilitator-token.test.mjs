@@ -15,11 +15,11 @@ test('with a token, only those who have it can use the facilitator', async t => 
       settled.push(payment);
       return { success: true, transaction: '1', network: 'zenon:testnet' };
     },
-  }, { token: 'secret' });
+  }, { tokens: ['secret', 'another'] });
   await new Promise(resolve => { server.listen(0, '127.0.0.1', resolve); });
   t.after(() => server.close());
   const url = `http://127.0.0.1:${server.address().port}`, body = JSON.stringify({ paymentPayload: {}, paymentRequirements: {} });
-  for (const Authorization of [undefined, '', 'secret', 'Bearer', 'Bearer ', 'Bearer Secret', 'Bearer secret2', 'Basic secret', 'bearer secret']) {
+  for (const Authorization of [undefined, '', 'secret', 'Bearer', 'Bearer ', 'Bearer Secret', 'Bearer secret2', 'Basic secret', 'bearer secret', 'Bearer secret,another', 'Bearer secret, Bearer another']) {
     const headers = Authorization === undefined ? {} : { Authorization };
     for (const [path, options] of [['/supported', {}], ['/settle', { method: 'POST', body }], ['/other', {}]]) {
       const reply = await fetch(url + path, { ...options, headers });
@@ -34,11 +34,13 @@ test('with a token, only those who have it can use the facilitator', async t => 
   assert.deepEqual((await client.getSupported()).kinds, supported.kinds);
   assert.equal((await client.settle({}, {})).success, true);
   assert.equal(settled.length, 1);
+  // Each shop has its own.
+  assert.deepEqual(await Promise.all(['Bearer another', 'Bearer other'].map(async Authorization => (await fetch(`${url}/supported`, { headers: { Authorization } })).status)), [200, 401]);
 });
 
 test('an unclear setting stops the facilitator', { timeout: 30_000 }, async t => {
   const { start } = await createLab(t), fails = async env => start('src/facilitator-cli.js', [], { FACILITATOR_PORT: String(await freePort()), ...env }).failure();
-  assert.match(await fails({ FACILITATOR_TOKEN: '' }), /FACILITATOR_TOKEN is empty/);
+  for (const FACILITATOR_TOKEN of ['', 'one,', 'one,,two', ' ']) assert.match(await fails({ FACILITATOR_TOKEN }), /FACILITATOR_TOKEN is empty, or one of its tokens/);
   // Whoever writes "no" does not want what every other text would do.
   assert.match(await fails({ FACILITATOR_ACCEPTS_USED_PAYMENTS: 'no' }), /FACILITATOR_ACCEPTS_USED_PAYMENTS can only be "yes"/);
 });

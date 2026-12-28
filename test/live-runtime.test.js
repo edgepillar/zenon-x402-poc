@@ -6,6 +6,7 @@ import {
   LIVE_RUNTIME_ERROR_CODES,
   LiveSdkRuntime,
   liveSdkRuntime,
+  SeparateSdkConnections,
 } from '../src/live-runtime.js';
 import { ExactZenonClient, ExactZenonFacilitator } from '../src/zenon-payment.js';
 
@@ -222,6 +223,37 @@ test('no new live SDK session begins after poisoning', async () => {
     },
   );
   assert.equal(began, false);
+});
+
+test('a connection that only waits gives its place to another one', async () => {
+  // One connection can work, and one more can wait.
+  const connections = new SeparateSdkConnections(1, 1), began = [], ends = {}, momentum = deferred(), turn = () => new Promise(setImmediate);
+  const start = (name, wait) => connections.withOwner(name, async () => {
+    began.push(name);
+    if (wait !== undefined) await connections.whileWaiting(() => wait.promise);
+    began.push(`${name} goes on`);
+    await (ends[name] = deferred()).promise;
+  });
+  const all = [start('first', momentum), start('second', momentum), start('third')];
+  await turn();
+  // The second one waits as well, but its place is no longer free for the third.
+  assert.deepEqual(began, ['first', 'second']);
+  momentum.resolve();
+  await turn();
+  assert.deepEqual(began.slice(2).sort(), ['first goes on', 'second goes on']);
+  // Two work now, so nobody new starts before both have finished.
+  ends.first.resolve();
+  await turn();
+  assert.equal(began.includes('third'), false);
+  ends.second.resolve();
+  await turn();
+  assert.deepEqual(began.slice(4), ['third', 'third goes on']);
+  ends.third.resolve();
+  await Promise.all(all);
+
+  // A failed wait gives nothing away.
+  await assert.rejects(connections.withOwner('fails', () => connections.whileWaiting(async () => { throw new Error('lost'); })), { message: 'lost' });
+  assert.equal(await connections.withOwner('last', async () => 'done'), 'done');
 });
 
 test('a timer that the SDK forgets does not keep a program alive', () => {
