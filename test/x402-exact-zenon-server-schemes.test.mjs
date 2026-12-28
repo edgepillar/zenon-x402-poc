@@ -143,8 +143,8 @@ async function sell(offer, extra = new ExactZenonFacilitatorScheme({ chainProfil
 test('the seller hears of an offer that no buyer could pay', async () => {
   const price = { amount: '1', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' };
   assert.equal((await sell({ price })).response.status, 402);
-  await assert.rejects(sell({ price: '$0.01' }), /exact_zenon_price_needs_amount_and_asset/);
-  await assert.rejects(sell({ price, payTo: 'z1...' }), /exact_zenon_pay_to_needs_an_address/);
+  await assert.rejects(sell({ price: '$0.01' }), { code: 'exact_zenon_price_needs_amount_and_asset', message: /^The price needs an amount and an asset/ });
+  await assert.rejects(sell({ price, payTo: 'z1...' }), { code: 'exact_zenon_pay_to_needs_an_address', message: /^payTo has to be the Zenon address that receives the money, not z1\.\.\.$/ });
   await assert.rejects(sell({ price, maxTimeoutSeconds: 600 }), /maxTimeoutSeconds must be between 1 and 300/);
   // A network without splits has to refuse them. Otherwise one recipient would get everything.
   await assert.rejects(sell({ price, extra: { splits: [{ payTo: PAYEE, amount: '1' }] } }), /extra contains an unexpected field/);

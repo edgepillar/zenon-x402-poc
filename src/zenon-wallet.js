@@ -4,7 +4,7 @@ import { prepareProofOfWork, useAllProcessors } from './proof-of-work.js';
 import { SeveralAccounts, folderOf } from './several-accounts.js';
 import { StoredZenonPayments } from './stored-zenon-payments.js';
 import { ExactZenonClient } from './zenon-payment.js';
-import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-execution-policy-selector.js';
+import { readNetwork } from './network-settings.js';
 
 const MOST = 50;
 
@@ -25,8 +25,7 @@ export function openZenonWallet({
 } = {}) {
   if (limits === undefined) throw new Error('Name what this wallet may spend in "limits"');
   if (!Number.isInteger(accounts) || accounts < 1 || accounts > MOST) throw new Error(`A wallet can pay with 1 to ${MOST} accounts`);
-  // The check takes only a plain object. In Deno, `process.env` is none.
-  const { policy, rpcUrl, warning } = selectOperatorTrustedExecutionPolicy({ ...environment });
+  const { policy, rpcUrl, warning } = readNetwork(environment);
   process.emitWarning(warning.replace(/^Warning: /, ''));
   useAllProcessors();
   const open = (index, own) => new StoredZenonPayments(new ExactZenonClient({

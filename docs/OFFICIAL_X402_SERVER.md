@@ -66,6 +66,35 @@ app.use(paymentMiddleware({
 app.get('/report', (request, response) => { response.json({ report: '...' }); });
 ```
 
+Save both parts as `shop.mjs`. In the place of `'z1...'`, write the address that receives the money, or `process.env.ZENON_PAY_TO` to
+take it from your settings. These are the last lines:
+
+```javascript
+// A payment needs HTTPS. A proxy in front of the shop adds it, and the shop believes what a proxy on this computer says.
+app.set('trust proxy', 'loopback');
+app.listen(3000, '127.0.0.1', () => console.log('Selling at the port 3000'));
+```
+
+Now try it without coins, on a [practice network](PRACTICE_NETWORK.md). It adds the HTTPS too:
+
+```sh
+node node_modules/zenon-x402-poc/examples/practice-network.mjs practice 3000
+```
+
+The shop starts in a second terminal, with the settings of this network:
+
+```sh
+cd practice
+node --env-file=.env ../shop.mjs
+```
+
+And this buys the report in a third one. The number is the most that it may pay:
+
+```sh
+cd practice
+NODE_EXTRA_CA_CERTS=tls-cert.pem node ../node_modules/zenon-x402-poc/examples/official-client.mjs https://127.0.0.1:8443/report 100000
+```
+
 ### Next to USDC
 
 If your shop already takes USDC, add ZNN as a second offer. Each buyer pays with what their

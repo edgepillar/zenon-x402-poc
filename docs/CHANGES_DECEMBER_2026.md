@@ -725,3 +725,8 @@ follows its rate, both with a test: for [Python](PYTHON_X402_SERVER.md#changing-
 **Both lists show refunds.** A shop that had given money back still counted it as earned. Its [list of
 sales](OFFICIAL_X402_SERVER.md#give-money-back) and the [purchases of the buyer](OFFICIAL_X402_CLIENT.md#what-your-program-has-bought) now have the
 refund next to the payment, and their sums say how much went back.
+
+**The first hour of a new seller.** I followed the page for sellers like somebody who sees it for the first time, and got stuck four
+times. The page now says [how the shop starts](OFFICIAL_X402_SERVER.md#in-your-own-server) and how to buy from it without coins.
+Missing settings, a missing address for the money and a shop that does not know about its HTTPS now get a sentence that says what
+to do. A test follows the page from its first line to the first sale.

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { sha256Hex } from './canonical.js';
-import { explainFailure } from './explain-failure.js';
+import { explained } from './explain-failure.js';
 import { assertOfferFor, isSentOn, refuseSentOn } from './offered-address.js';
 import { isUndecided } from './stored-zenon-payments.js';
 import { discard, isWithoutShop, watchReply } from './watched-reply.js';
@@ -32,12 +32,6 @@ const PaymentIdentifier = {
     return { ...payment, extensions: { [this.key]: { info: { id } } } };
   },
 };
-
-/** Gives a usual problem a sentence that says what to do. Its `code` stays. */
-function explain(error) {
-  const sentence = explainFailure(error);
-  throw sentence === null ? error : Object.assign(new Error(sentence, { cause: error }), { code: error.code });
-}
 
 /**
  * Waits for a payment, but not longer than the request lives: a proof of work can take a while, and
@@ -134,7 +128,7 @@ export function createFetchFor(wallet, limits, onPayment = () => {}) {
     assertOfferFor(unpaid.url, challenge.resource);
     const direct = requestTo(unpaid, request);
     // The next request to this address can use a payment that comes too late for this one.
-    const payment = await beforeEnd(client.createPaymentPayload(challenge).catch(explain), signal, late => wallet.finish(late));
+    const payment = await beforeEnd(client.createPaymentPayload(challenge).catch(error => { throw explained(error); }), signal, late => wallet.finish(late));
     onPayment(payment);
     const from = performance.now(), deadline = end ?? from + PATIENCE_MS;
 
