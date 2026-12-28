@@ -730,3 +730,7 @@ refund next to the payment, and their sums say how much went back.
 times. The page now says [how the shop starts](OFFICIAL_X402_SERVER.md#in-your-own-server) and how to buy from it without coins.
 Missing settings, a missing address for the money and a shop that does not know about its HTTPS now get a sentence that says what
 to do. A test follows the page from its first line to the first sale.
+
+**A momentum at the wrong moment stops no transfer.** `examples/wallet.mjs` makes several blocks one after the other. If a momentum came
+exactly while it prepared one, a wallet with fused QSR sometimes stopped with "not enough plasma on account", because the node counts
+the Plasma for the momentum that a block names. It now makes this block again. A payment never had this problem.

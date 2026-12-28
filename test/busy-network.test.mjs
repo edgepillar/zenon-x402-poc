@@ -93,6 +93,31 @@ test('the test wallet pays them too', options, async t => {
   assert.equal((await wallet.status()).balance.ZNN, 7n);
 });
 
+test('a momentum between two transfers of the test wallet stops none of them', options, async t => {
+  const { node, settings } = await createLab(t, { empty: true }), { policy, chainProfile } = selectOperatorTrustedExecutionPolicy(settings);
+  const [wallet, ...others] = Array.from({ length: 4 }, () => new ZenonTestWallet({ mnemonic: ZenonTestWallet.createMnemonic(), policy, chainProfile, rpcUrl: node.rpcUrl }));
+  const receive = async () => wallet.receive(...(await wallet.status()).waiting.map(({ hash }) => hash));
+  node.give(wallet.address, '1200000000', sdk.QSR_ZTS.toString());
+  node.give(wallet.address, '1000');
+  await receive();
+  // This is enough for one block at a time.
+  await wallet.fuse(1_200_000_000n);
+  node.advance(2);
+  const before = node.published.length;
+  // While the wallet prepares a block, it asks for its last one and then for the newest momentum. The next momentum comes
+  // right after that. It has the block before, so the Plasma of that one looks free again. But for the momentum
+  // that the new block names, it is still in use.
+  let last;
+  node.distort((answer, method) => {
+    if (method === 'ledger.getFrontierMomentum' && last === 'ledger.getFrontierAccountBlock') node.advance(1);
+    last = method;
+    return answer;
+  });
+  await wallet.send(5n, ...others.map(({ address }) => address));
+  assert.deepEqual(node.published.slice(before).map(({ toAddress, amount }) => [toAddress, amount]), others.map(({ address }) => [address, '5']));
+  assert.equal((await wallet.status()).balance.ZNN, 985n);
+});
+
 /** Changes the answers to the first question of each connection for `method`, and counts all of them. */
 function changeFirst(node, method, change) {
   let connection = 0, asked = 0;
@@ -182,4 +207,25 @@ test('payments that wait for a momentum hold up nobody else', options, async t =
   node.hold(false);
   node.advance(1);
   assert.deepEqual((await settled).map(({ success }) => success), Array(24).fill(true));
+});
+
+test('a momentum with a block of another program stops no buyer', options, async t => {
+  // The fused Plasma is enough for one block at a time, and an app has just used the account.
+  const { node, openWallet, pay, settle } = await openShop(t, { day: '100' });
+  node.setBalance(100n);
+  node.setPlasma(PAYMENT);
+  const other = await openWallet('app').createPaymentPayload(offerFor('app'));
+  node.publish(other.payload.transaction);
+  // The buyer hears of the newest momentum. Right after that, the next one takes the block of the app. So nothing waits any more,
+  // and all Plasma looks free, but not for the momentum that the buyer knows.
+  let isFirst = true;
+  node.distort((answer, method) => {
+    if (method === 'ledger.getFrontierMomentum' && isFirst) {
+      isFirst = false;
+      node.advance(1);
+    }
+    return answer;
+  });
+  const payment = await pay('goods'), receipt = await settle(payment);
+  assert.deepEqual([isFirst, receipt.success, receipt.errorMessage], [false, true, undefined]);
 });

@@ -12,6 +12,7 @@ const PREPARE_MS = 10 * 60_000; // It contains the proof of work.
 const INCLUDE_MS = 3 * 60_000; // Usually the next momentum does it, after ten seconds.
 const TRIES = 3; // For a node that does not answer.
 const PAUSE_MS = 1_000;
+const NO_PLASMA = /^not enough (?:Total)?plasma/i; // The words of a node.
 // A node shows waiting transfers in pages of this size, and only so many pages.
 const PAGE_SIZE = 50, PAGES = 10;
 // Everybody can read this in the block, for example in an explorer.
@@ -213,6 +214,17 @@ export class ZenonTestWallet {
    * account and another one is there already, this sends nothing and returns null.
    */
   async #publish(create, height) {
+    for (let tries = 1; ; tries += 1) {
+      try { return await this.#publishOnce(create, height); } catch (error) {
+        // The node has said no, so a new block for the same transfer is safe. A momentum had come while the wallet prepared
+        // this one: it named the momentum before, for which the Plasma of the last block was still in use.
+        if (!NO_PLASMA.test(error.message) || tries === TRIES) throw error;
+      }
+      await sleep(PAUSE_MS);
+    }
+  }
+
+  async #publishOnce(create, height) {
     const block = await this.#connect((zenon, ask) => ask('prepareBlock', () => zenon.prepareBlock(create(zenon), this.#keyPair), PREPARE_MS));
     if (height !== undefined && block.height !== height) return null;
     let isSent = false;
