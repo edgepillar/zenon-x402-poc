@@ -665,7 +665,7 @@ test('a model that fails does not end a shop that sends its answers in parts', o
       const { headers: { authorization }, body: question } = request;
       ${route}
     });
-    app.listen(${PORT}, '127.0.0.1', async () => {
+    const server = app.listen(${PORT}, '127.0.0.1', async () => {
       const ask = async (key, request) => {
         const authorization = authorizeCreditRequest(key, { credit, request, method, url, body: 'Really?' });
         const reply = await fetch(url, { method, headers: { authorization, 'content-type': 'text/plain' }, body: 'Really?' });
@@ -676,7 +676,10 @@ test('a model that fails does not end a shop that sends its answers in parts', o
       console.log(await ask(privateKey, 'one'));
       console.log(await ask(generateKeyPairSync('ed25519').privateKey, 'two'));
       console.log(asked, credits.open({ transaction: credit, key: creditKey(privateKey), requests: 5 }).left);
-      process.exit();
+      // On Windows, \`process.exit\` right after a \`fetch\` can end the program with an error.
+      server.close();
+      server.closeAllConnections();
+      credits.close();
     });`);
   const output = await lab.start(join(folder, 'shop.mjs'), [], {}, folder).output();
   assert.deepEqual(output.slice(-5), ['broken off', '200 Really? Yes.', '200 Really? Yes.', '401 {"error":"invalid_signature"}', '2 4']);
