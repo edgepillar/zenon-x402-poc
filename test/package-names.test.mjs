@@ -1,6 +1,7 @@
 // Other projects use the parts of this package by the names in its package.json.
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { dirname, join, relative } from 'node:path';
 import test from 'node:test';
 
@@ -58,4 +59,21 @@ test('each command of the guides that installs this package works with npm 12', 
     }
   }
   assert(commands > 9);
+});
+
+// The tests of the guides have every package already, so they do not notice a missing one.
+test('each guide installs every package that its programs use', () => {
+  const nameOf = path => path.split('/').slice(0, path.startsWith('@') ? 2 : 1).join('/');
+  let guides = 0;
+  for (const page of readdirSync(join(ROOT, 'docs')).filter(file => file.endsWith('.md'))) {
+    const text = readFileSync(join(ROOT, 'docs', page), 'utf8'), commands = [...text.matchAll(/^ *npm install (.*)$/gm)].flatMap(([, packages]) => packages.split(' '));
+    if (commands.length === 0) continue;
+    guides += 1;
+    const installed = new Set(commands.map(given => (given.startsWith('github:edgepillar/') ? name : given.replace(/(?<=.)@.*$/, ''))));
+    const programs = [...text.matchAll(/^ *```(?:js|javascript)\n([\s\S]*?)^ *```$/gm)].map(([, program]) => program).join('\n');
+    const used = new Set([...programs.matchAll(/(?:\bfrom |\bimport |\bimport\()'([^'.][^']*)'/g)].map(([, path]) => path).filter(path => !isBuiltin(path)).map(nameOf));
+    // Whoever adds a route to a project with Next has it.
+    assert.deepEqual([...used].filter(needed => !installed.has(needed) && needed !== 'next'), [], page);
+  }
+  assert(guides > 6);
 });
