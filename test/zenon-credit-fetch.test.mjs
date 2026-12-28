@@ -100,19 +100,20 @@ test('programs that share a file also share its credit', { timeout: 120_000 }, a
 test('a dishonest seller of credits gets one payment, and a bad credit is not kept', { timeout: 60_000 }, async t => {
   const { settle, node, directory, settings } = await openShop(t), { fetch } = globalThis, name = 'a'.repeat(64);
   const file = join(directory, 'credit.json'), kept = () => JSON.parse(readFileSync(file, 'utf8')).credit;
-  let sold;
+  let sold, lies = false, price = '1';
   t.mock.method(globalThis, 'fetch', async (input, init) => {
     const request = new Request(input, init), payment = request.headers.get('PAYMENT-SIGNATURE');
     if (!request.url.startsWith('https://shop.example/')) return fetch(input, init);
     const reply = async () => {
       if (request.url.endsWith('/report')) return new Response(null, { status: 402 });
+      if (lies && payment !== null) return new Response('nothing', { headers: { 'PAYMENT-RESPONSE': encodeB64Json({ success: true, network: offerFor().accepts[0].network, transaction: '' }) } });
       if (payment !== null) {
         const receipt = await settle(decodeB64Json(payment));
         // It gives the same credit again for a used payment.
         const headers = { 'PAYMENT-RESPONSE': encodeB64Json(receipt.errorReason === 'duplicate_settlement' ? { success: true } : receipt) };
         return new Response(sold, { headers });
       }
-      const offer = { ...offerFor(), resource: { url: request.url } };
+      const offer = { ...offerFor(), accepts: [{ ...offerFor().accepts[0], amount: price }], resource: { url: request.url } };
       return new Response(null, { status: 402, headers: { 'PAYMENT-REQUIRED': encodeB64Json(offer) } });
     };
     return Object.defineProperty(await reply(), 'url', { value: request.url });
@@ -137,10 +138,18 @@ test('a dishonest seller of credits gets one payment, and a bad credit is not ke
   // The program stops before it has paid for its key. The next start pays for it, so nothing can be used of it yet.
   writeFileSync(file, JSON.stringify({ privateKey: generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' }) }));
   assert.deepEqual([await ask(start()), kept(), node.published.length], [402, name, 3]);
+  // An earlier start had a receipt for its payment, but the seller has not used it and asks for another price now. This
+  // start pays anew, so again nothing can be used of the credit.
+  writeFileSync(file, JSON.stringify({ privateKey: generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' }) }));
+  lies = true;
+  assert.deepEqual([await ask(start()), node.published.length], [nothing, 3]);
+  lies = false;
+  price = '2';
+  assert.deepEqual([await ask(start()), kept(), node.published.length], [402, name, 4]);
   // A file of an older version can have a credit that never worked.
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), credit: 'bad' }));
   sold = `{"credit":"${name}","requests":100}`;
-  assert.deepEqual([await ask(start()), kept(), node.published.length], [402, name, 3]);
+  assert.deepEqual([await ask(start()), kept(), node.published.length], [402, name, 4]);
 });
 
 test('a lost reply needs no new credit, also if it was the last one of its credit', { timeout: 60_000 }, async t => {

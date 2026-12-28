@@ -29,7 +29,8 @@ export function createZenonCreditFetch({ credits, file, ...options }) {
 
 /** The same for a wallet that is open already. */
 export function createCreditFetchFor(wallet, { credits, file, limits }) {
-  const pay = createFetchFor(wallet, limits);
+  let used;
+  const pay = createFetchFor(wallet, limits, payment => { used = payment.payload.transaction.hash; });
   const requests = new CreditRequests();
   const save = content => saveFile(file, JSON.stringify(content));
   /** `left` is how many requests this program can make at most. A credit that others have used too `works` already. */
@@ -45,7 +46,8 @@ export function createCreditFetchFor(wallet, { credits, file, limits }) {
     const url = new URL(credits);
     url.searchParams.set('key', creditKey(createPrivateKey(privateKey)));
     // An earlier start may have paid for this key and stopped before it had the credit.
-    const isPaid = known !== undefined && wallet.reopenLast(url.href);
+    const earlier = known === undefined ? undefined : wallet.reopenLast(url.href);
+    used = undefined;
     const reply = await pay(url, { method: 'POST' });
     if (!reply.ok) throw new Error(`The seller of the credits answered ${reply.status} ${await reply.text()}`);
     const { credit, requests, left = requests } = await reply.json().catch(() => null) ?? {};
@@ -54,9 +56,9 @@ export function createCreditFetchFor(wallet, { credits, file, limits }) {
       throw new Error(`The seller took the payment and gave no credit for it. The next request asks again. To pay anew, delete ${file}`);
     }
     save({ privateKey, credit });
-    // The earlier start may also have used a part of it, or all. Of one that is paid only now, nothing is used
-    // yet. A seller who says something else only wants the next payment.
-    return open({ privateKey, credit }, isPaid ? left : requests);
+    // The earlier start may also have used a part of it, or all. If this had to pay anew, nothing is used yet. A
+    // seller who says something else only wants the next payment.
+    return open({ privateKey, credit }, used !== undefined && used === earlier?.payload.transaction.hash ? left : requests);
   }
 
   /** The credit in the file, or a new one if that is `used` up. */
