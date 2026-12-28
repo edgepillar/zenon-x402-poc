@@ -751,3 +751,7 @@ those that it installs. A command that gets an offer for another address stops w
 JavaScript and the one in Python ask again with the next request. The one in Go asked only once, and then made offers without the network
 that no wallet could pay, until somebody started it again. `WaitFor` in [`zenon.go`](GO_X402_SERVER.md) now lets it wait. If you have
 such a shop, copy this file again and put `WaitFor` around the facilitator in `main.go`.
+
+**The guides for agents install `zod` 4.** Version 3 has a [known problem](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5): large lists can
+use up the memory of a program. The package for MCP checks each message with the `zod` of your project, also those of strangers. If you
+followed [the wallet of an agent](AGENT_WALLET.md) or [paid tools](PAID_MCP_TOOLS.md), run `npm install zod@4`. The programs stay the same.

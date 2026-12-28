@@ -11,7 +11,7 @@ owns a computer can change what runs on it, so a tool that people should pay for
 The programs below need these packages:
 
 ```sh
-npm install --allow-git=root @x402/mcp@2.35.0 @x402/core@2.35.0 @modelcontextprotocol/sdk zod@3 github:edgepillar/zenon-x402-poc
+npm install --allow-git=root @x402/mcp@2.35.0 @x402/core@2.35.0 @modelcontextprotocol/sdk zod@4 github:edgepillar/zenon-x402-poc
 ```
 
 They also need the settings of the public testnet. This writes them into `network.env`:
