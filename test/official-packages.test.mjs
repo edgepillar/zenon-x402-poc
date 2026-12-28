@@ -437,6 +437,37 @@ test('the wallet of an agent can be locked into its folder', { ...options, skip:
   assert.deepEqual([purchase.outcome, purchase.transaction, readFileSync(secret, 'utf8')], ['paid', project.node.published[0].hash, 'a key']);
 });
 
+test('a buyer gets each part of a reply at once', options, async t => {
+  const project = await openProject(t), [PORT, PAYING_PROXY_PORT] = (await Promise.all([freePort(), freePort()])).map(String);
+  const programs = serverPrograms(), story = programs.find(text => text.includes("'GET /story'"));
+  project.write('shop.mjs', programs[0], programs[1], story, LISTEN);
+  await project.start('shop.mjs', { PORT, ...project.server }).ready('Selling');
+  // Fastify needs no route of its own.
+  const fastifyPort = await freePort();
+  project.write('fastify.mjs', "import { Readable } from 'node:stream';", honoAndFastify(PAYEE, PRICE).replace("({ report: 'from Fastify' })", 'Readable.from(story())'), `
+    async function* story() {
+      for (const word of ['Once', 'upon', 'a', 'time']) {
+        yield 'data: ' + word + '\\n\\n';
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+    }`);
+  await project.start('fastify.mjs', { PORTS: `0,${fastifyPort}`, ...project.server }).ready('Selling');
+  const env = { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath };
+  await project.start('node_modules/zenon-x402-poc/examples/paying-proxy.mjs', { PAYING_PROXY_PORT, ...env }, PRICE, '1000000').ready('Paying at ');
+  const direct = `https://127.0.0.1:${PORT}/story`, proxy = readFileSync(join(project.folder, '.runtime', 'paying-proxy.txt'), 'utf8').trim();
+  for (const url of [direct, proxy + direct, `https://127.0.0.1:${fastifyPort}/report`]) {
+    const [program] = officialProgramsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/report', url]]);
+    project.write('buyer.mjs', program, `
+      const from = performance.now(), times = [], words = [];
+      for await (const part of reply.body.pipeThrough(new TextDecoderStream())) {
+        times.push(performance.now() - from);
+        words.push(...part.matchAll(/data: (\\w+)/g).map(([, word]) => word));
+      }
+      console.log(reply.status, words.join(' '), times.at(-1) - times[0] > 1_000);`);
+    assert.equal((await project.purchase('buyer.mjs')).at(-1), '200 Once upon a time true', url);
+  }
+});
+
 test('one payment buys many calls of a tool', options, async t => {
   const { Client, StdioClientTransport } = await officialMcp(), project = await openProject(t), port = await freePort();
   const address = await startTlsProxy(t, project.tls, port), [, , , , shop, proxy] = officialProgramsOf('PAID_MCP_TOOLS.md', [

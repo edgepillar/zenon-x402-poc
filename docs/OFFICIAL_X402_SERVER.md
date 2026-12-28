@@ -213,6 +213,43 @@ app.get('/report', async context => {
 });
 ```
 
+### Replies in parts
+
+A text that an AI model writes comes part by part, and a large file should not fill the memory of your shop. The official
+middlewares for Express and Hono keep the whole reply until your handler has ended. The one for Fastify sends each part
+at once. With Express, a route can take the payment itself, below the program [from above](#in-your-own-server):
+
+```js
+import { x402HTTPResourceServer } from '@x402/core/server';
+import { takePayment } from 'zenon-x402-poc/node-http';
+
+const stories = new x402HTTPResourceServer(server, {
+  'GET /story': {
+    accepts: {
+      scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60,
+      price: { amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
+    },
+  },
+});
+await stories.initialize();
+app.get('/story', async (request, response) => {
+  const url = new URL(`${request.protocol}://${request.host}${request.originalUrl}`);
+  const { settlement, reply } = await takePayment(stories, request, url);
+  if (reply) return response.status(reply.status).set(reply.headers).send(reply.body);
+  response.set(settlement.headers).type('text/event-stream');
+  for (const word of ['Once', 'upon', 'a', 'time']) {
+    response.write(`data: ${word}\n\n`);
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  return response.end();
+});
+```
+
+A plain Node server can return a stream as the `body` of a reply, with `createListener` as in the
+[example](../examples/official-server.mjs). The buyers of this repository and their
+[proxy](OFFICIAL_X402_CLIENT.md#from-other-languages) pass on each part at once. Nobody keeps such a reply. If the connection
+breaks, the buyer has only what came until then.
+
 ### Settings
 
 Your program needs the settings of the public testnet. This writes them into a file for

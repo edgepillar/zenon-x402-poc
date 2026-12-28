@@ -648,3 +648,7 @@ on another computer, so `src/facilitator-cli.js` can ask for a token.
 **Shops in Python and Go and on Cloudflare keep their replies.** A buyer whose connection broke after the payment got the
 reply again from a shop in JavaScript, but not from the others: their facilitator refuses a used payment. It can now
 [accept it again](OFFICIAL_X402_SERVER.md#several-servers), and each of these pages has the code that keeps the replies.
+
+**A paid reply can come in parts.** The official middlewares for Express and Hono keep a reply until it is complete. So the
+buyer of a text from an AI model waited for its end, and a file of 300 MB took 2 GB of memory in the shop. The guide has
+[a route that sends each part at once](OFFICIAL_X402_SERVER.md#replies-in-parts), and `createListener` for plain Node takes streams.

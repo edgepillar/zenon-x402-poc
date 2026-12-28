@@ -4,6 +4,7 @@ export interface ServerReply {
   status: number;
   headers?: Record<string, string>;
   type?: string;
+  /** A stream or another async iterable goes out part by part. Anything but that, a text or a buffer becomes JSON. */
   body: unknown;
 }
 
