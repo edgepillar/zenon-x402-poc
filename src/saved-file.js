@@ -1,4 +1,4 @@
-import { closeSync, constants, fsyncSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 
 const { O_APPEND, O_CREAT, O_EXCL, O_SYNC = 0, O_TRUNC, O_WRONLY } = constants, FLAGS = { a: O_APPEND, w: O_TRUNC, wx: O_EXCL };
 const TRIES = 50, PAUSE_MS = 20;
@@ -35,3 +35,15 @@ export function saveFile(path, content) {
 
 /** Removes a file, if it is there. */
 export function removeFile(path) { untilFree(() => rmSync(path, { force: true })); }
+
+/** True if the last line is incomplete, for example because the disk was full. */
+function isTorn(path) {
+  const size = statSync(path, { throwIfNoEntry: false })?.size ?? 0, last = Buffer.alloc(1);
+  if (size === 0) return false;
+  const file = openSync(path, 'r');
+  try { readSync(file, last, 0, 1, size - 1); } finally { closeSync(file); }
+  return last.toString() !== '\n';
+}
+
+/** Adds a line to a file, and returns only when the disk has it. An incomplete line before it stays one of its own. */
+export function appendLine(path, line) { writeToDisk(path, `${isTorn(path) ? '\n' : ''}${line}\n`, 'a'); }

@@ -1,20 +1,12 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-import { writeToDisk } from './saved-file.js';
+import { readRefunds } from './refunds.js';
+import { appendLine } from './saved-file.js';
 import { foldersOf } from './several-accounts.js';
 
 const fileOf = folder => join(folder, 'purchases.jsonl');
 const CHUNK = 1 << 20, NEW_LINE = 10;
-
-/** True if the last line is incomplete, for example because the disk was full. */
-function isTorn(path) {
-  const size = statSync(path, { throwIfNoEntry: false })?.size ?? 0, last = Buffer.alloc(1);
-  if (size === 0) return false;
-  const file = openSync(path, 'r');
-  try { readSync(file, last, 0, 1, size - 1); } finally { closeSync(file); }
-  return last.toString() !== '\n';
-}
 
 /**
  * Keeps a payment that has an outcome, one line for each. The payment contains the secret
@@ -22,7 +14,7 @@ function isTorn(path) {
  */
 export function keepPurchase(folder, payment, receipt) {
   const line = JSON.stringify({ at: new Date().toISOString(), payment, receipt });
-  writeToDisk(fileOf(folder), `${isTorn(fileOf(folder)) ? '\n' : ''}${line}\n`, 'a');
+  appendLine(fileOf(folder), line);
 }
 
 /** An incomplete line counts as none. */
@@ -79,11 +71,14 @@ export function isPaid(folder, hash) {
  * The `outcome` is `paid`, `refused` for the `reason` of the seller, or `open` as long as the
  * wallet does not know. A `paid` one with the reason `duplicate_settlement` was used, but its
  * reply got lost. With the reason `network_changed`, the network was reset before the wallet knew more.
- * The texts come from the seller.
+ * One with a `refund` came back. The texts come from the seller.
  */
 export function readPurchases(folder = resolve('.runtime', 'payments')) {
   if (!existsSync(folder)) return [];
-  return foldersOf(folder).flatMap(readAccount).sort((a, b) => (a.at < b.at ? -1 : 1));
+  const refunds = readRefunds(folder), withRefund = purchase => (
+    refunds.has(purchase.transaction) ? { ...purchase, refund: refunds.get(purchase.transaction) } : purchase
+  );
+  return foldersOf(folder).flatMap(readAccount).map(withRefund).sort((a, b) => (a.at < b.at ? -1 : 1));
 }
 
 function readAccount(folder) {

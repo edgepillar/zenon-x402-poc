@@ -721,3 +721,7 @@ example with a name twice or in capitals, and they try shops that keep their rep
 **Shops in Python and Go can change their prices too.** Both pages show a price that depends on the request, and how a price in dollars
 follows its rate, both with a test: for [Python](PYTHON_X402_SERVER.md#changing-prices) and for [Go](GO_X402_SERVER.md#changing-prices). The
 [list of what works](X402_SUPPORT.md) now also has prices, refunds and wallets with several accounts.
+
+**Both lists show refunds.** A shop that had given money back still counted it as earned. Its [list of
+sales](OFFICIAL_X402_SERVER.md#give-money-back) and the [purchases of the buyer](OFFICIAL_X402_CLIENT.md#what-your-program-has-bought) now have the
+refund next to the payment, and their sums say how much went back.

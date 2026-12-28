@@ -30,8 +30,9 @@ test('the test wallet receives transfers of its token and gives up on a silent n
   node.give(wallet.address, '7');
   // Anyone can make another token.
   node.give(wallet.address, '9', sdk.TokenStandard.fromCore(Buffer.alloc(10, 7)).toString());
-  const { waiting: [{ hash, ...transfer }, ...others] } = await wallet.status();
-  assert.deepEqual([transfer, others], [{ amount: 7n, coin: 'ZNN' }, []]);
+  const { waiting: [{ hash, from, ...transfer }, ...others] } = await wallet.status();
+  assert.match(from, /^z1/);
+  assert.deepEqual([transfer, others], [{ amount: 7n, coin: 'ZNN', asset, refundOf: undefined }, []]);
   // The network has the block, but the wallet waits for the momentum.
   node.hold(true);
   let received = false;

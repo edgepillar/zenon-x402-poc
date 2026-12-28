@@ -415,7 +415,13 @@ node --env-file=.env --env-file=wallet.env node_modules/zenon-x402-poc/examples/
 
 It sends the same amount to the buyer who has paid. The refund names the payment, and everybody can read that on the
 network. So the same command does nothing the second time, also on another computer. Receive the money of your shop first, with
-the command from above. The buyer receives the refund like any other coins.
+the command from above. In the folder of your shop, the list of sales then shows what went back:
+
+```text
+Sum: 0.015 ZNN from 15 payments of 4 buyers, 0.001 ZNN went back
+```
+
+The wallet of the buyer [shows it too](OFFICIAL_X402_CLIENT.md#what-your-program-has-bought) as soon as it has received the money.
 
 ## The facilitator
 

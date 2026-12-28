@@ -418,9 +418,10 @@ try {
     await findBlock(transaction);
     await seller.receive(...(await seller.status()).waiting.map(({ hash }) => hash));
     const refund = async () => (await start('examples/wallet.mjs', ['refund', transaction], { ...network, ZENON_MNEMONIC: mnemonic, ZENON_ACCOUNT_INDEX: '1' }).output()).filter(line => line !== '');
-    const [sending, link] = await refund(), again = await refund();
+    // The list of sales is in the folder of the first shop, so a third line says that there is none here.
+    const [sending, link] = await refund(), [notice, same] = await refund();
     assert.match(sending, /^Sending 0\.001 ZNN back to /);
-    assert.deepEqual(again, ['This payment went back already. Nothing was sent', link]);
+    assert.deepEqual([notice, same], ['This payment went back already. Nothing was sent', link]);
     return [transaction, link.slice(EXPLORER.length)];
   }, undefined, [[buyer, seller], [seller, buyer]]);
 } catch (error) {
