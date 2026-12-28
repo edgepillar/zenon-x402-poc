@@ -128,6 +128,7 @@ jobs:
           test/spending-limits.test.mjs
           test/stored-zenon-payments.test.mjs
           test/try-public-testnet.test.mjs
+          test/turn-file.test.mjs
           test/unconfirmed-payments.test.mjs
           test/x402-credits.test.mjs
           test/x402-exact-zenon-server-schemes.test.mjs

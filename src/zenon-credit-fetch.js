@@ -2,6 +2,7 @@ import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 
 import { saveFile } from './saved-file.js';
+import { inTurn } from './turn-file.js';
 import { createCreditFetch, creditKey } from './x402-credits.js';
 import { createFetchFor } from './zenon-fetch.js';
 import { openZenonWallet } from './zenon-wallet.js';
@@ -14,13 +15,17 @@ const CREDIT = /^[0-9a-f]{64}$/;
  * requests at full speed, and buys the next one when it is used up.
  *
  * `credits` is the address where the seller sells them. `file` keeps the key and the name of
- * the credit for the next start. The other options are those of `openZenonWallet`, so their
- * `limits` hold for all purchases together. One program uses a file.
+ * the credit for the next start. Programs that use the same file share this credit, and one of them buys
+ * the next one for all. The other options are those of `openZenonWallet`, so their `limits` hold for all
+ * purchases together.
  */
 export function createZenonCreditFetch({ credits, file, ...options }) {
   const wallet = openZenonWallet(options), pay = createFetchFor(wallet, options.limits);
   const save = content => saveFile(file, JSON.stringify(content));
-  const open = ({ privateKey, credit }, left) => ({ left, ask: createCreditFetch({ privateKey: createPrivateKey(privateKey), credit }) });
+  /** `left` is how many requests this program can make at most. A credit that others have used too `works` already. */
+  const open = ({ privateKey, credit }, left, works = false) => (
+    { credit, left, works, ask: createCreditFetch({ privateKey: createPrivateKey(privateKey), credit }) }
+  );
 
   /** `known` is the key of a purchase that an earlier start has begun. */
   async function buy(known) {
@@ -44,30 +49,34 @@ export function createZenonCreditFetch({ credits, file, ...options }) {
     return open({ privateKey, credit }, known === undefined ? requests : left);
   }
 
-  async function start() {
+  /** The credit in the file, or a new one if that is `used` up. */
+  const next = used => inTurn(`${file}.turn`, async () => {
     const kept = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-    // Nobody knows how many requests an earlier start has left.
-    return CREDIT.test(kept.credit) ? open(kept, Infinity) : buy(kept.privateKey);
-  }
+    if (!CREDIT.test(kept.credit)) return buy(kept.privateKey);
+    // Nobody knows how many requests an earlier start or another program has left.
+    return kept.credit === used ? buy() : open(kept, Infinity, true);
+  });
 
   let current;
   return async (url, init) => {
     for (;;) {
-      const purchase = current ??= start();
+      const purchase = current ??= next();
       const credit = await purchase.catch(error => {
         if (current === purchase) current = undefined;
         throw error;
       });
-      const { left } = credit;
-      if (left > 0) {
+      if (credit.left > 0) {
         credit.left -= 1;
         const reply = await credit.ask(url, init);
         // If a new credit does not work, another purchase would not help.
-        if (reply.status !== 402 || left < Infinity) return reply;
+        if (reply.status !== 402 || !credit.works) {
+          credit.works ||= ![401, 402].includes(reply.status);
+          return reply;
+        }
         credit.left = 0;
       }
       // Requests at the same time share the next credit.
-      if (current === purchase) current = buy();
+      if (current === purchase) current = next(credit.credit);
     }
   };
 }

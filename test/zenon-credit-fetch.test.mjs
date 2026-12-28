@@ -76,6 +76,25 @@ test('the program of the page buys credits when it needs them, within its limits
   await shop.stop();
 });
 
+test('programs that share a file also share its credit', { timeout: 120_000 }, async t => {
+  const { node, directory, certPath, server, start } = await createLab(t), project = createProject(directory), PORT = String(await freePort());
+  node.setBalance(10n * BigInt(PRICE));
+  await start('examples/credits-server.mjs', [], { PORT, ...server, ZENON_AMOUNT: PRICE, CREDIT_REQUESTS: '8' }).ready('Selling ');
+  const origin = `https://127.0.0.1:${PORT}`, [program] = programsOf('CREDITS.md', [['https://seller.example', origin]]);
+  writeFileSync(join(project, 'agent.mjs'), program + ASK.replace('ORIGIN', origin));
+  const ask = async (...topics) => {
+    const output = await start(join(project, 'agent.mjs'), topics, { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath }, project).output();
+    return JSON.parse(output.find(line => line.startsWith('RESULT ')).slice(7));
+  };
+  // Three of them start at the same moment. Their first request and two more use the credit that one of them buys.
+  const all = [['a', 'b'], ['c'], ['d', 'e']], replies = await Promise.all(all.map(topics => ask(...topics)));
+  assert.deepEqual(replies, all.map(topics => topics.map(about => [200, about])));
+  assert.equal(node.published.length, 1);
+  // Nothing is left of it, and the next three share another one.
+  assert.deepEqual(await Promise.all(['f', 'g', 'h'].map(topic => ask(topic))), ['f', 'g', 'h'].map(about => [[200, about]]));
+  assert.equal(node.published.length, 2);
+});
+
 test('a dishonest seller of credits gets one payment, and a bad credit is not kept', { timeout: 60_000 }, async t => {
   const { settle, node, directory, settings } = await openShop(t), { fetch } = globalThis, name = 'a'.repeat(64);
   const file = join(directory, 'credit.json'), kept = () => JSON.parse(readFileSync(file, 'utf8')).credit;

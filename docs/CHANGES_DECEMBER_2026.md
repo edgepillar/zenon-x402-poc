@@ -615,3 +615,7 @@ container for it.
 **A Flask shop on a server.** With its usual settings, gunicorn answers nobody else while one buyer waits for the network,
 and after 30 seconds it ends the request of somebody who has paid. The page for Python has [the command that
 works](PYTHON_X402_SERVER.md#flask-on-a-server).
+
+**Several programs share a credit.** Two programs that started at the same moment with the same file of
+[credits](CREDITS.md) each bought one, and one of them could end with an error about the file. MCP clients start a program
+for each session, so this was easy to meet. They now take turns, and one of them buys for all.

@@ -70,6 +70,8 @@ The tools of an MCP server can be sold [in the same way](PAID_MCP_TOOLS.md#many-
 - **No credit.** If the seller takes the payment and gives no credit that works, your program gets an
   error. The next request asks again with the same payment. Ask the seller before you delete the file to
   pay anew.
+- **Several programs.** Programs with the same `file` share its credit. If it is used up, one of them buys the next one,
+  and the others wait for it.
 - **The end.** A used-up credit gets 402 with `no_requests_left`. The buyer then buys a new
   one with a new key.
 

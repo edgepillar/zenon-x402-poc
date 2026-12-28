@@ -1,7 +1,6 @@
 import {
-  closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync,
+  closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync,
 } from 'node:fs';
-import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -9,6 +8,7 @@ import { paymentIntentDigest, sha256Hex } from './canonical.js';
 import { isWithoutAnswer } from './live-runtime.js';
 import { findPaid, keepPurchase, readPurchases } from './purchases.js';
 import { SpendingLimits } from './spending-limits.js';
+import { ageOf, isAbandoned, isFirst } from './turn-file.js';
 
 const UNDECIDED = ['settlement_pending', 'unexpected_verify_error', 'unexpected_settle_error'];
 
@@ -28,7 +28,6 @@ const MOMENTUMS_MS = 30_000; // Two momentums, even if one of them comes late.
 const WAIT_MS = 90_000;
 const NODE_MS = 20_000; // For a node that does not answer.
 const PAUSE_MS = 500;
-const CREATE_MS = 5_000; // Creating a small file never takes that long.
 
 /** The payment in a file, or null. A program that stopped while it wrote the file has left an incomplete one. */
 function readPayment(path) {
@@ -37,40 +36,6 @@ function readPayment(path) {
     if (error instanceof SyntaxError) return null;
     throw error;
   }
-}
-
-const OWNER = `${process.pid} ${hostname()}`;
-
-const ageOf = file => Date.now() - (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0);
-
-/** True if a program of this computer has made the file and has ended since then. */
-function isAbandoned(path) {
-  let owner = '';
-  try { owner = readFileSync(path, 'utf8'); } catch { /* Somebody has just removed it. */ }
-  // It ended, or its disk was full, before it could write its name.
-  if (owner === '') return ageOf(path) > CREATE_MS;
-  const [pid, host] = owner.split(' ');
-  if (host !== hostname()) return false;
-  try { process.kill(Number(pid), 0); } catch (error) { return error.code === 'ESRCH'; }
-  return false;
-}
-
-/** Creates a file. Of several programs that try it at the same moment, only one gets `true`. */
-function isFirst(path) {
-  let file;
-  try { file = openSync(path, 'wx', 0o600); } catch (error) {
-    // Windows says EPERM while another program removes the file.
-    if (['EEXIST', 'EPERM'].includes(error.code)) return false;
-    throw error;
-  }
-  try {
-    writeFileSync(file, OWNER);
-    return true;
-  } catch (error) {
-    // The disk is full. Nobody could see whose file it is, so everybody would wait for it.
-    rmSync(path);
-    throw error;
-  } finally { closeSync(file); }
 }
 
 /**
