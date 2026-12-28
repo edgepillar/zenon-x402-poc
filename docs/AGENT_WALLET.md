@@ -96,6 +96,7 @@ such a shop.
   the same address uses the same payment.
 - **Several sessions.** Each session of an agent starts its own copy of the program. The copies take
   turns with the wallet and share its limits, wherever the agents work.
+- **Without Node.js.** [Bun](X402_SUPPORT.md#in-one-file) turns the program into one file that runs on its own.
 - **What it bought.** Ask the agent, or run
   `node node_modules/zenon-x402-poc/examples/wallet.mjs purchases` in the folder of the program.
 
