@@ -217,6 +217,17 @@ test('a program that ended before it had its turn holds nobody up', async t => {
   assert(waited > 1_000 && waited < 20_000, `${waited}`);
 });
 
+test('a payment from before the clock was corrected holds nobody up', async t => {
+  const folder = createFolder(t), wallet = createWallet(), open = () => new StoredZenonPayments(wallet, { folder });
+  const stopped = open(), path = stopped.unfinished(await stopped.createPaymentPayload(challengeOf(offer('1')))), inAnHour = new Date(Date.now() + 3_600_000);
+  utimesSync(path, inAnHour, inAnHour);
+  // The program has ended, and the clock was one hour fast.
+  const from = performance.now();
+  await open().createPaymentPayload({ ...challengeOf(offer('1')), resource: { url: `${url}/another` } });
+  assert(performance.now() - from < 20_000);
+  assert.equal(wallet.signed, 2);
+});
+
 test('a program that stopped while it wrote a payment can buy again', async t => {
   const folder = createFolder(t), wallet = createWallet(), { asset } = offer('1');
   const open = () => new StoredZenonPayments(wallet, { folder, limits: { [asset]: { day: '2' } } });

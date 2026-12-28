@@ -665,3 +665,11 @@ after an error of the seller. The buyer now [remembers such a request](CREDITS.m
 **A wallet with a long history stays fast.** A program that bought credits read the whole list of its purchases each time.
 After 100,000 purchases, that took 0.8 seconds and more than one gigabyte of memory, and a list above half a gigabyte
 would have stopped it. The wallet now reads this list in small pieces from its end.
+
+**A wrong clock holds nobody up.** No payment depends on the time of a computer. But after somebody had corrected a clock
+that was one hour fast, a wallet with an unfinished payment waited for this hour, without a word. It now goes on at
+once. And if a certificate does not fit the date of the computer, the commands say so. For the node they only said that
+it did not answer.
+
+**The commands say why they cannot connect.** They now name an address that does not exist, a computer without
+internet, a certificate for another name, and a node or shop that is not running.

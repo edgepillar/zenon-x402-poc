@@ -57,13 +57,15 @@ test('one process at a time changes a journal, and a stopped one holds nobody up
   rmSync(lock);
   await change;
 
-  // A process that was stopped in the middle has left its lock.
-  writeFileSync(lock, '');
-  const longAgo = new Date(Date.now() - 11_000);
-  utimesSync(lock, longAgo, longAgo);
-  const { evidenceState } = await journals.updateEvidence(key, hash, 'MOMENTUM_INCLUDED', included(2));
-  assert.equal(evidenceState, 'MOMENTUM_INCLUDED');
-  assert.deepEqual(readdirSync(join(directory, 'locks')), []);
+  // A process that was stopped in the middle has left its lock, perhaps while the clock of the computer was fast.
+  for (const seconds of [-11, 3_600]) {
+    writeFileSync(lock, '');
+    const moment = new Date(Date.now() + seconds * 1_000);
+    utimesSync(lock, moment, moment);
+    const { evidenceState } = await journals.updateEvidence(key, hash, 'MOMENTUM_INCLUDED', included(2));
+    assert.equal(evidenceState, 'MOMENTUM_INCLUDED');
+    assert.deepEqual(readdirSync(join(directory, 'locks')), []);
+  }
 
   // Older news about the same momentum changes nothing, but another momentum is a contradiction.
   const { momentumEvidence } = await journals.updateEvidence(key, hash, 'MOMENTUM_INCLUDED', included(1));

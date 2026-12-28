@@ -1,19 +1,41 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:https';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import * as sdk from 'znn-typescript-sdk';
 
 import { explainFailure } from '../src/explain-failure.js';
+import { createLocalCertificate } from '../src/local-certificate.js';
+import { startPracticeNetwork } from '../src/practice-network.js';
 import { validatePaymentRequiredForOfferSelection } from '../src/x402-wire.js';
 import { createZenonFacilitatorScheme } from '../src/zenon-facilitator.js';
+import { openZenonWallet } from '../src/zenon-wallet.js';
 import { assertNoConflictingUnconfirmedBlocks, isNodeFailure } from '../src/zenon-payment.js';
+import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { createLab, mnemonic } from '../test-support/command-lab.mjs';
 import { accepted, openShop } from '../test-support/in-process-shop.mjs';
 import { freePort } from '../test-support/workspace.mjs';
+
+/** Three servers on this computer. The certificates of two of them are for another time, as if the clock was wrong. */
+async function openWrongServers(t) {
+  const urlOf = {}, ca = [], YEAR = 365 * 86_400_000;
+  for (const [name, years] of [['future', 1], ['past', -11], ['good', 0]]) {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() + years * YEAR });
+    const tls = createLocalCertificate();
+    t.mock.timers.reset();
+    const server = createServer(tls, (_request, response) => response.end()).listen(0, '127.0.0.1');
+    t.after(() => server.close());
+    await once(server, 'listening');
+    urlOf[name] = `https://127.0.0.1:${server.address().port}/`;
+    ca.push(tls.cert);
+  }
+  return { ca, urlOf };
+}
 
 test('a usual problem gets a sentence, also deep inside of other errors', () => {
   const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED', address: '127.0.0.1', port: 8403 });
@@ -39,6 +61,35 @@ test('a usual problem gets a sentence, also deep inside of other errors', () => 
   assert.equal(explainFailure(Object.assign(new Error('no such method'), { name: 'ZnnClientException', code: -32_601 })), 'The Zenon node refused a question: no such method');
   assert.match(explainFailure(new Error('Failed to create payment payload: insufficient_payer_balance')), /^The wallet does not have enough coins/);
   for (const error of [undefined, null, new Error('something else'), { code: 'constructor' }]) assert.equal(explainFailure(error), null);
+});
+
+test('a connection that cannot open has a reason, also one to the node', { timeout: 60_000 }, async t => {
+  const { ca, urlOf } = await openWrongServers(t), reasonOf = async url => explainFailure(await fetch(url).catch(error => error));
+  setDefaultCACertificates([...getCACertificates(), ...ca]);
+  const clock = /^The certificate of that address is not good for today\. Check the date and the time of this computer\./;
+  assert.match(await reasonOf(urlOf.future), clock);
+  assert.match(await reasonOf(urlOf.past), clock);
+  assert.equal(await reasonOf(urlOf.good.replace('127.0.0.1', '[::ffff:127.0.0.1]')), 'The certificate of that address is for another name. Check the address');
+  assert.equal(await reasonOf('https://nothing.invalid/'), 'This computer cannot find nothing.invalid. Check the address and your connection to the internet');
+  const port = await freePort(), refused = (...addresses) => addresses.map(address => Object.assign(new Error('refused'), { code: 'ECONNREFUSED', address, port: 443 }));
+  assert.equal(await reasonOf(`https://127.0.0.1:${port}/`), `Nothing answers at 127.0.0.1:${port}. Start that program first`);
+  assert.equal(explainFailure(refused('192.0.2.1')[0]), 'Nothing answers at 192.0.2.1:443. Check the address, or try again later');
+  // Node.js tries every address of a name, and the error for all of them has only its code.
+  const all = Object.assign(new AggregateError(refused('::1', '127.0.0.1')), { code: 'ECONNREFUSED' });
+  assert.equal(explainFailure(new TypeError('fetch failed', { cause: all })), 'Nothing answers at [::1]:443. Start that program first');
+
+  const network = await startPracticeNetwork(), folder = mkdtempSync(join(tmpdir(), 'wrong-clock-'));
+  t.after(async () => {
+    await network.stop();
+    rmSync(folder, { recursive: true });
+  });
+  const environment = { ...network.settings, ZENON_RPC_URL: urlOf.future.replace('https', 'wss') };
+  const { chainIdentifier, genesisMomentumHash } = selectOperatorTrustedExecutionPolicy(environment).chainProfile;
+  const zenonChain = { version: 1, chainIdentifier: String(chainIdentifier), genesisMomentumHash };
+  const challenge = { x402Version: 2, resource: { url: 'https://shop.example/' }, accepts: [{ ...accepted, extra: { ...accepted.extra, zenonChain } }] };
+  const wallet = openZenonWallet({ limits: { [accepted.asset]: {} }, folder, environment });
+  const failure = explainFailure(await wallet.createPaymentPayload(challenge).catch(error => error));
+  assert.match(failure, /^The Zenon node did not answer\. The certificate of that address is not good for today/);
 });
 
 test('every problem with the node has a sentence', () => {
@@ -104,7 +155,7 @@ test('the commands explain the usual mistakes', { timeout: 120_000 }, async t =>
   // One of 2048 wallets starts with the same word. This one gets as far as the node.
   const { mnemonic: unusual } = sdk.KeyStore.fromEntropy(`b6c0${'42'.repeat(30)}`);
   assert.match(unusual, /^replace /);
-  assert.equal(await buy({ ZENON_MNEMONIC: unusual, ZENON_RPC_URL: 'ws://127.0.0.1:9' }), 'Stopped: The Zenon node did not answer as expected. Try again in a minute');
+  assert.equal(await buy({ ZENON_MNEMONIC: unusual, ZENON_RPC_URL: 'ws://127.0.0.1:9' }), 'Stopped: The Zenon node did not answer. Nothing answers at 127.0.0.1:9. Start that program first');
   assert.match(await fails('src/prepaid-buyer-cli.js', ['buy', '.', 'offer.json', '1'], {}), /^Buyer stopped: The file .*offer\.json is missing/);
 
   // After a reset, the same address leads to another network.
