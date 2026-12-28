@@ -43,9 +43,10 @@ export function isFirst(path) {
  * touches it again and again. So another computer or container can also see that it has stopped.
  */
 export async function inTurn(path, work) {
-  while (!isFirst(path)) {
-    if (isAbandoned(path) || ageOf(path) > SILENT_MS) rmSync(path, { force: true });
-    else await sleep(PAUSE_MS);
+  for (; !isFirst(path); await sleep(PAUSE_MS)) {
+    if (!isAbandoned(path) && ageOf(path) < SILENT_MS) continue;
+    rmSync(path, { force: true });
+    if (isFirst(path)) break;
   }
   const beat = setInterval(() => {
     try { utimesSync(path, new Date(), new Date()); } catch { /* Somebody has removed it. */ }
