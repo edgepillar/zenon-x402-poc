@@ -382,7 +382,8 @@ An agent of your own needs only the part with `StreamableHTTPClientTransport`.
 - **Lost connections.** Each call has an id and counts once. If its reply gets lost, the same call is sent again and gets the
   same reply.
 - **The credit.** `credit.json` has its private key. Whoever has it can use the calls that are left, but not the wallet.
-  Several clients at once each need a folder of their own for this program.
+  Each session of a client starts its own copy of this program. The copies share the credit, and one of them buys the
+  next one for all.
 - **Your server.** Keep `.runtime` as [the page about servers](SHOP_ON_A_SERVER.md#what-to-keep) says. Without it, your
   buyers lose the calls that they have paid for.
 

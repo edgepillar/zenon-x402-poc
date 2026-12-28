@@ -3,7 +3,7 @@ import type { ZenonWalletOptions } from './zenon-wallet.js';
 export interface ZenonCreditOptions extends ZenonWalletOptions {
   /** The address where the seller sells credits. */
   credits: string;
-  /** Keeps the key and the name of the credit. */
+  /** Keeps the key and the name of the credit. Programs with the same file share it. */
   file: string;
 }
 
