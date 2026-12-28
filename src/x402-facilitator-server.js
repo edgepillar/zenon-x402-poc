@@ -23,15 +23,19 @@ async function readBody(request) {
 
 /**
  * Serves a facilitator with the three endpoints that official servers call:
- * GET /supported, POST /verify and POST /settle. With a `token`, each request needs the header
- * `Authorization: Bearer <token>`. Without one, everybody who can reach it can use it, so keep it on the
- * computer or in the network of the servers.
+ * GET /supported, POST /verify and POST /settle. With `tokens`, each request needs the header
+ * `Authorization: Bearer <token>` with one of them. Without them, everybody who can reach it can use it, so keep it
+ * on the computer or in the network of the servers.
  */
-export function createFacilitatorServer(facilitator, { token } = {}) {
-  const wanted = token === undefined ? undefined : sha256(`Bearer ${token}`);
+export function createFacilitatorServer(facilitator, { tokens } = {}) {
+  const wanted = tokens?.map(token => sha256(`Bearer ${token}`));
+  const isKnown = header => {
+    const given = sha256(header ?? '');
+    return wanted.some(token => timingSafeEqual(given, token));
+  };
   const reply = (status, body) => ({ status, headers: { 'Cache-Control': 'no-store' }, body });
   return createServer(createListener('http://facilitator', async (request, { pathname: path }) => {
-    if (wanted !== undefined && !timingSafeEqual(sha256(request.headers.authorization ?? ''), wanted)) return reply(401, { error: 'unauthorized' });
+    if (wanted !== undefined && !isKnown(request.headers.authorization)) return reply(401, { error: 'unauthorized' });
     if (request.method === 'GET' && path === '/supported') return reply(200, await facilitator.getSupported());
     const operation = request.method === 'POST' ? OPERATIONS.get(path) : undefined;
     if (operation === undefined) return reply(404, { error: 'not_found' });

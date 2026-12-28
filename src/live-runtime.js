@@ -328,15 +328,18 @@ function openSeparateClient({ Zenon }) {
  * Gives every caller a connection of its own. Many payments can then wait for their
  * momentum at the same time, and a slow reply ends only the call that waited for it.
  *
- * `maximum` limits the open connections. Others wait for one.
+ * `maximum` limits the connections that work at the same time. Others wait for one. Up to `idle` more may stay
+ * open while they only wait for a momentum, so that a payment does not hold up those that come after it.
  */
 export class SeparateSdkConnections {
   poisoned = false;
   #free;
+  #idle;
   #waiting = [];
 
-  constructor(maximum = 16) {
+  constructor(maximum = 16, idle = 240) {
     this.#free = maximum;
+    this.#idle = idle;
   }
 
   connection(sdk) { return openSeparateClient(sdk); }
@@ -353,13 +356,26 @@ export class SeparateSdkConnections {
   async withOwner(owner, work) {
     if (this.#free > 0) this.#free -= 1;
     else await new Promise(resolve => { this.#waiting.push(resolve); });
-    try {
-      return await new LiveSdkRuntime().withOwner(owner, work);
-    } finally {
-      const next = this.#waiting.shift();
-      if (next === undefined) this.#free += 1;
-      else next();
+    try { return await new LiveSdkRuntime().withOwner(owner, work); } finally { this.#release(); }
+  }
+
+  /** The owner of a connection calls this for a `wait` in which the connection has next to nothing to do. */
+  async whileWaiting(wait) {
+    if (this.#idle === 0) return wait();
+    this.#idle -= 1;
+    this.#release();
+    try { return await wait(); } finally {
+      this.#idle += 1;
+      // It goes on at once, because its payment is almost done. Until somebody else has finished, nobody new starts.
+      this.#free -= 1;
     }
+  }
+
+  #release() {
+    this.#free += 1;
+    if (this.#free <= 0 || this.#waiting.length === 0) return;
+    this.#free -= 1;
+    this.#waiting.shift()();
   }
 }
 

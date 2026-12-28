@@ -684,3 +684,9 @@ with its work. Now each side learns it.
 
 **The trial on the public testnet has two more ways.** It also [pays](PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) once for
 two calls of an MCP tool from a server, and for a reply in parts. So far, both ran only on the synthetic node.
+
+**Many buyers can pay at the same moment.** A payment kept one of 16 connections to the node until its momentum came. If 250
+buyers paid at once, the last one waited two and a half minutes, and nobody else got an answer meanwhile. A payment that only
+waits now gives its place to the next one. In the same trial, everybody had their reply after six seconds. Both ran on the
+practice network with a disk that answers in a millisecond; on a laptop whose disk needs ten, 100 buyers waited 18 seconds
+instead of 64. A facilitator for [the shops of several people](OFFICIAL_X402_SERVER.md#several-servers) takes a token for each of them.

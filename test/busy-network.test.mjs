@@ -1,15 +1,17 @@
 // When many blocks want into each momentum, Dynamic Plasma raises its prices, up to ten percent with
 // each momentum. A block that pays less waits until they fall again.
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as sdk from 'znn-typescript-sdk';
 
 import { explainFailure } from '../src/explain-failure.js';
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
+import { openZenonWallet } from '../src/zenon-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
-import { createLab } from '../test-support/command-lab.mjs';
-import { openShop } from '../test-support/in-process-shop.mjs';
+import { asset, createLab, mnemonic } from '../test-support/command-lab.mjs';
+import { offerFor, openShop } from '../test-support/in-process-shop.mjs';
 
 const options = { timeout: 60_000 }, PAYMENT = 23_176; // The Plasma of a payment at the lowest price.
 const costOf = ({ payload: { transaction: { fusedPlasma, difficulty } } }) => [fusedPlasma, difficulty / 1_500];
@@ -161,4 +163,23 @@ test('nobody pays through a node that stays behind', options, async t => {
     assert.equal(countAsked(), questions);
   }
   assert.equal(node.published.length, 0);
+});
+
+test('payments that wait for a momentum hold up nobody else', options, async t => {
+  const shop = await openShop(t), { node, settings, directory, verify, settle, waitUntil } = shop, payments = [];
+  // More buyers than the facilitator has connections for work.
+  for (let accountIndex = 0; accountIndex <= 24; accountIndex += 1) {
+    const wallet = openZenonWallet({
+      limits: { [asset]: {} }, accountIndex, folder: join(directory, `wallet-${accountIndex}`), environment: { ...settings, ZENON_MNEMONIC: mnemonic },
+    });
+    payments.push(await wallet.createPaymentPayload(offerFor(`${accountIndex}`)));
+  }
+  const visitor = payments.pop();
+  node.hold(true);
+  const settled = Promise.all(payments.map(settle));
+  await waitUntil(() => node.published.length === 24);
+  assert.equal((await verify(visitor)).isValid, true);
+  node.hold(false);
+  node.advance(1);
+  assert.deepEqual((await settled).map(({ success }) => success), Array(24).fill(true));
 });
