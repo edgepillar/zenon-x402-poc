@@ -7,7 +7,7 @@
 // The tests use a synthetic node. This command runs the programs of the pages against the real
 // network, for example after a reset of the testnet. It uses the wallet and the certificate of
 // examples/first-payment.mjs, so run that one first. The first account of the wallet buys and the
-// second one sells, so the coins stay yours. A run takes about ten minutes. Numbers choose some of
+// second one sells, so the coins stay yours. The third and the fourth help in one way. A run takes about ten minutes. Numbers choose some of
 // the ways.
 //
 // The official packages for Python and Go are optional. The headers of
@@ -59,7 +59,7 @@ const network = Object.fromEntries(Object.entries(environment).filter(([name]) =
   name === 'PAYMENT_MODE' || (name.startsWith('ZENON_') && name !== 'ZENON_MNEMONIC')
 )));
 const mnemonic = readFileSync(first('wallet.txt'), 'utf8').trim();
-const [buyer, seller] = [0, 1].map(accountIndex => new ZenonTestWallet({ mnemonic, accountIndex, policy, chainProfile, rpcUrl }));
+const [buyer, seller, ...helpers] = [0, 1, 2, 3].map(accountIndex => new ZenonTestWallet({ mnemonic, accountIndex, policy, chainProfile, rpcUrl }));
 
 const folder = resolve('.runtime', 'public-testnet', new Date().toISOString().replace(/[:.]/g, '-'));
 mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -126,9 +126,10 @@ const chosen = process.argv.slice(2).map(Number), results = [];
 let number = 0;
 /**
  * Tries one way to pay. `run` can return the transactions, or a reason why this way has to wait,
- * and add facts to the result. `check` sees what the network has.
+ * and add facts to the result. `check` sees what the network has. The payments go from the buyer to the seller, unless
+ * `routes` names other ways.
  */
-async function attempt(way, page, run, check = () => {}) {
+async function attempt(way, page, run, check = () => {}, routes = [[buyer, seller]]) {
   number += 1;
   if (chosen.length > 0 && !chosen.includes(number)) return;
   const from = performance.now(), result = { way, page };
@@ -150,8 +151,9 @@ async function attempt(way, page, run, check = () => {}) {
     result.transactions = await Promise.all(paid.map(async hash => {
       const { address, toAddress, amount, confirmationDetail, difficulty, fusedPlasma } = await findBlock(hash) ?? {};
       assert(confirmationDetail, `The network does not have ${hash}`);
-      assert.deepEqual([address, toAddress, amount], [buyer.address, seller.address, PRICE]);
-      return { hash, momentum: confirmationDetail.momentumHeight, difficulty, fusedPlasma };
+      assert(routes.some(([from, to]) => from.address === address && to.address === toAddress), `${hash} went from ${address} to ${toAddress}`);
+      assert.equal(amount, PRICE);
+      return { hash, payer: address, momentum: confirmationDetail.momentumHeight, difficulty, fusedPlasma };
     }));
     check(...result.transactions);
     print(`   ${result.seconds} seconds`);
@@ -391,6 +393,36 @@ try {
     write('buyer.mjs', program, SHOW_PARTS);
     assert.equal((await start(inProject('buyer.mjs'), [], WALLET).output()).at(-1), '200 Once upon a time true');
   });
+  await attempt('Two accounts of one wallet pay at the same time', 'OFFICIAL_X402_CLIENT.md', async () => {
+    // The seller has the second account, so the third and the fourth pay. Each gets the coins for that.
+    const poor = [];
+    for (const helper of helpers) {
+      const { balance, waiting: transfers } = await helper.status();
+      if (balance.ZNN + transfers.reduce((sum, { amount, coin }) => sum + (coin === 'ZNN' ? amount : 0n), 0n) < BigInt(PRICE)) poor.push(helper.address);
+    }
+    if (poor.length > 0) print(`   Sending ${showCoins(PRICE, 'ZNN')} to ${poor.length} more accounts of the wallet`);
+    await buyer.send(BigInt(PRICE), ...poor);
+    for (const helper of helpers) await helper.receive(...(await helper.status()).waiting.map(({ hash }) => hash));
+    const [program] = programsOf('OFFICIAL_X402_CLIENT.md', []), url = `${await startExpress()}/report`;
+    write('buyer.mjs', program.split('const reply = ')[0], `
+      const replies = await Promise.all(['?for=one', '?for=two'].map(query => fetchWithPayment('${url}' + query)));
+      console.log(replies.map(({ status }) => status).join());`);
+    const output = await start(inProject('buyer.mjs'), [], { ...WALLET, ZENON_ACCOUNT_INDEX: '2', ZENON_ACCOUNTS: '2' }).output();
+    assert.equal(output.at(-1), '200,200');
+  }, (...payments) => {
+    assert.equal(new Set(payments.map(({ payer }) => payer)).size, 2, 'One account has paid for both');
+  }, helpers.map(helper => [helper, seller]));
+  await attempt('The seller gives a payment back', 'OFFICIAL_X402_SERVER.md', async () => {
+    await buyReport(await startExpress());
+    const [{ transaction }] = readPurchases(inProject('.runtime/payments'));
+    await findBlock(transaction);
+    await seller.receive(...(await seller.status()).waiting.map(({ hash }) => hash));
+    const refund = async () => (await start('examples/wallet.mjs', ['refund', transaction], { ...network, ZENON_MNEMONIC: mnemonic, ZENON_ACCOUNT_INDEX: '1' }).output()).filter(line => line !== '');
+    const [sending, link] = await refund(), again = await refund();
+    assert.match(sending, /^Sending 0\.001 ZNN back to /);
+    assert.deepEqual(again, ['This payment went back already. Nothing was sent', link]);
+    return [transaction, link.slice(EXPLORER.length)];
+  }, undefined, [[buyer, seller], [seller, buyer]]);
 } catch (error) {
   record.stopped = { at: new Date().toISOString(), error: reasonOf(error), ...codesOf(error) };
   print(`Stopped: ${record.stopped.error}`);

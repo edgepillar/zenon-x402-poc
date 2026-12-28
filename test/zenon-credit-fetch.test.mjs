@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createPrivateKey } from 'node:crypto';
+import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -134,10 +134,13 @@ test('a dishonest seller of credits gets one payment, and a bad credit is not ke
   // comes from an earlier start, that may be right. Then it gets one more, and no other one.
   sold = `{"credit":"${name}","requests":100,"left":0}`;
   assert.deepEqual([await ask(pay), await ask(pay), kept(), node.published.length], [402, 402, name, 2]);
+  // The program stops before it has paid for its key. The next start pays for it, so nothing can be used of it yet.
+  writeFileSync(file, JSON.stringify({ privateKey: generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' }) }));
+  assert.deepEqual([await ask(start()), kept(), node.published.length], [402, name, 3]);
   // A file of an older version can have a credit that never worked.
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), credit: 'bad' }));
   sold = `{"credit":"${name}","requests":100}`;
-  assert.deepEqual([await ask(start()), kept(), node.published.length], [402, name, 2]);
+  assert.deepEqual([await ask(start()), kept(), node.published.length], [402, name, 3]);
 });
 
 test('a lost reply needs no new credit, also if it was the last one of its credit', { timeout: 60_000 }, async t => {

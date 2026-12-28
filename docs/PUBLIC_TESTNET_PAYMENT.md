@@ -184,7 +184,7 @@ every payment has an outcome.
 One more command pays in every way that this repository offers, with the wallet from above. It
 buys from shops with Express, Hono, Fastify, Flask, FastAPI and Go, also as an AI agent. It pays
 for MCP tools, also on a server, for the work of another agent, for credits, for a reply in parts and for
-a prepaid grant with 100 requests. The programs are the ones of the pages, as they stand there.
+a prepaid grant with 100 requests. Two accounts pay at the same time, and the seller gives one payment back. The programs are the ones of the pages, as they stand there.
 
 ```sh
 npm ci --ignore-scripts --prefix test-support/official-packages
@@ -194,7 +194,7 @@ npm ci --ignore-scripts --prefix test-support/official-packages
 node scripts/try-public-testnet.mjs
 ```
 
-It makes about 17 payments of 0.001 ZNN, from the first account of the wallet to the second one,
+It makes about 20 payments of 0.001 ZNN, most of them from the first account of the wallet to the second one,
 and takes about ten minutes. If the wallet has QSR, it locks 12 of them for a payment without a
 proof of work. It leaves out what your computer does not have, such as Go. The file
 `results.json` then names every transaction.

@@ -703,3 +703,9 @@ rate](OFFICIAL_X402_SERVER.md#changing-prices).
 
 **A shop can give money back.** `examples/wallet.mjs refund <transaction>` [sends a payment back](OFFICIAL_X402_SERVER.md#give-money-back) to its
 buyer. The refund names the payment on the network, so nobody gets the same money back twice.
+
+**Sellers of credits may cheat too.** The test with [thousands of cheating sellers](../test/random-sellers.test.mjs) now also has
+sellers of credits, whose credits can be good for nothing. It found one who got two payments for a call: a program had stopped
+before it paid, and after its restart the seller said that nothing was left of the credit that it had just sold. The
+program now believes that only of a credit that it had paid for before. The trial on the public testnet also lets [two accounts pay at the same time](PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) and gives one payment back. So
+far, both ran only on the synthetic node.
