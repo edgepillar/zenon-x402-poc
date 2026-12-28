@@ -14,12 +14,13 @@
 // can pay at the same time. `refund` sends a payment that your shop got back to its buyer. See docs/PUBLIC_TESTNET_PAYMENT.md. If you sell for another token than ZNN, name it in
 // `ZENON_ASSET`, and the command receives that one too. `purchases` lists what the programs in this folder
 // have paid for. The first and the last of these commands need no network.
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 
 import { loadDotEnv } from '../src/env.js';
 import { explainFailure } from '../src/explain-failure.js';
 import { plainText } from '../src/plain-text.js';
 import { readPurchases } from '../src/purchases.js';
+import { keepRefund } from '../src/refunds.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 import { ZenonTestWallet, showAmount, showCoins } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
@@ -27,6 +28,7 @@ import { PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-pro
 import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 
 const ENOUGH = 12; // The Plasma of one payment at the lowest price.
+const SHOP = '.runtime/facilitator', BUYER = '.runtime/payments'; // Both lists are below the folder in which this starts.
 const AT_ONCE = 50; // If the command stops, the network has the transfers so far.
 const CURRENT = PUBLIC_TESTNET_EPOCHS.at(-1).chainProfile.genesisMomentumHash;
 const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/', FAUCET = 'https://faucet.zenonhub.io/';
@@ -54,17 +56,20 @@ function createWallet(file) {
 }
 
 function showPurchases(folder) {
-  const sums = { paid: new Map(), open: new Map() };
-  for (const { at, outcome, reason, url, description, amount, asset, transaction, genesis } of readPurchases(folder)) {
+  const sums = { paid: new Map(), open: new Map(), back: new Map() }, add = (sum, asset, amount) => sum?.set(asset, (sum.get(asset) ?? 0n) + BigInt(amount));
+  for (const { at, outcome, reason, url, description, amount, asset, transaction, genesis, refund: back } of readPurchases(folder)) {
     const time = new Date(at).toLocaleString('sv'), why = reason === undefined ? '' : `: ${plainText(reason)}`;
     print(`${time}  ${outcome} ${showAmount(amount, asset)} for ${plainText(url)}${why}`);
     if (description) print(`  ${plainText(description)}`);
     // The explorer knows only the current network, and not one from before a reset or one for practice.
-    if (outcome === 'paid') print(`  ${genesis === CURRENT ? EXPLORER : 'Transaction '}${transaction}`);
-    sums[outcome]?.set(asset, (sums[outcome].get(asset) ?? 0n) + BigInt(amount));
+    const link = genesis === CURRENT ? EXPLORER : 'Transaction ';
+    if (outcome === 'paid') print(`  ${link}${transaction}`);
+    if (back !== undefined) print(`  Came back: ${link}${back}`);
+    add(sums[outcome], asset, amount);
+    if (back !== undefined) add(sums.back, asset, amount);
   }
   const show = sum => [...sum].map(([asset, amount]) => showAmount(amount, asset)).join(', ');
-  print(sums.paid.size === 0 ? 'Nothing is paid yet' : `Paid: ${show(sums.paid)}`);
+  print(sums.paid.size === 0 ? 'Nothing is paid yet' : `Paid: ${show(sums.paid)}${sums.back.size === 0 ? '' : `, ${show(sums.back)} came back`}`);
   if (sums.open.size > 0) print(`Open: ${show(sums.open)}. The next request to the same address uses this payment`);
 }
 
@@ -107,6 +112,8 @@ async function refund(transaction) {
   });
   if (!isNew) print('This payment went back already. Nothing was sent');
   print(`${EXPLORER}${hash}`);
+  if (existsSync(SHOP)) keepRefund(SHOP, transaction, hash);
+  else print('There is no list of sales in this folder. In the folder of your shop, the same command notes the refund there');
 }
 
 async function showWallet(amount) {
@@ -126,7 +133,16 @@ async function showWallet(amount) {
       .map(coin => showCoins(sums.get(coin).reduce((sum, { amount: value }) => sum + value, 0n), coin));
     const number = waiting.length > shown.length ? ` in ${waiting.length} transfers` : '';
     print(`Receiving ${shown.join(' and ')}${number}. This can take ${waiting.length > 10 ? 'a few minutes' : 'a minute'}`);
-    await wallet.receive(...waiting.slice(0, AT_ONCE).map(({ hash }) => hash));
+    const now = waiting.slice(0, AT_ONCE);
+    // Anybody can say that a transfer is a refund. It has to come from the seller, with the whole price.
+    const purchases = now.some(({ refundOf }) => refundOf !== undefined) ? readPurchases(BUYER) : [];
+    for (const { hash, amount: value, asset, from, refundOf } of now) {
+      const purchase = purchases.find(known => known.transaction === refundOf && known.payTo === from && known.asset === asset && BigInt(known.amount) === value);
+      if (purchase === undefined) continue;
+      print(`${showAmount(value, asset)} came back for ${plainText(purchase.url)}`);
+      keepRefund(BUYER, refundOf, hash);
+    }
+    await wallet.receive(...now.map(({ hash }) => hash));
   }
   if (amount > 0n) {
     if (status.balance.QSR < amount) throw new Error(`The wallet has only ${showCoins(status.balance.QSR, 'QSR')}`);

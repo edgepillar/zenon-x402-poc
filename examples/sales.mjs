@@ -15,12 +15,14 @@ const args = process.argv.slice(2), day = /^\d{4}-\d\d-\d\d$/.test(args[0]) ? ar
 /** The local time, such as 2026-12-23 15:25:00. */
 const timeOf = ({ at }) => new Date(at).toLocaleString('sv');
 
-/** For example "0.003 ZNN from 3 payments of 2 buyers". */
+const total = sales => [...Map.groupBy(sales, ({ asset }) => asset)]
+  .map(([asset, list]) => showAmount(list.reduce((amounts, { amount }) => amounts + BigInt(amount), 0n), asset)).join(' and ');
+/** For example "0.003 ZNN from 3 payments of 2 buyers, 0.001 ZNN went back". */
 function sum(sales) {
-  const amounts = Map.groupBy(sales, ({ asset }) => asset), buyers = new Set(sales.map(({ payer }) => payer)).size;
-  const shown = [...amounts].map(([asset, list]) => showAmount(list.reduce((total, { amount }) => total + BigInt(amount), 0n), asset));
+  const buyers = new Set(sales.map(({ payer }) => payer)).size;
   const count = (number, name) => `${number} ${name}${number === 1 ? '' : 's'}`;
-  return `${shown.join(' and ')} from ${count(sales.length, 'payment')} of ${count(buyers, 'buyer')}`;
+  const back = sales.filter(({ refund }) => refund !== undefined);
+  return `${total(sales)} from ${count(sales.length, 'payment')} of ${count(buyers, 'buyer')}${back.length === 0 ? '' : `, ${total(back)} went back`}`;
 }
 
 const all = readSales(args[0]), sales = day === undefined ? all : all.filter(sale => timeOf(sale).startsWith(day));
@@ -29,6 +31,7 @@ else {
   for (const sale of sales) {
     console.log(`${timeOf(sale)}  ${showAmount(sale.amount, sale.asset)} from ${sale.payer} for ${plainText(sale.url)}`);
     console.log(`  ${EXPLORER}${sale.transaction}${sale.delivered ? '' : '\n  The buyer has not come back for the reply yet'}`);
+    if (sale.refund !== undefined) console.log(`  Went back: ${EXPLORER}${sale.refund}`);
   }
 }
 const when = day === undefined ? 'yet' : 'on this day';

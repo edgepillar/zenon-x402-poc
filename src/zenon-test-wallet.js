@@ -15,7 +15,7 @@ const PAUSE_MS = 1_000;
 // A node shows waiting transfers in pages of this size, and only so many pages.
 const PAGE_SIZE = 50, PAGES = 10;
 // Everybody can read this in the block, for example in an explorer.
-const REFUND = 'Refund of ';
+const REFUND = 'Refund of ', REFUNDED = new RegExp(`^${REFUND}([0-9a-f]{64})$`);
 const connections = new SeparateSdkConnections();
 
 /**
@@ -85,9 +85,10 @@ export class ZenonTestWallet {
       const { list, count, more } = await ask(
         'getUnreceivedBlocksByAddress', () => ledger.getUnreceivedBlocksByAddress(address, page, PAGE_SIZE),
       );
-      for (const { hash, amount, tokenStandard } of list) {
+      for (const { hash, amount, tokenStandard, address: from, data } of list) {
         const token = tokenStandard.toString(), coin = Object.keys(this.#coins).find(name => this.#coins[name] === token);
-        transfers.set(hash.toString(), { hash: hash.toString(), amount, coin });
+        const [, refundOf] = REFUNDED.exec(data.toString()) ?? [];
+        transfers.set(hash.toString(), { hash: hash.toString(), amount, coin, asset: token, from: from.toString(), refundOf });
       }
       if ((page + 1) * PAGE_SIZE >= count) return { transfers: [...transfers.values()], isFull: more };
     }
@@ -96,7 +97,7 @@ export class ZenonTestWallet {
 
   /**
    * What the wallet can spend, the QSR that is fused for it, and the transfers of its coins
-   * that still wait, the largest first. Anyone can make another token and send it, so those do
+   * that still wait, the largest first. `refundOf` is the payment that a transfer says it brings back. Anyone can make another token and send it, so those do
    * not count. But a node shows only 500 transfers, and so many worthless ones can hide the others.
    * Then `hidden` contains them, and the wallet has to receive them to see the rest.
    */

@@ -134,6 +134,10 @@ A `paid` line with `duplicate_settlement` is a payment whose reply got lost. Wit
 [testnet was reset](PUBLIC_TESTNET_PAYMENT.md#when-the-network-was-reset) before the wallet knew the outcome.
 A program gets the same list from `readPurchases()` of `zenon-x402-poc/purchases`.
 
+If a shop [gives money back](OFFICIAL_X402_SERVER.md#give-money-back), `examples/wallet.mjs` receives it like other coins. Started in the
+folder of your program, it also says for which purchase, and the list has a line `Came back`. It believes that only if the money comes from
+the seller and is the whole price.
+
 The lines are in `.runtime/payments/purchases.jsonl`. Each has the complete payment, including its
 [secret salt](SCHEME_EXACT_ZENON.md#intent-digest-and-salt). The network shows only a hash of the
 offer, so this line is what proves which purchase a transaction paid for. It also shows every

@@ -13,6 +13,8 @@ export interface Sale {
   payer: string;
   /** The hash of the block that pays. */
   transaction: string;
+  /** The hash of the block that sent the money back, if somebody has noted one. */
+  refund?: string;
 }
 
 /** What a facilitator has settled, the oldest first. `folder` is its own, `.runtime/facilitator` by default. */
