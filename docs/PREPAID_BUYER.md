@@ -6,7 +6,8 @@ the requests. This works only on the testnet.
 
 You need Node.js 24 or 26, the network lines in `.env` and a testnet wallet with enough
 ZNN. Steps 1, 3 and 5 of [the first payment](PUBLIC_TESTNET_PAYMENT.md) show how to
-get them. `ZENON_PAY_TO` is not needed. If the provider has its own certificate,
+get them. `ZENON_PAY_TO` is not needed. [Without coins](PREPAID_PROVIDER.md#try-it-without-coins), you can try both sides on your own
+computer. If the provider has its own certificate,
 also trust it:
 
 ```sh
