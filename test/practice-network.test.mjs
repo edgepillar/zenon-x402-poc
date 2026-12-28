@@ -84,6 +84,42 @@ test('the network adds HTTPS to a shop that has none', official, async t => {
   await network.stop();
 });
 
+test('a new buyer gets the first document with the lines of the page', { timeout: 60_000 }, async t => {
+  const { project, folder, start } = openProject(t), [PRACTICE_NETWORK_PORT, PORT] = (await Promise.all([freePort(), freePort()])).map(String);
+  await start('practice-network.mjs', ['practice'], { PRACTICE_NETWORK_PORT }).ready('A network for practice runs');
+  await start('official-server.mjs', [], { PORT }, folder).ready('Selling ');
+  // The page says which address and which last line it needs.
+  const page = readFileSync(join(ROOT, 'docs', 'OFFICIAL_X402_CLIENT.md'), 'utf8'), [, address, last] = /`buyer\.mjs`, with `(\S+)` as the address and `([^`]+)` as its last\s+line/.exec(page);
+  const [program] = programsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/report', address.replace('8402', PORT)]]);
+  writeFileSync(join(project, 'buyer.mjs'), `${program}${last}\n`);
+  const buyer = start('../../../buyer.mjs', [], { NODE_EXTRA_CA_CERTS: 'tls-cert.pem', ...parseEnv(readFileSync(join(folder, '.env'), 'utf8')) }, folder);
+  assert.match((await buyer.output()).at(-1), /^200 \{"message":"Paid with Zenon"/);
+});
+
+test('a new seller gets to the first sale with the lines of the page', official, async t => {
+  const { project, folder, start } = openProject(t, officialPackages()), page = readFileSync(join(ROOT, 'docs', 'OFFICIAL_X402_SERVER.md'), 'utf8');
+  const [PRACTICE_NETWORK_PORT, PRACTICE_HTTPS_PORT, port] = (await Promise.all([freePort(), freePort(), freePort()])).map(String);
+  // Everything from the installation to the next title, in its order.
+  const steps = page.split('## In your own server')[1].split('\n### ')[0], [end] = programsOf('OFFICIAL_X402_SERVER.md', [['3000', port]], 'javascript');
+  const commands = [...steps.matchAll(/node (?:\.\.\/)?node_modules\/zenon-x402-poc\/examples\/(\S+) (.*)/g)].map(([, name, args]) => [name, args.replace('3000', port).replace('8443', PRACTICE_HTTPS_PORT).split(' ')]);
+  assert.deepEqual(commands.map(([name]) => name), ['practice-network.mjs', 'official-client.mjs']);
+  writeFileSync(join(project, 'shop.mjs'), shopWith(end));
+  // Whoever forgets the settings learns where they come from.
+  assert.match(await start('../../../shop.mjs').failure(), /The network settings are missing or do not match\. The command examples\/settings\.mjs writes .* node --env-file=/);
+  const [[, folderAndPort], [client, purchase]] = commands;
+  await start('practice-network.mjs', folderAndPort, { PRACTICE_NETWORK_PORT, PRACTICE_HTTPS_PORT }).ready('A network for practice runs');
+  const env = parseEnv(readFileSync(join(folder, '.env'), 'utf8')), shop = start('../../../shop.mjs', [], env, folder);
+  await shop.ready('Selling at the port');
+  const buy = () => start(client, purchase, { NODE_EXTRA_CA_CERTS: 'tls-cert.pem' }, folder);
+  assert((await buy().output()).includes('Resource: {"report":"..."}'));
+
+  // Without the line about the proxy, the buyer says what is missing.
+  await shop.kill();
+  writeFileSync(join(project, 'shop.mjs'), shopWith(end.replace(/^app\.set.*\n/m, '')));
+  await start('../../../shop.mjs', [], env, folder).ready('Selling at the port');
+  assert.match(await buy().failure(), /The offer is for http:.*, not for https:.*\. The shop does not know that a proxy in front of it adds HTTPS\. With Express, app\.set/);
+});
+
 test('the test of the page buys from the shop of the page for sellers', official, async t => {
   const { project } = openProject(t, officialPackages()), [program] = programsOf('PRACTICE_NETWORK.md', []);
   writeFileSync(join(project, 'shop.mjs'), shopWith('export { app };'));

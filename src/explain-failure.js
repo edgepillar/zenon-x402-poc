@@ -3,7 +3,7 @@ import { globalAgent } from 'node:https';
 import { plainText } from './plain-text.js';
 import { PUBLIC_TESTNET_EPOCHS } from './zenon/operator-trusted-testnet-profile.js';
 
-const SETTINGS = 'The network settings are missing or do not match. The command examples/settings.mjs writes those of the public testnet into a file';
+export const SETTINGS = 'The network settings are missing or do not match. The command examples/settings.mjs writes those of the public testnet into a file';
 const NETWORK = 'The node is on another network than the one that this version knows. The public testnet is reset from time to time. '
   + 'See "When the network was reset" in docs/PUBLIC_TESTNET_PAYMENT.md';
 /** Whoever has updated this repository still has the settings from before. */
@@ -127,6 +127,12 @@ export function explainFailure(error) {
     if (sentence !== undefined) return say(sentence, cause);
   }
   return null;
+}
+
+/** The same error with this sentence as its message, for programs that only show that. Its `code` stays. */
+export function explained(error) {
+  const sentence = explainFailure(error);
+  return sentence === null ? error : Object.assign(new Error(sentence, { cause: error }), { code: error.code });
 }
 
 /** Ends a command with that sentence instead of a stack trace. Other errors keep their trace. */

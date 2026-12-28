@@ -5,7 +5,7 @@ import { x402Facilitator } from '@x402/core/facilitator';
 import { PaymentJournals } from './payment-journals.js';
 import { ExactZenonFacilitatorScheme } from './x402-exact-zenon-facilitator-scheme.js';
 import { ExactZenonFacilitator } from './zenon-payment.js';
-import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-execution-policy-selector.js';
+import { readNetwork } from './network-settings.js';
 
 /**
  * Zenon for an `x402Facilitator` that also serves other networks. It needs no wallet.
@@ -18,8 +18,7 @@ import { selectOperatorTrustedExecutionPolicy } from './zenon/operator-trusted-e
 export function createZenonFacilitatorScheme({
   environment = process.env, folder = resolve('.runtime', 'facilitator'), onProblem,
 } = {}) {
-  // The check takes only a plain object. In Deno, `process.env` is none.
-  const { chainProfile, policy, rpcUrl, warning } = selectOperatorTrustedExecutionPolicy({ ...environment });
+  const { chainProfile, policy, rpcUrl, warning } = readNetwork(environment);
   process.emitWarning(warning.replace(/^Warning: /, ''));
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const directory = realpathSync(folder);

@@ -1,6 +1,7 @@
 import { sameResource, validateActiveUpfrontRequirement } from './x402-wire.js';
 
 const ADDRESS = /^z1[0-9a-z]{38}$/;
+const refuse = (code, message) => Object.assign(new Error(message), { code });
 
 /**
  * Zenon for the official x402 resource server (`@x402/core`).
@@ -28,7 +29,8 @@ export class ExactZenonServerScheme {
 
   async parsePrice({ amount, asset, extra }) {
     if (typeof amount !== 'string' || typeof asset !== 'string') {
-      throw new Error('exact_zenon_price_needs_amount_and_asset');
+      throw refuse('exact_zenon_price_needs_amount_and_asset', 'The price needs an amount and an asset, for example '
+        + "{ amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' } for 0.001 ZNN. ZNN has no fixed value in dollars");
     }
     return { amount, asset, extra };
   }
@@ -40,7 +42,7 @@ export class ExactZenonServerScheme {
   /** Completes an offer. The seller hears of a mistake at once, because buyers could only refuse it. */
   async enhancePaymentRequirements(requirements, { extra }) {
     const offer = { ...requirements, extra: { ...extra, ...requirements.extra } };
-    if (!ADDRESS.test(offer.payTo)) throw new Error('exact_zenon_pay_to_needs_an_address');
+    if (!ADDRESS.test(offer.payTo)) throw refuse('exact_zenon_pay_to_needs_an_address', `payTo has to be the Zenon address that receives the money, not ${offer.payTo}`);
     validateActiveUpfrontRequirement(offer);
     return offer;
   }

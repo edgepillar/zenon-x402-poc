@@ -30,7 +30,14 @@ get free test coins. This one writes the settings into a file for `node --env-fi
 node node_modules/zenon-x402-poc/examples/settings.mjs .env
 ```
 
-You can also [practice without coins](PRACTICE_NETWORK.md) first, on a network that exists only on your computer.
+You can also practice without coins first. Start [the network and its shop](PRACTICE_NETWORK.md#buy-something), and save the program as
+`buyer.mjs`, with `https://127.0.0.1:8402/paid` as the address and `console.log(reply.status, await reply.text());` as its last
+line. This starts it with the settings and the wallet of this network:
+
+```sh
+cd practice
+NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
+```
 
 - **Limits.** The wallet never spends more than `limits` allows, in atomic units: here
   0.001 ZNN for one payment and 0.01 ZNN in 24 hours. It refuses every token without an

@@ -17,7 +17,10 @@ export function isOfferFor(address, resource) {
 
 /** Fails if an offer is for another address than the one that the buyer asked for. */
 export function assertOfferFor(address, resource) {
-  if (!isOfferFor(address, resource)) throw new Error(`The offer is for ${resource?.url ?? 'nothing'}, not for ${address}`);
+  if (isOfferFor(address, resource)) return;
+  const { url } = resource ?? {}, isWithoutHttps = typeof url === 'string' && isOfferFor(address, { url: url.replace(/^http:/, 'https:') });
+  throw new Error(`The offer is for ${url ?? 'nothing'}, not for ${address}${isWithoutHttps
+    ? '. The shop does not know that a proxy in front of it adds HTTPS. With Express, app.set(\'trust proxy\', \'loopback\') tells it' : ''}`);
 }
 
 /**
