@@ -41,6 +41,7 @@ function officialProgramsOf(page, values) {
     // The adapter for Next has a test of its own.
     if (older === null && name !== '@x402/next') assert.equal(version, dependencies[name], name);
   }
+  for (const [, major] of text.matchAll(/ zod@(\d+) /g)) if (older === null) assert.equal(major, dependencies.zod.split('.')[0], page);
   return programsOf(page, values);
 }
 
