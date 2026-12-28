@@ -641,3 +641,43 @@ test('TypeScript programs can use the same modules', options, async t => {
   ], { cwd: project, encoding: 'utf8' });
   assert.deepEqual([stdout, status], ['', 0]);
 });
+
+test('a model that fails does not end a shop that sends its answers in parts', options, async t => {
+  const lab = await createLab(t), folder = createOfficialProject(lab.directory), PORT = String(await freePort());
+  const [snippet] = programsOf('CREDITS.md', []).filter(program => program.includes('model.answer'));
+  const [imports, route] = snippet.split('\n\n');
+  writeFileSync(join(folder, 'shop.mjs'), `
+    import express from 'express';
+    import { generateKeyPairSync } from 'node:crypto';
+    import { X402Credits, authorizeCreditRequest, creditKey } from 'zenon-x402-poc/credits';
+    ${imports}
+    const { privateKey } = generateKeyPairSync('ed25519'), credit = 'a'.repeat(64), credits = new X402Credits('credits.sqlite');
+    credits.open({ transaction: credit, key: creditKey(privateKey), requests: 5 });
+    let asked = 0;
+    const model = { async* answer(question) {
+      asked += 1;
+      yield question;
+      if (asked === 1) throw new Error('the model has failed');
+      yield ' Yes.';
+    } };
+    const app = express(), url = 'http://127.0.0.1:${PORT}/chat', method = 'POST';
+    app.post('/chat', express.text(), async (request, response) => {
+      const { headers: { authorization }, body: question } = request;
+      ${route}
+    });
+    app.listen(${PORT}, '127.0.0.1', async () => {
+      const ask = async (key, request) => {
+        const authorization = authorizeCreditRequest(key, { credit, request, method, url, body: 'Really?' });
+        const reply = await fetch(url, { method, headers: { authorization, 'content-type': 'text/plain' }, body: 'Really?' });
+        return [reply.status, await reply.text()].join(' ');
+      };
+      console.log(await ask(privateKey, 'one').catch(() => 'broken off'));
+      console.log(await ask(privateKey, 'one'));
+      console.log(await ask(privateKey, 'one'));
+      console.log(await ask(generateKeyPairSync('ed25519').privateKey, 'two'));
+      console.log(asked, credits.open({ transaction: credit, key: creditKey(privateKey), requests: 5 }).left);
+      process.exit();
+    });`);
+  const output = await lab.start(join(folder, 'shop.mjs'), [], {}, folder).output();
+  assert.deepEqual(output.slice(-5), ['broken off', '200 Really? Yes.', '200 Really? Yes.', '401 {"error":"invalid_signature"}', '2 4']);
+});

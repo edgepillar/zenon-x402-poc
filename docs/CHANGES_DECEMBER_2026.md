@@ -651,5 +651,9 @@ reply again from a shop in JavaScript, but not from the others: their facilitato
 
 **A paid reply can come in parts.** The official middlewares for Express and Hono keep a reply until it is complete. So the
 buyer of a text from an AI model waited for its end, and a file of 300 MB took 2 GB of memory in the shop. The guide has
-[a route that sends each part at once](OFFICIAL_X402_SERVER.md#replies-in-parts), and `createListener` for plain Node takes streams. The page for Python has [one for
-FastAPI](PYTHON_X402_SERVER.md#replies-in-parts).
+[a route that sends each part at once](OFFICIAL_X402_SERVER.md#replies-in-parts), and `createListener` for plain Node takes
+streams. The page for Python has [one for FastAPI](PYTHON_X402_SERVER.md#replies-in-parts).
+
+**A reply in parts is kept too.** `PaidReplies` and [credits](CREDITS.md#answers-that-come-in-parts) only knew replies that are
+complete. They now send each part on at once and keep the whole. A buyer whose connection broke gets the answer again,
+and the model does not have to write it twice.

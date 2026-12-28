@@ -2,6 +2,7 @@ import { createHash, createPublicKey, randomUUID, sign, verify } from 'node:cryp
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { inTransaction, openSharedDatabase } from './shared-database.js';
+import { endAfter, isInParts, keepParts } from './shared-parts.js';
 import { discard, isWithoutShop } from './watched-reply.js';
 
 const SPKI_ED25519_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
@@ -106,6 +107,9 @@ export class X402Credits {
   /**
    * Serves one request. `handler` returns `{ status, type, body }` and runs for new requests
    * only, or again if the first attempt failed. Such a repeated request costs nothing.
+   *
+   * If the `body` comes in parts, so does the reply, and it is kept when it is complete. That goes on if the buyer
+   * is gone. Until then, the same request gets all parts from the first one on.
    */
   async serve({ authorization, method, url, body = '' }, handler) {
     const [, credit, request, signature] = AUTHORIZATION.exec(authorization) ?? [];
@@ -123,8 +127,7 @@ export class X402Credits {
     if (known.signed !== signed) return refuse(409, 'request_id_already_used');
     if (known.status !== null) return { status: known.status, type: known.type, body: Buffer.from(known.body) };
     if (!this.#running.has(id)) {
-      const reply = this.#run(credit, request, handler).finally(() => this.#running.delete(id));
-      this.#running.set(id, reply);
+      this.#running.set(id, endAfter(this.#run(credit, request, handler), () => this.#running.delete(id)));
     }
     return this.#running.get(id);
   }
@@ -143,8 +146,10 @@ export class X402Credits {
 
   async #run(credit, request, handler) {
     const { status = 200, type = TYPE, body } = await handler();
+    const keep = whole => status >= 500 || this.#finishRequest.run(status, type, whole, credit, request).changes === 1;
+    if (isInParts(body)) return { status, type, body: keepParts(body, keep) };
     const reply = { status, type, body: Buffer.from(body) };
-    if (status >= 500 || this.#finishRequest.run(status, type, reply.body, credit, request).changes === 1) return reply;
+    if (keep(reply.body)) return reply;
     // Another process was faster.
     const first = this.#request.get(credit, request) ?? reply;
     return { status: first.status, type: first.type, body: Buffer.from(first.body) };

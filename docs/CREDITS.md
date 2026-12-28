@@ -91,6 +91,24 @@ Other programs can sign their requests with `createCreditFetch({ privateKey, cre
   used-up credits. [Several copies](OFFICIAL_X402_SERVER.md#several-servers) of your server on one
   computer can share it.
 
+### Answers that come in parts
+
+An AI model writes its answer word by word. The handler of `credits.serve` can return an async generator or a stream as its
+`body`, and then the reply comes in parts too. In a route of Express:
+
+```js
+import { Readable, pipeline } from 'node:stream';
+
+const { status, type, body } = await credits.serve({ authorization, method, url, body: question }, async () => ({
+  type: 'text/event-stream', body: model.answer(question),
+}));
+response.status(status).type(type);
+pipeline(Readable.from(body), response, () => {}); // With `pipe`, a model that fails would end your server.
+```
+
+Such an answer costs one request. If the connection breaks, the model goes on, and the same request gets the whole answer.
+If the model fails, the buyer's connection breaks off, and the same request starts anew for nothing.
+
 ## Which one to use
 
 The [prepaid provider](PREPAID_PROVIDER.md) sells the same idea to one buyer per process. It

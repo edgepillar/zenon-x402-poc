@@ -246,9 +246,14 @@ app.get('/story', async (request, response) => {
 ```
 
 A plain Node server can return a stream as the `body` of a reply, with `createListener` as in the
-[example](../examples/official-server.mjs). [The page for Python](PYTHON_X402_SERVER.md#replies-in-parts) has a route for FastAPI. The buyers of this repository and their
-[proxy](OFFICIAL_X402_CLIENT.md#from-other-languages) pass on each part at once. Nobody keeps such a reply. If the connection
-breaks, the buyer has only what came until then.
+[example](../examples/official-server.mjs). [The page for Python](PYTHON_X402_SERVER.md#replies-in-parts) has a route for
+FastAPI. The buyers of this repository and their [proxy](OFFICIAL_X402_CLIENT.md#from-other-languages) pass on each part at
+once.
+
+If the connection breaks, the buyer has only what came until then, unless you keep the reply:
+[`PaidReplies.serve`](#settings) also takes an async generator or a stream as its `body`. It sends each part on and keeps
+the whole reply, even if the buyer is gone. The same payment then gets it from the start. A kept reply has to fit into
+memory. In a route of Express, send it [with `pipeline`](CREDITS.md#answers-that-come-in-parts).
 
 ### Settings
 

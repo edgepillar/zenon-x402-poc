@@ -1,17 +1,17 @@
 import { pipeline } from 'node:stream/promises';
 
+import { isInParts } from './shared-parts.js';
+
 /**
  * Connects the official `x402HTTPResourceServer` to a plain Node server, for sellers who
  * use none of the frameworks with an official middleware.
  */
 
-const isStream = body => typeof body?.[Symbol.asyncIterator] === 'function';
-
 /** Whatever is wrong with a reply shows here, before anything of it is on its way. Only a stream can still fail later. */
 async function send(response, { status, headers, type = 'application/json', body }) {
-  const content = typeof body === 'string' || Buffer.isBuffer(body) || isStream(body) ? body : JSON.stringify(body);
+  const content = typeof body === 'string' || Buffer.isBuffer(body) || isInParts(body) ? body : JSON.stringify(body);
   response.writeHead(status, { 'Content-Type': type, ...headers });
-  if (!isStream(content)) return response.end(content);
+  if (!isInParts(content)) return response.end(content);
   // The buyer sees each part at once, and also if the stream breaks off.
   response.flushHeaders();
   return pipeline(content, response);

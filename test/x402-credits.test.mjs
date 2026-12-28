@@ -152,3 +152,47 @@ test('a credit takes the headers of its caller in every form of fetch', async t 
   const authorization = authorizeCreditRequest(privateKey, { credit: transaction, request: 'mine', url });
   assert.deepEqual(sent, Array(4).fill(['zenon', authorization]));
 });
+
+test('an answer in parts costs one request, also if its connection breaks', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'answers-')), credits = new X402Credits(join(directory, 'credits.sqlite'));
+  credits.open({ transaction, key, requests: 5 });
+  let asked = 0, goOn, breaks = false;
+  /** A model that writes the second word only when it may. */
+  const answer = async function* () {
+    asked += 1;
+    yield 'data: Once\n\n';
+    await new Promise(resolve => { goOn = resolve; });
+    yield 'data: upon\n\n';
+  };
+  const server = createServer(createListener('http://seller.example', async (request, { href }) => {
+    const { method, headers: { authorization } } = request, body = (await request.toArray()).join('');
+    if (breaks) setTimeout(() => request.socket.destroy(), 50);
+    return credits.serve({ authorization, method, url: href, body }, async () => ({ type: 'text/event-stream', body: answer() }));
+  }));
+  await new Promise(resolve => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => {
+    server.close();
+    credits.close();
+    rmSync(directory, { recursive: true });
+  });
+  // The buyer signs the public address. Here it leads to this computer.
+  const { fetch } = globalThis;
+  t.mock.method(globalThis, 'fetch', (to, init) => fetch(String(to).replace('http://seller.example', `http://127.0.0.1:${server.address().port}`), init));
+  const pay = createCreditFetch({ privateKey, credit: transaction }), left = () => credits.open({ transaction, key, requests: 5 }).left;
+  const ask = request => pay('http://seller.example/chat', { method: 'POST', body: 'a question', request });
+
+  const reader = (await ask('one')).body.pipeThrough(new TextDecoderStream()).getReader();
+  assert.equal((await reader.read()).value, 'data: Once\n\n');
+  goOn();
+  assert.deepEqual([(await reader.read()).value, (await reader.read()).done], ['data: upon\n\n', true]);
+  assert.deepEqual([left(), asked], [4, 1]);
+
+  t.mock.method(console, 'error', () => {});
+  breaks = true;
+  await assert.rejects(async () => (await ask('two')).text());
+  breaks = false;
+  // The model goes on writing, and the same request gets the whole answer.
+  goOn();
+  assert.equal(await (await ask('two')).text(), 'data: Once\n\ndata: upon\n\n');
+  assert.deepEqual([left(), asked], [3, 2]);
+});

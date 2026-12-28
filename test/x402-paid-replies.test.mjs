@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { PaidReplies, acceptUsedPayments } from '../src/x402-paid-replies.js';
 
@@ -93,4 +94,65 @@ test('a used payment of another network never counts as paid again', async () =>
     const client = acceptUsedPayments({ settle: async () => refusal });
     assert.equal(await client.settle({ resource: { url: 'https://seller.example/paid' }, payload }, { network }), refusal);
   }
+});
+
+/** A reply whose parts come when somebody calls `next`. */
+function inParts(...words) {
+  let served = 0, tell = Promise.withResolvers();
+  const next = () => {
+    const { resolve } = tell;
+    tell = Promise.withResolvers();
+    resolve();
+    return sleep(5);
+  };
+  const run = async () => ({ type: 'text/plain', body: (async function* () {
+    const number = served += 1;
+    for (const word of words) {
+      await tell.promise;
+      if (word instanceof Error) throw word;
+      yield `${number} ${word},`;
+    }
+  })() });
+  return { run, next, count: () => served };
+}
+
+test('a reply in parts goes out at once and is kept, also if its buyer is gone', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'parts-')), replies = new PaidReplies(join(directory, 'replies.sqlite'));
+  t.after(() => {
+    replies.close();
+    rmSync(directory, { recursive: true });
+  });
+  const { run, next, count } = inParts('Once', 'upon', 'a', 'time'), whole = '1 Once,1 upon,1 a,1 time,';
+  const { status, type, body } = await replies.serve(first, run), buyer = body[Symbol.asyncIterator](), one = buyer.next();
+  await next();
+  assert.deepEqual([status, type, String((await one).value)], [200, 'text/plain', '1 Once,']);
+  // The connection of this buyer breaks. They ask again while the shop still works, and get everything from the start.
+  await buyer.return();
+  const again = await replies.serve(first, run), heard = [], listening = (async () => { for await (const part of again.body) heard.push(String(part)); })();
+  await next();
+  assert.deepEqual(heard, ['1 Once,', '1 upon,']);
+  await next();
+  await next();
+  await listening;
+  assert.equal(heard.join(''), whole);
+  // Now it is complete, and the work was done once.
+  await sleep(5);
+  const kept = await replies.serve(first, run);
+  assert.deepEqual([Buffer.isBuffer(kept.body), String(kept.body), count()], [true, whole, 1]);
+});
+
+test('a reply in parts that breaks off is not kept, and the same payment starts anew', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'parts-')), replies = new PaidReplies(join(directory, 'replies.sqlite'));
+  t.after(() => {
+    replies.close();
+    rmSync(directory, { recursive: true });
+  });
+  const broken = inParts('Once', new Error('the model has failed')), { body } = await replies.serve(first, broken.run), heard = [];
+  const listening = (async () => { for await (const part of body) heard.push(String(part)); })();
+  listening.catch(() => {});
+  await broken.next();
+  await broken.next();
+  await assert.rejects(listening, { message: 'the model has failed' });
+  assert.deepEqual(heard, ['1 Once,']);
+  assert.equal(String((await replies.serve(first, async () => ({ body: 'whole' }))).body), 'whole');
 });
