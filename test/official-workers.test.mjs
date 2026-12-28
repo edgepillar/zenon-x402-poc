@@ -31,13 +31,14 @@ if (existsSync(PACKAGES)) test('a Worker sells for ZNN with a facilitator on ano
   const facilitator = `http://127.0.0.1:${FACILITATOR_PORT}`, address = `https://127.0.0.1:${port}/report`;
   const programs = programsOf(PAGE, [['z1...', PAYEE]]), program = programs.find(text => text.startsWith('// shop.js\n'));
   const [settings] = programsOf(PAGE, [['https://facilitator.example', facilitator]], 'json');
+  const [command] = programsOf(PAGE, [], 'sh').filter(text => text.startsWith('npx wrangler dev ')).map(text => text.trim().replace('npx wrangler ', ''));
   writeFileSync(join(project, '.dev.vars'), `FACILITATOR_TOKEN="${TOKEN}"\n`);
   const open = (shop, config) => {
     writeFileSync(join(project, 'shop.js'), shop);
     writeFileSync(join(project, 'wrangler.jsonc'), config);
     const runtime = lab.start(join(PACKAGES, 'wrangler/bin/wrangler.js'), [
-      'dev', '--ip', '127.0.0.1', '--port', String(port), '--local-protocol', 'https', '--https-key-path', lab.server.TLS_KEY_FILE,
-      '--https-cert-path', lab.certPath, '--show-interactive-dev-session=false',
+      ...command.replace('practice/tls-key.pem', lab.server.TLS_KEY_FILE).replace('practice/tls-cert.pem', lab.certPath).split(' '),
+      '--ip', '127.0.0.1', '--port', String(port), '--show-interactive-dev-session=false',
     ], { HOME: project, CI: '1', NO_COLOR: '1', WRANGLER_SEND_METRICS: 'false', WRANGLER_HIDE_BANNER: 'true' }, project);
     runtime.lines.resume();
     return runtime;

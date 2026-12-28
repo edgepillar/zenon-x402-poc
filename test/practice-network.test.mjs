@@ -119,7 +119,7 @@ test('a new seller gets to the first sale with the lines of the page', official,
   await shop.kill();
   writeFileSync(join(project, 'shop.mjs'), shopWith(end.replace(/^app\.set.*\n/m, '')));
   await start('../../../shop.mjs', [], env, folder).ready('Selling at the port');
-  assert.match(await buy().failure(), /The offer is for http:.*, not for https:.*\. The shop does not know that a proxy in front of it adds HTTPS\. With Express, app\.set/);
+  assert.match(await buy().failure(), /^Stopped: The offer is for http:.*, not for https:.*\. The shop does not know that a proxy in front of it adds HTTPS\. With Express, app\.set/m);
 });
 
 /** The last part of a page, for people without coins. */

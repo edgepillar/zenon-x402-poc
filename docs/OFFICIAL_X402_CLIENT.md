@@ -50,7 +50,7 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
 - **Several offers.** If a shop also takes other coins, such as USDC, the wallet chooses the
   offer in a token that you allowed.
 - **Another address.** If the offer is for another address than the one you asked for, the call
-  fails. Only the query may be missing. The shop may be [behind a
+  fails with the code `offer_for_other_address`. Only the query may be missing. The shop may be [behind a
   proxy](OFFICIAL_X402_SERVER.md#behind-a-proxy) and not know its own address.
 - **Redirects.** If another site sends your request on to a shop, only the shop gets the payment.
   The first site could use it there itself. A request with a content, such as a `POST`, then fails and
