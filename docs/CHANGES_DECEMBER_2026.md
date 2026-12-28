@@ -715,3 +715,7 @@ payment to two copies of a shop at once, for other things and with parts of othe
 their account. In [the second](../test/random-credits.test.mjs), they use credits with other keys, old requests and changed ones, while the
 work of the shop fails now and then. Long runs of both found nothing. If one of the protections is taken away, they
 notice it at once.
+
+**Shops in Python and Go can change their prices too.** Both pages show a price that depends on the request, and how a price in dollars
+follows its rate: for [Python](PYTHON_X402_SERVER.md#changing-prices) and for [Go](GO_X402_SERVER.md#changing-prices). The
+[list of what works](X402_SUPPORT.md) now also has prices, refunds and wallets with several accounts.

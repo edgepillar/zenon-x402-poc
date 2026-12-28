@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
@@ -72,7 +72,8 @@ test('a shop with the official Go package sells for ZNN', {
   behindProxy.kill();
   await once(behindProxy, 'exit');
   await facilitator.stop();
-  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT, FACILITATOR_ACCEPTS_USED_PAYMENTS: 'yes' }).ready('x402 facilitator listening');
+  const accepting = lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT, FACILITATOR_ACCEPTS_USED_PAYMENTS: 'yes' });
+  await accepting.ready('x402 facilitator listening');
   const [replies, route] = programs.slice(4), handler = /\tshop\.HandleFunc\([\s\S]*?\n\t\}\)\n/;
   assert.match(main, handler);
   mkdirSync(join(folder, 'replies'));
@@ -83,6 +84,20 @@ test('a shop with the official Go package sells for ZNN', {
   await repeat();
   keeping.kill();
   await once(keeping, 'exit');
-  start();
+  const last = start();
   await lab.waitUntil(() => repeat().then(() => true, () => false));
+
+  // The price depends on the request. This shop keeps no replies, so a payment is good only once again.
+  last.kill();
+  await once(last, 'exit');
+  await accepting.stop();
+  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
+  const prices = programs.find(program => program.includes('var priceOfWords')), fixed = /Price: x402\.AssetAmount\{.*\},/;
+  assert.match(main, fixed);
+  writeFileSync(join(folder, 'prices.go'), prices);
+  writeFileSync(join(folder, 'main.go'), main.replace(fixed, 'Price: priceOfWords,').replace(/\tx402 ".*"\n/, ''));
+  rmSync(join(folder, 'replies.go'));
+  start();
+  await buyReport(lab, `https://127.0.0.1:${PORT}/report?words=7`, '700');
+  await buyReport(lab, `https://127.0.0.1:${PORT}/report?words=-7`, PRICE);
 });

@@ -164,3 +164,55 @@ test('a FastAPI shop sends each part of a reply at once', {
   assert.equal(output.at(-1), '200 Once upon a time true');
   assert.deepEqual(lab.node.published.map(({ toAddress, amount }) => [toAddress, amount]), Array(2).fill([PAYEE, PRICE]));
 });
+
+for (const [index, [name, [certificate, key, ...command]]] of Object.entries(SHOPS).entries()) test(`a ${name} shop takes a price that depends on the request or follows a rate`, {
+  timeout: 120_000, skip: existsSync(PYTHON) ? false : 'The official Python package is not installed',
+}, async t => {
+  const lab = await createLab(t), [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), folder = join(lab.directory, 'prices');
+  lab.node.setBalance(100_000_000n);
+  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
+  mkdirSync(folder);
+  const programs = programsOf(PAGE, [['127.0.0.1:8403', `127.0.0.1:${FACILITATOR_PORT}`], ['z1...', PAYEE]], 'python');
+  const [words, rate] = ['def price_of_words', 'def read_rate'].map(text => programs.find(program => program.includes(text)));
+  // The rate comes from a file. As long as it is the same, the shop has nothing new.
+  const rateFile = join(folder, 'rate.txt'), following = rate.replace('time.sleep(300)', 'time.sleep(0.1)').replace('    return 0.5\n', `    value = float(open(${JSON.stringify(rateFile)}).read())
+    if globals().get("rates", [None])[0] == value:
+        raise ValueError("nothing new")
+    return value
+`);
+  writeFileSync(rateFile, '0.5');
+  writeFileSync(join(folder, 'zenon_x402.py'), programs[0]);
+  // Both routes in the place of the one of the page.
+  const [, start, end] = /^([\s\S]*?)    "GET \/report": \{[\s\S]*?\n    \},\n([\s\S]*)$/.exec(programs[index + 1]);
+  const routes = `    "GET /report": {"accepts": {"scheme": "exact", "network": "zenon:testnet", "pay_to": "${PAYEE}", "max_timeout_seconds": 60, "price": price_of_words}},
+    "GET /quote": {"accepts": one_cent},
+`;
+  const handler = `
+@app.get("/quote")
+def quote():
+    return {"report": "..."}
+`;
+  writeFileSync(join(folder, 'shop.py'), [words, following, start + routes + end, handler].join('\n'));
+  const shop = spawn(PYTHON, ['-m', ...command, '--port', PORT, certificate, lab.certPath, key, lab.server.TLS_KEY_FILE], { cwd: folder, stdio: 'inherit' });
+  t.after(() => shop.kill());
+  await buyReport(lab, `https://127.0.0.1:${PORT}/report?words=7`, '700');
+  await buyReport(lab, `https://127.0.0.1:${PORT}/report?words=-1`, '100000');
+
+  // This buyer gets its offer before the rate changes, and pays after that.
+  writeFileSync(join(folder, 'buyer.mjs'), `
+    import { writeFileSync } from 'node:fs';
+    import { setTimeout as sleep } from 'node:timers/promises';
+    import { readOffer } from '${pathToFileURL(ROOT).href}src/x402-headers.js';
+    import { encodeB64Json } from '${pathToFileURL(ROOT).href}src/x402-wire.js';
+    import { openZenonWallet } from '${pathToFileURL(ROOT).href}src/zenon-wallet.js';
+    const url = 'https://127.0.0.1:${PORT}/quote', ask = async () => readOffer(await fetch(url)), offer = await ask(), prices = ({ accepts }) => accepts.map(({ amount }) => amount).join();
+    const payment = await openZenonWallet({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: {} } }).createPaymentPayload(offer);
+    writeFileSync('rate.txt', '1');
+    let next = offer;
+    while (prices(next) === prices(offer)) { await sleep(100); next = await ask(); }
+    const reply = await fetch(url, { headers: { 'PAYMENT-SIGNATURE': encodeB64Json(payment) } });
+    console.log(prices(offer), prices(next), reply.status, (await reply.json()).report);`);
+  const output = await lab.start(join(folder, 'buyer.mjs'), [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath }, folder).output();
+  assert.equal(output.at(-1), '2000000,2000000 1000000,2000000 200 ...');
+  assert.equal(lab.node.published.at(-1).amount, '2000000');
+});
