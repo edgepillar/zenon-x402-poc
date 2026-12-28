@@ -761,3 +761,7 @@ spend money that another program in the same folder did not see, and whoever set
 What an older version has spent without a limit for 24 hours is still missing on the first day.
 
 **How to get a new version.** [This part](SHOP_ON_A_SERVER.md#a-new-version-of-this-package) has the command, and says what stays.
+
+**Files of another user.** Somebody who once starts a program with `sudo` or in a container gets files that the next start may not write.
+The commands then stopped with a stack trace. They now name the file and say what helps. Nothing is paid in this state, and a payment that a
+shop could not write down goes on as soon as it can.

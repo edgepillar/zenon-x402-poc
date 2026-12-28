@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -47,6 +47,8 @@ test('a usual problem gets a sentence, also deep inside of other errors', () => 
   ]) assert.equal(explainFailure(error), sentence);
   assert.match(explainFailure(new Error('public_testnet_epoch_selection_invalid')), /^The network settings are missing/);
   assert.equal(explainFailure(Object.assign(new Error('The price is 2'), { code: 'spending_limit' })), 'The price is 2');
+  assert.match(explainFailure(Object.assign(new Error('attempt to write a readonly database'), { code: 'ERR_SQLITE_ERROR' })), /^This user may not read or write a file of this program\. /);
+  assert.equal(explainFailure({ code: 'EACCES', syscall: 'listen', port: 80 }), 'This user may not use the port 80. Choose one above 1023');
   // A shop chooses the address in its offer. It must not write anything else into the terminal.
   let foreign;
   try { assertOfferFor('https://shop.example/', { url: 'https://other.example/\x1b[2J' }); } catch (error) { foreign = error; }
@@ -166,4 +168,23 @@ test('the commands explain the usual mistakes', { timeout: 120_000 }, async t =>
   // After a reset, the same address leads to another network.
   const { node } = await createLab(t, { zenonChain: { ...OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE, genesisMomentumHash: 'ab'.repeat(32) } });
   assert.match(await buy({ ZENON_RPC_URL: node.rpcUrl }), /^Stopped: The node is on another network than the one that this version knows/);
+});
+
+// Windows has other rules for folders, and root may write everywhere.
+test('a folder of another user has a sentence in every command, and nothing is paid', {
+  timeout: 120_000, skip: process.platform === 'win32' || process.getuid() === 0 ? 'This user may write everywhere' : false,
+}, async t => {
+  const { node, directory, certPath, server, start } = await createLab(t), PORT = String(await freePort()), folder = join(directory, '.runtime');
+  const free = { PORT: '0', FACILITATOR_PORT: '0', PAYING_PROXY_PORT: '0' }, wallet = { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath };
+  await start('examples/official-server.mjs', [], { PORT, ...server }).ready('Selling ');
+  const url = `https://127.0.0.1:${PORT}/paid`, stopped = async (...values) => (await start(...values).failure()).split('\n').filter(line => line.startsWith('Stopped: '));
+  const expected = name => [`Stopped: This user may not read or write ${name}. Perhaps a start with sudo or in a container has made it. Then make this user its owner again`];
+  // The shop has its own files already. Only the next programs come too late.
+  chmodSync(folder, 0o500);
+  try {
+    assert.deepEqual(await stopped('examples/official-client.mjs', [url], wallet), expected(join(realpathSync(folder), 'payments')));
+    assert.deepEqual(await stopped('examples/paying-proxy.mjs', ['1', '1'], { ...wallet, ...free }), expected(join('.runtime', 'paying-proxy.txt')));
+    assert.deepEqual(await stopped('examples/credits-server.mjs', [], { ...server, ...free }), expected(join('.runtime', 'credits.sqlite')));
+  } finally { chmodSync(folder, 0o700); }
+  assert.equal(node.published.length, 0);
 });
