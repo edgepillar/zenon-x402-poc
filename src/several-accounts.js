@@ -16,21 +16,22 @@ export const foldersOf = folder => [folder, ...readdirSync(folder, { withFileTyp
  *
  * `accounts` are `StoredZenonPayments`, each with its own account and folder. This has the same methods. A
  * resource with a payment that has no outcome yet gets this payment again, from the account that made it. So nothing
- * is paid twice, as with one account. Everything else goes to an account that is free. One without enough coins is
- * asked last for a minute.
+ * is paid twice, as with one account. Everything else goes to an account that is free, and best to one whose last
+ * payment was refused: its next block takes the place of that payment, which its seller could otherwise still use. An
+ * account without enough coins is asked last for a minute.
  */
 export class SeveralAccounts {
   #accounts;
   #ofPayer = new Map();
 
   constructor(accounts) {
-    this.#accounts = accounts.map(payments => ({ payments, waiting: 0, poorAt: -Infinity }));
+    this.#accounts = accounts.map(payments => ({ payments, waiting: 0, poorAt: -Infinity, isRefused: false }));
   }
 
   /** The best account for a new payment: one that has coins and nothing to do. */
   #next(accounts) {
     const now = performance.now(), isPoor = ({ poorAt }) => now - poorAt < POOR_MS;
-    const load = account => (isPoor(account) ? 1_000 : 0) + account.waiting + (account.payments.isBusy() ? 1 : 0);
+    const load = account => (isPoor(account) ? 1_000 : 0) + account.waiting + (account.payments.isBusy() ? 1 : 0) - (account.isRefused ? 0.5 : 0);
     return accounts.map(account => ({ account, load: load(account) })).reduce((best, other) => (other.load < best.load ? other : best)).account;
   }
 
@@ -52,19 +53,23 @@ export class SeveralAccounts {
     account.waiting += 1;
     try {
       const payment = await account.payments.createPaymentPayload(paymentRequired, accepted);
-      this.#ofPayer.set(payment.payload.transaction.address, account.payments);
-      account.poorAt = -Infinity;
+      this.#ofPayer.set(payment.payload.transaction.address, account);
+      Object.assign(account, { poorAt: -Infinity, isRefused: false });
       return payment;
     } finally { account.waiting -= 1; }
   }
 
-  #of({ payload: { transaction: { address } } }) { return this.#ofPayer.get(address); }
+  #of({ payload: { transaction: { address } } }) { return this.#ofPayer.get(address).payments; }
 
   isReplaced(payment) { return this.#of(payment).isReplaced(payment); }
 
   unfinished(payment) { return this.#of(payment).unfinished(payment); }
 
-  async finish(payment, receipt) { return this.#of(payment).finish(payment, receipt); }
+  async finish(payment, receipt) {
+    const account = this.#ofPayer.get(payment.payload.transaction.address);
+    await account.payments.finish(payment, receipt);
+    account.isRefused = receipt?.success === false && account.payments.unfinished(payment) === null;
+  }
 
   async delivered(payment) { return this.#of(payment).delivered(payment); }
 

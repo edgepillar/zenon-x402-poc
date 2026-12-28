@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { sha256Hex } from './canonical.js';
@@ -16,6 +17,7 @@ const NETWORK = 'zenon:testnet';
 const PAUSE_MS = 3_000;
 const PATIENCE_MS = 10 * 60_000;
 const NODE_MS = 60_000; // For a seller who does not answer, or whose node or facilitator does not.
+const PRICES = 3; // So many offers it takes, if each has changed before the payment for it arrives.
 const NO_ANSWER = ['unexpected_settle_error', 'unexpected_verify_error'];
 
 /**
@@ -81,7 +83,9 @@ function requestTo(shop, request) {
  * address then uses the same payment, in case the seller has kept the reply.
  *
  * If something else has used the wallet meanwhile, another block has taken the place of the
- * payment, which then never costs anything. In this case this pays anew.
+ * payment, which then never costs anything. In this case this pays anew. It also does that if the seller has changed
+ * its offer meanwhile, for example with the rate of a coin. The new payment takes the place of the old one in the
+ * account. If the seller uses the old one after all, this gives up, so it gets no more than one of them.
  */
 export function createZenonFetch(options) { return createFetchFor(openZenonWallet(options), options.limits); }
 
@@ -99,11 +103,17 @@ export function createFetchFor(wallet, limits) {
     try { return client.getPaymentRequiredResponse(name => headers.get(name)).error; } catch { return undefined; }
   }
 
+  /** The seller has no such offer any more. It has not looked at the payment. */
+  function hasChanged({ status, headers }, { accepted }) {
+    if (status !== 402) return false;
+    try { return !client.getPaymentRequiredResponse(name => headers.get(name)).accepts.some(offer => isDeepStrictEqual(offer, accepted)); } catch { return false; }
+  }
+
   /**
    * `signal` is the one of the caller. That of a `Request` only follows it, and Node.js forgets to do that
    * once nobody needs the request any more. A caller would then wait for ever for a reply that stopped.
    */
-  async function buy(request, signal, end) {
+  async function buy(request, signal, end, prices = 1) {
     const unpaid = await fetch(request.clone(), { signal });
     if (unpaid.status !== 402 || !unpaid.headers.has('PAYMENT-REQUIRED')) return unpaid;
     discard(unpaid);
@@ -134,7 +144,12 @@ export function createFetchFor(wallet, limits) {
         const isOpen = reason === 'settlement_pending' || (isUnclear && performance.now() < from + NODE_MS);
         const isPaid = settleResponse?.success === true || (settleResponse === undefined && reply.ok && await wallet.delivered(payment));
         if (isPaid) return watchReply(reply, () => wallet.reopen(payment));
-        if (isLate || !(isReplaced || isOpen)) return reply;
+        if (settleResponse === undefined && prices < PRICES && !isLate && hasChanged(reply, payment)) {
+          discard(reply);
+          return buy(request, signal, deadline, prices + 1);
+        }
+        // A seller who has asked for another payment first may have used the earlier one.
+        if (isLate || (isReplaced ? prices > 1 : !isOpen)) return reply;
         discard(reply);
         if (isReplaced) return buy(request, signal, deadline);
       }

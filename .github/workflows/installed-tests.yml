@@ -111,6 +111,7 @@ jobs:
         run: >-
           node --test --test-concurrency=2 --test-timeout=600000
           test/ask-ahead.test.mjs
+          test/changing-prices.test.mjs
           test/early-answers.test.mjs
           test/explain-failure.test.mjs
           test/facilitator-token.test.mjs
