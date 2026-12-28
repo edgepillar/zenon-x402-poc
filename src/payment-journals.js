@@ -1,9 +1,10 @@
 import { existsSync } from 'node:fs';
-import { mkdir, open, rm, stat } from 'node:fs/promises';
+import { mkdir, open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { DELIVERY_STATES, SettlementJournal, SettlementJournalError } from './settlement-journal.js';
+import { ageOf } from './turn-file.js';
 
 // A change of a journal takes a few milliseconds. After this time, its process must have been stopped.
 const LOCK_MS = 10_000;
@@ -27,8 +28,7 @@ async function acquire(lock) {
       if (!['EEXIST', 'EPERM'].includes(error.code) || performance.now() > deadline) throw error;
     }
     // If the file is gone, the other process has finished. Somebody else may have the next one already.
-    const made = await stat(lock).then(({ mtimeMs }) => mtimeMs, () => Infinity);
-    if (Date.now() - made > LOCK_MS) await rm(lock, { force: true });
+    if (ageOf(lock) > LOCK_MS) await rm(lock, { force: true });
     await sleep(3);
   }
 }

@@ -8,11 +8,12 @@ import { get } from 'node:https';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
-import { ROOT, createLab, programsOf } from '../test-support/command-lab.mjs';
+import { ROOT, createLab, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 
@@ -119,4 +120,47 @@ for (const [index, [name, [, , ...command]]] of Object.entries(SHOPS).entries())
   await once(shop, 'exit');
   start();
   await lab.waitUntil(() => repeat().then(() => true, () => false));
+});
+
+test('a FastAPI shop sends each part of a reply at once', {
+  timeout: 120_000, skip: existsSync(PYTHON) ? false : 'The official Python package is not installed',
+}, async t => {
+  const lab = await createLab(t), [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), folder = join(lab.directory, 'parts');
+  lab.node.setBalance(10n * BigInt(PRICE));
+  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
+  mkdirSync(folder);
+  const programs = programsOf(PAGE, [['127.0.0.1:8403', `127.0.0.1:${FACILITATOR_PORT}`], ['z1...', PAYEE]], 'python');
+  const [module, route] = ['class PaidRoutes', 'async def story'].map(text => programs.find(program => program.includes(text)));
+  writeFileSync(join(folder, 'zenon_x402.py'), programs[0]);
+  writeFileSync(join(folder, 'paid_routes.py'), module);
+  // The route has the address that the other checks ask for.
+  const open = change => {
+    writeFileSync(join(folder, 'shop.py'), programs[2].split('@app.get("/report")')[0].replace('"GET /report"', '"GET /other"') + change(route.replaceAll('/story', '/report')));
+    const shop = spawn(PYTHON, ['-m', 'uvicorn', 'shop:app', '--port', PORT, '--ssl-certfile', lab.certPath, '--ssl-keyfile', lab.server.TLS_KEY_FILE], { cwd: folder, stdio: 'inherit' });
+    t.after(() => shop.kill());
+    return shop;
+  };
+  const url = `https://127.0.0.1:${PORT}/report`, ask = () => new Promise(resolve => {
+    get(url, { ca: lab.tls.cert }, reply => resolve(reply.resume().statusCode)).once('error', () => resolve(undefined));
+  });
+  // With a report in parts, the usual checks show that the payment is good once, and only for this address.
+  const first = open(text => text.replace('("Once", "upon", "a", "time")', `('{"report"', ':"..."', '}')`).replace('f"data: {word}\\n\\n"', 'word'));
+  await lab.waitUntil(async () => await ask() === 402);
+  await assertNothingIsFree(lab, Number(PORT));
+  await buyReport(lab, url, PRICE);
+  first.kill();
+  await once(first, 'exit');
+  open(text => text);
+  await lab.waitUntil(async () => await ask() === 402);
+  writeFileSync(join(folder, 'buyer.mjs'), `
+    import { createZenonFetch } from '${pathToFileURL(ROOT).href}src/zenon-fetch.js';
+    const reply = await createZenonFetch({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: { payment: '${PRICE}' } } })('${url}'), times = [], words = [];
+    for await (const part of reply.body.pipeThrough(new TextDecoderStream())) {
+      times.push(performance.now());
+      words.push(...part.matchAll(/data: (.+)/g).map(([, word]) => word));
+    }
+    console.log(reply.status, words.join(' '), times.at(-1) - times[0] > 1_000);`);
+  const output = await lab.start(join(folder, 'buyer.mjs'), [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath }, folder).output();
+  assert.equal(output.at(-1), '200 Once upon a time true');
+  assert.deepEqual(lab.node.published.map(({ toAddress, amount }) => [toAddress, amount]), Array(2).fill([PAYEE, PRICE]));
 });

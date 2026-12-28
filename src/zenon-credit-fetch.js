@@ -1,9 +1,10 @@
 import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 
+import { CreditRequests } from './credit-requests.js';
 import { saveFile } from './saved-file.js';
 import { inTurn } from './turn-file.js';
-import { createCreditFetch, creditKey } from './x402-credits.js';
+import { creditKey } from './x402-credits.js';
 import { createFetchFor } from './zenon-fetch.js';
 import { openZenonWallet } from './zenon-wallet.js';
 
@@ -18,13 +19,17 @@ const CREDIT = /^[0-9a-f]{64}$/;
  * the credit for the next start. Programs that use the same file share this credit, and one of them buys
  * the next one for all. The other options are those of `openZenonWallet`, so their `limits` hold for all
  * purchases together.
+ *
+ * If the content of a reply breaks off or the seller fails, the next request for the same costs nothing, also if its
+ * credit is used up.
  */
 export function createZenonCreditFetch({ credits, file, ...options }) {
   const wallet = openZenonWallet(options), pay = createFetchFor(wallet, options.limits);
+  const requests = new CreditRequests();
   const save = content => saveFile(file, JSON.stringify(content));
   /** `left` is how many requests this program can make at most. A credit that others have used too `works` already. */
   const open = ({ privateKey, credit }, left, works = false) => (
-    { credit, left, works, ask: createCreditFetch({ privateKey: createPrivateKey(privateKey), credit }) }
+    { credit, left, works, privateKey: createPrivateKey(privateKey) }
   );
 
   /** `known` is the key of a purchase that an earlier start has begun. */
@@ -35,7 +40,7 @@ export function createZenonCreditFetch({ credits, file, ...options }) {
     const url = new URL(credits);
     url.searchParams.set('key', creditKey(createPrivateKey(privateKey)));
     // An earlier start may have paid for this key and stopped before it had the credit.
-    wallet.reopenLast(url.href);
+    if (known !== undefined) wallet.reopenLast(url.href);
     const reply = await pay(url, { method: 'POST' });
     if (!reply.ok) throw new Error(`The seller of the credits answered ${reply.status} ${await reply.text()}`);
     const { credit, requests, left = requests } = await reply.json().catch(() => null) ?? {};
@@ -59,6 +64,8 @@ export function createZenonCreditFetch({ credits, file, ...options }) {
 
   let current;
   return async (url, init) => {
+    const repeated = await requests.repeat(url, init);
+    if (repeated !== null) return repeated;
     for (;;) {
       const purchase = current ??= next();
       const credit = await purchase.catch(error => {
@@ -67,7 +74,7 @@ export function createZenonCreditFetch({ credits, file, ...options }) {
       });
       if (credit.left > 0) {
         credit.left -= 1;
-        const reply = await credit.ask(url, init);
+        const reply = await requests.send(credit, url, init);
         // If a new credit does not work, another purchase would not help.
         if (reply.status !== 402 || !credit.works) {
           credit.works ||= ![401, 402].includes(reply.status);

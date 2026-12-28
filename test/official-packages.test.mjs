@@ -437,6 +437,37 @@ test('the wallet of an agent can be locked into its folder', { ...options, skip:
   assert.deepEqual([purchase.outcome, purchase.transaction, readFileSync(secret, 'utf8')], ['paid', project.node.published[0].hash, 'a key']);
 });
 
+test('a buyer gets each part of a reply at once', options, async t => {
+  const project = await openProject(t), [PORT, PAYING_PROXY_PORT] = (await Promise.all([freePort(), freePort()])).map(String);
+  const programs = serverPrograms(), story = programs.find(text => text.includes("'GET /story'"));
+  project.write('shop.mjs', programs[0], programs[1], story, LISTEN);
+  await project.start('shop.mjs', { PORT, ...project.server }).ready('Selling');
+  // Fastify needs no route of its own.
+  const fastifyPort = await freePort();
+  project.write('fastify.mjs', "import { Readable } from 'node:stream';", honoAndFastify(PAYEE, PRICE).replace("({ report: 'from Fastify' })", 'Readable.from(story())'), `
+    async function* story() {
+      for (const word of ['Once', 'upon', 'a', 'time']) {
+        yield 'data: ' + word + '\\n\\n';
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+    }`);
+  await project.start('fastify.mjs', { PORTS: `0,${fastifyPort}`, ...project.server }).ready('Selling');
+  const env = { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath };
+  await project.start('node_modules/zenon-x402-poc/examples/paying-proxy.mjs', { PAYING_PROXY_PORT, ...env }, PRICE, '1000000').ready('Paying at ');
+  const direct = `https://127.0.0.1:${PORT}/story`, proxy = readFileSync(join(project.folder, '.runtime', 'paying-proxy.txt'), 'utf8').trim();
+  for (const url of [direct, proxy + direct, `https://127.0.0.1:${fastifyPort}/report`]) {
+    const [program] = officialProgramsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/report', url]]);
+    project.write('buyer.mjs', program, `
+      const from = performance.now(), times = [], words = [];
+      for await (const part of reply.body.pipeThrough(new TextDecoderStream())) {
+        times.push(performance.now() - from);
+        words.push(...part.matchAll(/data: (\\w+)/g).map(([, word]) => word));
+      }
+      console.log(reply.status, words.join(' '), times.at(-1) - times[0] > 1_000);`);
+    assert.equal((await project.purchase('buyer.mjs')).at(-1), '200 Once upon a time true', url);
+  }
+});
+
 test('one payment buys many calls of a tool', options, async t => {
   const { Client, StdioClientTransport } = await officialMcp(), project = await openProject(t), port = await freePort();
   const address = await startTlsProxy(t, project.tls, port), [, , , , shop, proxy] = officialProgramsOf('PAID_MCP_TOOLS.md', [
@@ -609,4 +640,47 @@ test('TypeScript programs can use the same modules', options, async t => {
     '--preserveSymlinks', 'types.ts',
   ], { cwd: project, encoding: 'utf8' });
   assert.deepEqual([stdout, status], ['', 0]);
+});
+
+test('a model that fails does not end a shop that sends its answers in parts', options, async t => {
+  const lab = await createLab(t), folder = createOfficialProject(lab.directory), PORT = String(await freePort());
+  const [snippet] = programsOf('CREDITS.md', []).filter(program => program.includes('model.answer'));
+  const [imports, route] = snippet.split('\n\n');
+  writeFileSync(join(folder, 'shop.mjs'), `
+    import express from 'express';
+    import { generateKeyPairSync } from 'node:crypto';
+    import { X402Credits, authorizeCreditRequest, creditKey } from 'zenon-x402-poc/credits';
+    ${imports}
+    const { privateKey } = generateKeyPairSync('ed25519'), credit = 'a'.repeat(64), credits = new X402Credits('credits.sqlite');
+    credits.open({ transaction: credit, key: creditKey(privateKey), requests: 5 });
+    let asked = 0;
+    const model = { async* answer(question) {
+      asked += 1;
+      yield question;
+      if (asked === 1) throw new Error('the model has failed');
+      yield ' Yes.';
+    } };
+    const app = express(), url = 'http://127.0.0.1:${PORT}/chat', method = 'POST';
+    app.post('/chat', express.text(), async (request, response) => {
+      const { headers: { authorization }, body: question } = request;
+      ${route}
+    });
+    const server = app.listen(${PORT}, '127.0.0.1', async () => {
+      const ask = async (key, request) => {
+        const authorization = authorizeCreditRequest(key, { credit, request, method, url, body: 'Really?' });
+        const reply = await fetch(url, { method, headers: { authorization, 'content-type': 'text/plain' }, body: 'Really?' });
+        return [reply.status, await reply.text()].join(' ');
+      };
+      console.log(await ask(privateKey, 'one').catch(() => 'broken off'));
+      console.log(await ask(privateKey, 'one'));
+      console.log(await ask(privateKey, 'one'));
+      console.log(await ask(generateKeyPairSync('ed25519').privateKey, 'two'));
+      console.log(asked, credits.open({ transaction: credit, key: creditKey(privateKey), requests: 5 }).left);
+      // On Windows, \`process.exit\` right after a \`fetch\` can end the program with an error.
+      server.close();
+      server.closeAllConnections();
+      credits.close();
+    });`);
+  const output = await lab.start(join(folder, 'shop.mjs'), [], {}, folder).output();
+  assert.deepEqual(output.slice(-5), ['broken off', '200 Really? Yes.', '200 Really? Yes.', '401 {"error":"invalid_signature"}', '2 4']);
 });

@@ -69,7 +69,7 @@ function assertTimeoutOptions({ category, operation, timeoutMs, execute, teardow
   }
 }
 
-function timeoutError(category, operation) {
+function timeoutError(category, operation, cause) {
   if (category === 'publication') {
     return new LiveRuntimeError('Zenon transaction submission outcome is unknown', {
       code: LIVE_RUNTIME_ERROR_CODES.PUBLICATION_TIMEOUT,
@@ -82,6 +82,7 @@ function timeoutError(category, operation) {
     code: LIVE_RUNTIME_ERROR_CODES.READ_TIMEOUT,
     outcome: LIVE_RPC_OUTCOMES.READ_UNAVAILABLE,
     operation,
+    cause,
   });
 }
 
@@ -290,7 +291,7 @@ function confirmAtOnce(socket) {
 /**
  * An SDK client that shares nothing with others. It also fails at once when its connection
  * cannot open or ends, which the SDK does not notice. `lostConnection` then has the error, for
- * callers that see only that something failed.
+ * callers that see only that something failed. Its `cause` says why, if the connection could not open.
  */
 function openSeparateClient({ Zenon }) {
   const zenon = new Zenon(), { initialize, prepareBlock } = Zenon.prototype;
@@ -298,11 +299,12 @@ function openSeparateClient({ Zenon }) {
   zenon.initialize = (url, timeoutMs, options) => {
     const opening = Reflect.apply(initialize, zenon, [url, timeoutMs, options]), { client } = zenon, { sendRequest } = client;
     const lost = new Promise((_, reject) => {
-      const end = () => {
-        zenon.lostConnection = timeoutError('read', 'connection');
+      const end = cause => {
+        // After an error, the connection also closes.
+        zenon.lostConnection ??= timeoutError('read', 'connection', cause);
         reject(zenon.lostConnection);
       };
-      const rpc = client._wsRpc2Client.on('error', end).on('close', end).on('open', () => confirmAtOnce(rpc.socket));
+      const rpc = client._wsRpc2Client.on('error', event => end(event?.error)).on('close', () => end()).on('open', () => confirmAtOnce(rpc.socket));
     });
     lost.catch(() => {}); // Whoever waits for an answer sees it.
     client.sendRequest = async (...question) => {

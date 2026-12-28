@@ -27,6 +27,7 @@ worked on the network before, [three days earlier](evidence/public-testnet-2026-
 | AI agents that buy from any shop | [Yes](AGENT_WALLET.md), with an MCP server as their wallet | Test, [paid](evidence/public-testnet-2026-12-26.json#L619) |
 | Paid tools over MCP | [Yes](PAID_MCP_TOOLS.md), also [from your server](PAID_MCP_TOOLS.md#sell-it-from-your-server), with [many calls for one payment](PAID_MCP_TOOLS.md#many-calls-for-one-payment), and for clients that cannot pay | Test, paid ([agent](evidence/public-testnet-2026-12-26.json#L505), [proxy](evidence/public-testnet-2026-12-26.json#L562)) |
 | Paid tasks between agents over A2A | [Yes](PAID_AGENTS.md) | Test, [paid](evidence/public-testnet-2026-12-26.json#L676) |
+| Replies that come in parts, such as the text of an AI model | [Yes](OFFICIAL_X402_SERVER.md#replies-in-parts) | Test |
 | Your own facilitator | [Yes](OFFICIAL_X402_SERVER.md#the-facilitator), in the shop or as a program of its own | Test, paid ([in the shop](evidence/public-testnet-2026-12-26.json#L277), [on its own](evidence/public-testnet-2026-12-26.json#L959)) |
 | Other tokens of the network, also with 18 decimals | [Yes](OFFICIAL_X402_SERVER.md#settings) | Test |
 | ZNN next to USDC in one shop | [Yes](OFFICIAL_X402_SERVER.md#next-to-usdc) | Test |
@@ -141,8 +142,16 @@ this instead, so that the wallet stays in the folder of the program:
 process.chdir((await import('node:path')).dirname(process.execPath));
 ```
 
-With esbuild, use `--packages=external`. It then leaves the packages in `node_modules`. Next.js has [a setting of its
-own](OFFICIAL_X402_SERVER.md#with-nextjs) for that.
+esbuild, webpack, Vite and Rollup make one file that needs Node.js and no `node_modules`. They all stop at two packages
+for encrypted key files, which the Zenon SDK loads only for those. Nothing here uses them, so leave them out:
+
+```sh
+npx esbuild shop.mjs --bundle --platform=node --format=esm --outfile=shop.bundle.mjs --external:argon2 --external:argon2-browser --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+```
+
+- **webpack:** `resolve: { alias: { 'argon2-browser': false } }`, with `target: 'node24'`.
+- **Vite and Rollup:** both names in `external`. For Vite, build with `ssr` and `noExternal: true`.
+- **Next.js** has [a setting of its own](OFFICIAL_X402_SERVER.md#with-nextjs), and leaves the packages in `node_modules`.
 
 One thing is missing outside of the code: a place in the specification. The
 [draft](SCHEME_EXACT_ZENON.md) is complete, but nobody has proposed it to the x402 project.

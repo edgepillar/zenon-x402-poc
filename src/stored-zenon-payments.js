@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { paymentIntentDigest, sha256Hex } from './canonical.js';
 import { isWithoutAnswer } from './live-runtime.js';
-import { findPaid, keepPurchase, readPurchases } from './purchases.js';
+import { findPaid, isPaid, keepPurchase } from './purchases.js';
 import { writeToDisk } from './saved-file.js';
 import { SpendingLimits } from './spending-limits.js';
 import { ageOf, endTurn, tryTurn } from './turn-file.js';
@@ -125,7 +125,8 @@ export class StoredZenonPayments {
     const { intentDigest, salt } = stored.payload, isForOffer = intentDigest === paymentIntentDigest(paymentRequired, accepted, salt);
     const place = !isForOffer && this.#isElsewhere(stored) ? 'elsewhere' : await this.#placeOf(stored);
     if (place !== 'replaced' && isForOffer) return stored;
-    if (!this.#isPaid(stored)) {
+    // With a receipt, the wallet only wanted the reply once more.
+    if (!isPaid(this.#folder, stored.payload.transaction.hash)) {
       if (place === 'published') {
         throw new Error(`The offer has changed since the payment in ${path}. Ask the seller before you delete it to pay anew`);
       }
@@ -135,11 +136,6 @@ export class StoredZenonPayments {
     await this.#release(path, place);
     rmSync(path);
     return null;
-  }
-
-  /** The wallet has a receipt for the payment. It only wanted the reply once more. */
-  #isPaid({ payload: { transaction: { hash } } }) {
-    return readPurchases(this.#folder).some(({ transaction, outcome }) => transaction === hash && outcome === 'paid');
   }
 
   /** Call this before the file goes. A replaced payment will never cost anything. */

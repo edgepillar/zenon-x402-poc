@@ -14,7 +14,10 @@ function otherNetwork() {
     + `ZENON_CHAIN_PROFILE_NAME=${profileName} and ZENON_DYNAMIC_PLASMA_EPOCH_EVENT_ID=${eventId}`;
 }
 /** `fetch` and the connection to the node only use the proxy of the environment if Node.js is told to. */
-function silentNode() {
+function silentNode({ cause }) {
+  for (const reason of causesOf(cause)) {
+    if (UNREACHABLE.has(reason.code)) return `The Zenon node did not answer. ${say(UNREACHABLE.get(reason.code), reason)}`;
+  }
   const { HTTPS_PROXY, https_proxy: proxy = HTTPS_PROXY } = process.env;
   return !proxy || globalAgent.options.proxyEnv !== undefined ? 'The Zenon node did not answer as expected. Try again in a minute'
     : 'The Zenon node did not answer. This computer has a proxy for the internet. Start the program with NODE_USE_ENV_PROXY=1 to use it';
@@ -25,9 +28,38 @@ const JOURNAL = 'The facilitator cannot write its files. The disk may be full';
 const WALLET = 'ZENON_MNEMONIC has to contain the words of a test wallet';
 const CERTIFICATE = 'This computer does not trust the certificate of that address. '
   + 'For a certificate of your own, start the command with NODE_EXTRA_CA_CERTS=tls-cert.pem';
+const CLOCK = 'The certificate of that address is not good for today. Check the date and the time of this computer. '
+  + 'If they are right, the certificate has expired and its owner has to renew it';
+
+/** Only on this computer, the reader can start what does not answer. An error for several addresses has none. */
+function nothingAnswers({ address, port, errors: [first] = [] }) {
+  if (address === undefined) return first === undefined ? 'Nothing answers at that address' : nothingAnswers(first);
+  const isHere = /^127\.|^::1$/.test(address), place = address.includes(':') ? `[${address}]` : address;
+  return `Nothing answers at ${place}:${port}. ${isHere ? 'Start that program first' : 'Check the address, or try again later'}`;
+}
+
+const byCode = list => new Map(list.flatMap(([sentence, codes]) => codes.map(code => [code, sentence])));
+const say = (sentence, error) => (typeof sentence === 'string' ? sentence : sentence(error));
+
+/** An error and everything that has caused it. */
+function* causesOf(error) {
+  for (let cause = error; cause != null; cause = cause.cause ?? cause.errors?.[0]) yield cause;
+}
+
+/** Why a connection to a shop, a facilitator or a node cannot open. */
+const UNREACHABLE = byCode([
+  [CERTIFICATE, ['DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE']],
+  [CLOCK, ['CERT_NOT_YET_VALID', 'CERT_HAS_EXPIRED']],
+  ['The certificate of that address is for another name. Check the address', ['ERR_TLS_CERT_ALTNAME_INVALID']],
+  [nothingAnswers, ['ECONNREFUSED']],
+  [({ hostname }) => `This computer cannot find ${hostname}. Check the address and your connection to the internet`, ['ENOTFOUND', 'EAI_AGAIN']],
+  ['That address does not answer. Check your connection to the internet, or try again later', [
+    'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT',
+  ]],
+]);
 
 /** What a person can do about the usual problems, by the code or the message of the error. */
-const SENTENCES = new Map([
+const SENTENCES = new Map([...UNREACHABLE, ...byCode([
   [SETTINGS, [
     'operator_trusted_local_devnet_execution_invalid', 'operator_trusted_testnet_acknowledgement_invalid',
     'operator_trusted_testnet_profile_selection_invalid', 'testnet_live_acknowledgement_invalid',
@@ -58,13 +90,11 @@ const SENTENCES = new Map([
     'insufficient_payer_balance',
   ]],
   ['The last transaction of the wallet still waits for the network. Try again in half a minute', ['payer_block_unconfirmed']],
-  [CERTIFICATE, ['DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE']],
   ['ZENON_PAY_TO has to be the address that receives the money', ['ZENON_PAY_TO must be configured for live mode']],
   ['A payment needs an address that starts with https', ['live_resource_requires_https']],
   ['The shop uses extensions of x402, which this command does not know. Buy with examples/official-client.mjs', [
     'PaymentRequired.extensions is unsupported',
   ]],
-  [({ address, port }) => `Nothing answers at ${address}:${port}. Start that program first`, ['ECONNREFUSED']],
   [({ port }) => `Another program uses the port ${port}. Stop it, or choose another port`, ['EADDRINUSE']],
   [({ path }) => `The file ${path} is missing`, ['ENOENT']],
   [({ path }) => `The file ${path} exists already`, ['EEXIST']],
@@ -76,7 +106,7 @@ const SENTENCES = new Map([
     'operator_trusted_chain_policy_invalid',
   ]],
   [({ cause }) => `This wallet cannot pay the offer of the shop${cause === undefined ? '' : `: ${cause.message}`}`, ['malformed_requirements']],
-].flatMap(([sentence, codes]) => codes.map(code => [code, sentence])));
+])]);
 
 /** The official client explains these with the names of its own settings. */
 const OFFICIAL = [
@@ -89,12 +119,12 @@ const WRAPPED = /^Failed to create payment payload: /;
 
 /** One sentence about a usual problem, or null. */
 export function explainFailure(error) {
-  for (let cause = error; cause != null; cause = cause.cause ?? cause.errors?.[0]) {
+  for (const cause of causesOf(error)) {
     const sentence = SENTENCES.get(cause.code) ?? SENTENCES.get(String(cause.message).replace(WRAPPED, ''))
       ?? OFFICIAL.find(([start]) => String(cause.message).startsWith(start))?.[1]
       // The SDK gives this name to an answer of the node.
       ?? (cause.name === 'ZnnClientException' ? `The Zenon node refused a question: ${plainText(cause.message)}` : undefined);
-    if (sentence !== undefined) return typeof sentence === 'string' ? sentence : sentence(cause);
+    if (sentence !== undefined) return say(sentence, cause);
   }
   return null;
 }

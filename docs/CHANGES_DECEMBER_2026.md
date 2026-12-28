@@ -648,3 +648,32 @@ on another computer, so `src/facilitator-cli.js` can ask for a token.
 **Shops in Python and Go and on Cloudflare keep their replies.** A buyer whose connection broke after the payment got the
 reply again from a shop in JavaScript, but not from the others: their facilitator refuses a used payment. It can now
 [accept it again](OFFICIAL_X402_SERVER.md#several-servers), and each of these pages has the code that keeps the replies.
+
+**A paid reply can come in parts.** The official middlewares for Express and Hono keep a reply until it is complete. So the
+buyer of a text from an AI model waited for its end, and a file of 300 MB took 2 GB of memory in the shop. The guide has
+[a route that sends each part at once](OFFICIAL_X402_SERVER.md#replies-in-parts), and `createListener` for plain Node takes
+streams. The page for Python has [one for FastAPI](PYTHON_X402_SERVER.md#replies-in-parts).
+
+**A reply in parts is kept too.** `PaidReplies` and [credits](CREDITS.md#answers-that-come-in-parts) only knew replies that are
+complete. They now send each part on at once and keep the whole. A buyer whose connection broke gets the answer again,
+and the model does not have to write it twice.
+
+**A broken reply costs a buyer of credits only one request.** The seller gives a lost reply again for nothing, but only to
+the same request. A program whose reply had broken off asked again with a new id, and so it used up two. The same happened
+after an error of the seller. The buyer now [remembers such a request](CREDITS.md#how-it-works) and repeats it.
+
+**A wallet with a long history stays fast.** A program that bought credits read the whole list of its purchases each time.
+After 100,000 purchases, that took 0.8 seconds and more than one gigabyte of memory, and a list above half a gigabyte
+would have stopped it. The wallet now reads this list in small pieces from its end.
+
+**A wrong clock holds nobody up.** No payment depends on the time of a computer. But after somebody had corrected a clock
+that was one hour fast, a wallet with an unfinished payment waited for this hour, without a word. It now goes on at
+once. And if a certificate does not fit the date of the computer, the commands say so. For the node they only said that
+it did not answer.
+
+**The commands say why they cannot connect.** They now name an address that does not exist, a computer without
+internet, a certificate for another name, and a node or shop that is not running.
+
+**Every usual bundler makes one file of a buyer or a shop.** esbuild, webpack, Vite and Rollup stopped at a package for encrypted
+key files, which nothing here uses. The page about the state of the support has [the settings](X402_SUPPORT.md#in-one-file)
+that leave it out.

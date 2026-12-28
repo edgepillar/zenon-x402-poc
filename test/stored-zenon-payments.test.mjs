@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { paidFetch, reconcilePayment } from '../src/buyer.js';
 import { paymentIntentDigest } from '../src/canonical.js';
-import { readPurchases } from '../src/purchases.js';
+import { findPaid, isPaid, readPurchases } from '../src/purchases.js';
 import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
 import { HEADERS, decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { isPrivate, removeFolder } from '../test-support/workspace.mjs';
@@ -147,6 +147,28 @@ test('the wallet lists what it has paid for', async t => {
   assert.deepEqual(list(), [...lines, purchase(4, 'fourth', '7', { outcome: 'paid' })]);
 });
 
+test('a long history is read in pieces, from its end', t => {
+  const folder = createFolder(t), file = join(folder, 'purchases.jsonl'), hash = number => String(number).padStart(64, '0');
+  // Several megabytes. The pieces end anywhere, also inside of a character.
+  const lines = Array.from({ length: 9_000 }, (_, number) => JSON.stringify({
+    at: new Date(number).toISOString(),
+    payment: {
+      resource: { url: `${url}/${number % 7_000}`, description: '€'.repeat(number % 211) }, accepted: { amount: String(number) },
+      payload: { transaction: { hash: hash(number) } },
+    },
+    receipt: number % 10 === 0 ? { success: false, errorReason: number === 10 ? 'duplicate_settlement' : 'offer_expired' } : { success: true },
+  }));
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(file, `${lines.slice(0, 4_000).join('\n')}\n{"at":"2026\n${lines.slice(4_000).join('\n')}\n`);
+  assert.equal(statSync(file).size > 3 << 20, true);
+  const list = readPurchases(folder);
+  assert.deepEqual(list.map(({ amount, description }) => [amount, description]), lines.map((_, number) => [String(number), '€'.repeat(number % 211)]));
+  // The last one for an address counts, and only if it succeeded.
+  const amountOf = number => findPaid(folder, `${url}/${number}`)?.accepted.amount;
+  assert.deepEqual([1, 1_999, 2_001, 6_999, 2_000, 7_000].map(amountOf), ['7001', '8999', '2001', '6999', undefined, undefined]);
+  assert.deepEqual([0, 1, 10, 8_999, 9_000].map(number => isPaid(folder, hash(number))), [false, true, true, true, false]);
+});
+
 test('a full disk costs no reply, and the wallet notes the payment later', async t => {
   const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder });
   const pay = path => payments.createPaymentPayload({ ...challengeOf(offer('1')), resource: { url: `${url}/${path}` } });
@@ -193,6 +215,17 @@ test('a program that ended before it had its turn holds nobody up', async t => {
   await payments.createPaymentPayload(challengeOf(offer('1')));
   const waited = performance.now() - from;
   assert(waited > 1_000 && waited < 20_000, `${waited}`);
+});
+
+test('a payment from before the clock was corrected holds nobody up', async t => {
+  const folder = createFolder(t), wallet = createWallet(), open = () => new StoredZenonPayments(wallet, { folder });
+  const stopped = open(), path = stopped.unfinished(await stopped.createPaymentPayload(challengeOf(offer('1')))), inAnHour = new Date(Date.now() + 3_600_000);
+  utimesSync(path, inAnHour, inAnHour);
+  // The program has ended, and the clock was one hour fast.
+  const from = performance.now();
+  await open().createPaymentPayload({ ...challengeOf(offer('1')), resource: { url: `${url}/another` } });
+  assert(performance.now() - from < 20_000);
+  assert.equal(wallet.signed, 2);
 });
 
 test('a program that stopped while it wrote a payment can buy again', async t => {

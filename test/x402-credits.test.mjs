@@ -152,3 +152,98 @@ test('a credit takes the headers of its caller in every form of fetch', async t 
   const authorization = authorizeCreditRequest(privateKey, { credit: transaction, request: 'mine', url });
   assert.deepEqual(sent, Array(4).fill(['zenon', authorization]));
 });
+
+test('an answer in parts costs one request, also if its connection breaks', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'answers-')), credits = new X402Credits(join(directory, 'credits.sqlite'));
+  credits.open({ transaction, key, requests: 5 });
+  let asked = 0, goOn, breaks = false;
+  /** A model that writes the second word only when it may. */
+  const answer = async function* () {
+    asked += 1;
+    yield 'data: Once\n\n';
+    await new Promise(resolve => { goOn = resolve; });
+    yield 'data: upon\n\n';
+  };
+  const server = createServer(createListener('http://seller.example', async (request, { href }) => {
+    const { method, headers: { authorization } } = request, body = (await request.toArray()).join('');
+    if (breaks) setTimeout(() => request.socket.destroy(), 50);
+    return credits.serve({ authorization, method, url: href, body }, async () => ({ type: 'text/event-stream', body: answer() }));
+  }));
+  await new Promise(resolve => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => {
+    server.close();
+    credits.close();
+    rmSync(directory, { recursive: true });
+  });
+  // The buyer signs the public address. Here it leads to this computer.
+  const { fetch } = globalThis;
+  t.mock.method(globalThis, 'fetch', (to, init) => fetch(String(to).replace('http://seller.example', `http://127.0.0.1:${server.address().port}`), init));
+  const pay = createCreditFetch({ privateKey, credit: transaction }), left = () => credits.open({ transaction, key, requests: 5 }).left;
+  const ask = request => pay('http://seller.example/chat', { method: 'POST', body: 'a question', request });
+
+  const reader = (await ask('one')).body.pipeThrough(new TextDecoderStream()).getReader();
+  assert.equal((await reader.read()).value, 'data: Once\n\n');
+  goOn();
+  assert.deepEqual([(await reader.read()).value, (await reader.read()).done], ['data: upon\n\n', true]);
+  assert.deepEqual([left(), asked], [4, 1]);
+
+  t.mock.method(console, 'error', () => {});
+  breaks = true;
+  await assert.rejects(async () => (await ask('two')).text());
+  breaks = false;
+  // The model goes on writing, and the same request gets the whole answer.
+  goOn();
+  assert.equal(await (await ask('two')).text(), 'data: Once\n\ndata: upon\n\n');
+  assert.deepEqual([left(), asked], [3, 2]);
+});
+
+test('the next request for the same gets a lost reply for nothing', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'lost-')), credits = new X402Credits(join(directory, 'credits.sqlite'));
+  t.after(() => {
+    credits.close();
+    rmSync(directory, { recursive: true });
+  });
+  const open = requests => credits.open({ transaction, key, requests }).left, pay = createCreditFetch({ privateKey, credit: transaction });
+  open(6);
+  let served = 0, status = 200, lose = false;
+  // The seller answers whole, but the connection ends in the middle of the reply.
+  t.mock.method(globalThis, 'fetch', async (address, init) => {
+    const { method, url: href, headers } = new Request(address, init), body = init.body ?? '';
+    const reply = await credits.serve({ authorization: headers.get('Authorization'), method, url: href, body }, async () => ({ status, body: `reply ${served += 1}` }));
+    const content = reply.body.toString(), isLost = lose;
+    return new Response(new ReadableStream({
+      pull(controller) {
+        if (!isLost) controller.enqueue(new TextEncoder().encode(content));
+        if (isLost) controller.error(new TypeError('terminated'));
+        else controller.close();
+      },
+    }), { status: reply.status });
+  });
+  const ask = async (init, address = url) => {
+    try {
+      const reply = await pay(address, init);
+      return [reply.status, await reply.text(), open(6)];
+    } catch (error) { return error.message; }
+  };
+  lose = true;
+  // Two buyers in one program ask the same, and both replies are lost.
+  assert.deepEqual(await Promise.all([ask(), ask()]), ['terminated', 'terminated']);
+  // Lost once more.
+  assert.equal(await ask(), 'terminated');
+  lose = false;
+  // Something else is a new request.
+  assert.deepEqual(await ask({ method: 'POST', body: 'x' }), [200, 'reply 3', 3]);
+  const replies = [await ask(), await ask()];
+  assert.deepEqual(replies.toSorted(), [[200, 'reply 1', 3], [200, 'reply 2', 3]]);
+  assert.deepEqual(await ask(), [200, 'reply 4', 2]);
+  // The seller fails, and does the work again for the same request.
+  status = 500;
+  assert.deepEqual(await ask(), [500, 'reply 5', 1]);
+  status = 200;
+  assert.deepEqual(await ask(), [200, 'reply 6', 1]);
+  // Who has an id of their own repeats the request with it.
+  lose = true;
+  assert.equal(await ask({ request: 'mine' }), 'terminated');
+  lose = false;
+  assert.deepEqual([await ask({ request: 'mine' }), await ask()], [[200, 'reply 7', 0], [402, '{"error":"no_requests_left"}', 0]]);
+});

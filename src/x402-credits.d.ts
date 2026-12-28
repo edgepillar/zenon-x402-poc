@@ -1,6 +1,6 @@
 import type { KeyObject } from 'node:crypto';
 
-import type { HandlerReply, KeptReply } from './x402-paid-replies.js';
+import type { HandlerParts, HandlerReply, KeptParts, KeptReply } from './x402-paid-replies.js';
 
 export interface CreditRequest {
   /** The name of the credit, from the reply to its payment. */
@@ -21,7 +21,10 @@ export interface CreditState {
 /** The `Authorization` header of one request. */
 export function authorizeCreditRequest(privateKey: KeyObject, request: CreditRequest): string;
 
-/** A `fetch` that pays with a credit. Pass your own `request` id to repeat a request later. */
+/**
+ * A `fetch` that pays with a credit. The next request for the same gets a lost reply for nothing. Pass your own
+ * `request` id to repeat a request after a restart.
+ */
 export function createCreditFetch(credit: { privateKey: KeyObject; credit: string }): (
   url: string, init?: Omit<RequestInit, 'body'> & { body?: string | Uint8Array; request?: string },
 ) => Promise<Response>;
@@ -38,6 +41,11 @@ export class X402Credits {
     request: { authorization: string | undefined; method: string; url: string; body?: string | Uint8Array },
     handler: () => Promise<HandlerReply>,
   ): Promise<KeptReply>;
+  /** In parts for the first request, and for the same one until the reply is complete. After that, it is a whole one. */
+  serve(
+    request: { authorization: string | undefined; method: string; url: string; body?: string | Uint8Array },
+    handler: () => Promise<HandlerParts>,
+  ): Promise<KeptReply | KeptParts>;
   /** Forgets the replies of used-up credits to requests before this time in milliseconds. */
   forgetReplies(before: number): number;
   close(): void;

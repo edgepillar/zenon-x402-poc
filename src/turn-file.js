@@ -8,9 +8,12 @@ const CREATE_MS = 5_000; // Creating a small file never takes that long.
 const PAUSE_MS = 500, BEAT_MS = 5_000, SILENT_MS = 60_000;
 const OWNER = `${process.pid} ${hostname()}`;
 
-/** How long nobody has touched the file. One that is not there any more, or not yet, is new. */
+/**
+ * How long nobody has touched the file. One that is not there any more, or not yet, is new. One from the future
+ * is from before somebody has corrected the clock of the computer, so it is old.
+ */
 export function ageOf(path) {
-  try { return Date.now() - (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Date.now()); } catch { return 0; }
+  try { return Math.abs(Date.now() - (statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? Date.now())); } catch { return 0; }
 }
 
 const ownerOf = path => {

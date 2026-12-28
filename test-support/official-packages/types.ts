@@ -54,6 +54,9 @@ createServer(createListener('https://seller.example', async (request, url) => {
   const kept = await replies.serve(settlement.transaction, async () => ({ body: 'a report' }), url.search);
   return { ...kept, headers: settlement.headers };
 }));
+async function* story() { yield 'Once'; }
+const inParts = await replies.serve('b', async () => ({ type: 'text/event-stream', body: story() }));
+if (!Buffer.isBuffer(inParts.body)) for await (const part of inParts.body) console.log(part.length);
 const today: Sale[] = readSales().filter(({ at, delivered }) => delivered && Date.now() - Date.parse(at) < 86_400_000);
 const forgotten: number = replies.forget(Date.now()) + credits.forgetReplies(Date.now());
 

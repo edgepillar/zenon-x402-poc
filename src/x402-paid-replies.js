@@ -1,4 +1,5 @@
 import { openSharedDatabase } from './shared-database.js';
+import { endAfter, isInParts, keepParts } from './shared-parts.js';
 
 const TYPE = 'application/json';
 
@@ -61,11 +62,14 @@ export class PaidReplies {
   /**
    * Answers a settled payment. `handler` returns `{ status, type, body }`. It runs again
    * only if it failed before, or if the process ended before it was done.
+   *
+   * If the `body` comes in parts, so does the reply, and it is kept when it is complete. That goes on if the buyer
+   * is gone. Until then, the same payment gets all parts from the first one on.
    */
   async serve(payment, handler, request = '') {
     const known = this.#find.get(payment) ?? this.#running.get(payment);
     if (known === undefined) {
-      const reply = this.#run(payment, handler, request).finally(() => this.#running.delete(payment));
+      const reply = endAfter(this.#run(payment, handler, request), () => this.#running.delete(payment));
       this.#running.set(payment, { request, reply });
       return reply;
     }
@@ -77,8 +81,10 @@ export class PaidReplies {
 
   async #run(payment, handler, request) {
     const { status = 200, type = TYPE, body } = await handler();
+    const keep = whole => status >= 500 || this.#keep.run(payment, request, Date.now(), status, type, whole).changes === 1;
+    if (isInParts(body)) return { status, type, body: keepParts(body, keep) };
     const reply = { status, type, body: Buffer.from(body) };
-    if (status >= 500 || this.#keep.run(payment, request, Date.now(), status, type, reply.body).changes === 1) return reply;
+    if (keep(reply.body)) return reply;
     // Another process was faster.
     this.#running.delete(payment);
     return this.serve(payment, handler, request);

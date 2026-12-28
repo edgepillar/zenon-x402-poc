@@ -212,6 +212,87 @@ facilitator with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`. Every shop that uses i
 payment now succeeds again. A payment names the address, not the content of a request. If your route takes a body, also
 keep its hash, and refuse a payment that comes back with another one.
 
+## Replies in parts
+
+A text that an AI model writes comes part by part. The official middlewares keep the whole reply until it is complete, so a
+buyer gets it only at its end. With FastAPI, a route can take the payment itself. Save this as `paid_routes.py`:
+
+```python
+"""Takes the payment in a route, so that its reply can come in parts."""
+
+import asyncio
+
+from fastapi.responses import HTMLResponse, JSONResponse
+from x402.http import HTTPRequestContext, x402HTTPResourceServer
+from x402.http.middleware.fastapi import FastAPIAdapter
+
+
+class PaidRoutes:
+    def __init__(self, server, routes):
+        self.shop = x402HTTPResourceServer(server, routes)
+        self.is_ready = False
+
+    async def take(self, request):
+        """The headers for a paid reply and None, or None and what the buyer has to get instead."""
+        if not self.is_ready:
+            await asyncio.to_thread(self.shop.initialize)
+            self.is_ready = True
+        adapter = FastAPIAdapter(request)
+        context = HTTPRequestContext(
+            adapter=adapter, path=request.url.path, method=request.method,
+            payment_header=adapter.get_header("payment-signature"),
+        )
+        result = await self.shop.process_http_request(context)
+        if result.type == "payment-verified":
+            result = await self.shop.process_settlement(
+                result.payment_payload, result.payment_requirements, context=context,
+                declared_extensions=result.declared_extensions, before_handler_settlement=result.before_handler_settlement,
+            )
+            if result.success:
+                return result.headers, None
+        if result.response is None:
+            return None, JSONResponse({"error": "not_for_sale"}, 404)
+        reply = result.response
+        kind = HTMLResponse if reply.is_html else JSONResponse
+        return None, kind(reply.body or {}, reply.status, reply.headers)
+```
+
+This route goes below the [shop with FastAPI](#with-fastapi):
+
+```python
+import asyncio
+
+from fastapi import Request
+from fastapi.responses import StreamingResponse
+
+from paid_routes import PaidRoutes
+
+stories = PaidRoutes(server, {
+    "GET /story": {
+        "accepts": {
+            "scheme": "exact", "network": "zenon:testnet", "pay_to": "z1...", "max_timeout_seconds": 60,
+            "price": {"amount": "100000", "asset": "zts1znnxxxxxxxxxxxxx9z4ulx"},
+        },
+    },
+})
+
+
+@app.get("/story")
+async def story(request: Request):
+    headers, refusal = await stories.take(request)
+    if refusal is not None:
+        return refusal
+
+    async def parts():
+        for word in ("Once", "upon", "a", "time"):
+            yield f"data: {word}\n\n"
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(parts(), media_type="text/event-stream", headers=headers)
+```
+
+Nobody keeps such a reply. If the connection breaks, the buyer has only what came until then.
+
 ## Flask on a server
 
 `flask run` is only for your own computer. A server needs another program, for example gunicorn:

@@ -14,10 +14,24 @@ export interface HandlerReply {
   body: string | Uint8Array;
 }
 
+/** The same with a `body` that comes in parts, such as a stream or an async generator. */
+export interface HandlerParts {
+  status?: number;
+  type?: string;
+  body: AsyncIterable<string | Uint8Array>;
+}
+
 export interface KeptReply {
   status: number;
   type: string;
   body: Buffer;
+}
+
+/** A reply that is not complete yet. Its body gives each part as soon as it is there. */
+export interface KeptParts {
+  status: number;
+  type: string;
+  body: AsyncIterable<Buffer>;
 }
 
 /** Lets a used payment count as paid again. Use it only where the same payment gets the same thing. */
@@ -30,6 +44,8 @@ export class PaidReplies {
   constructor(path: string);
   /** `payment` is the hash of the transaction. `request` names the content of the request, if it has one. */
   serve(payment: string, handler: () => Promise<HandlerReply>, request?: string): Promise<KeptReply>;
+  /** In parts for the first request, and for others until the reply is complete. After that, it is a whole one. */
+  serve(payment: string, handler: () => Promise<HandlerParts>, request?: string): Promise<KeptReply | KeptParts>;
   /** Forgets the content of replies before this time in milliseconds. Returns their number. */
   forget(before: number): number;
   close(): void;
