@@ -44,7 +44,8 @@ export async function buyReport({ directory, node, settings, tls, waitUntil }, u
 
   const bought = await ask(url, payment);
   assert.equal(bought.statusCode, 200);
-  assert.deepEqual(await json(bought), { report: '...' });
+  const report = await json(bought);
+  assert.equal(report.report, '...');
   const receipt = client.getPaymentSettleResponse(headerOf(bought)), { transaction } = receipt;
   await wallet.finish(payload, receipt);
   const paid = node.published.slice(before).map(({ hash, toAddress, amount }) => [hash, toAddress, amount]);
@@ -53,7 +54,7 @@ export async function buyReport({ directory, node, settings, tls, waitUntil }, u
   async function repeat() {
     const count = node.published.length, again = await ask(url, payment), { errorReason } = client.getPaymentSettleResponse(headerOf(again));
     assert.deepEqual([again.statusCode, errorReason], keepsReplies ? [200, undefined] : [402, 'duplicate_settlement']);
-    if (keepsReplies) assert.deepEqual(await json(again), { report: '...' });
+    if (keepsReplies) assert.deepEqual(await json(again), report);
     assert.equal(node.published.length, count);
   }
   if (!keepsReplies) await repeat();

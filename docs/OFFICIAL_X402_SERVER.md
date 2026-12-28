@@ -143,6 +143,76 @@ export default { serverExternalPackages: ['zenon-x402-poc'] };
 A platform that runs each route as a function, such as Vercel, keeps no folder for the used
 payments. Let the route use [a facilitator that runs on its own](#several-servers) there.
 
+### On Cloudflare Workers
+
+A Worker has no folder for the used payments and no connection to a Zenon node. It uses [a facilitator that runs on its
+own](#several-servers), on a server of yours. The official package needs version 4 of Hono:
+
+```sh
+npm install --allow-git=root hono@4 @x402/hono@2.35.0 @x402/core@2.35.0 github:edgepillar/zenon-x402-poc wrangler
+```
+
+```js
+// shop.js
+import { HTTPFacilitatorClient, x402ResourceServer } from '@x402/core/server';
+import { paymentMiddleware } from '@x402/hono';
+import { Hono } from 'hono';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
+import { zenonPaywall } from 'zenon-x402-poc/paywall';
+
+const routes = {
+  'GET /report': {
+    accepts: {
+      scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60,
+      price: { amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
+    },
+  },
+};
+const app = new Hono();
+let pay;
+app.use((context, next) => {
+  // A Worker gets its settings with a request.
+  const { FACILITATOR, FACILITATOR_TOKEN } = context.env, headers = { Authorization: `Bearer ${FACILITATOR_TOKEN}` };
+  pay ??= paymentMiddleware(routes, new x402ResourceServer(new HTTPFacilitatorClient({
+    url: FACILITATOR, timeoutMs: 90_000, createAuthHeaders: async () => ({ supported: headers, verify: headers, settle: headers }),
+  })).register('zenon:testnet', new ExactZenonServerScheme()), undefined, zenonPaywall);
+  return pay(context, next);
+});
+app.get('/report', context => context.json({ report: '...' }));
+export default app;
+```
+
+Save this as `wrangler.jsonc`, with the address of your facilitator:
+
+```json
+{
+  "name": "shop",
+  "main": "shop.js",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "vars": { "FACILITATOR": "https://facilitator.example" }
+}
+```
+
+`npx wrangler secret put FACILITATOR_TOKEN` stores the token, and `npx wrangler deploy` publishes the shop. The test sells from
+the local runtime of Cloudflare, `npx wrangler dev`, and not from its network.
+
+This shop keeps no replies, so a buyer who loses one has paid for nothing. With a namespace of Workers KV, it can give the same
+reply to the same payment again. Start [the facilitator](#several-servers) with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`
+then, add `"kv_namespaces": [{ "binding": "REPLIES" }]` to the settings, import `decodePaymentSignatureHeader` from
+`@x402/core/http`, and let this take the place of the last route:
+
+```js
+app.get('/report', async context => {
+  const { REPLIES } = context.env, { payload } = decodePaymentSignatureHeader(context.req.header('PAYMENT-SIGNATURE'));
+  const { hash } = payload.transaction, kept = await REPLIES.get(hash);
+  const reply = kept ?? JSON.stringify({ report: '...' });
+  // A month is long enough for a buyer to come back.
+  if (kept === null) await REPLIES.put(hash, reply, { expirationTtl: 30 * 86_400 });
+  return context.body(reply, 200, { 'Content-Type': 'application/json' });
+});
+```
+
 ### Settings
 
 Your program needs the settings of the public testnet. This writes them into a file for
@@ -333,9 +403,22 @@ listens, 127.0.0.1. In your servers, replace `createZenonFacilitator()` by
 `new HTTPFacilitatorClient({ url, timeoutMs })` from `@x402/core/server`. Let `timeoutMs` be about 30
 seconds longer than the `maxTimeoutSeconds` of your offers.
 
-It has no authentication. For servers on other computers, put a proxy with TLS and a password in
-front of it. For those in [other containers](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go), it can listen on
-their network. The official client sends the password if you pass it as `createAuthHeaders`.
+Everybody who can reach it can use it. For servers on other computers, start it with a long random text in
+`FACILITATOR_TOKEN`, for example from `openssl rand -hex 32`. Each request then needs the header `Authorization: Bearer <token>`,
+which the official client sends with `createAuthHeaders`, as in [the shop for Cloudflare](#on-cloudflare-workers). Put a proxy
+with TLS in front of it, so that nobody can read the token on its way:
+
+```sh
+caddy reverse-proxy --from facilitator.example --to 127.0.0.1:8403
+```
+
+For servers in [other containers](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go), it can listen on their network.
+
+A payment succeeds once, so a buyer who lost the reply gets nothing for it any more. A shop that keeps its replies can do
+better: with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`, a used payment succeeds again, and the shop gives the reply that it
+has kept. The pages for [Python](PYTHON_X402_SERVER.md#keep-your-replies) and [Go](GO_X402_SERVER.md#keep-your-replies) and
+the shop [for Cloudflare](#on-cloudflare-workers) show how. All shops that use this facilitator have to do that. Any other one
+would sell twice for one payment.
 
 ## What the test shows
 

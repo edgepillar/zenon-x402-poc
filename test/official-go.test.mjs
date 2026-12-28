@@ -50,7 +50,8 @@ test('a shop with the official Go package sells for ZNN', {
     t.after(() => shop.kill());
     return shop;
   }
-  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
+  const facilitator = lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT });
+  await facilitator.ready('x402 facilitator listening');
   // The digest of the payment covers the texts of the offer, so Go and JavaScript have to agree on them.
   writeFileSync(join(folder, 'main.go'), programs[1].replace('{Accepts:', `{Description: ${JSON.stringify(UNUSUAL_TEXT)}, ${ownPage()}, Accepts:`));
   const shop = start();
@@ -64,6 +65,24 @@ test('a shop with the official Go package sells for ZNN', {
   await once(shop, 'exit');
   const [, main, , lastLine] = programs;
   writeFileSync(join(folder, 'main.go'), main.replace(/\tlog\.Fatal\(.*\n/, lastLine));
+  const behindProxy = start(), proxy = `${await startTlsProxy(t, lab.tls, Number(PORT))}/report`;
+  await buyReport(lab, proxy, PRICE);
+
+  // This shop keeps its replies, and its facilitator accepts a used payment again.
+  behindProxy.kill();
+  await once(behindProxy, 'exit');
+  await facilitator.stop();
+  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT, FACILITATOR_ACCEPTS_USED_PAYMENTS: 'yes' }).ready('x402 facilitator listening');
+  const [replies, route] = programs.slice(4), handler = /\tshop\.HandleFunc\([\s\S]*?\n\t\}\)\n/;
+  assert.match(main, handler);
+  mkdirSync(join(folder, 'replies'));
+  writeFileSync(join(folder, 'replies.go'), replies);
+  writeFileSync(join(folder, 'main.go'), main.replace(handler, route.replace('"..."}`', '"...","id":"` + rand.Text() + `"}`')).replace(/\tlog\.Fatal\(.*\n/, lastLine)
+    .replace('import (\n', 'import (\n\t"crypto/rand"\n'));
+  const keeping = start(), repeat = await buyReport(lab, proxy, PRICE, { keepsReplies: true });
+  await repeat();
+  keeping.kill();
+  await once(keeping, 'exit');
   start();
-  await buyReport(lab, `${await startTlsProxy(t, lab.tls, Number(PORT))}/report`, PRICE);
+  await lab.waitUntil(() => repeat().then(() => true, () => false));
 });

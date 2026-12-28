@@ -1,4 +1,4 @@
-import { showAmount } from './zenon-test-wallet.js';
+import { showAmount } from './amounts.js';
 
 const NETWORK = 'zenon:testnet';
 const GUIDES = 'https://github.com/edgepillar/zenon-x402-poc/blob/main/docs/';

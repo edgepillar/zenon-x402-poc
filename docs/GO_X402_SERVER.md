@@ -156,7 +156,7 @@ pays [through a proxy](OFFICIAL_X402_CLIENT.md#from-other-languages).
   ZNN. Give the route a page of your own next to `Accepts`, for example
   `CustomPaywallHTML: "<h1>My report</h1><p>0.001 ZNN, for programs and AI agents</p>"`.
 - **Lost replies.** A payment succeeds once. A buyer who lost the reply and sends the same
-  payment again gets 402 with the reason `duplicate_settlement`.
+  payment again gets 402 with the reason `duplicate_settlement`, unless you [keep your replies](#keep-your-replies).
 
 ## Behind a proxy
 
@@ -186,3 +186,87 @@ The last line of `main` then starts the shop without a certificate:
 ```go
 	log.Fatal(http.ListenAndServe("127.0.0.1:8402", BehindProxy(CheckResource(pay(shop)))))
 ```
+
+## Keep your replies
+
+A connection can break after somebody has paid. This file gives the same reply to the same payment again. Save it as
+`replies.go`:
+
+```go
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+)
+
+var hash = regexp.MustCompile("^[0-9a-f]{64}$")
+
+// KeepReplies answers each payment with what work returns, and again with the same. The folder has a file for each.
+func KeepReplies(folder string, work func(*http.Request) []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var payment struct {
+			Payload struct {
+				Transaction struct {
+					Hash string `json:"hash"`
+				} `json:"transaction"`
+			} `json:"payload"`
+		}
+		content, _ := base64.StdEncoding.DecodeString(r.Header.Get("PAYMENT-SIGNATURE"))
+		if json.Unmarshal(content, &payment) != nil || !hash.MatchString(payment.Payload.Transaction.Hash) {
+			http.Error(w, "invalid_payment", http.StatusBadRequest)
+			return
+		}
+		file := filepath.Join(folder, payment.Payload.Transaction.Hash)
+		reply, err := os.ReadFile(file)
+		if os.IsNotExist(err) {
+			err = keep(folder, file, work(r))
+		}
+		if err == nil {
+			reply, err = os.ReadFile(file)
+		}
+		if err != nil {
+			http.Error(w, "reply_not_kept", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(reply)
+	}
+}
+
+// keep writes the whole file or none. Of two requests at the same moment, the first reply counts for both.
+func keep(folder, file string, reply []byte) error {
+	part, err := os.CreateTemp(folder, "part-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(part.Name())
+	_, err = part.Write(reply)
+	if closed := part.Close(); err == nil {
+		err = closed
+	}
+	if err == nil {
+		err = os.Link(part.Name(), file)
+	}
+	if os.IsExist(err) {
+		return nil
+	}
+	return err
+}
+```
+
+In `main.go`, this takes the place of `shop.HandleFunc`. The folder `replies` has to exist:
+
+```go
+	shop.HandleFunc("GET /report", KeepReplies("replies", func(r *http.Request) []byte {
+		return []byte(`{"report":"..."}`)
+	}))
+```
+
+Then start the facilitator with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`. Every shop that uses it has to keep its replies,
+because a used payment now succeeds again. A payment names the address, not the content of a request. If your route takes a
+body, also keep its hash, and refuse a payment that comes back with another one.

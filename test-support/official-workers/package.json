@@ -1,0 +1,10 @@
+{
+  "description": "The tool of Cloudflare with its local runtime, and the official x402 adapter for Hono. It is in a folder of its own, because it is large. Only test/official-workers.test.mjs needs it.",
+  "private": true,
+  "dependencies": {
+    "@x402/core": "2.35.0",
+    "@x402/hono": "2.35.0",
+    "hono": "4.13.28",
+    "wrangler": "4.177.0"
+  }
+}

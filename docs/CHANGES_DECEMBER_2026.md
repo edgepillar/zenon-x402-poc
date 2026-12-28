@@ -640,3 +640,11 @@ on the same computer, a connection with TLS and Windows. [A test](../test/early-
 **An agent's wallet can be locked into its folder.** With its permissions, Node.js forbids a program to read other files or to
 start programs. The wallet did not work that way, because it needed other threads and `fsync`. It now does without them
 there, and [the guide](AGENT_WALLET.md#lock-it-into-its-folder) has the command.
+
+**A shop runs on Cloudflare Workers.** The scheme for sellers already worked there, but nobody had tried it, and the page for
+browsers did not. [The guide](OFFICIAL_X402_SERVER.md#on-cloudflare-workers) now has such a shop. Its facilitator runs
+on another computer, so `src/facilitator-cli.js` can ask for a token.
+
+**Shops in Python and Go and on Cloudflare keep their replies.** A buyer whose connection broke after the payment got the
+reply again from a shop in JavaScript, but not from the others: their facilitator refuses a used payment. It can now
+[accept it again](OFFICIAL_X402_SERVER.md#several-servers), and each of these pages has the code that keeps the replies.

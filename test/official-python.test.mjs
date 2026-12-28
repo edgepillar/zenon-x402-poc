@@ -91,3 +91,32 @@ test('a Flask shop with gunicorn serves others while a buyer waits for the netwo
   lab.node.hold(false);
   await purchase;
 });
+
+for (const [index, [name, [, , ...command]]] of Object.entries(SHOPS).entries()) test(`a ${name} shop gives the same reply to the same payment again`, {
+  timeout: 120_000, skip: existsSync(PYTHON) ? false : 'The official Python package is not installed',
+}, async t => {
+  const lab = await createLab(t), [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), folder = join(lab.directory, 'replies');
+  lab.node.setBalance(10n * BigInt(PRICE));
+  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT, FACILITATOR_ACCEPTS_USED_PAYMENTS: 'yes' }).ready('x402 facilitator listening');
+  mkdirSync(folder);
+  const programs = programsOf(PAGE, [['127.0.0.1:8403', `127.0.0.1:${FACILITATOR_PORT}`], ['z1...', PAYEE]], 'python');
+  const [scheme, flask, fastapi, replies, route] = programs, [head, end] = [flask, fastapi][index].split('@app.get("/report")');
+  assert.notEqual(end, undefined);
+  writeFileSync(join(folder, 'zenon_x402.py'), scheme);
+  writeFileSync(join(folder, 'replies.py'), replies);
+  // The reply is another one each time, so that a repeated one shows. The page says what is different with FastAPI.
+  const forThis = name === 'Flask' ? route + programs.at(-1) : route.replace('from flask import request', 'from fastapi import Request').replace('def report():', 'def report(request: Request):');
+  writeFileSync(join(folder, 'shop.py'), head + forThis.replace('{"report": "..."}', '{"report": "...", "id": __import__("uuid").uuid4().hex}'));
+  const start = () => {
+    const shop = spawn(PYTHON, ['-m', ...command, '--port', PORT], { cwd: folder, stdio: 'inherit' });
+    t.after(() => shop.kill());
+    return shop;
+  };
+  const shop = start(), url = `${await startTlsProxy(t, lab.tls, Number(PORT))}/report`;
+  const repeat = await buyReport(lab, url, PRICE, { keepsReplies: true });
+  await repeat();
+  shop.kill();
+  await once(shop, 'exit');
+  start();
+  await lab.waitUntil(() => repeat().then(() => true, () => false));
+});
