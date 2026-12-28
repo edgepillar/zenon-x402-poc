@@ -8,6 +8,7 @@ import test from 'node:test';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import * as sdk from 'znn-typescript-sdk';
 
+import { assertOfferFor } from '../src/offered-address.js';
 import { explainFailure } from '../src/explain-failure.js';
 import { createLocalCertificate } from '../src/local-certificate.js';
 import { startPracticeNetwork } from '../src/practice-network.js';
@@ -46,6 +47,10 @@ test('a usual problem gets a sentence, also deep inside of other errors', () => 
   ]) assert.equal(explainFailure(error), sentence);
   assert.match(explainFailure(new Error('public_testnet_epoch_selection_invalid')), /^The network settings are missing/);
   assert.equal(explainFailure(Object.assign(new Error('The price is 2'), { code: 'spending_limit' })), 'The price is 2');
+  // A shop chooses the address in its offer. It must not write anything else into the terminal.
+  let foreign;
+  try { assertOfferFor('https://shop.example/', { url: 'https://other.example/\x1b[2J' }); } catch (error) { foreign = error; }
+  assert.equal(explainFailure(foreign), 'The offer is for https://other.example/?[2J, not for https://shop.example/');
   assert.throws(
     () => validatePaymentRequiredForOfferSelection({
       x402Version: 2, resource: { url: 'https://shop.invalid/' }, accepts: [{}], extensions: { bazaar: {} },

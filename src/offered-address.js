@@ -15,12 +15,15 @@ export function isOfferFor(address, resource) {
   return offered.href === asked.href;
 }
 
+const foreign = message => Object.assign(new Error(message), { code: 'offer_for_other_address' });
+
 /** Fails if an offer is for another address than the one that the buyer asked for. */
 export function assertOfferFor(address, resource) {
   if (isOfferFor(address, resource)) return;
   const { url } = resource ?? {}, isWithoutHttps = typeof url === 'string' && isOfferFor(address, { url: url.replace(/^http:/, 'https:') });
-  throw new Error(`The offer is for ${url ?? 'nothing'}, not for ${address}${isWithoutHttps
-    ? '. The shop does not know that a proxy in front of it adds HTTPS. With Express, app.set(\'trust proxy\', \'loopback\') tells it' : ''}`);
+  throw foreign(`The offer is for ${url ?? 'nothing'}, not for ${address}${isWithoutHttps
+    ? '. The shop does not know that a proxy in front of it adds HTTPS. With Express, app.set(\'trust proxy\', \'loopback\') tells it. '
+      + 'Other servers need the address as the "resource" of the route' : ''}`);
 }
 
 /**
@@ -31,7 +34,7 @@ export const isSentOn = (address, reply) => new URL(address).origin !== new URL(
 
 /** Fails with a sentence that names both sites. */
 export function refuseSentOn(address, { url }) {
-  throw new Error(`${new URL(address).origin} sends this request on to ${url}. Ask for that address if you want to pay there`);
+  throw foreign(`${new URL(address).origin} sends this request on to ${url}. Ask for that address if you want to pay there`);
 }
 
 /**

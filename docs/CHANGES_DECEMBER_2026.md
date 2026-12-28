@@ -742,6 +742,7 @@ empty folder also showed two mistakes. The shop in Go did not build with the com
 packages. And the wallet of an agent only said "fetch failed" where it now gives the reason, with the new `explainFailure`.
 
 **The remaining pages without coins.** [Credits](CREDITS.md), [Next.js](OFFICIAL_X402_SERVER.md#with-nextjs) and the
-[proxy for other languages](OFFICIAL_X402_CLIENT.md#from-other-languages) also say how to try them on a practice network. The part about
-Next.js did not say where the settings belong, and the one about USDC gave no version for its package. A test now compares the packages
-that the programs of a guide use with those that it installs.
+[proxy for other languages](OFFICIAL_X402_CLIENT.md#from-other-languages) also say how to try them on a practice network, and so does the
+part about [Cloudflare Workers](OFFICIAL_X402_SERVER.md#on-cloudflare-workers). The part about Next.js did not say where the settings
+belong, and the one about USDC gave no version for its package. A test now compares the packages that the programs of a guide use with
+those that it installs. A command that gets an offer for another address stops with one sentence and no longer with a stack trace.

@@ -98,7 +98,8 @@ const SENTENCES = new Map([...UNREACHABLE, ...byCode([
   [({ port }) => `Another program uses the port ${port}. Stop it, or choose another port`, ['EADDRINUSE']],
   [({ path }) => `The file ${path} is missing`, ['ENOENT']],
   [({ path }) => `The file ${path} exists already`, ['EEXIST']],
-  [({ message }) => message, ['spending_limit', 'no_offer']],
+  // The last one has the address that the shop wrote into its offer.
+  [({ message }) => plainText(message), ['spending_limit', 'no_offer', 'offer_for_other_address']],
   ['The shop asks for a payment, but not in the way of version 2 of x402', ['Invalid payment required response']],
   ['The network does not know the token of this offer', ['asset_not_found']],
   ['The shop is on another Zenon network than this wallet', ['operator_trusted_profile_mismatch']],

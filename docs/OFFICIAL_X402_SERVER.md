@@ -234,6 +234,14 @@ Save this as `wrangler.jsonc`, with the address of your facilitator:
 `npx wrangler secret put FACILITATOR_TOKEN` stores the token, and `npx wrangler deploy` publishes the shop. The test sells from
 the local runtime of Cloudflare, `npx wrangler dev`, and not from its network.
 
+To try it without coins, start a [practice network](PRACTICE_NETWORK.md) and, in its folder, the facilitator with
+`node ../node_modules/zenon-x402-poc/src/facilitator-cli.js`. Write `http://127.0.0.1:8403` into `FACILITATOR`. This shop then sells at
+`https://127.0.0.1:8787/report`:
+
+```sh
+npx wrangler dev --local-protocol https --https-key-path practice/tls-key.pem --https-cert-path practice/tls-cert.pem
+```
+
 This shop keeps no replies, so a buyer who loses one has paid for nothing. With a namespace of Workers KV, it can give the same
 reply to the same payment again. Start [the facilitator](#several-servers) with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`
 then, add `"kv_namespaces": [{ "binding": "REPLIES" }]` to the settings, import `decodePaymentSignatureHeader` from
