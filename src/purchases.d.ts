@@ -25,5 +25,8 @@ export function readPurchases(folder?: string): Purchase[];
 /** The last payment for an address that succeeded. The wallet uses it when the reply got lost. */
 export function findPaid(folder: string, url: string): PaymentPayload | undefined;
 
+/** True if the seller got the payment with this hash. */
+export function isPaid(folder: string, hash: string): boolean;
+
 /** Keeps a payment that has an outcome. The wallet does this itself. */
 export function keepPurchase(folder: string, payment: PaymentPayload, receipt: SettleResponse): void;

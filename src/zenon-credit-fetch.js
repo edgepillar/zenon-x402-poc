@@ -40,7 +40,7 @@ export function createZenonCreditFetch({ credits, file, ...options }) {
     const url = new URL(credits);
     url.searchParams.set('key', creditKey(createPrivateKey(privateKey)));
     // An earlier start may have paid for this key and stopped before it had the credit.
-    wallet.reopenLast(url.href);
+    if (known !== undefined) wallet.reopenLast(url.href);
     const reply = await pay(url, { method: 'POST' });
     if (!reply.ok) throw new Error(`The seller of the credits answered ${reply.status} ${await reply.text()}`);
     const { credit, requests, left = requests } = await reply.json().catch(() => null) ?? {};

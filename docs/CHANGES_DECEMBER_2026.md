@@ -661,3 +661,7 @@ and the model does not have to write it twice.
 **A broken reply costs a buyer of credits only one request.** The seller gives a lost reply again for nothing, but only to
 the same request. A program whose reply had broken off asked again with a new id, and so it used up two. The same happened
 after an error of the seller. The buyer now [remembers such a request](CREDITS.md#how-it-works) and repeats it.
+
+**A wallet with a long history stays fast.** A program that bought credits read the whole list of its purchases each time.
+After 100,000 purchases, that took 0.8 seconds and more than one gigabyte of memory, and a list above half a gigabyte
+would have stopped it. The wallet now reads this list in small pieces from its end.

@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { writeToDisk } from './saved-file.js';
 
 const fileOf = folder => join(folder, 'purchases.jsonl');
+const CHUNK = 1 << 20, NEW_LINE = 10;
 
 /** True if the last line is incomplete, for example because the disk was full. */
 function isTorn(path) {
@@ -28,11 +29,47 @@ function parse(line) {
   try { return [JSON.parse(line)]; } catch { return []; }
 }
 
-const readKept = folder => (existsSync(fileOf(folder)) ? readFileSync(fileOf(folder), 'utf8').split('\n').flatMap(parse) : []);
+/** The lines of a file, the last one first. A busy wallet fills a file that is too large for the memory. */
+function* linesFromEnd(path) {
+  let end = statSync(path, { throwIfNoEntry: false })?.size ?? 0, rest = Buffer.alloc(0);
+  if (end === 0) return;
+  const file = openSync(path, 'r');
+  try {
+    while (end > 0) {
+      const chunk = Buffer.alloc(Math.min(CHUNK, end));
+      end -= chunk.length;
+      readSync(file, chunk, 0, chunk.length, end);
+      rest = Buffer.concat([chunk, rest]);
+      for (let at = rest.lastIndexOf(NEW_LINE); at !== -1; at = rest.lastIndexOf(NEW_LINE)) {
+        yield rest.toString('utf8', at + 1);
+        rest = rest.subarray(0, at);
+      }
+    }
+    yield rest.toString();
+  } finally { closeSync(file); }
+}
+
+/** The payments with an outcome, the last one first. With a `text`, only those whose line has it. */
+function* readKept(folder, text = '') {
+  for (const line of linesFromEnd(fileOf(folder))) if (line.includes(text)) yield* parse(line);
+}
+
+const outcomeOf = receipt => (receipt.success === true || receipt.errorReason === 'duplicate_settlement' ? 'paid' : 'refused');
 
 /** The last payment for an address that succeeded, or undefined. */
 export function findPaid(folder, url) {
-  return readKept(folder).findLast(({ payment, receipt }) => payment.resource.url === url && receipt.success === true)?.payment;
+  for (const { payment, receipt } of readKept(folder, JSON.stringify(url))) {
+    if (payment.resource.url === url && receipt.success === true) return payment;
+  }
+  return undefined;
+}
+
+/** True if the seller got this payment, whose `hash` is that of its block. */
+export function isPaid(folder, hash) {
+  for (const { payment, receipt } of readKept(folder, hash)) {
+    if (payment.payload.transaction.hash === hash) return outcomeOf(receipt) === 'paid';
+  }
+  return false;
 }
 
 /**
@@ -48,9 +85,9 @@ export function readPurchases(folder = resolve('.runtime', 'payments')) {
   const open = readdirSync(folder).filter(name => name.endsWith('.json')).map(name => join(folder, name)).flatMap(path => (
     parse(readFileSync(path, 'utf8')).map(payment => ({ at: statSync(path).mtime.toISOString(), payment }))
   ));
-  const purchases = [...open, ...readKept(folder)].map(({ at, payment: { resource, accepted, payload }, receipt }) => ({
+  const show = ({ at, payment: { resource, accepted, payload }, receipt }) => ({
     at,
-    outcome: receipt === undefined ? 'open' : receipt.success === true || receipt.errorReason === 'duplicate_settlement' ? 'paid' : 'refused',
+    outcome: receipt === undefined ? 'open' : outcomeOf(receipt),
     ...(receipt?.errorReason === undefined ? {} : { reason: receipt.errorReason }),
     url: resource.url,
     ...(resource.description === undefined ? {} : { description: resource.description }),
@@ -59,7 +96,8 @@ export function readPurchases(folder = resolve('.runtime', 'payments')) {
     payTo: accepted.payTo,
     transaction: payload.transaction.hash,
     genesis: accepted.extra?.zenonChain?.genesisMomentumHash,
-  }));
+  });
+  const purchases = [...open.map(show), ...readKept(folder).map(show).toArray().reverse()];
   // A program that stopped in between has left a line and the file.
   return [...new Map(purchases.map(purchase => [purchase.transaction, purchase])).values()]
     .sort((a, b) => (a.at < b.at ? -1 : 1));
