@@ -20,7 +20,7 @@ import { readPurchases } from '../src/purchases.js';
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-profile.js';
-import { ROOT, createProject, createStarter, isDeno, programsOf } from '../test-support/command-lab.mjs';
+import { ROOT, createProject, createStarter, isBun, isDeno, programsOf } from '../test-support/command-lab.mjs';
 import { createWorkspace, freePort, isPrivate } from '../test-support/workspace.mjs';
 
 const PACKAGES = join(ROOT, 'test-support', 'official-packages', 'node_modules'), PACKAGE = 'node_modules/zenon-x402-poc';
@@ -190,6 +190,29 @@ test('an agent practices to buy a call of a tool with the lines of the page', { 
   writeFileSync(join(folder, 'tools.mjs'), tools);
   writeFileSync(join(folder, command), agent);
   assert.equal((await start(`../../../practice/${command}`, [], env, folder).output()).at(-1), 'All about Zenon');
+});
+
+test('a prepaid provider and its buyer practice with the lines of the page', {
+  timeout: 120_000, skip: process.platform === 'win32' || isBun || isDeno ? 'The provider needs Node.js on Linux or macOS' : false,
+}, async t => {
+  // The page starts everything in a copy of this repository. Only the folder is another one here.
+  const { directory } = createWorkspace(t), folder = join(realpathSync(directory), 'practice'), steps = stepsWithoutCoins('PREPAID_PROVIDER.md');
+  const starter = createStarter({ home: ROOT, directory, settings: {}, atEnd: end => t.after(end) }), [PRACTICE_NETWORK_PORT, port] = (await Promise.all([freePort(), freePort()])).map(String);
+  const [create, setup, certificate, run, buy, use] = [...steps.matchAll(/^node \.\.\/(\S+) (.*)$/gm)].map(([, name, values]) => (
+    env => starter(name, values.split(' '), { ...env }, folder)
+  ));
+  await starter('examples/practice-network.mjs', [folder], { PRACTICE_NETWORK_PORT }).ready('A network for practice runs');
+  const buyer = JSON.parse((await create().output()).at(-1)), { ZENON_PAY_TO: payTo } = parseEnv(readFileSync(join(folder, '.env'), 'utf8'));
+  const [settings] = programsOf('PREPAID_PROVIDER.md', [['8443', port]], 'json').map(JSON.parse);
+  writeFileSync(join(folder, 'settings.json'), JSON.stringify({ ...settings, payTo, buyer }));
+  await setup().output();
+  await certificate().output();
+  const provider = run();
+  await provider.ready('Waiting for the payment at ');
+  const trusting = { NODE_EXTRA_CA_CERTS: /^export NODE_EXTRA_CA_CERTS=(\S+)$/m.exec(steps)[1] };
+  assert.equal((await buy(trusting).output()).at(-1), 'Bought 100 requests. 100 are left');
+  assert.equal((await use(trusting).output()).filter(line => line.includes('"ok":true')).length, 10);
+  await provider.stop();
 });
 
 const PYTHON = join(ROOT, 'test-support', 'official-python', '.venv', 'bin'), GO = join(ROOT, 'test-support', 'official-go');

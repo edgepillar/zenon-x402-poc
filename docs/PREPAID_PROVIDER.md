@@ -9,7 +9,7 @@ This works only on the testnet. It is not the acceptance of the product, which
 the [roadmap](ROADMAP.md) describes.
 
 You need Node.js 24 or 26 on Linux or macOS and the network lines in `.env`. Steps 1 and 3 of
-[the first payment](PUBLIC_TESTNET_PAYMENT.md) show how to get them.
+[the first payment](PUBLIC_TESTNET_PAYMENT.md) show how to get them. To see both sides first, [try them without coins](#try-it-without-coins).
 
 ## Set up
 
@@ -92,6 +92,41 @@ Anyone who can reach the port can connect. Without a proxy, one address may ther
 hold only 8 connections and start 500 in a minute. Otherwise a single visitor could keep
 the buyer out. Behind a proxy all visitors have the same address, so the proxy has to
 limit them. It must pass TLS through, because the provider has the certificate.
+
+## Try it without coins
+
+A [practice network](PRACTICE_NETWORK.md) is a Zenon network on your computer, with a wallet that has coins already. Here you are both the
+provider and the buyer. In the folder of this repository, install its packages and start the network:
+
+```sh
+npm ci --ignore-scripts
+node examples/practice-network.mjs practice
+```
+
+In a second terminal, make the key of the buyer:
+
+```sh
+cd practice
+node ../src/prepaid-buyer-cli.js create my-purchase
+```
+
+Save the `settings.json` from above in the folder `practice`, with the printed line as `buyer` and the address after `ZENON_PAY_TO` in
+`practice/.env` as `payTo`. Then set up the provider and start it:
+
+```sh
+node ../src/issued-provider-setup-cli.js settings.json my-shop
+node ../examples/certificate.mjs my-shop
+node ../src/issued-provider-run-cli.js my-shop
+```
+
+In a third terminal, pay for 100 requests and use ten of them:
+
+```sh
+cd practice
+export NODE_EXTRA_CA_CERTS=my-shop/tls-cert.pem
+node ../src/prepaid-buyer-cli.js buy my-purchase my-shop/offer.json 100000
+node ../src/prepaid-buyer-cli.js use my-purchase 10
+```
 
 ## What runs behind it
 

@@ -769,3 +769,6 @@ shop could not write down goes on as soon as it can.
 **The proxies for MCP clients say why a call fails.** A client that [cannot pay](PAID_MCP_TOOLS.md#let-any-mcp-client-pay) got a code such as
 `insufficient_payer_balance` or "fetch failed" from its proxy. The model behind it now gets a sentence. The page also has the commands that
 start both servers.
+
+**The prepaid provider without coins.** [Its page](PREPAID_PROVIDER.md#try-it-without-coins) has the lines to be both the provider and the buyer
+on a practice network, and a test follows them.
