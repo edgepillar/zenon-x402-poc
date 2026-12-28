@@ -63,7 +63,7 @@ test('a buyer takes the new price if it has changed meanwhile, within the limits
 test('a buyer gives up if the price never stays', options, async t => {
   let price = 0;
   const { ask, amounts, offered } = await openTradingFloor(t, () => (price = price % 9 + 1));
-  assert.deepEqual([await ask(), amounts(), offered], [[402, ''], [], ['1', '2', '3', '4', '5', '6']]);
+  assert.deepEqual([await ask(), amounts(), offered], [[402, ''], [], ['1', '2', '3', '4']]);
 });
 
 for (const accounts of [1, 3]) {
@@ -76,6 +76,17 @@ for (const accounts of [1, 3]) {
     assert.deepEqual(amounts(), ['5']);
   });
 }
+
+test('a seller who changes the price twice and uses the first payment in between gets no second', options, async t => {
+  let price = 5, first;
+  const { ask, amounts } = await openTradingFloor(t, payment => (payment && price < 7 ? (price += 1) : price), {
+    trick: async (payment, settle) => {
+      if (first !== undefined) await settle(first);
+      first ??= payment;
+    },
+  });
+  assert.deepEqual([await ask(), amounts()], [[402, ''], ['5']]);
+});
 
 const raises = (price = 5) => payment => (payment && price === 5 ? (price = 6) : price);
 for (const [accounts, error] of [[1], [3], [1, 'duplicate_settlement'], [3, 'duplicate_settlement'], [3, 'price_changed']]) {

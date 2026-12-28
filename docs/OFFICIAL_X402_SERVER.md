@@ -234,7 +234,7 @@ The server asks for the price again when the payment arrives. So a buyer who the
 translation.
 
 A buyer needs some seconds between your offer and the payment. If the price follows a rate, it can change just then. The buyer
-of this repository takes the new offer up to twice, within its limits, but others only get an error. So also accept the
+of this repository takes the new offer once, within its limits, but others only get an error. So also accept the
 price from before the last change. This sells for one cent, with a rate from a source of your choice:
 
 ```js
