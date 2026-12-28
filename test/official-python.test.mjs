@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { get } from 'node:https';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
@@ -57,4 +59,35 @@ for (const [index, [name, [certificate, key, ...command]]] of Object.entries(SHO
   await once(shop, 'exit');
   start(name === 'Flask' ? shops[index] + shops.at(-1) : shops[index], '--port', INNER_PORT);
   await buyReport(lab, `${await startTlsProxy(t, lab.tls, Number(INNER_PORT))}/report`, PRICE);
+});
+
+// With its usual settings, gunicorn answers nobody else meanwhile, and it ends the request after 30 seconds.
+test('a Flask shop with gunicorn serves others while a buyer waits for the network', {
+  timeout: 180_000, skip: existsSync(PYTHON) ? false : 'The official Python package is not installed',
+}, async t => {
+  const lab = await createLab(t), folder = join(lab.directory, 'gunicorn');
+  const [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String);
+  lab.node.setBalance(10n * BigInt(PRICE));
+  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
+  mkdirSync(folder);
+  const programs = programsOf(PAGE, [['127.0.0.1:8403', `127.0.0.1:${FACILITATOR_PORT}`], ['z1...', PAYEE]], 'python');
+  writeFileSync(join(folder, 'zenon_x402.py'), programs[0]);
+  writeFileSync(join(folder, 'shop.py'), programs[1] + programs.at(-1));
+  const [command] = programsOf(PAGE, [['127.0.0.1:3000', `127.0.0.1:${PORT}`]], 'sh').filter(text => text.startsWith('gunicorn '));
+  // It keeps a file in the home of its user.
+  const shop = spawn(PYTHON, ['-m', ...command.trim().split(' ')], { cwd: folder, stdio: 'inherit', env: { ...process.env, HOME: folder } });
+  t.after(() => shop.kill());
+  const url = `${await startTlsProxy(t, lab.tls, Number(PORT))}/report`, ask = () => new Promise((resolve, reject) => {
+    get(url, { ca: lab.tls.cert }, reply => resolve(reply.resume().statusCode)).once('error', reject);
+  });
+  await lab.waitUntil(async () => await ask() === 402);
+  lab.node.hold(true);
+  const purchase = buyReport(lab, url, PRICE);
+  await lab.waitUntil(() => lab.node.published.length === 1);
+  const from = performance.now();
+  assert.equal(await ask(), 402);
+  assert(performance.now() - from < 5_000);
+  await sleep(33_000);
+  lab.node.hold(false);
+  await purchase;
 });

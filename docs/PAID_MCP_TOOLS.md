@@ -4,7 +4,8 @@ An MCP server gives tools to AI agents. With the official x402 package for MCP i
 a payment for each call, and an agent can pay in ZNN without a person. This works only on the
 testnet. To let an agent buy from websites and APIs, [give it a wallet](AGENT_WALLET.md).
 
-A tool can run on the computer of the agent, as in the first example, or [on your server](#sell-it-from-your-server). Whoever
+A tool can run on the computer of the agent, as in the first example, or [on your server](#sell-it-from-your-server).
+An agent can pay for each call, or once for [many fast ones](#many-calls-for-one-payment). Whoever
 owns a computer can change what runs on it, so a tool that people should pay for belongs on your server.
 
 The programs below need these packages:
@@ -252,9 +253,142 @@ node --env-file=network.env agent.mjs https://shop.example/mcp
 - **Time.** A call takes as long as its payment, ten seconds or more. Some clients give up after a minute. The proxy
   in front of your server should wait [longer than that](OFFICIAL_X402_SERVER.md#behind-a-proxy).
 
+## Many calls for one payment
+
+A payment for each call makes an agent wait ten seconds every time. With [credits](CREDITS.md), one payment buys many
+calls. Only the first one waits, and the others take as long as the tool. This server sells 100 calls at once. It needs
+`express` and one more package:
+
+```sh
+npm install express @x402/express@2.35.0
+```
+
+Save this as `credit-shop.mjs`, and write your own address into `SHOP` and the one that receives the money into `payTo`:
+
+```js
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { decodePaymentSignatureHeader } from '@x402/core/http';
+import { x402ResourceServer } from '@x402/core/server';
+import { paymentMiddleware } from '@x402/express';
+import express from 'express';
+import { X402Credits } from 'zenon-x402-poc/credits';
+import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
+import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
+import { acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
+import { z } from 'zod';
+
+const SHOP = 'https://shop.example', CALLS = 100;
+
+// The same payment always opens the same credit, so it may come again.
+const payments = new x402ResourceServer(acceptUsedPayments(createZenonFacilitator()))
+  .register('zenon:testnet', new ExactZenonServerScheme());
+const credits = new X402Credits('.runtime/credits.sqlite');
+
+/** `isPaid` is true only for the one call that a credit has paid for. */
+function createServer(isPaid) {
+  const server = new McpServer({ name: 'reports', version: '1.0.0' });
+  const show = (text, isError = false) => ({ content: [{ type: 'text', text }], isError });
+  server.tool('report', `Writes a report. ${CALLS} calls cost 0.001 ZNN.`, { about: z.string() }, async ({ about }) => (
+    isPaid ? show(`All about ${about}`) : show(`This tool needs a credit from ${SHOP}/credits`, true)
+  ));
+  return server;
+}
+
+/** The reply of the MCP server to one message. */
+async function answer({ headers, body }, isPaid) {
+  const server = createServer(isPaid);
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  await server.connect(transport);
+  const message = new Request(`${SHOP}/mcp`, { method: 'POST', headers });
+  const reply = await transport.handleRequest(message, { parsedBody: JSON.parse(body) });
+  const text = await reply.text();
+  await server.close();
+  return { status: reply.status, type: reply.headers.get('Content-Type') ?? 'text/plain', body: text };
+}
+
+const app = express();
+// Only a proxy on this computer or in its own network may say for which address a buyer has asked.
+app.set('trust proxy', ['loopback', 'uniquelocal']);
+app.post('/credits', (request, response, next) => (X402Credits.isKey(request.query.key) ? next() : response.sendStatus(400)));
+app.use(paymentMiddleware({
+  'POST /credits': {
+    accepts: {
+      scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60,
+      price: { amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
+    },
+  },
+}, payments));
+app.post('/credits', (request, response) => {
+  const { payload } = decodePaymentSignatureHeader(request.get('PAYMENT-SIGNATURE'));
+  response.json(credits.open({ transaction: payload.transaction.hash, key: request.query.key, requests: CALLS }));
+});
+app.post('/mcp', express.text({ type: 'application/json' }), async (request, response) => {
+  const { body } = request, authorization = request.get('Authorization');
+  const isPaidCall = authorization !== undefined && JSON.parse(body).method === 'tools/call';
+  const { status, type, body: reply } = isPaidCall
+    ? await credits.serve({ authorization, method: 'POST', url: `${SHOP}/mcp`, body }, () => answer(request, true))
+    : await answer(request, false);
+  response.status(status).type(type).send(reply);
+});
+app.all('/mcp', (request, response) => response.sendStatus(405));
+app.listen(3000, '127.0.0.1', () => console.log('Selling'));
+```
+
+Everybody can list the tools, and only a call needs a credit. This program lets any MCP client buy there. It pays for the
+credits within the limits of its wallet. Save it as `credit-proxy.mjs`:
+
+```js
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { createZenonCreditFetch } from 'zenon-x402-poc/credit-fetch';
+
+// The standard output belongs to the protocol.
+console.log = console.error;
+// The client chooses where this program starts. The wallet, its limits and the credit always stay in this folder.
+process.chdir(import.meta.dirname);
+
+const [shop] = process.argv.slice(2);
+const fetchWithCredit = createZenonCreditFetch({
+  credits: `${shop}/credits`, file: 'credit.json',
+  limits: { zts1znnxxxxxxxxxxxxx9z4ulx: { payment: '100000', day: '1000000' } },
+});
+const isCall = ({ body } = {}) => typeof body === 'string' && JSON.parse(body).method === 'tools/call';
+const seller = new Client({ name: 'credit-proxy', version: '1.0.0' });
+await seller.connect(new StreamableHTTPClientTransport(new URL(`${shop}/mcp`), {
+  fetch: (url, init) => (isCall(init) ? fetchWithCredit : fetch)(url, init),
+}));
+
+const proxy = new Server({ name: 'credit-proxy', version: '1.0.0' }, { capabilities: { tools: {} } });
+proxy.setRequestHandler(ListToolsRequestSchema, () => seller.listTools());
+proxy.setRequestHandler(CallToolRequestSchema, ({ params }, { signal }) => (
+  seller.callTool(params, undefined, { timeout: 120_000, signal })
+));
+process.stdin.once('end', () => seller.close());
+await proxy.connect(new StdioServerTransport());
+```
+
+Your client gets this command, for example in Claude Code:
+
+```sh
+claude mcp add --scope user reports -- node --env-file="$PWD/network.env" --env-file="$PWD/wallet.env" "$PWD/credit-proxy.mjs" https://shop.example
+```
+
+An agent of your own needs only the part with `StreamableHTTPClientTransport`.
+
+- **Lost connections.** Each call has an id and counts once. If its reply gets lost, the same call is sent again and gets the
+  same reply.
+- **The credit.** `credit.json` has its private key. Whoever has it can use the calls that are left, but not the wallet.
+  Several clients at once each need a folder of their own for this program.
+- **Your server.** Keep `.runtime` as [the page about servers](SHOP_ON_A_SERVER.md#what-to-keep) says. Without it, your
+  buyers lose the calls that they have paid for.
+
 ## What the test shows
 
-The [test](../test/official-packages.test.mjs) runs the four programs as they stand, on a
+The [test](../test/official-packages.test.mjs) runs the six programs as they stand, on a
 synthetic node. An ordinary MCP client buys through the proxy, and a call above the limit of
 the day is refused. It uses the versions 2.35.0 and 2.23.0 of the official packages. A real
 payment is not part of it. [Another page](X402_SUPPORT.md) lists the payments on the public testnet.

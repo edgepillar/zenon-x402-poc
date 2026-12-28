@@ -155,6 +155,22 @@ Start it with
 uvicorn shop:app --port 8402 --ssl-certfile tls-cert.pem --ssl-keyfile tls-key.pem
 ```
 
+## Flask on a server
+
+`flask run` is only for your own computer. A server needs another program, for example gunicorn:
+
+```sh
+pip install gunicorn
+```
+
+```sh
+gunicorn --threads 16 --timeout 120 --bind 127.0.0.1:3000 shop:app
+```
+
+Both numbers matter. A buyer waits for the network, usually ten seconds and sometimes a minute, and needs a thread for that.
+Without `--threads`, nobody else gets an answer meanwhile. Without `--timeout`, gunicorn ends the shop after 30 seconds, and
+the buyer has paid for nothing. uvicorn, which runs FastAPI, needs neither.
+
 ## Behind a proxy
 
 If a proxy adds TLS in front of the shop, the shop has to know

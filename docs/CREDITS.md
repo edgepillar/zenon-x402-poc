@@ -50,6 +50,8 @@ It works like `fetch`. It buys a credit, signs each request with it, and buys th
 when this one is used up. The limits hold for all purchases together. The wallet and its
 settings are those of the [page for buyers](OFFICIAL_X402_CLIENT.md).
 
+The tools of an MCP server can be sold [in the same way](PAID_MCP_TOOLS.md#many-calls-for-one-payment).
+
 ## How it works
 
 - **Buying.** The buyer makes an Ed25519 key and pays for `POST /credits?key=<public key>`
