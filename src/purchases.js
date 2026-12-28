@@ -1,5 +1,7 @@
-import { appendFileSync, closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+
+import { writeToDisk } from './saved-file.js';
 
 const fileOf = folder => join(folder, 'purchases.jsonl');
 
@@ -18,7 +20,7 @@ function isTorn(path) {
  */
 export function keepPurchase(folder, payment, receipt) {
   const line = JSON.stringify({ at: new Date().toISOString(), payment, receipt });
-  appendFileSync(fileOf(folder), `${isTorn(fileOf(folder)) ? '\n' : ''}${line}\n`, { mode: 0o600, flush: true });
+  writeToDisk(fileOf(folder), `${isTorn(fileOf(folder)) ? '\n' : ''}${line}\n`, 'a');
 }
 
 /** An incomplete line counts as none. */

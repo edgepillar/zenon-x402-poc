@@ -71,7 +71,7 @@ export class ZenonTestWallet {
         scope.runRpcWithDeadline({ category: 'read', operation, timeoutMs, execute })
       );
       try {
-        await ask('initialize', () => connectSdk(() => zenon.initialize(rpcUrl, rpcTimeoutMs, connections.socketOptions)));
+        await ask('initialize', () => connectSdk(() => zenon.initialize(rpcUrl, rpcTimeoutMs, connections.socketOptions(rpcUrl))));
         const { chainId } = await assertZenonNodeReady(zenon, sdk, undefined, chainProfile, {
           callRead: ask, operatorTrustedChainPolicy: policy,
         });

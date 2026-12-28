@@ -1152,7 +1152,7 @@ async function withOwnedZenonSession({
       try {
         await runRead(scope, zenon, rpcTimeoutMs, 'zenon.initialize', () => {
           checkEntry();
-          return connectSdk(() => zenon.initialize(rpcUrl, rpcTimeoutMs + 1_000, runtime.socketOptions));
+          return connectSdk(() => zenon.initialize(rpcUrl, rpcTimeoutMs + 1_000, runtime.socketOptions?.(rpcUrl)));
         });
         checkEntry();
       } catch (error) {

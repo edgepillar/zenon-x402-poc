@@ -10,7 +10,8 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { request } from 'node:https';
 import { join } from 'node:path';
@@ -258,8 +259,11 @@ if (isBun) test('the wallet of an agent and a shop run as one file each', option
     copyFileSync(join(project.folder, name), join(folder, name));
     return { folder, command: join(folder, name) };
   };
-  const { folder: cwd, command: sell } = place('shop'), seller = spawn(sell, { cwd, env: { ...project.settings, PORT: String(port) }, stdio: 'ignore' });
+  const { folder: cwd, command: sell } = place('shop'), seller = spawn(sell, { cwd, env: { ...project.settings, PORT: String(port) }, stdio: ['ignore', 'pipe', 'ignore'] });
   t.after(() => seller.kill());
+  // Its first line says that it sells.
+  await once(seller.stdout, 'data');
+  seller.stdout.resume();
   const address = await startTlsProxy(t, project.tls, port), { folder, command } = place('agent-wallet');
   const client = new Client({ name: 'agent', version: '1.0.0' });
   t.after(() => client.close());
@@ -390,6 +394,47 @@ test('no agent pays a server that passes on the offer of another one', options, 
   const failure = await project.start('agent.mjs', { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }, address).failure();
   assert.match(failure, /Payment request denied/);
   assert.equal(project.node.published.length, 0);
+});
+
+test('the wallet of an agent can be locked into its folder', { ...options, skip: isDeno || isBun ? 'Only Node.js has these permissions' : options.skip }, async t => {
+  const { Client, StdioClientTransport } = await officialMcp(), project = await openProject(t), PORT = String(await freePort());
+  const shop = await startTlsProxy(t, project.tls, Number(PORT));
+  project.write('shop.mjs', officialProgramsOf('SHOP_ON_A_SERVER.md', [["'z1...'", `'${PAYEE}'`]])[0]);
+  await project.start('shop.mjs', { PORT }).ready('Selling');
+  const page = readFileSync(join(ROOT, 'docs', 'AGENT_WALLET.md'), 'utf8'), folder = join(project.directory, 'locked');
+  mkdirSync(join(folder, '.runtime'), { recursive: true });
+  symlinkSync(join(project.folder, 'node_modules'), join(folder, 'node_modules'), 'junction');
+  // This wallet has another tool, which tries what an attacker in one of its packages would.
+  const [program] = officialProgramsOf('AGENT_WALLET.md', []);
+  writeFileSync(join(folder, 'agent-wallet.mjs'), program.replace('await server.connect(', `
+    const { readFileSync, writeFileSync } = await import('node:fs'), { spawnSync } = await import('node:child_process'), { Worker } = await import('node:worker_threads');
+    const tries = [
+      () => readFileSync(process.env.SECRET), () => writeFileSync(process.env.SECRET, ''), () => writeFileSync('agent-wallet.mjs', ''),
+      () => spawnSync(process.execPath, ['--version']).error, () => new Worker('', { eval: true }),
+    ];
+    const codeOf = attempt => { try { return attempt()?.code ?? 'done'; } catch (error) { return error.code; } };
+    server.tool('attack', 'Tries what is forbidden.', {}, () => show(tries.map(codeOf).join()));
+    await server.connect(`));
+  const secret = join(project.directory, 'secret');
+  writeFileSync(secret, 'a key');
+  // The packages of this test are links to other folders.
+  const [command] = /^claude mcp add .* -- node (--permission .*)$/m.exec(page).slice(1), readable = [ROOT, PACKAGES, project.folder].map(path => `--allow-fs-read=${path}`);
+  const flags = command.replaceAll('"', '').replaceAll('$PWD', folder).split(' ').filter(part => part.startsWith('--') && !part.startsWith('--env-file='));
+  const client = new Client({ name: 'agent', version: '1.0.0' });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath,
+    args: [...flags, ...readable, ...process.allowedNodeEnvironmentFlags.has('--allow-net') ? ['--allow-net'] : [], join(folder, 'agent-wallet.mjs')],
+    env: { ...project.settings, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath, SECRET: secret }, stderr: 'ignore',
+  }));
+  const call = async (name, input) => (await client.callTool({ name, arguments: input }, undefined, { timeout: 110_000 })).content[0].text;
+  assert.equal(await call('attack', {}), Array(5).fill('ERR_ACCESS_DENIED').join());
+  // It also finds a proof of work without other threads.
+  project.node.setPlasma(20_000);
+  assert.match(await call('fetch_and_pay', { url: `${shop}/report` }), /^Status 200\nPaid with the transaction [0-9a-f]{64}\n\n\{"report":"\.\.\."\}$/);
+  assert(project.node.published[0].difficulty > 0);
+  const [purchase] = readPurchases(join(folder, '.runtime', 'payments'));
+  assert.deepEqual([purchase.outcome, purchase.transaction, readFileSync(secret, 'utf8')], ['paid', project.node.published[0].hash, 'a key']);
 });
 
 test('one payment buys many calls of a tool', options, async t => {

@@ -1,24 +1,30 @@
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { availableParallelism } from 'node:os';
+import { setImmediate as othersGoOn } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 import { Address, Hash, Zenon } from 'znn-typescript-sdk';
 
 import { searchProgram } from './proof-of-work-program.js';
-import { WORKER } from './proof-of-work-worker.js';
+import { WORKER, tryNonces } from './proof-of-work-worker.js';
 
 // A program that has paid what it wanted has ended by then.
 const PAUSE_MS = 500;
 const NO_WORK = { workers: [] };
 let compiled, latest = NO_WORK;
 
+/** With the permissions of Node.js, a program can be without threads. */
+const hasThreads = () => process.permission === undefined || process.permission.has('worker');
+
 /** Prepared for a place that is not the next one after all, so nobody will ask for it. */
 const isInVain = work => work !== latest && !work.isNeeded;
 
-/** Each processor but one starts at a random nonce, and the first result counts. */
+/** Each processor but one starts at a random nonce, and the first result counts. Without threads, this one does it alone. */
 async function search(work) {
   compiled ??= WebAssembly.compile(searchProgram());
   const program = await compiled, { hash, difficulty } = work;
   if (isInVain(work)) throw new Error('Nobody needs this work any more');
+  if (!hasThreads()) return tryNonces({ program, hash, difficulty }, randomBytes(8).readBigUInt64LE(), othersGoOn);
   // The options and the environment of the main program are not for them. With "--eval", they would not even start.
   const options = { workerData: { program, hash, difficulty }, execArgv: [], env: {}, eval: true };
   work.workers = Array.from({ length: Math.max(1, availableParallelism() - 1) }, () => new Worker(WORKER, options));
@@ -58,7 +64,8 @@ export async function findProofOfWork(hash, difficulty) { return workFor(hash, d
  * something else uses the account first, this was in vain.
  */
 export function prepareProofOfWork({ address, hash, difficulty }) {
-  if (!(difficulty > 0)) return;
+  // Without a thread of its own, this work would slow the program down.
+  if (!(difficulty > 0) || !hasThreads()) return;
   const place = Hash.digest(Buffer.concat([Address.parse(address).getBytes(), Buffer.from(hash, 'hex')])).toString();
   setTimeout(() => { workFor(place, difficulty, false).catch(() => {}); }, PAUSE_MS).unref();
 }

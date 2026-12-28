@@ -628,3 +628,15 @@ a bundler ended at its first payment. The thread now has its program inside, and
 two others could take it at the same moment, and on Windows a program could end with an error when another one gave
 its turn back. Neither could pay twice for one purchase, but a payment could be in vain. The file now changes hands safely, and [a
 test](../test/turn-file.test.mjs) lets eight programs fight for it while three of them crash.
+
+**Buyers and shops work behind the proxy of a network.** Companies and the places where agents run often let programs out
+only through a proxy. Node.js uses it for `fetch` with `NODE_USE_ENV_PROXY=1`, but the connection to the Zenon node went around
+it. It [now uses it too](OFFICIAL_X402_CLIENT.md#in-your-own-program), and a program that needs the setting says so.
+
+**No answer of a fast node gets lost.** If a node is close by, its answer can arrive before the system says that the question
+was sent. Such an answer was lost, and the program waited ten seconds for it and then gave up. This happened with a node
+on the same computer, a connection with TLS and Windows. [A test](../test/early-answers.test.mjs) now has every answer come early.
+
+**An agent's wallet can be locked into its folder.** With its permissions, Node.js forbids a program to read other files or to
+start programs. The wallet did not work that way, because it needed other threads and `fsync`. It now does without them
+there, and [the guide](AGENT_WALLET.md#lock-it-into-its-folder) has the command.

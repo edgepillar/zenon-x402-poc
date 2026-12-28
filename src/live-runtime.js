@@ -1,3 +1,5 @@
+import { globalAgent } from 'node:https';
+
 /**
  * Process-wide ownership for the znn-typescript-sdk singleton.
  *
@@ -274,6 +276,18 @@ function pricedAdvice(advice, { version, nextFusionPrice, nextWorkPrice }) {
 }
 
 /**
+ * The WebSocket client of the SDK waits for an answer only after `send` has confirmed the question. An answer that
+ * comes before that is lost. This confirms each question at once. If sending fails, the connection has ended.
+ */
+function confirmAtOnce(socket) {
+  const { send } = socket;
+  socket.send = (question, options, confirm) => {
+    confirm();
+    return Reflect.apply(send, socket, [question, options, () => {}]);
+  };
+}
+
+/**
  * An SDK client that shares nothing with others. It also fails at once when its connection
  * cannot open or ends, which the SDK does not notice. `lostConnection` then has the error, for
  * callers that see only that something failed.
@@ -288,7 +302,7 @@ function openSeparateClient({ Zenon }) {
         zenon.lostConnection = timeoutError('read', 'connection');
         reject(zenon.lostConnection);
       };
-      client._wsRpc2Client.on('error', end).on('close', end);
+      const rpc = client._wsRpc2Client.on('error', end).on('close', end).on('open', () => confirmAtOnce(rpc.socket));
     });
     lost.catch(() => {}); // Whoever waits for an answer sees it.
     client.sendRequest = async (...question) => {
@@ -316,8 +330,6 @@ function openSeparateClient({ Zenon }) {
  */
 export class SeparateSdkConnections {
   poisoned = false;
-  // A connection of the SDK reconnects forever, even after its owner has left.
-  socketOptions = Object.freeze({ reconnect: false });
   #free;
   #waiting = [];
 
@@ -326,6 +338,15 @@ export class SeparateSdkConnections {
   }
 
   connection(sdk) { return openSeparateClient(sdk); }
+
+  /**
+   * By itself, a connection of the SDK reconnects forever, even after its owner has left. With NODE_USE_ENV_PROXY,
+   * Node.js sends every request through the proxy of the environment, but a WebSocket needs the agent for that.
+   */
+  socketOptions(rpcUrl) {
+    const isThroughProxy = rpcUrl.startsWith('wss:') && globalAgent.options.proxyEnv !== undefined;
+    return { reconnect: false, ...isThroughProxy ? { agent: globalAgent } : {} };
+  }
 
   async withOwner(owner, work) {
     if (this.#free > 0) this.#free -= 1;

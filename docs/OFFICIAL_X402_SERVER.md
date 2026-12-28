@@ -183,6 +183,8 @@ shop is ready, [another page](SHOP_ON_A_SERVER.md) shows how to run it on a serv
   For a test wallet without an app, [one command](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet)
   does it.
 - **Time.** `maxTimeoutSeconds` can be 300 at most for an offer in ZNN.
+- **A proxy for the internet.** If your server reaches the internet only through the proxy in `HTTPS_PROXY`, start your
+  shop or the facilitator with `NODE_USE_ENV_PROXY=1`. Otherwise it cannot reach the Zenon node.
 - **People with a browser.** A browser cannot pay. `zenonPaywall` is the page that somebody sees who
   opens your address in one: what it costs, and that a program or an AI agent can buy it. Without it, the
   official server shows a note for you as the developer. The adapters for Hono, Fastify and Next.js take it in
