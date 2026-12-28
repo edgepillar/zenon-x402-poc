@@ -2,6 +2,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, s
 import { join, resolve } from 'node:path';
 
 import { writeToDisk } from './saved-file.js';
+import { foldersOf } from './several-accounts.js';
 
 const fileOf = folder => join(folder, 'purchases.jsonl');
 const CHUNK = 1 << 20, NEW_LINE = 10;
@@ -73,7 +74,7 @@ export function isPaid(folder, hash) {
 }
 
 /**
- * What a wallet has paid for, the oldest first. `folder` is the one of the wallet.
+ * What a wallet has paid for with all its accounts, the oldest first. `folder` is the one of the wallet.
  *
  * The `outcome` is `paid`, `refused` for the `reason` of the seller, or `open` as long as the
  * wallet does not know. A `paid` one with the reason `duplicate_settlement` was used, but its
@@ -82,6 +83,10 @@ export function isPaid(folder, hash) {
  */
 export function readPurchases(folder = resolve('.runtime', 'payments')) {
   if (!existsSync(folder)) return [];
+  return foldersOf(folder).flatMap(readAccount).sort((a, b) => (a.at < b.at ? -1 : 1));
+}
+
+function readAccount(folder) {
   const open = readdirSync(folder).filter(name => name.endsWith('.json')).map(name => join(folder, name)).flatMap(path => (
     parse(readFileSync(path, 'utf8')).map(payment => ({ at: statSync(path).mtime.toISOString(), payment }))
   ));
@@ -99,6 +104,5 @@ export function readPurchases(folder = resolve('.runtime', 'payments')) {
   });
   const purchases = [...open.map(show), ...readKept(folder).map(show).toArray().reverse()];
   // A program that stopped in between has left a line and the file.
-  return [...new Map(purchases.map(purchase => [purchase.transaction, purchase])).values()]
-    .sort((a, b) => (a.at < b.at ? -1 : 1));
+  return [...new Map(purchases.map(purchase => [purchase.transaction, purchase])).values()];
 }

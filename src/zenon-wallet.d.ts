@@ -14,6 +14,8 @@ export interface ZenonWalletOptions {
   /** The settings of the network, and the words of the wallet in `ZENON_MNEMONIC`. `process.env` by default. */
   environment?: Record<string, string | undefined>;
   accountIndex?: number;
+  /** So many accounts of the wallet pay at the same time, from `accountIndex` on. `ZENON_ACCOUNTS` or 1 by default. Each needs coins of its own. */
+  accounts?: number;
   /** Where the wallet keeps its payments. `.runtime/payments` by default. */
   folder?: string;
 }
@@ -31,8 +33,8 @@ export interface ZenonWallet {
   delivered(payment: PaymentPayload): Promise<boolean>;
   /** The reply to a payment that succeeded got lost. The next request uses the same payment again. */
   reopen(payment: PaymentPayload): void;
-  /** The same after a restart, for the last payment that succeeded at this address. */
-  reopenLast(url: string): void;
+  /** The same after a restart, for the last payment that succeeded at this address. Returns whether there is one. */
+  reopenLast(url: string): boolean;
 }
 
 /** Opens the wallet of a program that pays on its own. */

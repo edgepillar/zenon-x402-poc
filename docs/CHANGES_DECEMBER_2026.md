@@ -690,3 +690,7 @@ buyers paid at once, the last one waited two and a half minutes, and nobody else
 waits now gives its place to the next one. In the same trial, everybody had their reply after six seconds. Both ran on the
 practice network with a disk that answers in a millisecond; on a laptop whose disk needs ten, 100 buyers waited 18 seconds
 instead of 64. A facilitator for [the shops of several people](OFFICIAL_X402_SERVER.md#several-servers) takes a token for each of them.
+
+**A wallet can pay for several things at the same time.** An account makes one payment in each momentum. With
+`ZENON_ACCOUNTS=4`, [four accounts of the wallet](OFFICIAL_X402_CLIENT.md#pay-at-the-same-time) pay at once. They share the limits, and a
+payment without an outcome still stays with the account that made it. `examples/wallet.mjs share` gives them coins.

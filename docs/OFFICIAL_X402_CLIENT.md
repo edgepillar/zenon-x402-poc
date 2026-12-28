@@ -78,11 +78,12 @@ You can also [practice without coins](PRACTICE_NETWORK.md) first, on a network t
   is paid twice.
 - **Several requests at once.** Each gets its own payment, also if two have the same address
   and different contents. Each block of a Zenon account builds on the one before it, so the
-  wallet pays for one after the other.
+  wallet pays for one after the other, unless it has [several accounts](#pay-at-the-same-time).
 - **Several programs.** They can use the same wallet. If they start in the same folder, they take
   turns and share the limits. In different folders, two of them can sign at the same moment. The
   network then takes only one of the payments, and the other program pays anew. To pay at the same
-  time, give each program an account of its own with `accountIndex`.
+  time, give each program an account of its own with `accountIndex`, or let them share [several
+  accounts](#pay-at-the-same-time) in the same folder.
 - **Many requests.** Paying for every single request is slow. If the seller offers
   [credits](CREDITS.md), one payment buys many requests.
 - **Next.js.** The build of Next.js has to [leave this repository
@@ -90,6 +91,27 @@ You can also [practice without coins](PRACTICE_NETWORK.md) first, on a network t
   inside of a route.
 - **AI agents.** They can buy with [a wallet of their own](AGENT_WALLET.md), and pay for [the tools
   of an MCP server](PAID_MCP_TOOLS.md) in the same way.
+
+## Pay at the same time
+
+An account makes one payment in each momentum, so ten purchases take almost two minutes. The words of your wallet lead to
+more than one account, and all of them can pay at the same time. First give the others some coins. This sends 0.05 ZNN to each of the
+next three, and they receive it:
+
+```sh
+node --env-file=.env --env-file=wallet.env node_modules/zenon-x402-poc/examples/wallet.mjs share 4 0.05
+```
+
+Then put `ZENON_ACCOUNTS=4` into the settings of your program, or `accounts: 4` next to the `limits` of `createZenonFetch`.
+The [proxy](#from-other-languages) and the [wallet of an agent](AGENT_WALLET.md) understand the setting too.
+
+- **Limits.** They hold for all accounts together.
+- **Coins.** An account without enough coins is left out. `share` fills up whoever has less than you say, so use it again
+  from time to time.
+- **Lost replies.** The account that has paid for an address also answers for it. The other accounts have folders in
+  `.runtime/payments`, so do not lower the number while a payment is open.
+- **Plasma.** Fused QSR belongs to one account. The others need a proof of work for each payment.
+- **Privacy.** Everybody can see on the network that these accounts got their coins from the first one.
 
 ## What your program has bought
 

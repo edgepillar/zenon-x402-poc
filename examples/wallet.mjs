@@ -3,12 +3,14 @@
 //   node examples/wallet.mjs
 //   node examples/wallet.mjs create wallet.env
 //   node examples/wallet.mjs fuse 12
+//   node examples/wallet.mjs share 4 0.05
 //   node examples/wallet.mjs purchases
 //
 // The words of the wallet come from `ZENON_MNEMONIC`. The network is the public testnet,
 // unless `.env` names another one. `create` makes a new wallet and writes its words into a new
 // file for `node --env-file`. `fuse` locks QSR for the wallet, so that its payments need no proof
-// of work. See docs/PUBLIC_TESTNET_PAYMENT.md. If you sell for another token than ZNN, name it in
+// of work. `share` gives coins to the next accounts of the same wallet, here 0.05 ZNN to each of three, so that four
+// can pay at the same time. See docs/PUBLIC_TESTNET_PAYMENT.md. If you sell for another token than ZNN, name it in
 // `ZENON_ASSET`, and the command receives that one too. `purchases` lists what the programs in this folder
 // have paid for. The first and the last of these commands need no network.
 import { writeFileSync } from 'node:fs';
@@ -32,11 +34,13 @@ const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/', FAUCET = 'h
 const print = console.log.bind(console);
 console.log = () => {};
 
+const USAGE = 'Usage: node examples/wallet.mjs [create <file> | fuse <whole QSR, 10 or more> | share <accounts, 2 to 50> <ZNN for each> | purchases [<folder>]]';
+
 /** The network takes 10 QSR or more, and no fractions. */
 function readFuse([command, value, ...rest]) {
   if (command === undefined) return 0n;
   if (command !== 'fuse' || !/^[1-9]\d{1,8}$/.test(value) || rest.length > 0) {
-    throw new Error('Usage: node examples/wallet.mjs [create <file> | fuse <whole QSR, 10 or more> | purchases [<folder>]]');
+    throw new Error(USAGE);
   }
   return BigInt(value) * 100_000_000n;
 }
@@ -63,14 +67,40 @@ function showPurchases(folder) {
   if (sums.open.size > 0) print(`Open: ${show(sums.open)}. The next request to the same address uses this payment`);
 }
 
-async function showWallet(amount) {
+/** The account of the settings, and `count - 1` more of the same wallet. */
+async function openAccounts(count = 1) {
   loadDotEnv();
-  const env = publicTestnetSettings(process.env);
+  const env = publicTestnetSettings(process.env), first = Number(env.ZENON_ACCOUNT_INDEX ?? 0), asset = await resolveZenonAsset(env.ZENON_ASSET || 'ZNN');
   const { policy, chainProfile, rpcUrl = env.ZENON_RPC_URL } = selectOperatorTrustedExecutionPolicy(env);
-  const wallet = new ZenonTestWallet({
-    mnemonic: env.ZENON_MNEMONIC, accountIndex: Number(env.ZENON_ACCOUNT_INDEX ?? 0), policy, chainProfile, rpcUrl,
-    asset: await resolveZenonAsset(env.ZENON_ASSET || 'ZNN'),
-  });
+  return Array.from({ length: count }, (_, number) => new ZenonTestWallet({
+    mnemonic: env.ZENON_MNEMONIC, accountIndex: first + number, policy, chainProfile, rpcUrl, asset,
+  }));
+}
+
+/** Gives the next accounts what they lack. If this stops, the same command goes on. */
+async function shareCoins(count, value) {
+  const [, whole, part = ''] = /^(\d{1,8})(?:\.(\d{1,8}))?$/.exec(value) ?? [], accounts = Number(count);
+  const amount = whole === undefined ? 0n : BigInt(whole + part.padEnd(8, '0'));
+  if (!/^\d{1,2}$/.test(count) || accounts < 2 || accounts > 50 || amount === 0n) throw new Error(USAGE);
+  const [first, ...others] = await openAccounts(accounts), poor = [];
+  for (const account of others) {
+    const { balance, waiting } = await account.status(), coming = waiting.filter(({ coin }) => coin === 'ZNN').reduce((sum, transfer) => sum + transfer.amount, 0n);
+    if (balance.ZNN + coming < amount) poor.push(account.address);
+  }
+  const { balance: { ZNN } } = await first.status(), sum = amount * BigInt(poor.length);
+  if (ZNN < sum) throw new Error(`${first.address} has only ${showCoins(ZNN, 'ZNN')} and needs ${showCoins(sum, 'ZNN')}`);
+  if (poor.length > 0) print(`Sending ${showCoins(amount, 'ZNN')} to ${poor.length} of your own accounts. This can take a minute`);
+  await first.send(amount, ...poor);
+  for (const account of [first, ...others]) {
+    const { waiting } = await account.status();
+    await account.receive(...waiting.slice(0, AT_ONCE).map(({ hash }) => hash));
+    print(`${account.address}  ${showCoins((await account.status()).balance.ZNN, 'ZNN')}`);
+  }
+  print(`These ${accounts} accounts can pay at the same time, with ZENON_ACCOUNTS=${accounts} in the settings of your program`);
+}
+
+async function showWallet(amount) {
+  const [wallet] = await openAccounts();
   print(`Address: ${wallet.address}`);
 
   let status = await wallet.status();
@@ -104,6 +134,7 @@ try {
   const [command, path, ...rest] = process.argv.slice(2);
   if (command === 'purchases' && rest.length === 0) showPurchases(path);
   else if (command === 'create' && path !== undefined && rest.length === 0) createWallet(path);
+  else if (command === 'share' && path !== undefined && rest.length === 1) await shareCoins(path, rest[0]);
   else await showWallet(readFuse(process.argv.slice(2)));
 } catch (error) {
   console.error(`Stopped: ${explainFailure(error) ?? error.message}`);
