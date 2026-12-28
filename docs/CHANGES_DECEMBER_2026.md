@@ -709,3 +709,9 @@ sellers of credits, whose credits can be good for nothing. It found one who got 
 before it had a credit, and after its restart the seller said that nothing was left of the one that it had just sold. The
 program now believes that only if it has used the payment of an earlier start. The trial on the public testnet also lets [two accounts pay at the same time](PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) and gives one payment back. So
 far, both ran only on the synthetic node.
+
+**Buyers may cheat as they like.** Two more tests turn the last ones around. In [the first](../test/random-buyers.test.mjs), buyers show a
+payment to two copies of a shop at once, for other things and with parts of other payments, or sign two payments for one place in
+their account. In [the second](../test/random-credits.test.mjs), they use credits with other keys, old requests and changed ones, while the
+work of the shop fails now and then. Long runs of both found nothing. If one of the protections is taken away, they
+notice it at once.
