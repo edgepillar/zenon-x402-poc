@@ -52,7 +52,8 @@ function readPayment(path) {
  * folder take turns as well.
  *
  * `limits` says what the wallet may spend, as `SpendingLimits` describes. Without it, the
- * wallet pays whatever a seller asks. `onPaid` gets the block of each payment that succeeded.
+ * wallet pays whatever a seller asks. `spending` is the file for them, which several accounts can share. `onPaid`
+ * gets the block of each payment that succeeded.
  */
 export class StoredZenonPayments {
   #client;
@@ -66,11 +67,13 @@ export class StoredZenonPayments {
   // Payments with an outcome that could not be written down yet, with this outcome.
   #unwritten = new Map();
 
-  constructor(client, { folder = resolve('.runtime', 'payments'), limits, onPaid = () => {} } = {}) {
+  constructor(client, {
+    folder = resolve('.runtime', 'payments'), limits, spending = join(folder, 'spending.sqlite'), onPaid = () => {},
+  } = {}) {
     this.#client = client;
     this.#folder = folder;
     this.#onPaid = onPaid;
-    if (limits !== undefined) this.#limits = new SpendingLimits(limits, join(folder, 'spending.sqlite'));
+    if (limits !== undefined) this.#limits = new SpendingLimits(limits, spending);
     const capabilities = Object.getOwnPropertyDescriptor(client, 'paymentCapabilities');
     if (capabilities) Object.defineProperty(this, 'paymentCapabilities', capabilities);
   }
@@ -94,6 +97,21 @@ export class StoredZenonPayments {
   }
 
   #isInUse(path) { return performance.now() - (this.#inUse.get(path) ?? -Infinity) < WAIT_MS; }
+
+  /** True if an earlier request for this resource has ended, and its payment is still good for the next one. */
+  isWaiting(resource, offer) {
+    const { path, stored } = this.#find(resource, offer);
+    return stored !== null && !this.#isInUse(path);
+  }
+
+  /** True while the account cannot sign, because another payment is on its way or a program has its turn. */
+  isBusy() { return existsSync(join(this.#folder, 'turn')) || this.#hasPaymentOnItsWay(); }
+
+  #hasPaymentOnItsWay() {
+    const isOnItsWay = file => ageOf(file) < WAIT_MS && readPayment(file) !== null;
+    return existsSync(this.#folder)
+      && readdirSync(this.#folder).some(name => name.endsWith('.json') && isOnItsWay(join(this.#folder, name)));
+  }
 
   async createPaymentPayload(paymentRequired, accepted = paymentRequired.accepts[0]) {
     await this.#writeOutcomes();
@@ -169,11 +187,7 @@ export class StoredZenonPayments {
    * also on another computer or in another container.
    */
   async #takeTurn(path) {
-    const turn = join(this.#folder, 'turn');
-    const isRecent = file => ageOf(file) < WAIT_MS;
-    const isWaiting = file => isRecent(file) && readPayment(file) !== null;
-    const isFree = () => !this.#isInUse(path)
-      && !readdirSync(this.#folder).some(name => name.endsWith('.json') && isWaiting(join(this.#folder, name)));
+    const turn = join(this.#folder, 'turn'), isFree = () => !this.#isInUse(path) && !this.#hasPaymentOnItsWay();
     for (;;) {
       await this.#writeOutcomes();
       if (tryTurn(turn, WAIT_MS)) {
@@ -286,9 +300,10 @@ export class StoredZenonPayments {
     utimesSync(path, 0, 0);
   }
 
-  /** The same after a restart, for the last payment that succeeded at this address, if there is one. */
+  /** The same after a restart, for the last payment that succeeded at this address. Returns whether there is one. */
   reopenLast(url) {
     const payment = findPaid(this.#folder, url);
     if (payment !== undefined) this.reopen(payment);
+    return payment !== undefined;
   }
 }

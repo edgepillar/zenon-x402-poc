@@ -123,6 +123,15 @@ export class ZenonTestWallet {
     if (last !== null) await this.#untilIncluded(last);
   }
 
+  /** Sends ZNN to other accounts, with a block for each. They have to receive it. */
+  async send(amount, ...addresses) {
+    let last = null;
+    for (const address of addresses) {
+      last = await this.#publish(() => sdk.AccountBlockTemplate.send(sdk.Address.parse(address), sdk.TokenStandard.parse(COINS.ZNN), amount));
+    }
+    if (last !== null) await this.#untilIncluded(last);
+  }
+
   /** Locks QSR for this wallet. Its blocks then need less proof of work, or none. */
   async fuse(amount) {
     const address = this.#keyPair.getAddress(), { fused } = await this.status();

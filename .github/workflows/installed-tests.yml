@@ -123,6 +123,7 @@ jobs:
           test/proof-of-work.test.mjs
           test/scheme-exact-zenon-draft.test.mjs
           test/settings-command.test.mjs
+          test/several-accounts.test.mjs
           test/several-copies.test.mjs
           test/shared-database.test.mjs
           test/shared-wallet.test.mjs
