@@ -632,3 +632,7 @@ test](../test/turn-file.test.mjs) lets eight programs fight for it while three o
 **Buyers and shops work behind the proxy of a network.** Companies and the places where agents run often let programs out
 only through a proxy. Node.js uses it for `fetch` with `NODE_USE_ENV_PROXY=1`, but the connection to the Zenon node went around
 it. It [now uses it too](OFFICIAL_X402_CLIENT.md#in-your-own-program), and a program that needs the setting says so.
+
+**No answer of a fast node gets lost.** If a node is close by, its answer can arrive before the system says that the question
+was sent. Such an answer was lost, and the program waited ten seconds for it and then gave up. This happened with a node
+on the same computer, a connection with TLS and Windows. [A test](../test/early-answers.test.mjs) now has every answer come early.

@@ -2673,8 +2673,8 @@
     },
     {
       "path": "src/live-runtime.js",
-      "bytes": 13998,
-      "sha256": "ad7e729f4a9304ca8846db3facd1cb34c4efab04a45e0cf998de351e7e84ef76",
+      "bytes": 14493,
+      "sha256": "e0a505fa6a595707af193ec9df06108ebf23791365b8ad98458b90186609ce93",
       "format": "module"
     },
     {

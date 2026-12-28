@@ -10,6 +10,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
+import { once } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { request } from 'node:https';
@@ -258,8 +259,11 @@ if (isBun) test('the wallet of an agent and a shop run as one file each', option
     copyFileSync(join(project.folder, name), join(folder, name));
     return { folder, command: join(folder, name) };
   };
-  const { folder: cwd, command: sell } = place('shop'), seller = spawn(sell, { cwd, env: { ...project.settings, PORT: String(port) }, stdio: 'ignore' });
+  const { folder: cwd, command: sell } = place('shop'), seller = spawn(sell, { cwd, env: { ...project.settings, PORT: String(port) }, stdio: ['ignore', 'pipe', 'ignore'] });
   t.after(() => seller.kill());
+  // Its first line says that it sells.
+  await once(seller.stdout, 'data');
+  seller.stdout.resume();
   const address = await startTlsProxy(t, project.tls, port), { folder, command } = place('agent-wallet');
   const client = new Client({ name: 'agent', version: '1.0.0' });
   t.after(() => client.close());

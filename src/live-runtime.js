@@ -276,6 +276,18 @@ function pricedAdvice(advice, { version, nextFusionPrice, nextWorkPrice }) {
 }
 
 /**
+ * The WebSocket client of the SDK waits for an answer only after `send` has confirmed the question. An answer that
+ * comes before that is lost. This confirms each question at once. If sending fails, the connection has ended.
+ */
+function confirmAtOnce(socket) {
+  const { send } = socket;
+  socket.send = (question, options, confirm) => {
+    confirm();
+    return Reflect.apply(send, socket, [question, options, () => {}]);
+  };
+}
+
+/**
  * An SDK client that shares nothing with others. It also fails at once when its connection
  * cannot open or ends, which the SDK does not notice. `lostConnection` then has the error, for
  * callers that see only that something failed.
@@ -290,7 +302,7 @@ function openSeparateClient({ Zenon }) {
         zenon.lostConnection = timeoutError('read', 'connection');
         reject(zenon.lostConnection);
       };
-      client._wsRpc2Client.on('error', end).on('close', end);
+      const rpc = client._wsRpc2Client.on('error', end).on('close', end).on('open', () => confirmAtOnce(rpc.socket));
     });
     lost.catch(() => {}); // Whoever waits for an answer sees it.
     client.sendRequest = async (...question) => {
