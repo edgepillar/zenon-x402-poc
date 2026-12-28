@@ -17,7 +17,6 @@ const NETWORK = 'zenon:testnet';
 const PAUSE_MS = 3_000;
 const PATIENCE_MS = 10 * 60_000;
 const NODE_MS = 60_000; // For a seller who does not answer, or whose node or facilitator does not.
-const PRICES = 3; // So many offers it takes, if each has changed before the payment for it arrives.
 const NO_ANSWER = ['unexpected_settle_error', 'unexpected_verify_error'];
 
 /**
@@ -83,9 +82,9 @@ function requestTo(shop, request) {
  * address then uses the same payment, in case the seller has kept the reply.
  *
  * If something else has used the wallet meanwhile, another block has taken the place of the
- * payment, which then never costs anything. In this case this pays anew. It also does that if the seller has changed
- * its offer meanwhile, for example with the rate of a coin. The new payment takes the place of the old one in the
- * account. If the seller uses the old one after all, this gives up, so it gets no more than one of them.
+ * payment, which then never costs anything. In this case this pays anew. It also does that once if the seller has
+ * changed its offer meanwhile, for example with the rate of a coin. The new payment takes the place of the old one in
+ * the account. If the seller uses the old one after all, this gives up, so it gets no more than one of them.
  */
 export function createZenonFetch(options) { return createFetchFor(openZenonWallet(options), options.limits); }
 
@@ -118,9 +117,10 @@ export function createFetchFor(wallet, limits) {
   /**
    * `signal` is the one of the caller. That of a `Request` only follows it, and Node.js forgets to do that
    * once nobody needs the request any more. A caller would then wait for ever for a reply that stopped.
-   * `earlier` are the payments of this call for offers that have changed.
+   * `earlier` is the payment of this call for an offer that has changed. There is one at most: a third payment could
+   * come after the first one in the account, if the seller has used that instead of the second.
    */
-  async function buy(request, signal, end, earlier = []) {
+  async function buy(request, signal, end, earlier) {
     const unpaid = await fetch(request.clone(), { signal });
     if (unpaid.status !== 402 || !unpaid.headers.has('PAYMENT-REQUIRED')) return unpaid;
     let challenge;
@@ -129,7 +129,7 @@ export function createFetchFor(wallet, limits) {
       throw error;
     }
     // The wallet knows an open payment by the address in its offer. For another one, it would not look for it.
-    if (earlier.some(({ resource }) => resource.url !== challenge.resource?.url)) return unpaid;
+    if (earlier !== undefined && earlier.resource.url !== challenge.resource?.url) return unpaid;
     discard(unpaid);
     assertOfferFor(unpaid.url, challenge.resource);
     const direct = requestTo(unpaid, request);
@@ -157,12 +157,12 @@ export function createFetchFor(wallet, limits) {
         const isOpen = reason === 'settlement_pending' || (isUnclear && performance.now() < from + NODE_MS);
         const isPaid = settleResponse?.success === true || (settleResponse === undefined && reply.ok && await wallet.delivered(payment));
         if (isPaid) return watchReply(reply, () => wallet.reopen(payment));
-        if (settleResponse === undefined && earlier.length + 1 < PRICES && !isLate && hasChanged(reply, payment)) {
+        if (settleResponse === undefined && earlier === undefined && !isLate && hasChanged(reply, payment)) {
           discard(reply);
-          return buy(request, signal, deadline, [...earlier, payment]);
+          return buy(request, signal, deadline, payment);
         }
         // A seller who has asked for another payment first may have used the earlier one.
-        if (isLate || (isReplaced ? earlier.length > 0 : !isOpen)) return reply;
+        if (isLate || (isReplaced ? earlier !== undefined : !isOpen)) return reply;
         discard(reply);
         if (isReplaced) return buy(request, signal, deadline);
       }

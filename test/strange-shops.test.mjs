@@ -92,7 +92,7 @@ test('no shop confuses a buyer, whatever it answers', { timeout: 120_000 }, asyn
         }
       };
       await check('ours', createFetchFor(wallet, { [asset]: {} })(url));
-      assert(signed <= 1 + replaced.size + renewed && renewed <= 2, `${where}: ${signed} payments, ${renewed} in the place of another one`);
+      assert(signed <= 1 + replaced.size + renewed && renewed <= 1, `${where}: ${signed} payments, ${renewed} in the place of another one`);
       mostRenewed = Math.max(mostRenewed, renewed);
       assert(performance.now() - from < LONGEST_MS, `${where}: too long`);
       const headers = { 'PAYMENT-SIGNATURE': Buffer.from(JSON.stringify({ accepted })).toString('base64') };
