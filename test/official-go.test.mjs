@@ -8,6 +8,7 @@ import { randomInt } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import test from 'node:test';
 
 import { assertOwnPage } from '../test-support/browser.mjs';
@@ -58,15 +59,19 @@ test('a shop with the official Go package sells for ZNN', {
   function start() {
     const { status, stderr } = go(folder, 'build', '-o', 'shop', '.');
     assert.equal(status, 0, stderr);
-    const shop = spawn('./shop', { cwd: folder, stdio: 'inherit' });
+    const shop = spawn('./shop', { cwd: folder, stdio: ['ignore', 'inherit', 'pipe'] });
+    shop.stderr.pipe(process.stderr, { end: false });
     t.after(() => shop.kill());
     return shop;
   }
-  const facilitator = lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT });
-  await facilitator.ready('x402 facilitator listening');
   // The digest of the payment covers the texts of the offer, so Go and JavaScript have to agree on them.
   writeFileSync(join(folder, 'main.go'), programs[1].replace('{Accepts:', `{Description: ${JSON.stringify(UNUSUAL_TEXT)}, ${ownPage()}, Accepts:`));
-  const shop = start();
+  // After a new start of the computer, the shop can be there before its facilitator. It must not make offers that nobody can pay.
+  const shop = start(), waiting = createInterface(shop.stderr), [line] = await once(waiting, 'line');
+  assert.match(line, /Waiting for the facilitator: .*connection refused/);
+  await assert.rejects(fetch(`https://127.0.0.1:${PORT}/report`), ({ cause }) => cause.code === 'ECONNREFUSED');
+  const facilitator = lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT });
+  await facilitator.ready('x402 facilitator listening');
   await buyReport(lab, `https://127.0.0.1:${PORT}/report?city=Z%C3%BCrich&tag=a%26b`, PRICE);
 
   await assertNothingIsFree(lab, Number(PORT));
