@@ -1,5 +1,6 @@
 // Programs that complete the ones of the pages. The tests run them on a synthetic network, and
 // scripts/try-public-testnet.mjs on the public testnet.
+const SOURCE = new URL('../src/', import.meta.url).href;
 
 /** Starts the Express shop of a page with HTTPS. */
 export const LISTEN = `
@@ -81,4 +82,24 @@ const options = { timeout: 240_000 }, { content, isError } = await client.callTo
 await client.close();
 if (isError) throw new Error(content[0].text);
 console.log(content[0].text);
+`;
+
+/** A buyer who gets an offer, writes another `rate` into the file of the shop, and pays when the shop has a new offer. */
+export const lateBuyer = (url, rate) => `
+import { writeFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { readOffer } from '${SOURCE}x402-headers.js';
+import { encodeB64Json } from '${SOURCE}x402-wire.js';
+import { openZenonWallet } from '${SOURCE}zenon-wallet.js';
+
+const url = '${url}', ask = async () => readOffer(await fetch(url)), prices = ({ accepts }) => accepts.map(({ amount }) => amount).join();
+const offer = await ask(), payment = await openZenonWallet({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: {} } }).createPaymentPayload(offer);
+writeFileSync('rate.txt', '${rate}');
+let next = offer;
+while (prices(next) === prices(offer)) {
+  await sleep(100);
+  next = await ask();
+}
+const reply = await fetch(url, { headers: { 'PAYMENT-SIGNATURE': encodeB64Json(payment) } });
+console.log(prices(offer), prices(next), reply.status, (await reply.json()).report);
 `;

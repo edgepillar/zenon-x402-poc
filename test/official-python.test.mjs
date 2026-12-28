@@ -2,6 +2,7 @@
 // of its own. The first lines of test-support/official-python/requirements.txt install it.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomInt } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { get } from 'node:https';
@@ -12,13 +13,15 @@ import { pathToFileURL } from 'node:url';
 
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
+import { PRICES, cheatShopAt } from '../test-support/cheating-buyers.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { ROOT, createLab, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
+import { lateBuyer } from '../test-support/programs.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 
 const FOLDER = join(ROOT, 'test-support', 'official-python'), PYTHON = join(FOLDER, '.venv', 'bin', 'python');
-const PAGE = 'PYTHON_X402_SERVER.md', PRICE = '100000';
+const PAGE = 'PYTHON_X402_SERVER.md', PRICE = '100000', STEPS = Number(process.env.TRIAL_STEPS ?? 100);
 /** What the page says about people with a browser. */
 const ownPage = () => /`("custom_paywall_html": .*)`/.exec(readFileSync(join(ROOT, 'docs', PAGE), 'utf8'))[1];
 const SHOPS = {
@@ -199,20 +202,31 @@ def quote():
   await buyReport(lab, `https://127.0.0.1:${PORT}/report?words=-1`, '100000');
 
   // This buyer gets its offer before the rate changes, and pays after that.
-  writeFileSync(join(folder, 'buyer.mjs'), `
-    import { writeFileSync } from 'node:fs';
-    import { setTimeout as sleep } from 'node:timers/promises';
-    import { readOffer } from '${pathToFileURL(ROOT).href}src/x402-headers.js';
-    import { encodeB64Json } from '${pathToFileURL(ROOT).href}src/x402-wire.js';
-    import { openZenonWallet } from '${pathToFileURL(ROOT).href}src/zenon-wallet.js';
-    const url = 'https://127.0.0.1:${PORT}/quote', ask = async () => readOffer(await fetch(url)), offer = await ask(), prices = ({ accepts }) => accepts.map(({ amount }) => amount).join();
-    const payment = await openZenonWallet({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: {} } }).createPaymentPayload(offer);
-    writeFileSync('rate.txt', '1');
-    let next = offer;
-    while (prices(next) === prices(offer)) { await sleep(100); next = await ask(); }
-    const reply = await fetch(url, { headers: { 'PAYMENT-SIGNATURE': encodeB64Json(payment) } });
-    console.log(prices(offer), prices(next), reply.status, (await reply.json()).report);`);
+  writeFileSync(join(folder, 'buyer.mjs'), lateBuyer(`https://127.0.0.1:${PORT}/quote`, '1'));
   const output = await lab.start(join(folder, 'buyer.mjs'), [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath }, folder).output();
   assert.equal(output.at(-1), '2000000,2000000 1000000,2000000 200 ...');
   assert.equal(lab.node.published.at(-1).amount, '2000000');
+});
+
+for (const [index, [name, [certificate, key, ...command]]] of Object.entries(SHOPS).entries()) test(`no buyer gets more from a ${name} shop than they have paid for`, {
+  timeout: 300_000, skip: existsSync(PYTHON) ? false : 'The official Python package is not installed',
+}, async t => {
+  const lab = await createLab(t), [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), folder = join(lab.directory, 'cheated');
+  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
+  mkdirSync(folder);
+  const programs = programsOf(PAGE, [['127.0.0.1:8403', `127.0.0.1:${FACILITATOR_PORT}`], ['z1...', PAYEE]], 'python'), route = /    "GET \/report": \{[\s\S]*?\n    \},\n/;
+  writeFileSync(join(folder, 'zenon_x402.py'), programs[0]);
+  const [known] = route.exec(programs[index + 1]), paths = Object.entries(PRICES);
+  const routes = paths.map(([path, price]) => known.replace('/report', path).replace(`"${PRICE}"`, `"${price}"`).replace('60', '5')).join('');
+  const handlers = paths.map(([path]) => `
+@app.get("${path}")
+def ${path.slice(1)}():
+    return {"report": "${path}"}
+`);
+  writeFileSync(join(folder, 'shop.py'), programs[index + 1].replace(route, routes) + handlers.join(''));
+  const shop = spawn(PYTHON, ['-m', ...command, '--port', PORT, certificate, lab.certPath, key, lab.server.TLS_KEY_FILE], { cwd: folder, stdio: 'ignore' });
+  t.after(() => shop.kill());
+  const counts = await cheatShopAt(`https://127.0.0.1:${PORT}`, lab, { seed: randomInt(2 ** 31), steps: STEPS });
+  t.diagnostic(JSON.stringify(counts));
+  assert(counts.delivered > 0);
 });
