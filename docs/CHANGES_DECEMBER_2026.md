@@ -755,3 +755,13 @@ such a shop, copy this file again and put `WaitFor` around the facilitator in `m
 **The guides for agents install `zod` 4.** Version 3 has a [known problem](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5): large lists can
 use up the memory of a program. The package for MCP checks each message with the `zod` of your project, also those of strangers. If you
 followed [the wallet of an agent](AGENT_WALLET.md) or [paid tools](PAID_MCP_TOOLS.md), run `npm install zod@4`. The programs stay the same.
+
+**A limit for 24 hours counts every payment.** A wallet wrote down what it spent only if it had such a limit. So a program without one could
+spend money that another program in the same folder did not see, and whoever set the limit later began at zero. Now each payment counts.
+What an older version has spent without a limit for 24 hours is still missing on the first day.
+
+**How to get a new version.** [This part](SHOP_ON_A_SERVER.md#a-new-version-of-this-package) has the command, and says what stays.
+
+**Files of another user.** Somebody who once starts a program with `sudo` or in a container gets files that the next start may not write.
+The commands then stopped with a stack trace. They now name the file and say what helps. Nothing is paid in this state, and a payment that a
+shop could not write down goes on as soon as it can.

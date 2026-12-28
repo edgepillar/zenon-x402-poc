@@ -38,6 +38,13 @@ function nothingAnswers({ address, port, errors: [first] = [] }) {
   return `Nothing answers at ${place}:${port}. ${isHere ? 'Start that program first' : 'Check the address, or try again later'}`;
 }
 
+/** Without the path, a file of the program is meant. SQLite never names it. */
+function noAccess({ path, port, syscall }) {
+  if (syscall === 'listen') return `This user may not use the port ${port}. Choose one above 1023`;
+  return `This user may not read or write ${path ?? 'a file of this program'}. Perhaps a start with sudo or in a container has made it. `
+    + 'Then make this user its owner again';
+}
+
 const byCode = list => new Map(list.flatMap(([sentence, codes]) => codes.map(code => [code, sentence])));
 const say = (sentence, error) => (typeof sentence === 'string' ? sentence : sentence(error));
 
@@ -82,8 +89,9 @@ const SENTENCES = new Map([...UNREACHABLE, ...byCode([
   ]],
   [BEHIND, ['node_behind_payment', 'node_not_synchronized']],
   ['The network is busy, and its price for Plasma has just risen. Try again in a minute', ['insufficient_plasma']],
-  // The second one is the message of SQLite.
+  // The words are messages of SQLite.
   [DISK, ['ENOSPC', 'database or disk is full']],
+  [noAccess, ['EACCES', 'EPERM', 'EROFS', 'unable to open database file', 'attempt to write a readonly database']],
   [JOURNAL, ['journal_write_failed', 'journal_marker_write_failed', 'journal_directory_sync_failed', 'journal_directory_unavailable']],
   [WALLET, ['mnemonic_not_configured', 'mnemonic_invalid']],
   ['The wallet does not have enough coins. docs/PUBLIC_TESTNET_PAYMENT.md shows how to get some for free', [

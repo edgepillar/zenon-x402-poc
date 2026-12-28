@@ -18,7 +18,8 @@ function refuse(message) {
  * A payment counts from before its signature. While it has no outcome, it has a file and
  * counts for as long as that exists. After that it counts for one more day, even if the
  * seller refused it: a dishonest seller could still send it to the network. Programs that
- * use the same database share the limits.
+ * use the same database share the limits. What a program without a limit for the day spends
+ * counts for the others, and for a limit that somebody sets later.
  */
 export class SpendingLimits {
   #limits;
@@ -61,7 +62,6 @@ export class SpendingLimits {
     if (!/^[1-9]\d*$/.test(amount)) refuse(`The price ${amount} is not an amount that somebody can pay`);
     const { payment, day } = this.#limits.get(asset), price = BigInt(amount);
     if (payment !== undefined && price > BigInt(payment)) refuse(`The price is ${amount}, but one payment may cost at most ${payment}`);
-    if (day === undefined) return null;
     const { inTransaction } = await import('./shared-database.js'), database = await this.#open(), now = Date.now();
     for (const { id, file } of database.prepare('SELECT id, file FROM reservations WHERE until = ?').all(OPEN)) {
       // Somebody has deleted it. It may still have been paid.
@@ -69,10 +69,12 @@ export class SpendingLimits {
     }
     return inTransaction(database, () => {
       database.prepare('DELETE FROM reservations WHERE until <= ?').run(now);
-      const spent = database.prepare('SELECT amount FROM reservations WHERE asset = ?').all(asset)
-        .reduce((sum, { amount }) => sum + BigInt(amount), 0n);
-      if (spent + price > BigInt(day)) {
-        refuse(`The price is ${amount}, and ${spent} of the ${day} for 24 hours are already spent or reserved`);
+      if (day !== undefined) {
+        const spent = database.prepare('SELECT amount FROM reservations WHERE asset = ?').all(asset)
+          .reduce((sum, { amount }) => sum + BigInt(amount), 0n);
+        if (spent + price > BigInt(day)) {
+          refuse(`The price is ${amount}, and ${spent} of the ${day} for 24 hours are already spent or reserved`);
+        }
       }
       const { lastInsertRowid } = database.prepare('INSERT INTO reservations (asset, amount, until) VALUES (?, ?, ?)')
         .run(asset, amount, now + DAY_MS);

@@ -42,9 +42,10 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
 - **Limits.** The wallet never spends more than `limits` allows, in atomic units: here
   0.001 ZNN for one payment and 0.01 ZNN in 24 hours. It refuses every token without an
   entry. A payment that the seller refused counts too, because the seller could still send
-  it to the network. Programs that start in the same folder share the limits. The wallet remembers what
-  it has spent in `.runtime/payments` below this folder. Without these files, for example in a new
-  container without a volume, the limits start again.
+  it to the network. Programs that start in the same folder share the limits, and what one without a
+  limit for 24 hours spends counts for the others. The wallet remembers what it has spent in
+  `.runtime/payments` below this folder. Without these files, for example in a new container without a
+  volume, the limits start again.
 - **Too few coins.** The call then fails with the code `insufficient_payer_balance`, before the
   wallet signs anything.
 - **Several offers.** If a shop also takes other coins, such as USDC, the wallet chooses the

@@ -9,7 +9,9 @@ const PATIENCE_MS = 10_000, BUSY = 5;
  * same file, as the copies of a program do if they start together. This tries again then.
  */
 export function openSharedDatabase(path, tables) {
-  const database = new DatabaseSync(path, { timeout: PATIENCE_MS }), end = Date.now() + PATIENCE_MS;
+  const fail = error => { throw Object.assign(error, { path }); }, end = Date.now() + PATIENCE_MS;
+  let database;
+  try { database = new DatabaseSync(path, { timeout: PATIENCE_MS }); } catch (error) { fail(error); }
   for (;;) {
     try {
       database.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; ${tables}`);
@@ -17,7 +19,7 @@ export function openSharedDatabase(path, tables) {
     } catch (error) {
       if ((error.errcode & 0xff) === BUSY && Date.now() < end) continue;
       database.close();
-      throw error;
+      fail(error);
     }
   }
 }

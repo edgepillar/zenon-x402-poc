@@ -41,9 +41,10 @@ test('a payment goes back to its buyer once', { timeout: 120_000 }, async t => {
   };
   const payment = await buy('a'), another = await buy('b');
   // The network runs in this process, so this one must not stand still. A failure has the same two texts.
-  const run = async (folder, script, args = [], env = {}) => {
+  // It also needs the same time zone, because the list of sales has days.
+  const { PATH, TZ } = process.env, run = async (folder, script, args = [], env = {}) => {
     const { stdout, stderr } = await promisify(execFile)(process.execPath, ['--no-warnings', join(ROOT, 'examples', script), ...args], {
-      cwd: join(directory, folder), env: { PATH: process.env.PATH, ...settings, ZENON_ACCOUNT_INDEX: '1', ...env },
+      cwd: join(directory, folder), env: { PATH, ...TZ === undefined ? {} : { TZ }, ...settings, ZENON_ACCOUNT_INDEX: '1', ...env },
     }).catch(error => error);
     return stderr + stdout;
   };
