@@ -63,6 +63,21 @@ test('a payment without an outcome is used again after a restart, whichever acco
   assert.equal(node.published.length, 3);
 });
 
+test('the next payment takes the place of a refused one', options, async t => {
+  const shop = await openShop(t), { node, settle } = shop, wallet = openAccounts(shop);
+  const [first, refused] = await Promise.all(['a', 'b'].map(name => wallet.createPaymentPayload(offerFor(name))));
+  await wallet.finish(refused, { success: false, errorReason: 'invalid_payload' });
+  await wallet.finish(first, await settle(first));
+  // Every account is free. Its seller could still send the refused payment to the network.
+  const next = await wallet.createPaymentPayload(offerFor('c'));
+  assert.equal(payerOf(next), payerOf(refused));
+  assert.equal((await settle(next)).success, true);
+  assert.equal((await settle(refused)).success, false);
+  await wallet.finish(next, { success: true });
+  assert.equal(payerOf(await wallet.createPaymentPayload(offerFor('d'))), addressOf(0));
+  assert.equal(node.published.length, 2);
+});
+
 test('the accounts share the limit of the day', options, async t => {
   const shop = await openShop(t), wallet = openAccounts(shop, { day: '2' });
   const outcomes = await Promise.allSettled(['a', 'b', 'c'].map(name => wallet.createPaymentPayload(offerFor(name))));

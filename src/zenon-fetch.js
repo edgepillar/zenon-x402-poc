@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { sha256Hex } from './canonical.js';
@@ -81,7 +82,9 @@ function requestTo(shop, request) {
  * address then uses the same payment, in case the seller has kept the reply.
  *
  * If something else has used the wallet meanwhile, another block has taken the place of the
- * payment, which then never costs anything. In this case this pays anew.
+ * payment, which then never costs anything. In this case this pays anew. It also does that once if the seller has
+ * changed its offer meanwhile, for example with the rate of a coin. The new payment takes the place of the old one in
+ * the account. If the seller uses the old one after all, this gives up, so it gets no more than one of them.
  */
 export function createZenonFetch(options) { return createFetchFor(openZenonWallet(options), options.limits); }
 
@@ -100,14 +103,34 @@ export function createFetchFor(wallet, limits) {
   }
 
   /**
+   * The seller has no such offer any more, and says nothing about the payment. The wallet has to keep the payment
+   * as an open one: it then asks the network before it signs another one in its place. A seller who says that the payment
+   * was used could otherwise get a second one.
+   */
+  function hasChanged({ status, headers }, payment) {
+    if (status !== 402 || wallet.unfinished(payment) === null) return false;
+    try {
+      return !client.getPaymentRequiredResponse(name => headers.get(name)).accepts.some(offer => isDeepStrictEqual(offer, payment.accepted));
+    } catch { return false; }
+  }
+
+  /**
    * `signal` is the one of the caller. That of a `Request` only follows it, and Node.js forgets to do that
    * once nobody needs the request any more. A caller would then wait for ever for a reply that stopped.
+   * `earlier` is the payment of this call for an offer that has changed. There is one at most: a third payment could
+   * come after the first one in the account, if the seller has used that instead of the second.
    */
-  async function buy(request, signal, end) {
+  async function buy(request, signal, end, earlier) {
     const unpaid = await fetch(request.clone(), { signal });
     if (unpaid.status !== 402 || !unpaid.headers.has('PAYMENT-REQUIRED')) return unpaid;
+    let challenge;
+    try { challenge = readOffer(unpaid); } catch (error) {
+      discard(unpaid);
+      throw error;
+    }
+    // The wallet knows an open payment by the address in its offer. For another one, it would not look for it.
+    if (earlier !== undefined && earlier.resource.url !== challenge.resource?.url) return unpaid;
     discard(unpaid);
-    const challenge = readOffer(unpaid);
     assertOfferFor(unpaid.url, challenge.resource);
     const direct = requestTo(unpaid, request);
     // The next request to this address can use a payment that comes too late for this one.
@@ -134,7 +157,12 @@ export function createFetchFor(wallet, limits) {
         const isOpen = reason === 'settlement_pending' || (isUnclear && performance.now() < from + NODE_MS);
         const isPaid = settleResponse?.success === true || (settleResponse === undefined && reply.ok && await wallet.delivered(payment));
         if (isPaid) return watchReply(reply, () => wallet.reopen(payment));
-        if (isLate || !(isReplaced || isOpen)) return reply;
+        if (settleResponse === undefined && earlier === undefined && !isLate && hasChanged(reply, payment)) {
+          discard(reply);
+          return buy(request, signal, deadline, payment);
+        }
+        // A seller who has asked for another payment first may have used the earlier one.
+        if (isLate || (isReplaced ? earlier !== undefined : !isOpen)) return reply;
         discard(reply);
         if (isReplaced) return buy(request, signal, deadline);
       }

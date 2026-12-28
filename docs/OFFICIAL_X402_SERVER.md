@@ -213,6 +213,44 @@ app.get('/report', async context => {
 });
 ```
 
+### Changing prices
+
+A price can depend on the request. Write a function instead of it, here for a text that costs 0.000001 ZNN for each letter.
+Give all paid routes of your shop to one call of `paymentMiddleware`:
+
+```js
+app.use(express.text());
+app.use(paymentMiddleware({
+  'POST /translation': {
+    accepts: {
+      scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60,
+      price: ({ adapter }) => ({ amount: String(100 * (String(adapter.getBody() ?? '').length || 1)), asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' }),
+    },
+  },
+}, server));
+```
+
+The server asks for the price again when the payment arrives. So a buyer who then sends a longer text gets a new offer and no
+translation.
+
+A buyer needs some seconds between your offer and the payment. If the price follows a rate, it can change just then. The buyer
+of this repository takes the new offer once, within its limits, but others only get an error. So also accept the
+price from before the last change. This sells for one cent, with a rate from a source of your choice:
+
+```js
+const readRate = async () => 0.5; // Dollars for one ZNN, from a source that you trust.
+let rates = [await readRate()];
+setInterval(async () => {
+  try { rates = [await readRate(), rates[0]]; } catch { /* The last rate stays. */ }
+}, 5 * 60_000).unref();
+
+const ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx', inZnn = (dollars, rate) => ({ amount: String(Math.ceil(dollars / rate * 1e8)), asset: ZNN });
+const offer = { scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60 };
+app.use(paymentMiddleware({
+  'GET /quote': { accepts: [{ ...offer, price: () => inZnn(0.01, rates[0]) }, { ...offer, price: () => inZnn(0.01, rates.at(-1)) }] },
+}, server));
+```
+
 ### Replies in parts
 
 A text that an AI model writes comes part by part, and a large file should not fill the memory of your shop. The official
@@ -365,6 +403,19 @@ address that was paid for and the transaction. A program gets the same list from
 On Zenon, money waits until its recipient receives it. `examples/wallet.mjs` does that with
 the words of the wallet that your shop is paid to, and shows its balance. The shop itself never
 needs these words.
+
+### Give money back
+
+Nobody can take a payment back from the network. If you could not deliver, send the money back yourself. This takes the transaction from
+the list above, and the words of the wallet that your shop is paid to:
+
+```sh
+node --env-file=.env --env-file=wallet.env node_modules/zenon-x402-poc/examples/wallet.mjs refund 0283ee71...
+```
+
+It sends the same amount to the buyer who has paid. The refund names the payment, and everybody can read that on the
+network. So the same command does nothing the second time, also on another computer. Receive the money of your shop first, with
+the command from above. The buyer receives the refund like any other coins.
 
 ## The facilitator
 

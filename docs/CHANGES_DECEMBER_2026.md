@@ -694,3 +694,12 @@ instead of 64. A facilitator for [the shops of several people](OFFICIAL_X402_SER
 **A wallet can pay for several things at the same time.** An account makes one payment in each momentum. With
 `ZENON_ACCOUNTS=4`, [four accounts of the wallet](OFFICIAL_X402_CLIENT.md#pay-at-the-same-time) pay at once. They share the limits, and a
 payment without an outcome still stays with the account that made it. `examples/wallet.mjs share` gives them coins.
+
+**A price may change.** If a shop changed its price between the offer and the payment, the buyer got an error, although
+the next try would have worked. It now takes the new offer once, within its limits. A seller who asks for another
+payment on purpose can use only one of them. A new test with [thousands of cheating sellers](../test/random-sellers.test.mjs)
+checks that no call costs more than one payment. The page for sellers shows [prices that depend on the request or follow a
+rate](OFFICIAL_X402_SERVER.md#changing-prices).
+
+**A shop can give money back.** `examples/wallet.mjs refund <transaction>` [sends a payment back](OFFICIAL_X402_SERVER.md#give-money-back) to its
+buyer. The refund names the payment on the network, so nobody gets the same money back twice.

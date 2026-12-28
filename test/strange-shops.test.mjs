@@ -7,6 +7,7 @@ import test from 'node:test';
 import timers from 'node:timers/promises';
 
 import { onlyOwnOffers } from '../src/offered-address.js';
+import { isUndecided } from '../src/stored-zenon-payments.js';
 import { createFetchFor } from '../src/zenon-fetch.js';
 import { asset, network } from '../test-support/command-lab.mjs';
 import { JUNK, createDice } from '../test-support/strange.mjs';
@@ -58,17 +59,26 @@ function skipPauses(t) {
 test('no shop confuses a buyer, whatever it answers', { timeout: 120_000 }, async t => {
   skipPauses(t);
   const outcomes = new Set();
+  let mostRenewed = 0;
   for (const seed of [1, randomInt(2 ** 31)]) {
     const dice = createDice(seed), answer = createShop(dice);
     t.mock.method(globalThis, 'fetch', async (input, init) => answer(new Request(input, init).headers.has('PAYMENT-SIGNATURE')));
     for (let round = 0; round < ROUNDS / 2; round += 1) {
       const where = `seed ${seed}, round ${round}`, replaced = new Set(), from = performance.now();
-      let signed = 0;
+      let signed = 0, open = null, renewed = 0;
       const hashOf = ({ payload }) => payload.transaction.hash, wallet = {
-        createPaymentPayload: async ({ x402Version, resource }) => (
-          { x402Version, resource, accepted, payload: { salt: 'b'.repeat(64), transaction: { hash: String(signed += 1) } } }
-        ),
-        async finish(payment, receipt) { if (receipt?.errorReason === 'invalid_exact_zenon_chain_state' && dice.roll() < 0.5) replaced.add(hashOf(payment)); },
+        async createPaymentPayload({ x402Version, resource }) {
+          // The real wallet has asked the network about the open payment, and signs the new one in its place.
+          if (open !== null) renewed += 1;
+          open = String(signed += 1);
+          return { x402Version, resource, accepted, payload: { salt: 'b'.repeat(64), transaction: { hash: open } } };
+        },
+        async finish(payment, receipt) {
+          if (receipt?.errorReason === 'invalid_exact_zenon_chain_state' && dice.roll() < 0.5) replaced.add(hashOf(payment));
+          // The real one keeps a payment as long as it can still succeed.
+          if (receipt?.success === true || (receipt?.errorReason !== undefined && !isUndecided(receipt.errorReason))) open = null;
+        },
+        unfinished: payment => (hashOf(payment) === open ? 'a file' : null),
         isReplaced: payment => replaced.has(hashOf(payment)), reopen() {}, delivered: async () => dice.roll() < 0.5,
       };
       const check = async (buyer, buying) => {
@@ -82,12 +92,14 @@ test('no shop confuses a buyer, whatever it answers', { timeout: 120_000 }, asyn
         }
       };
       await check('ours', createFetchFor(wallet, { [asset]: {} })(url));
-      assert(signed <= 1 + replaced.size, `${where}: ${signed} payments`);
+      assert(signed <= 1 + replaced.size + renewed && renewed <= 1, `${where}: ${signed} payments, ${renewed} in the place of another one`);
+      mostRenewed = Math.max(mostRenewed, renewed);
       assert(performance.now() - from < LONGEST_MS, `${where}: too long`);
       const headers = { 'PAYMENT-SIGNATURE': Buffer.from(JSON.stringify({ accepted })).toString('base64') };
       await check('official', onlyOwnOffers(async () => answer(true), wallet)(url, { headers }));
     }
   }
+  assert.equal(mostRenewed > 0, true);
   // It has seen every kind of end.
   for (const end of ['ours 200', 'ours 402', 'ours 503', 'ours refuses', 'official 200', 'official 402', 'official refuses']) assert(outcomes.has(end), end);
 });

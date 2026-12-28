@@ -4,13 +4,14 @@
 //   node examples/wallet.mjs create wallet.env
 //   node examples/wallet.mjs fuse 12
 //   node examples/wallet.mjs share 4 0.05
+//   node examples/wallet.mjs refund <transaction>
 //   node examples/wallet.mjs purchases
 //
 // The words of the wallet come from `ZENON_MNEMONIC`. The network is the public testnet,
 // unless `.env` names another one. `create` makes a new wallet and writes its words into a new
 // file for `node --env-file`. `fuse` locks QSR for the wallet, so that its payments need no proof
 // of work. `share` gives coins to the next accounts of the same wallet, here 0.05 ZNN to each of three, so that four
-// can pay at the same time. See docs/PUBLIC_TESTNET_PAYMENT.md. If you sell for another token than ZNN, name it in
+// can pay at the same time. `refund` sends a payment that your shop got back to its buyer. See docs/PUBLIC_TESTNET_PAYMENT.md. If you sell for another token than ZNN, name it in
 // `ZENON_ASSET`, and the command receives that one too. `purchases` lists what the programs in this folder
 // have paid for. The first and the last of these commands need no network.
 import { writeFileSync } from 'node:fs';
@@ -34,7 +35,7 @@ const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/', FAUCET = 'h
 const print = console.log.bind(console);
 console.log = () => {};
 
-const USAGE = 'Usage: node examples/wallet.mjs [create <file> | fuse <whole QSR, 10 or more> | share <accounts, 2 to 50> <ZNN for each> | purchases [<folder>]]';
+const USAGE = 'Usage: node examples/wallet.mjs [create <file> | fuse <whole QSR, 10 or more> | share <accounts, 2 to 50> <ZNN for each> | refund <transaction> | purchases [<folder>]]';
 
 /** The network takes 10 QSR or more, and no fractions. */
 function readFuse([command, value, ...rest]) {
@@ -99,6 +100,15 @@ async function shareCoins(count, value) {
   print(`These ${accounts} accounts can pay at the same time, with ZENON_ACCOUNTS=${accounts} in the settings of your program`);
 }
 
+async function refund(transaction) {
+  if (!/^[0-9a-f]{64}$/.test(transaction)) throw new Error(USAGE);
+  const [shop] = await openAccounts(), { refund: hash, isNew } = await shop.refund(transaction, ({ amount, asset, payer }) => {
+    print(`Sending ${showAmount(amount, asset)} back to ${payer}. This can take a minute`);
+  });
+  if (!isNew) print('This payment went back already. Nothing was sent');
+  print(`${EXPLORER}${hash}`);
+}
+
 async function showWallet(amount) {
   const [wallet] = await openAccounts();
   print(`Address: ${wallet.address}`);
@@ -135,6 +145,7 @@ try {
   if (command === 'purchases' && rest.length === 0) showPurchases(path);
   else if (command === 'create' && path !== undefined && rest.length === 0) createWallet(path);
   else if (command === 'share' && path !== undefined && rest.length === 1) await shareCoins(path, rest[0]);
+  else if (command === 'refund' && path !== undefined && rest.length === 0) await refund(path);
   else await showWallet(readFuse(process.argv.slice(2)));
 } catch (error) {
   console.error(`Stopped: ${explainFailure(error) ?? error.message}`);

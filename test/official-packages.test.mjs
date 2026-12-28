@@ -73,11 +73,11 @@ async function openProject(t) {
     folder: project,
     write(name, ...parts) { writeFileSync(join(project, name), parts.join('\n')); },
     start: (name, env, ...args) => lab.start(join(project, name), args, env, project),
-    /** What an agent or a buyer prints. It paid the price of the page once. */
-    async purchase(name, env) {
+    /** What an agent or a buyer prints. It paid the price once, usually the one of the page. */
+    async purchase(name, env, price = PRICE) {
       const buyer = lab.start(join(project, name), [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath, ...env }, project);
       const before = lab.node.published.length, output = await buyer.output();
-      assert.deepEqual(lab.node.published.slice(before).map(({ toAddress, amount }) => [toAddress, amount]), [[PAYEE, PRICE]]);
+      assert.deepEqual(lab.node.published.slice(before).map(({ toAddress, amount }) => [toAddress, amount]), [[PAYEE, price]]);
       return output;
     },
   };
@@ -677,4 +677,35 @@ test('a model that fails does not end a shop that sends its answers in parts', o
     });`);
   const output = await lab.start(join(folder, 'shop.mjs'), [], {}, folder).output();
   assert.deepEqual(output.slice(-5), ['broken off', '200 Really? Yes.', '200 Really? Yes.', '401 {"error":"invalid_signature"}', '2 4']);
+});
+
+test('a price can depend on the request and follow a rate', options, async t => {
+  const project = await openProject(t), PORTS = (await Promise.all([freePort(), freePort()])).map(String), programs = serverPrograms();
+  project.node.setBalance(100n * BigInt(PRICE));
+  const [letters, rate] = ["'POST /translation'", "'GET /quote'"].map(text => programs.find(program => program.includes(text)));
+  // The rate changes right after each offer for the quote.
+  const change = `app.use('/quote', (request, response, next) => {
+    if (request.get('payment-signature') === undefined) response.once('finish', () => { rates = [rates[0] * 2, rates[0]]; });
+    next();
+  });`;
+  const [start, sale] = rate.split(/(?=const ZNN = )/), app = "import express from 'express';\nimport { paymentMiddleware } from '@x402/express';\nconst app = express();";
+  const shops = [
+    [letters, "app.post('/translation', (request, response) => { response.send(request.body.toUpperCase()); });"],
+    [start, change, sale, "app.get('/quote', (request, response) => { response.send('quote'); });"],
+  ];
+  for (const [index, parts] of shops.entries()) {
+    project.write(`shop-${index}.mjs`, programs[0], app, ...parts, LISTEN);
+    await project.start(`shop-${index}.mjs`, { PORT: PORTS[index], ...project.server }).ready('Selling');
+  }
+  const buy = async (index, path, price, init = '') => {
+    const url = `https://127.0.0.1:${PORTS[path === '/quote' ? 1 : 0]}${path}`;
+    const page = officialProgramsOf('OFFICIAL_X402_CLIENT.md', [["'https://seller.example/report'", `'${url}'${init}`], ["'100000'", "'5000000'"], ["'1000000'", "'5000000'"]]);
+    project.write('buyer.mjs', page[index], SHOW);
+    return (await project.purchase('buyer.mjs', {}, price)).at(-1);
+  };
+  const post = body => `, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: '${body}' }`;
+  assert.equal(await buy(0, '/translation', '500', post('five!')), '200 FIVE!');
+  // The buyer pays for the old rate, although the shop has a new one: also the official one, which does not try again.
+  assert.equal(await buy(1, '/quote', '2000000'), '200 quote');
+  assert.equal(await buy(0, '/quote', '1000000'), '200 quote');
 });
