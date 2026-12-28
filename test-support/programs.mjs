@@ -11,6 +11,14 @@ createServer({ cert: readFileSync(TLS_CERT_FILE), key: readFileSync(TLS_KEY_FILE
 `;
 /** Shows what a buyer of a page got. */
 export const SHOW = 'console.log(reply.status, await reply.text());';
+/** The same for a reply in parts, and whether they came one after the other. */
+export const SHOW_PARTS = `
+const from = performance.now(), times = [], words = [];
+for await (const part of reply.body.pipeThrough(new TextDecoderStream())) {
+  times.push(performance.now() - from);
+  words.push(...part.matchAll(/data: (\\w+)/g).map(([, word]) => word));
+}
+console.log(reply.status, words.join(' '), times.at(-1) - times[0] > 1_000);`;
 
 /** Two shops with other official adapters. */
 export const honoAndFastify = (payTo, price) => `

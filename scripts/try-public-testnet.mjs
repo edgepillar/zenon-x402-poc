@@ -21,13 +21,14 @@ import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { explainFailure } from '../src/explain-failure.js';
+import { startLocalHttps } from '../src/local-https.js';
 import { readPurchases } from '../src/purchases.js';
 import { ZenonTestWallet, showCoins } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 import { ROOT, createProject, createStarter, programsOf } from '../test-support/command-lab.mjs';
 import { freePort } from '../test-support/workspace.mjs';
-import { LISTEN, SHOW, axiosBuyer, honoAndFastify, mcpClient } from '../test-support/programs.mjs';
+import { LISTEN, SHOW, SHOW_PARTS, axiosBuyer, honoAndFastify, mcpClient } from '../test-support/programs.mjs';
 
 const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/';
 const PRICE = '100000', ENOUGH_QSR = 1_200_000_000n; // The Plasma of one payment.
@@ -366,6 +367,29 @@ try {
     await seller.receive(...hashes);
     assert.equal((await seller.status()).balance.ZNN, transfers.reduce((sum, { amount }) => sum + amount, before));
     return hashes;
+  });
+
+  await attempt('One payment buys two calls of an MCP tool from a server', 'PAID_MCP_TOOLS.md', async () => {
+    const port = await freePort(), front = await startLocalHttps({ cert: readFileSync(TLS.TLS_CERT_FILE), key: readFileSync(TLS.TLS_KEY_FILE) }, port);
+    ends.push(() => front.close());
+    const address = `https://127.0.0.1:${front.address().port}`;
+    const page = pageOf('PAID_MCP_TOOLS.md', ["'https://shop.example'", `'${address}'`], ['3000', String(port)]);
+    write('credit-shop.mjs', page.find(text => text.includes(', CALLS = 100;')));
+    write('credit-proxy.mjs', page.find(text => text.includes("name: 'credit-proxy'")));
+    await start(inProject('credit-shop.mjs'), [], {}).ready('Selling');
+    for (const about of ['Zenon', 'momentums']) {
+      write('ordinary.mjs', mcpClient(['credit-proxy.mjs', address], 'report', { about }));
+      assert((await start(inProject('ordinary.mjs'), [], { ...network, ...WALLET }).output()).includes(`All about ${about}`));
+    }
+    assert.equal(readPurchases(inProject('.runtime/payments')).length, 1);
+  });
+  await attempt('A shop sends a reply part by part', 'OFFICIAL_X402_SERVER.md', async () => {
+    const PORT = String(await freePort()), page = pageOf('OFFICIAL_X402_SERVER.md');
+    write('shop.mjs', page[0], page[1], page.find(text => text.includes("'GET /story'")), LISTEN);
+    await start(inProject('shop.mjs'), [], { PORT, ...TLS }).ready('Selling');
+    const [program] = programsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/report', `https://127.0.0.1:${PORT}/story`]]);
+    write('buyer.mjs', program, SHOW_PARTS);
+    assert.equal((await start(inProject('buyer.mjs'), [], WALLET).output()).at(-1), '200 Once upon a time true');
   });
 } catch (error) {
   record.stopped = { at: new Date().toISOString(), error: reasonOf(error), ...codesOf(error) };

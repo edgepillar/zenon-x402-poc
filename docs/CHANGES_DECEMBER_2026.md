@@ -677,3 +677,10 @@ internet, a certificate for another name, and a node or shop that is not running
 **Every usual bundler makes one file of a buyer or a shop.** esbuild, webpack, Vite and Rollup stopped at a package for encrypted
 key files, which nothing here uses. The page about the state of the support has [the settings](X402_SUPPORT.md#in-one-file)
 that leave it out.
+
+**A buyer notices a broken reply on the practice network too.** The HTTPS that the practice network adds to a shop
+hid the end of a connection. If the shop stopped in the middle of a reply, the buyer waited for ever. If the buyer left, the shop went on
+with its work. Now each side learns it.
+
+**The trial on the public testnet has two more ways.** It also [pays](PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) once for
+two calls of an MCP tool from a server, and for a reply in parts. So far, both ran only on the synthetic node.

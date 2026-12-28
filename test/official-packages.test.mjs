@@ -25,7 +25,7 @@ import { ROOT, createLab, createProject, isBun, isDeno, mnemonic, programsOf } f
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { PAYEE, createWorkspace, freePort } from '../test-support/workspace.mjs';
-import { LISTEN, SHOW, axiosBuyer, honoAndFastify } from '../test-support/programs.mjs';
+import { LISTEN, SHOW, SHOW_PARTS, axiosBuyer, honoAndFastify } from '../test-support/programs.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 
 const older = new URL(import.meta.url).searchParams.get('older'), TYPES = join(ROOT, 'test-support', 'official-packages', 'types.ts');
@@ -457,13 +457,7 @@ test('a buyer gets each part of a reply at once', options, async t => {
   const direct = `https://127.0.0.1:${PORT}/story`, proxy = readFileSync(join(project.folder, '.runtime', 'paying-proxy.txt'), 'utf8').trim();
   for (const url of [direct, proxy + direct, `https://127.0.0.1:${fastifyPort}/report`]) {
     const [program] = officialProgramsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/report', url]]);
-    project.write('buyer.mjs', program, `
-      const from = performance.now(), times = [], words = [];
-      for await (const part of reply.body.pipeThrough(new TextDecoderStream())) {
-        times.push(performance.now() - from);
-        words.push(...part.matchAll(/data: (\\w+)/g).map(([, word]) => word));
-      }
-      console.log(reply.status, words.join(' '), times.at(-1) - times[0] > 1_000);`);
+    project.write('buyer.mjs', program, SHOW_PARTS);
     assert.equal((await project.purchase('buyer.mjs')).at(-1), '200 Once upon a time true', url);
   }
 });

@@ -2,13 +2,18 @@
 // network in a test of somebody's own shop.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { get } from 'node:https';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseEnv } from 'node:util';
 import { WebSocket } from 'ws';
 
+import { createLocalCertificate } from '../src/local-certificate.js';
+import { startLocalHttps } from '../src/local-https.js';
 import { startPracticeNetwork } from '../src/practice-network.js';
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
@@ -124,4 +129,28 @@ test('another wallet gets coins, and no message ends the network', { timeout: 60
   assert.equal(copy.settings.ZENON_MNEMONIC, settings.ZENON_MNEMONIC);
   const there = new ZenonTestWallet({ mnemonic: settings.ZENON_MNEMONIC, policy, chainProfile, rpcUrl: copy.settings.ZENON_RPC_URL });
   assert.equal((await there.status()).balance.ZNN, 100_000_000_000n);
+});
+
+test('the HTTPS in front of a shop passes on that one side has left', { timeout: 30_000 }, async t => {
+  const tls = createLocalCertificate(), left = Promise.withResolvers();
+  const shop = createServer((request, response) => {
+    response.writeHead(200).write('one');
+    if (request.url === '/breaks') setTimeout(() => response.destroy(), 100);
+    else response.once('close', () => left.resolve(response.writableFinished));
+  }).listen(0, '127.0.0.1');
+  await once(shop, 'listening');
+  const front = await startLocalHttps(tls, shop.address().port);
+  t.after(() => {
+    front.close();
+    shop.close();
+  });
+  const ask = async path => once(get({ host: '127.0.0.1', port: front.address().port, path, ca: tls.cert, agent: false }), 'response');
+  // The shop stops in the middle. The buyer must not take that for the end, and must not wait for ever.
+  const [broken] = await ask('/breaks');
+  await assert.rejects(broken.toArray(), { code: 'ECONNRESET' });
+  // The buyer leaves, so the shop can stop its work.
+  const [reply] = await ask('/leave');
+  assert.equal(String((await once(reply, 'data'))[0]), 'one');
+  reply.destroy();
+  assert.equal(await left.promise, false);
 });
