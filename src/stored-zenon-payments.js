@@ -8,7 +8,7 @@ import { paymentIntentDigest, sha256Hex } from './canonical.js';
 import { isWithoutAnswer } from './live-runtime.js';
 import { findPaid, keepPurchase, readPurchases } from './purchases.js';
 import { SpendingLimits } from './spending-limits.js';
-import { ageOf, isAbandoned, isFirst } from './turn-file.js';
+import { ageOf, endTurn, tryTurn } from './turn-file.js';
 
 const UNDECIDED = ['settlement_pending', 'unexpected_verify_error', 'unexpected_settle_error'];
 
@@ -163,7 +163,7 @@ export class StoredZenonPayments {
         const patience = error.code === 'payer_block_unconfirmed' ? WAIT_MS
           : isWithoutAnswer(error) || error.code === 'insufficient_plasma' ? NODE_MS : 0;
         if (performance.now() >= failedAt + patience) throw error;
-      } finally { rmSync(turn, { force: true }); }
+      } finally { endTurn(turn); }
       await sleep(PAUSE_MS);
     }
   }
@@ -181,10 +181,9 @@ export class StoredZenonPayments {
       && !readdirSync(this.#folder).some(name => name.endsWith('.json') && isWaiting(join(this.#folder, name)));
     for (;;) {
       await this.#writeOutcomes();
-      if (!isRecent(turn) || isAbandoned(turn)) rmSync(turn, { force: true });
-      if (isFirst(turn)) {
+      if (tryTurn(turn, WAIT_MS)) {
         if (isFree()) return turn;
-        rmSync(turn, { force: true });
+        endTurn(turn);
       }
       await sleep(PAUSE_MS);
     }
