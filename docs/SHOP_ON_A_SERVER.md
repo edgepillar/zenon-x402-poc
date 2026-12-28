@@ -235,6 +235,20 @@ The folder `.runtime`, which is the volume `payments` in containers, has everyth
 If the public testnet was reset, [the settings have to change](PUBLIC_TESTNET_PAYMENT.md#when-the-network-was-reset).
 Until then the shop runs, but no payment succeeds.
 
+## A new version of this package
+
+`npm install` alone keeps the version from GitHub that you have. This brings the newest one, in the folder on your own computer.
+[The notes](CHANGES_DECEMBER_2026.md) say what has changed:
+
+```sh
+npm update --allow-git=root zenon-x402-poc
+```
+
+Then copy the folder to the server again and start the shop as before. The new version goes on with the folder `.runtime`. That was
+tried with the versions of 23, 24 and 27 December: a payment that was open when the old shop was killed was paid once and got its
+document, a credit kept its remaining requests, and the list of sales and the limits of a wallet were complete. The older version
+could go on with the same folder too, if you have to go back.
+
 ## What the test shows
 
 The [test](../test/shop-on-a-server.test.mjs) runs all of this after every change, on a computer of GitHub and with a

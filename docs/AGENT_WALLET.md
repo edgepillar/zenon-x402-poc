@@ -151,6 +151,8 @@ program, so the limit for an attacker is what the wallet contains.
 - **Several sessions.** Each session of an agent starts its own copy of the program. The copies take
   turns with the wallet and share its limits, wherever the agents work.
 - **Without Node.js.** [Bun](X402_SUPPORT.md#in-one-file) turns the program into one file that runs on its own.
+- **A new version.** `npm update --allow-git=root zenon-x402-poc` in the folder of the program brings it. The purchases and the
+  limits [stay](SHOP_ON_A_SERVER.md#a-new-version-of-this-package). Start the agent again.
 - **What it bought.** Ask the agent, or run
   `node node_modules/zenon-x402-poc/examples/wallet.mjs purchases` in the folder of the program.
 

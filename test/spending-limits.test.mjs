@@ -11,7 +11,7 @@ import { removeFolder } from '../test-support/workspace.mjs';
 const HOUR = 3_600_000, ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx', QSR = 'zts1qsrxxxxxxxxxxxxxmrhjll';
 
 /** A wallet that signs nothing. Each resource costs what its address says. */
-function openWallet(t, limits) {
+function openWallet(t, given) {
   // An hour ahead, so that no payment looks new to the next one, which would wait for it.
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + HOUR });
   const directory = mkdtempSync(join(tmpdir(), 'limits-')), folder = join(directory, 'payments');
@@ -25,20 +25,20 @@ function openWallet(t, limits) {
       return { resource, accepted, payload: { intentDigest: '', transaction: { hash: String(client.signed) } } };
     },
   };
-  const open = () => new StoredZenonPayments(client, { folder, limits });
+  const open = (limits = given) => new StoredZenonPayments(client, { folder, limits });
   let wallet = open();
   return {
     client, folder, open,
     pay: (name, amount, asset = ZNN) => wallet.createPaymentPayload({ resource: { url: `https://shop.example/${name}` } }, { asset, amount }),
     finish: (payment, receipt) => wallet.finish(payment, receipt),
-    restart() { wallet = open(); },
+    restart(limits) { wallet = open(limits); },
   };
 }
 const refusal = message => ({ code: 'spending_limit', message });
 const spent = (price, sum, day) => refusal(`The price is ${price}, and ${sum} of the ${day} for 24 hours are already spent or reserved`);
 
 test('each payment and each token has its limit', async t => {
-  const { client, folder, pay } = openWallet(t, { [ZNN]: { payment: '10' }, [QSR]: {} });
+  const { client, pay } = openWallet(t, { [ZNN]: { payment: '10' }, [QSR]: {} });
   await pay('a', '10');
   await assert.rejects(pay('b', '11'), refusal('The price is 11, but one payment may cost at most 10'));
   await assert.rejects(pay('b', '1', 'zts1other'), refusal('This wallet has no limit for the token zts1other, so it does not pay with it'));
@@ -47,8 +47,21 @@ test('each payment and each token has its limit', async t => {
   }
   await pay('b', '1000000000000000000000000000000', QSR);
   assert.equal(client.signed, 2);
-  // Only a limit for a day needs a database.
-  assert.deepEqual(readdirSync(folder).filter(name => !name.endsWith('.json')), []);
+});
+
+test('a limit for the day also counts what was spent without one', async t => {
+  const { pay, finish, open, restart } = openWallet(t, { [ZNN]: { payment: '10' }, [QSR]: {} });
+  await finish(await pay('a', '6'), { success: true });
+  await pay('q', '7', QSR);
+  // Another program in the same folder has such a limit, and so has this one after its next start.
+  const limits = { [ZNN]: { day: '10' }, [QSR]: { day: '7' } };
+  await assert.rejects(open(limits).createPaymentPayload({ resource: { url: 'https://shop.example/b' } }, { asset: ZNN, amount: '5' }), spent(5, 6, 10));
+  restart(limits);
+  await assert.rejects(pay('b', '5'), spent(5, 6, 10));
+  await assert.rejects(pay('r', '1', QSR), spent(1, 7, 7));
+  await pay('b', '4');
+  t.mock.timers.tick(24 * HOUR);
+  await pay('c', '6');
 });
 
 test('the payments of 24 hours stay below the limit, also after a restart', async t => {
