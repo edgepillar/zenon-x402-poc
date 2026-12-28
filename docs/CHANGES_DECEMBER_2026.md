@@ -765,3 +765,7 @@ What an older version has spent without a limit for 24 hours is still missing on
 **Files of another user.** Somebody who once starts a program with `sudo` or in a container gets files that the next start may not write.
 The commands then stopped with a stack trace. They now name the file and say what helps. Nothing is paid in this state, and a payment that a
 shop could not write down goes on as soon as it can.
+
+**The proxies for MCP clients say why a call fails.** A client that [cannot pay](PAID_MCP_TOOLS.md#let-any-mcp-client-pay) got a code such as
+`insufficient_payer_balance` or "fetch failed" from its proxy. The model behind it now gets a sentence. The page also has the commands that
+start both servers.

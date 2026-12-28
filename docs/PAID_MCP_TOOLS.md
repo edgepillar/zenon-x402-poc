@@ -129,6 +129,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import { x402Client } from '@x402/core/client';
 import { x402MCPClient } from '@x402/mcp';
 import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
+import { explainFailure } from 'zenon-x402-poc/fetch';
 import { openZenonWallet } from 'zenon-x402-poc/wallet';
 
 // The standard output belongs to the protocol.
@@ -154,7 +155,10 @@ await buyer.connect(isFarAway ? new StreamableHTTPClientTransport(new URL(comman
 const proxy = new Server({ name: 'paying-proxy', version: '1.0.0' }, { capabilities: { tools: {} } });
 proxy.setRequestHandler(ListToolsRequestSchema, () => buyer.listTools());
 proxy.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
-  const { content, isError, paymentResponse } = await buyer.callTool(params.name, params.arguments, { timeout: 120_000, signal });
+  const { content, isError, paymentResponse } = await buyer.callTool(params.name, params.arguments, { timeout: 120_000, signal }).catch(error => {
+    // The client shows only this message to its model.
+    throw new Error(explainFailure(error) ?? error.message, { cause: error });
+  });
   const receipt = paymentResponse?.success ? [{ type: 'text', text: `Paid with ${paymentResponse.transaction}` }] : [];
   return { content: [...content, ...receipt], isError };
 });
@@ -238,10 +242,14 @@ app.all('/mcp', (request, response) => response.sendStatus(405));
 app.listen(3000, '127.0.0.1', () => console.log('Selling'));
 ```
 
+```sh
+node --env-file=network.env shop.mjs
+```
+
 It needs a proxy with HTTPS in front of it, because a payment contains a secret.
-[The page about servers](SHOP_ON_A_SERVER.md) shows how to run it with one, and with a
-[practice network](PRACTICE_NETWORK.md#with-your-own-programs) you can try it on your own computer. Agents then buy at
-your address:
+[The page about servers](SHOP_ON_A_SERVER.md) shows how to run it with one. To try it on your own computer, give the port 3000 to a
+[practice network](PRACTICE_NETWORK.md#with-your-own-programs), which adds HTTPS, and write `https://127.0.0.1:8443/mcp` into `ADDRESS`.
+Agents then buy at your address:
 
 ```sh
 node --env-file=network.env agent.mjs https://shop.example/mcp
@@ -337,6 +345,10 @@ app.all('/mcp', (request, response) => response.sendStatus(405));
 app.listen(3000, '127.0.0.1', () => console.log('Selling'));
 ```
 
+```sh
+node --env-file=network.env credit-shop.mjs
+```
+
 Everybody can list the tools, and only a call needs a credit. This program lets any MCP client buy there. It pays for the
 credits within the limits of its wallet. Save it as `credit-proxy.mjs`:
 
@@ -347,6 +359,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createZenonCreditFetch } from 'zenon-x402-poc/credit-fetch';
+import { explainFailure } from 'zenon-x402-poc/fetch';
 
 // The standard output belongs to the protocol.
 console.log = console.error;
@@ -367,7 +380,10 @@ await seller.connect(new StreamableHTTPClientTransport(new URL(`${shop}/mcp`), {
 const proxy = new Server({ name: 'credit-proxy', version: '1.0.0' }, { capabilities: { tools: {} } });
 proxy.setRequestHandler(ListToolsRequestSchema, () => seller.listTools());
 proxy.setRequestHandler(CallToolRequestSchema, ({ params }, { signal }) => (
-  seller.callTool(params, undefined, { timeout: 120_000, signal })
+  seller.callTool(params, undefined, { timeout: 120_000, signal }).catch(error => {
+    // The client shows only this message to its model.
+    throw new Error(explainFailure(error) ?? error.message, { cause: error });
+  })
 ));
 process.stdin.once('end', () => seller.close());
 await proxy.connect(new StdioServerTransport());
