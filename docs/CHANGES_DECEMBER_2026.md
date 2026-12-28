@@ -673,3 +673,7 @@ it did not answer.
 
 **The commands say why they cannot connect.** They now name an address that does not exist, a computer without
 internet, a certificate for another name, and a node or shop that is not running.
+
+**Every usual bundler makes one file of a buyer or a shop.** esbuild, webpack, Vite and Rollup stopped at a package for encrypted
+key files, which nothing here uses. The page about the state of the support has [the settings](X402_SUPPORT.md#in-one-file)
+that leave it out.

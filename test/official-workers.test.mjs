@@ -4,14 +4,15 @@
 //
 //   npm ci --ignore-scripts --prefix test-support/official-workers
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:https';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { buyReport } from '../test-support/buy-report.mjs';
-import { ROOT, createLab, createProject, programsOf } from '../test-support/command-lab.mjs';
+import { ROOT, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
 
 const FOLDER = join(ROOT, 'test-support', 'official-workers'), PACKAGES = join(FOLDER, 'node_modules'), PAGE = 'OFFICIAL_X402_SERVER.md';
@@ -77,4 +78,23 @@ if (existsSync(PACKAGES)) test('a Worker sells for ZNN with a facilitator on ano
   await second.interrupt();
   open(shop, config);
   await lab.waitUntil(() => repeat().then(() => true, () => false));
+});
+
+if (existsSync(PACKAGES)) test('esbuild makes a shop and a buyer of one file each', { timeout: 120_000 }, async t => {
+  const lab = await createLab(t), PORT = String(await freePort()), folder = join(lab.directory, 'alone');
+  lab.node.setBalance(10n * BigInt(PRICE));
+  mkdirSync(folder);
+  const command = programsOf('X402_SUPPORT.md', [], 'sh').find(text => text.startsWith('npx esbuild ')).replace('npx esbuild', `"${process.execPath}" "${join(PACKAGES, 'esbuild', 'bin', 'esbuild')}"`);
+  // The tool of Cloudflare brings esbuild along. The programs are made in this repository, and run in a folder without packages.
+  for (const [name, example] of [['shop', 'official-server.mjs'], ['buyer', 'official-client.mjs']]) {
+    writeFileSync(join(folder, `${name}.mjs`), `import ${JSON.stringify(join(ROOT, 'examples', example))};\n`);
+    const { status, stderr } = spawnSync('sh', ['-c', command.replaceAll('shop.', `${name}.`)], { cwd: folder, encoding: 'utf8' });
+    assert.equal(status, 0, stderr);
+    rmSync(join(folder, `${name}.mjs`));
+  }
+  assert.deepEqual(readdirSync(folder).sort(), ['buyer.bundle.mjs', 'shop.bundle.mjs']);
+  await lab.start(join(folder, 'shop.bundle.mjs'), [], { PORT, ...lab.server, ZENON_AMOUNT: PRICE }, folder).ready('Selling ');
+  const buyer = lab.start(join(folder, 'buyer.bundle.mjs'), [`https://127.0.0.1:${PORT}/paid`, PRICE], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath }, folder);
+  assert.match((await buyer.output()).join('\n'), /Paid with Zenon/);
+  assert.deepEqual(lab.node.published.map(({ toAddress, amount }) => [toAddress, amount]), [[PAYEE, PRICE]]);
 });

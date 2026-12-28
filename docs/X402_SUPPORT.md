@@ -142,8 +142,16 @@ this instead, so that the wallet stays in the folder of the program:
 process.chdir((await import('node:path')).dirname(process.execPath));
 ```
 
-With esbuild, use `--packages=external`. It then leaves the packages in `node_modules`. Next.js has [a setting of its
-own](OFFICIAL_X402_SERVER.md#with-nextjs) for that.
+esbuild, webpack, Vite and Rollup make one file that needs Node.js and no `node_modules`. They all stop at two packages
+for encrypted key files, which the Zenon SDK loads only for those. Nothing here uses them, so leave them out:
+
+```sh
+npx esbuild shop.mjs --bundle --platform=node --format=esm --outfile=shop.bundle.mjs --external:argon2 --external:argon2-browser --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+```
+
+- **webpack:** `resolve: { alias: { 'argon2-browser': false } }`, with `target: 'node24'`.
+- **Vite and Rollup:** both names in `external`. For Vite, build with `ssr` and `noExternal: true`.
+- **Next.js** has [a setting of its own](OFFICIAL_X402_SERVER.md#with-nextjs), and leaves the packages in `node_modules`.
 
 One thing is missing outside of the code: a place in the specification. The
 [draft](SCHEME_EXACT_ZENON.md) is complete, but nobody has proposed it to the x402 project.
