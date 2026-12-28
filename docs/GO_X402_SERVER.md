@@ -270,3 +270,42 @@ In `main.go`, this takes the place of `shop.HandleFunc`. The folder `replies` ha
 Then start the facilitator with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`. Every shop that uses it has to keep its replies,
 because a used payment now succeeds again. A payment names the address, not the content of a request. If your route takes a
 body, also keep its hash, and refuse a payment that comes back with another one.
+
+## Changing prices
+
+A price can be a function of the request. This one is for a text whose length the buyer chooses, at 0.000001 ZNN for each word.
+Use the same number for the price and for the text. Save it as `prices.go`:
+
+```go
+package main
+
+import (
+	"context"
+	"net/url"
+	"strconv"
+
+	x402 "github.com/x402-foundation/x402/go/v2"
+	x402http "github.com/x402-foundation/x402/go/v2/http"
+)
+
+// wordsOf reads the length from the address of a request.
+func wordsOf(address string) int {
+	if u, err := url.Parse(address); err == nil {
+		if words, err := strconv.Atoi(u.Query().Get("words")); err == nil && words > 0 && words < 10_000 {
+			return words
+		}
+	}
+	return 1000
+}
+
+var priceOfWords = x402http.DynamicPriceFunc(func(_ context.Context, request x402http.HTTPRequestContext) (x402.Price, error) {
+	amount := strconv.Itoa(100 * wordsOf(request.Adapter.GetURL()))
+	return x402.AssetAmount{Amount: amount, Asset: "zts1znnxxxxxxxxxxxxx9z4ulx"}, nil
+})
+```
+
+Put it into the route of `main.go` with `Price: priceOfWords`. The import of `x402` can go there, because nothing else needs it. A
+payment is only good for the address with its query. So nobody can pay for ten words and ask for a thousand.
+
+If the price follows a rate, it can change between your offer and the payment. So give the route two offers in `Accepts`, one with
+the price of now and one with the price from before the last change, as in [this shop](OFFICIAL_X402_SERVER.md#changing-prices).

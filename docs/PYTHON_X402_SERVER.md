@@ -212,6 +212,73 @@ facilitator with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`. Every shop that uses i
 payment now succeeds again. A payment names the address, not the content of a request. If your route takes a body, also
 keep its hash, and refuse a payment that comes back with another one.
 
+## Changing prices
+
+A price can be a function of the request. This one is for a text whose length the buyer chooses, at 0.000001 ZNN for each word:
+
+```python
+import re
+
+ZNN = "zts1znnxxxxxxxxxxxxx9z4ulx"
+
+
+def words_of(text):
+    """Use the same number for the price and for the text."""
+    return int(text) if re.fullmatch("[1-9][0-9]{0,3}", text or "") else 1000
+
+
+def price_of_words(context):
+    return {"amount": str(100 * words_of(context.adapter.get_query_param("words"))), "asset": ZNN}
+```
+
+Put it into the route, in the place of the price: `"price": price_of_words`. A payment is only good for the address with its query. So
+nobody can pay for ten words and ask for a thousand.
+
+If the price follows a rate, it can change between your offer and the payment. So also accept the price from before the last
+change. This sells for one cent:
+
+```python
+import math
+import threading
+import time
+
+ZNN = "zts1znnxxxxxxxxxxxxx9z4ulx"
+
+
+def read_rate():
+    """Dollars for one ZNN, from a source that you trust."""
+    return 0.5
+
+
+rates = [read_rate()]
+
+
+def follow_rate():
+    while True:
+        time.sleep(300)
+        try:
+            rates[:] = [read_rate(), rates[0]]
+        except Exception:
+            pass  # The last rate stays.
+
+
+threading.Thread(target=follow_rate, daemon=True).start()
+
+
+def in_znn(dollars, rate):
+    return {"amount": str(math.ceil(dollars / rate * 1e8)), "asset": ZNN}
+
+
+offer = {"scheme": "exact", "network": "zenon:testnet", "pay_to": "z1...", "max_timeout_seconds": 60}
+one_cent = [
+    {**offer, "price": lambda context: in_znn(0.01, rates[0])},
+    {**offer, "price": lambda context: in_znn(0.01, rates[-1])},
+]
+```
+
+The route then has `"accepts": one_cent`. If your server runs several processes, a buyer can get the offer from one and pay at another.
+Let all of them read the two rates from the same file then.
+
 ## Replies in parts
 
 A text that an AI model writes comes part by part. The official middlewares keep the whole reply until it is complete, so a
