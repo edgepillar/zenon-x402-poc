@@ -24,12 +24,21 @@ const FOLDER = join(ROOT, 'test-support', 'official-go'), PAGE = 'GO_X402_SERVER
 const ownPage = () => /`(CustomPaywallHTML: .*)`/.exec(readFileSync(join(ROOT, 'docs', PAGE), 'utf8'))[1];
 /** Go never downloads anything during the test. */
 const go = (cwd, ...args) => spawnSync('go', args, {
-  cwd, encoding: 'utf8', env: { ...process.env, GOPROXY: 'off', GOTOOLCHAIN: 'local', GOFLAGS: '-mod=readonly' },
+  cwd, encoding: 'utf8', env: { ...process.env, GOPROXY: 'off', GOSUMDB: 'off', GOTOOLCHAIN: 'local', GOFLAGS: '-mod=readonly' },
 });
+/** Starts the module of a shop, whose files are there already, with the commands of the page. */
+function startModule(folder) {
+  const commands = [...readFileSync(join(ROOT, 'docs', PAGE), 'utf8').matchAll(/^ +go ((?:mod|get) .*)$/gm)].map(([, command]) => command.split(' '));
+  assert.deepEqual(commands.map(([name]) => name), ['mod', 'get']);
+  for (const command of commands) {
+    const { status, stderr } = go(folder, ...command);
+    assert.equal(status, 0, stderr);
+  }
+}
 
 test('the page and the test use the same version of the official Go package', () => {
   const page = readFileSync(join(ROOT, 'docs', PAGE), 'utf8'), [, version] = /x402\/go\/v2 (v\S+)/.exec(readFileSync(join(FOLDER, 'go.mod'), 'utf8'));
-  assert.deepEqual([...page.matchAll(/x402\/go\/v2@(v[\d.]+)/g)].map(([, shown]) => shown), [version]);
+  assert.deepEqual([...page.matchAll(/x402\/go\/v2\S*@(v[\d.]+)/g)].map(([, shown]) => shown), [version, version]);
 });
 
 test('a shop with the official Go package sells for ZNN', {
@@ -43,7 +52,7 @@ test('a shop with the official Go package sells for ZNN', {
     ['127.0.0.1:8403', `127.0.0.1:${FACILITATOR_PORT}`], ['127.0.0.1:8402', `127.0.0.1:${PORT}`], ['z1...', PAYEE],
   ], 'go');
   for (const [index, name] of ['zenon.go', 'main.go', 'proxy.go'].entries()) writeFileSync(join(folder, name), programs[index]);
-  for (const name of ['go.mod', 'go.sum']) copyFileSync(join(FOLDER, name), join(folder, name));
+  startModule(folder);
   copyFileSync(lab.certPath, join(folder, 'tls-cert.pem'));
   copyFileSync(lab.server.TLS_KEY_FILE, join(folder, 'tls-key.pem'));
   function start() {
@@ -131,7 +140,7 @@ test('a shop in Go follows a rate, and no buyer gets more than they have paid fo
   const main = programs[1].replace(handler, [...paths.map(([path]) => path), '/quote'].map(path => handler.replace('/report', path)).join('') + waiting)
     .replace(route, [...routes, `"GET /quote": {Accepts: oneCent("${PAYEE}")}`].join(', '));
   for (const [name, program] of Object.entries({ 'zenon.go': programs[0], 'main.go': main })) writeFileSync(join(folder, name), program);
-  for (const name of ['go.mod', 'go.sum']) copyFileSync(join(FOLDER, name), join(folder, name));
+  startModule(folder);
   copyFileSync(lab.certPath, join(folder, 'tls-cert.pem'));
   copyFileSync(lab.server.TLS_KEY_FILE, join(folder, 'tls-key.pem'));
   function start() {

@@ -16,7 +16,7 @@ Save it there as `agent-wallet.mjs`:
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { readPurchases } from 'zenon-x402-poc/purchases';
-import { createZenonFetch, readReceipt } from 'zenon-x402-poc/fetch';
+import { createZenonFetch, explainFailure, readReceipt } from 'zenon-x402-poc/fetch';
 import { z } from 'zod';
 
 // The standard output belongs to the protocol.
@@ -36,7 +36,10 @@ server.tool('fetch_and_pay', 'Asks for a web address. If it costs something, thi
   body: z.string().optional(),
 }, async ({ url, method, body }, { signal }) => {
   // If the agent gives up, its next request to this address uses the payment.
-  const reply = await fetchWithPayment(url, { method, body, signal });
+  const reply = await fetchWithPayment(url, { method, body, signal }).catch(error => {
+    // The agent sees only this message.
+    throw new Error(explainFailure(error) ?? error.message, { cause: error });
+  });
   const receipt = readReceipt(reply);
   const payment = receipt?.success ? `Paid with the transaction ${receipt.transaction}\n` : '';
   // A long page would fill the memory of the agent.
@@ -81,6 +84,37 @@ await server.connect(new StdioServerTransport());
 Now ask the agent for something that costs money, for example "What does
 https://seller.example/report say?" The [page for sellers](OFFICIAL_X402_SERVER.md) shows how to make
 such a shop.
+
+## Try it without coins
+
+A [practice network](PRACTICE_NETWORK.md) is a Zenon network on your computer, with a wallet that has coins already. Start it
+in the folder of the program:
+
+```sh
+node node_modules/zenon-x402-poc/examples/practice-network.mjs practice
+```
+
+Start a shop in a second terminal:
+
+```sh
+cd practice
+node ../node_modules/zenon-x402-poc/examples/official-server.mjs
+```
+
+A copy of the program in the folder `practice` keeps its purchases and limits apart from those of your real wallet. Add it to
+the agent in a third terminal, again from the folder of the program:
+
+```sh
+cp agent-wallet.mjs practice
+claude mcp add --env NODE_EXTRA_CA_CERTS="$PWD/practice/tls-cert.pem" --scope user practice-wallet -- node --env-file="$PWD/practice/.env" "$PWD/practice/agent-wallet.mjs"
+```
+
+Now ask a new session of the agent "What does https://127.0.0.1:8402/paid say?" The first terminal shows the payment. This
+takes the practice wallet away again:
+
+```sh
+claude mcp remove --scope user practice-wallet
+```
 
 ## Lock it into its folder
 

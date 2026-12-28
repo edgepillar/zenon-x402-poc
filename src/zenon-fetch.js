@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
 import { sha256Hex } from './canonical.js';
-import { explained } from './explain-failure.js';
+import { explainFailure, explained } from './explain-failure.js';
 import { assertOfferFor, isSentOn, refuseSentOn } from './offered-address.js';
 import { isUndecided } from './stored-zenon-payments.js';
 import { discard, isWithoutShop, watchReply } from './watched-reply.js';
@@ -11,7 +11,7 @@ import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
 import { readOffer, readReceipt } from './x402-headers.js';
 import { openZenonWallet } from './zenon-wallet.js';
 
-export { readReceipt };
+export { explainFailure, readReceipt };
 
 const NETWORK = 'zenon:testnet';
 const PAUSE_MS = 3_000;

@@ -22,7 +22,7 @@ node node_modules/zenon-x402-poc/examples/settings.mjs network.env
 
 ## The agent that sells
 
-Put your address into `payTo`, and the public address of your agent into `AGENT`.
+Save this as `seller.mjs`. Put your address into `payTo`, and the public address of your agent into `AGENT`.
 
 ```js
 import { randomUUID } from 'node:crypto';
@@ -104,7 +104,15 @@ app.use(`/${AGENT_CARD_PATH}`, agentCardHandler({ agentCardProvider: requestHand
 app.use(jsonRpcHandler({ requestHandler, userBuilder: UserBuilder.noAuthentication }));
 ```
 
-Serve `app` over HTTPS at the address in `AGENT`.
+These lines at its end start it, for a proxy that serves the address in `AGENT` over HTTPS:
+
+```javascript
+app.listen(3000, '127.0.0.1', () => console.log('Selling at the port 3000'));
+```
+
+```sh
+node --env-file=network.env seller.mjs
+```
 
 - **Restarts.** This agent forgets its tasks when it stops. For real work, give it one of the
   [persistent stores](https://github.com/a2aproject/a2a-js/blob/main/docs/persistent-stores.md) of the
@@ -112,6 +120,8 @@ Serve `app` over HTTPS at the address in `AGENT`.
   `acceptUsedPayments` then lets it count, although the facilitator has seen it before.
 
 ## The agent that buys
+
+Save this as `buyer.mjs`, with the same address in `AGENT`.
 
 ```js
 import { randomUUID } from 'node:crypto';
@@ -155,3 +165,29 @@ console.log(answer['x402.payment.status'], task.artifacts[0]?.parts[0].content.v
 The wallet and its limits are those of the [page for buyers](OFFICIAL_X402_CLIENT.md). The words of
 a test wallet belong into `ZENON_MNEMONIC`. If the connection breaks after the payment, ask for the
 same task again with `seller.getTask({ id })`. The report is in it.
+
+```sh
+node --env-file=network.env buyer.mjs
+```
+
+## Try it without coins
+
+A [practice network](PRACTICE_NETWORK.md) is a Zenon network on your computer, with a wallet that has coins already. It also
+adds HTTPS to the agent that sells. Write `https://127.0.0.1:8443` into `AGENT` of both programs. This starts the network:
+
+```sh
+node node_modules/zenon-x402-poc/examples/practice-network.mjs practice 3000
+```
+
+Take the address after `ZENON_PAY_TO` in `practice/.env` for `payTo`. Start the agent that sells in a second terminal, and
+the one that buys in a third:
+
+```sh
+cd practice
+node --env-file=.env ../seller.mjs
+```
+
+```sh
+cd practice
+NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
+```

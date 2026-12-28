@@ -19,7 +19,7 @@ import { zenonPaywall } from 'zenon-x402-poc/paywall';
 import { startPracticeNetwork, type PracticePayment } from 'zenon-x402-poc/practice';
 import { createZenonCreditFetch } from 'zenon-x402-poc/credit-fetch';
 import { createZenonFacilitator, createZenonFacilitatorScheme } from 'zenon-x402-poc/facilitator';
-import { createZenonFetch, readReceipt, type Receipt } from 'zenon-x402-poc/fetch';
+import { createZenonFetch, explainFailure, readReceipt, type Receipt } from 'zenon-x402-poc/fetch';
 import { openZenonWallet, type ZenonWallet } from 'zenon-x402-poc/wallet';
 
 const ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx', network = 'zenon:testnet';
@@ -27,7 +27,7 @@ const ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx', network = 'zenon:testnet';
 // A buyer.
 const pay: typeof fetch = createZenonFetch({ limits: { [ZNN]: { payment: '100000', day: '1000000' } } });
 const reply: Response = await pay('https://seller.example/report', { method: 'POST', body: 'a question' });
-const receipt: Receipt | null = readReceipt(reply), reason: string | undefined = receipt?.errorReason;
+const receipt: Receipt | null = readReceipt(reply), reason: string | undefined = receipt?.errorReason, sentence: string | null = explainFailure(new Error('fetch failed'));
 const wallet: ZenonWallet = openZenonWallet({ limits: { [ZNN]: {} }, environment: process.env, accountIndex: 1, folder: 'payments' });
 const client = new x402Client().register(network, new ExactZenonScheme(wallet));
 const payToo: typeof fetch = wrapFetchWithPayment(onlyOwnOffers(fetch, wallet), client);

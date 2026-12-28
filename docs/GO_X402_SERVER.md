@@ -5,6 +5,8 @@ can take ZNN. It needs one small file. [The facilitator](OFFICIAL_X402_SERVER.md
 which checks the payments, is a Node.js program of this repository and runs next to the shop. This
 works only on the testnet.
 
+To try the shop first, you need no coins and no wallet: [practice](#try-it-without-coins) on your own computer.
+
 1. Follow steps 1 to 3 of [the first payment](PUBLIC_TESTNET_PAYMENT.md#step-by-step). They
    install this repository, make a certificate and fill `.env`. Then start the facilitator.
 
@@ -138,7 +140,7 @@ func main() {
 5. Start the shop.
 
    ```sh
-   go get github.com/x402-foundation/x402/go/v2@v2.35.0
+   go get github.com/x402-foundation/x402/go/v2/http/nethttp@v2.35.0
    ```
 
    ```sh
@@ -148,7 +150,6 @@ func main() {
 Then [buy the report](OFFICIAL_X402_CLIENT.md) from `https://127.0.0.1:8402/report`. A buyer in Go
 pays [through a proxy](OFFICIAL_X402_CLIENT.md#from-other-languages).
 
-- **Without coins.** Start the facilitator in the folder of a [practice network](PRACTICE_NETWORK.md) to try the shop there.
 - **Next to USDC.** Use `Facilitators` in the place of `Facilitator`, add the scheme for the other
   network to `Schemes`, and add its offer to `Accepts`.
 - **On a server.** The facilitator can run [in a container](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go) next to the shop.
@@ -157,6 +158,41 @@ pays [through a proxy](OFFICIAL_X402_CLIENT.md#from-other-languages).
   `CustomPaywallHTML: "<h1>My report</h1><p>0.001 ZNN, for programs and AI agents</p>"`.
 - **Lost replies.** A payment succeeds once. A buyer who lost the reply and sends the same
   payment again gets 402 with the reason `duplicate_settlement`, unless you [keep your replies](#keep-your-replies).
+
+## Try it without coins
+
+A [practice network](PRACTICE_NETWORK.md) is a Zenon network on your computer, with a wallet that has coins already. Get this
+repository and start the network:
+
+```sh
+git clone https://github.com/edgepillar/zenon-x402-poc && cd zenon-x402-poc
+npm ci --ignore-scripts
+node examples/practice-network.mjs practice
+```
+
+Start the facilitator in a second terminal, in the same folder:
+
+```sh
+cd practice
+node ../src/facilitator-cli.js
+```
+
+Save `zenon.go` and `main.go` from above in the folder `practice`. The certificate is there already. Take the address after `ZENON_PAY_TO` in `practice/.env` for
+`z1...`, and start the shop in a third terminal:
+
+```sh
+cd practice
+go mod init shop
+go get github.com/x402-foundation/x402/go/v2/http/nethttp@v2.35.0
+go run .
+```
+
+And buy from it in a fourth one. The first terminal then shows the payment.
+
+```sh
+cd practice
+NODE_EXTRA_CA_CERTS=tls-cert.pem node ../examples/official-client.mjs https://127.0.0.1:8402/report 100000
+```
 
 ## Behind a proxy
 

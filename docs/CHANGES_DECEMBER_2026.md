@@ -734,3 +734,9 @@ to do. A test follows the page from its first line to the first sale.
 **A momentum at the wrong moment stops no transfer.** `examples/wallet.mjs` makes several blocks one after the other. If a momentum came
 exactly while it prepared one, a wallet with fused QSR sometimes stopped with "not enough plasma on account", because the node counts
 the Plasma for the momentum that a block names. It now makes this block again. A payment never had this problem.
+
+**Every way to sell or buy can be tried without coins.** The pages for [Python](PYTHON_X402_SERVER.md#try-it-without-coins),
+[Go](GO_X402_SERVER.md#try-it-without-coins), [the wallet of an AI agent](AGENT_WALLET.md#try-it-without-coins), [paid tools](PAID_MCP_TOOLS.md)
+and [agents that pay agents](PAID_AGENTS.md#try-it-without-coins) now have the lines for the practice network. Following them in an
+empty folder also showed two mistakes. The shop in Go did not build with the commands of its page, because `go get` left out some
+packages. And the wallet of an agent only said "fetch failed" where it now gives the reason, with the new `explainFailure`.

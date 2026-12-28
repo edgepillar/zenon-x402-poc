@@ -101,6 +101,8 @@ node --env-file=network.env agent.mjs
 
 The server gets none of the agent's settings, so it never sees the words of the wallet.
 
+- **Without coins.** Start a [practice network](PRACTICE_NETWORK.md) and save both programs in its folder. There,
+  `cp .env network.env` makes the settings for the tool, and `node --env-file=.env agent.mjs` buys.
 - **Several calls at once.** Each call gets its own payment and its own reply. The wallet pays
   for one after the other.
 - **Late payments.** If the network needs more time, the reply names `settlement_pending`. Call

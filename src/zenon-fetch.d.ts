@@ -21,3 +21,6 @@ export interface Receipt {
 
 /** The receipt of a reply, or null if there is none that somebody can read. It never fails. */
 export function readReceipt(reply: { headers: Headers }): Receipt | null;
+
+/** Says in one sentence why a request or a payment has failed and what helps, or gives null for an error that it does not know. */
+export function explainFailure(error: unknown): string | null;
