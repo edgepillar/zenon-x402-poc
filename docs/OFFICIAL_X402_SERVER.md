@@ -381,7 +381,7 @@ facilitator.register('zenon:testnet', createZenonFacilitatorScheme());
 
 It works on up to 16 payments at the same time, each with its own connection to the
 node. Others wait for their turn. A payment that only waits for its momentum gives its place to another one, and up to
-240 can wait like this. So 250 buyers who pay at the same moment all get their reply after the same momentum. If the node does not answer in time, only that
+240 can wait like this. With a fast disk, 250 buyers who pay at the same moment get their reply after the same momentum. If the node does not answer in time, only that
 payment fails, and the buyer can send it again. If the payment got lost on its way to the
 network, the facilitator then sends the same block once more. A worthless payment also
 occupies a connection for a few seconds until it is refused. If your server is public,
