@@ -65,6 +65,8 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
   program sends the same payment again for up to a minute. It does the same while the shop starts again and
   a proxy in front of it answers with 502, 503 or 504. After that you get this reply or the 402, and the next
   request goes on with the same payment.
+- **What went wrong.** The error of a broken connection only says "fetch failed". `explainFailure(error)`, from the same
+  package as `createZenonFetch`, says in one sentence what it was and what helps, or gives `null`.
 - **A proxy for the internet.** Some networks let programs out only through a proxy, whose address is in `HTTPS_PROXY`.
   Start your program with `NODE_USE_ENV_PROXY=1` there. Node.js then uses it for the shop and for the Zenon node.
 - **Lost replies.** If the reply breaks off, or no reply comes, the next request to this address

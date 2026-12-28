@@ -9,6 +9,7 @@ import { get } from 'node:https';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { WebSocket } from 'ws';
 
@@ -118,6 +119,52 @@ test('a new seller gets to the first sale with the lines of the page', official,
   writeFileSync(join(project, 'shop.mjs'), shopWith(end.replace(/^app\.set.*\n/m, '')));
   await start('../../../shop.mjs', [], env, folder).ready('Selling at the port');
   assert.match(await buy().failure(), /The offer is for http:.*, not for https:.*\. The shop does not know that a proxy in front of it adds HTTPS\. With Express, app\.set/);
+});
+
+/** The last part of a page, for people without coins. */
+const stepsWithoutCoins = page => readFileSync(join(ROOT, 'docs', page), 'utf8').split('## Try it without coins\n')[1].split('\n## ')[0];
+
+test('the wallet of an agent practices with the lines of its page', official, async t => {
+  const { project, folder, start } = openProject(t, officialPackages()), steps = stepsWithoutCoins('AGENT_WALLET.md');
+  const [PRACTICE_NETWORK_PORT, PORT, nobody] = (await Promise.all([freePort(), freePort(), freePort()])).map(String);
+  await start('practice-network.mjs', ['practice'], { PRACTICE_NETWORK_PORT }).ready('A network for practice runs');
+  await start('official-server.mjs', [], { PORT }, folder).ready('Selling ');
+  assert.match(steps, /^cp agent-wallet\.mjs practice$/m);
+  writeFileSync(join(folder, 'agent-wallet.mjs'), programsOf('AGENT_WALLET.md', [])[0]);
+  // Claude Code reads everything behind "--env" as another setting, until the next option.
+  const [, variable, certificate, command] = /^claude mcp add --env (\w+)="([^"]+)" --scope user practice-wallet -- node (.*)$/m.exec(steps);
+  const inProject = text => text.replaceAll('"', '').replaceAll('$PWD', project), [, address] = /"What does https:\/\/127\.0\.0\.1:8402(\/\w+) say\?"/.exec(steps);
+  const load = name => import(pathToFileURL(join(PACKAGES, '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'client', name)));
+  const [{ Client }, { StdioClientTransport }] = await Promise.all([load('index.js'), load('stdio.js')]);
+  async function ask(url, env) {
+    const client = new Client({ name: 'agent', version: '1.0.0' });
+    t.after(() => client.close());
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: inProject(command).split(' '), cwd: project, env, stderr: 'ignore' }));
+    const { content: [{ text }] } = await client.callTool({ name: 'fetch_and_pay', arguments: { url } });
+    return text;
+  }
+  const trusting = { [variable]: inProject(certificate) }, url = `https://127.0.0.1:${PORT}${address}`;
+  // The agent hears what is wrong, and not only that something is.
+  assert.match(await ask(url, {}), /^This computer does not trust the certificate of that address\. .*NODE_EXTRA_CA_CERTS/);
+  assert.equal(await ask(`https://127.0.0.1:${nobody}/paid`, trusting), `Nothing answers at 127.0.0.1:${nobody}. Start that program first`);
+  assert.match(await ask(url, trusting), /^Status 200\nPaid with the transaction [0-9a-f]{64}\n\n\{"message":"Paid with Zenon"/);
+  // The real wallet of the page keeps its own list and its own limits.
+  assert.deepEqual([existsSync(join(folder, '.runtime')), existsSync(join(project, '.runtime'))], [true, false]);
+});
+
+test('two agents practice with the lines of their page', official, async t => {
+  const { project, folder, start } = openProject(t, officialPackages()), steps = stepsWithoutCoins('PAID_AGENTS.md');
+  const [PRACTICE_NETWORK_PORT, PRACTICE_HTTPS_PORT, port] = (await Promise.all([freePort(), freePort(), freePort()])).map(String);
+  await start('practice-network.mjs', ['practice', port], { PRACTICE_NETWORK_PORT, PRACTICE_HTTPS_PORT }).ready('A network for practice runs');
+  const env = parseEnv(readFileSync(join(folder, '.env'), 'utf8')), [, address] = /^adds .* Write `(\S+)` into `AGENT` of both/m.exec(steps);
+  const values = [['https://agent.example', address.replace('8443', PRACTICE_HTTPS_PORT)]];
+  const [seller] = programsOf('PAID_AGENTS.md', [...values, ['z1...', env.ZENON_PAY_TO]]), [, buyer] = programsOf('PAID_AGENTS.md', values);
+  const [end] = programsOf('PAID_AGENTS.md', [['3000', port]], 'javascript');
+  writeFileSync(join(project, 'seller.mjs'), seller + end);
+  writeFileSync(join(project, 'buyer.mjs'), buyer);
+  await start('../../../seller.mjs', [], env, folder).ready('Selling at the port');
+  const output = await start('../../../buyer.mjs', [], { NODE_EXTRA_CA_CERTS: 'tls-cert.pem', ...env }, folder).output();
+  assert.equal(output.at(-1), 'payment-completed All about Zenon');
 });
 
 test('the test of the page buys from the shop of the page for sellers', official, async t => {

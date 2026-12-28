@@ -62,7 +62,10 @@ The shop at the port 3000 then has the address `https://127.0.0.1:8443`. `PRACTI
   to begin anew.
 - **Coins.** [`examples/wallet.mjs`](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet) works here as well. It shows the wallet,
   and with `ZENON_ACCOUNT_INDEX=1` it receives what the shop has earned.
-- **Other languages.** Start the [facilitator](OFFICIAL_X402_SERVER.md#the-facilitator) or the
+- **Agents.** These pages have the lines for [an AI agent with a wallet](AGENT_WALLET.md#try-it-without-coins), for
+  [paid tools](PAID_MCP_TOOLS.md#sell-a-tool) and for [agents that pay agents](PAID_AGENTS.md#try-it-without-coins).
+- **Other languages.** [Python](PYTHON_X402_SERVER.md#try-it-without-coins) and [Go](GO_X402_SERVER.md#try-it-without-coins)
+  have theirs too. In short, start the [facilitator](OFFICIAL_X402_SERVER.md#the-facilitator) or the
   [paying proxy](OFFICIAL_X402_CLIENT.md#from-other-languages) in the folder. Shops and buyers in other languages then
   use the practice network through them.
 - **Port.** The network listens on 127.0.0.1 and the port 8406. `PRACTICE_NETWORK_PORT` changes it for a new folder.

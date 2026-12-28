@@ -5,6 +5,8 @@ It needs one small class. [The facilitator](OFFICIAL_X402_SERVER.md#the-facilita
 checks the payments, is a Node.js program of this repository and runs next to the shop. This
 works only on the testnet.
 
+To try the shop first, you need no coins and no wallet: [practice](#try-it-without-coins) on your own computer.
+
 1. Follow steps 1 to 3 of [the first payment](PUBLIC_TESTNET_PAYMENT.md#step-by-step). They
    install this repository, make a certificate and fill `.env`. Then start the facilitator.
 
@@ -100,7 +102,6 @@ def report():
 Then [buy the report](OFFICIAL_X402_CLIENT.md) from `https://127.0.0.1:8402/report`. The buyer
 can be a Python program too. It pays [through a proxy](OFFICIAL_X402_CLIENT.md#from-other-languages).
 
-- **Without coins.** Start the facilitator in the folder of a [practice network](PRACTICE_NETWORK.md) to try the shop there.
 - **Next to USDC.** Give the server both facilitators and both schemes, as in
   [this shop](OFFICIAL_X402_SERVER.md#next-to-usdc).
 - **On a server.** [This page](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go) runs the shop with FastAPI in containers.
@@ -110,6 +111,39 @@ can be a Python program too. It pays [through a proxy](OFFICIAL_X402_CLIENT.md#f
 - **Status 500.** The offer has a mistake. The log says which one.
 - **Lost replies.** A payment succeeds once. A buyer who lost the reply and sends the same
   payment again gets 402 with the reason `duplicate_settlement`, unless you [keep your replies](#keep-your-replies).
+
+## Try it without coins
+
+A [practice network](PRACTICE_NETWORK.md) is a Zenon network on your computer, with a wallet that has coins already. Get this
+repository and start the network:
+
+```sh
+git clone https://github.com/edgepillar/zenon-x402-poc && cd zenon-x402-poc
+npm ci --ignore-scripts
+node examples/practice-network.mjs practice
+```
+
+Start the facilitator in a second terminal, in the same folder:
+
+```sh
+cd practice
+node ../src/facilitator-cli.js
+```
+
+Install the packages of the shop as in step 2, and save its two files in the folder `practice`. The certificate is there
+already. Take the address after `ZENON_PAY_TO` in `practice/.env` for `z1...`, and start the shop in a third terminal:
+
+```sh
+cd practice
+flask --app shop run --port 8402 --cert tls-cert.pem --key tls-key.pem
+```
+
+And buy from it in a fourth one. The first terminal then shows the payment.
+
+```sh
+cd practice
+NODE_EXTRA_CA_CERTS=tls-cert.pem node ../examples/official-client.mjs https://127.0.0.1:8402/report 100000
+```
 
 ## With FastAPI
 
