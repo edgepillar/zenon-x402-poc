@@ -33,8 +33,8 @@ export interface ZenonWallet {
   delivered(payment: PaymentPayload): Promise<boolean>;
   /** The reply to a payment that succeeded got lost. The next request uses the same payment again. */
   reopen(payment: PaymentPayload): void;
-  /** The same after a restart, for the last payment that succeeded at this address. Returns whether there is one. */
-  reopenLast(url: string): boolean;
+  /** The same after a restart, for the last payment that succeeded at this address. Returns it. */
+  reopenLast(url: string): PaymentPayload | undefined;
 }
 
 /** Opens the wallet of a program that pays on its own. */

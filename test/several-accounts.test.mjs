@@ -58,7 +58,7 @@ test('a payment without an outcome is used again after a restart, whichever acco
   await next.finish(payments[2], { success: true });
   // After another restart, only the account that has paid for it knows the payment.
   const last = openAccounts(shop);
-  assert.deepEqual([last.reopenLast('https://shop.example/nothing'), last.reopenLast('https://shop.example/b')], [false, true]);
+  assert.deepEqual([last.reopenLast('https://shop.example/nothing'), last.reopenLast('https://shop.example/b')], [undefined, payments[1]]);
   assert.deepEqual(await last.createPaymentPayload(offerFor('b')), payments[1]);
   assert.equal(node.published.length, 3);
 });

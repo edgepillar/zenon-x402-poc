@@ -88,8 +88,8 @@ function requestTo(shop, request) {
  */
 export function createZenonFetch(options) { return createFetchFor(openZenonWallet(options), options.limits); }
 
-/** The same for a wallet that is open already. */
-export function createFetchFor(wallet, limits) {
+/** The same for a wallet that is open already. `onPayment` hears of each payment before the seller gets it. */
+export function createFetchFor(wallet, limits, onPayment = () => {}) {
   const allowedAssets = Object.keys(limits).map(asset => ({ network: NETWORK, asset }));
   const client = new x402HTTPClient(
     new x402Client().setSpendControls({ allowedAssets }).register(NETWORK, new ExactZenonScheme(wallet))
@@ -135,6 +135,7 @@ export function createFetchFor(wallet, limits) {
     const direct = requestTo(unpaid, request);
     // The next request to this address can use a payment that comes too late for this one.
     const payment = await beforeEnd(client.createPaymentPayload(challenge).catch(explain), signal, late => wallet.finish(late));
+    onPayment(payment);
     const from = performance.now(), deadline = end ?? from + PATIENCE_MS;
 
     for (;;) {

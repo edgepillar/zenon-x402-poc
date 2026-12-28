@@ -300,10 +300,10 @@ export class StoredZenonPayments {
     utimesSync(path, 0, 0);
   }
 
-  /** The same after a restart, for the last payment that succeeded at this address. Returns whether there is one. */
+  /** The same after a restart, for the last payment that succeeded at this address. Returns it, or undefined. */
   reopenLast(url) {
     const payment = findPaid(this.#folder, url);
     if (payment !== undefined) this.reopen(payment);
-    return payment !== undefined;
+    return payment;
   }
 }

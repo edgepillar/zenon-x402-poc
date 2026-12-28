@@ -1,4 +1,4 @@
-import type { ZenonWalletOptions } from './zenon-wallet.js';
+import type { ZenonWallet, ZenonWalletOptions } from './zenon-wallet.js';
 
 export interface ZenonCreditOptions extends ZenonWalletOptions {
   /** The address where the seller sells credits. */
@@ -8,6 +8,12 @@ export interface ZenonCreditOptions extends ZenonWalletOptions {
 }
 
 /** A `fetch` that buys credits, uses them, and buys the next ones within the `limits`. */
-export function createZenonCreditFetch(options: ZenonCreditOptions): (
+export function createZenonCreditFetch(options: ZenonCreditOptions): CreditFetch;
+
+/** The same for a wallet that is open already, with the limits of this wallet. */
+export function createCreditFetchFor(wallet: ZenonWallet, options: Pick<ZenonCreditOptions, 'credits' | 'file' | 'limits'>): CreditFetch;
+
+/** Works like `fetch`. Pass your own `request` id to repeat a request after a restart. */
+export type CreditFetch = (
   url: string, init?: Omit<RequestInit, 'body'> & { body?: string | Uint8Array; request?: string },
 ) => Promise<Response>;
