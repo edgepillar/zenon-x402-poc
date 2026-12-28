@@ -381,8 +381,13 @@ test('agents buy a tool from a server far away', options, async t => {
   const last = () => readPurchases(join(project.folder, '.runtime', 'payments')).at(-1);
   assert.deepEqual([published.length, last().transaction, last().outcome], [3, published[2].hash, 'open']);
   await client.close();
-  assert.deepEqual(await buy(await connect()), ['All about momentums', `Paid with ${published[2].hash}`]);
+  const next = await connect();
+  assert.deepEqual(await buy(next), ['All about momentums', `Paid with ${published[2].hash}`]);
   assert.deepEqual([published.length, last().outcome], [3, 'paid']);
+  // The model behind the client learns why it gets nothing.
+  project.node.setBalance(0n);
+  await assert.rejects(buy(next), /The wallet does not have enough coins\./);
+  assert.equal(published.length, 3);
 });
 
 test('no agent pays a server that passes on the offer of another one', options, async t => {
@@ -492,6 +497,9 @@ test('one payment buys many calls of a tool', options, async t => {
   // This one needs the next credit.
   assert.deepEqual([await call('f'), published.length], ['All about f', 2]);
   assert.deepEqual(published.map(({ toAddress, amount }) => [toAddress, amount]), Array(2).fill([PAYEE, PRICE]));
+  // The credit has four calls left, so the next one needs no coins.
+  project.node.setBalance(0n);
+  assert.equal(await call('g'), 'All about g');
 
   // Nobody gets a report without a credit, in whatever form they ask, and also not with the one of somebody else.
   const message = id => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'report', arguments: { about: 'nothing' } } });

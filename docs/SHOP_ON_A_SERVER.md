@@ -247,7 +247,8 @@ npm update --allow-git=root zenon-x402-poc
 Then copy the folder to the server again and start the shop as before. The new version goes on with the folder `.runtime`. That was
 tried with the versions of 23, 24 and 27 December: a payment that was open when the old shop was killed was paid once and got its
 document, a credit kept its remaining requests, and the list of sales and the limits of a wallet were complete. The older version
-could go on with the same folder too, if you have to go back.
+could go on with the same folder too, if you have to go back. [A test](../test/files-of-older-versions.test.mjs) reads the files of the
+oldest one after every change.
 
 ## What the test shows
 
