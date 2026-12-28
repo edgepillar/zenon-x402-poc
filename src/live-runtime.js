@@ -1,3 +1,5 @@
+import { globalAgent } from 'node:https';
+
 /**
  * Process-wide ownership for the znn-typescript-sdk singleton.
  *
@@ -316,8 +318,6 @@ function openSeparateClient({ Zenon }) {
  */
 export class SeparateSdkConnections {
   poisoned = false;
-  // A connection of the SDK reconnects forever, even after its owner has left.
-  socketOptions = Object.freeze({ reconnect: false });
   #free;
   #waiting = [];
 
@@ -326,6 +326,15 @@ export class SeparateSdkConnections {
   }
 
   connection(sdk) { return openSeparateClient(sdk); }
+
+  /**
+   * By itself, a connection of the SDK reconnects forever, even after its owner has left. With NODE_USE_ENV_PROXY,
+   * Node.js sends every request through the proxy of the environment, but a WebSocket needs the agent for that.
+   */
+  socketOptions(rpcUrl) {
+    const isThroughProxy = rpcUrl.startsWith('wss:') && globalAgent.options.proxyEnv !== undefined;
+    return { reconnect: false, ...isThroughProxy ? { agent: globalAgent } : {} };
+  }
 
   async withOwner(owner, work) {
     if (this.#free > 0) this.#free -= 1;

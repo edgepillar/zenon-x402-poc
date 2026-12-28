@@ -58,6 +58,8 @@ You can also [practice without coins](PRACTICE_NETWORK.md) first, on a network t
   program sends the same payment again for up to a minute. It does the same while the shop starts again and
   a proxy in front of it answers with 502, 503 or 504. After that you get this reply or the 402, and the next
   request goes on with the same payment.
+- **A proxy for the internet.** Some networks let programs out only through a proxy, whose address is in `HTTPS_PROXY`.
+  Start your program with `NODE_USE_ENV_PROXY=1` there. Node.js then uses it for the shop and for the Zenon node.
 - **Lost replies.** If the reply breaks off, or no reply comes, the next request to this address
   sends the same payment again. A shop that keeps its replies then repeats the lost one. Another
   shop answers 402 with the reason `duplicate_settlement`: it has your money, and it gives nothing

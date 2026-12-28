@@ -94,6 +94,8 @@ such a shop.
   most 100000, and nothing is paid.
 - **Time.** A payment takes ten seconds or more. If the agent gives up earlier, its next request to
   the same address uses the same payment.
+- **A closed network.** An agent often runs where only a proxy leads to the internet. Add `NODE_USE_ENV_PROXY=1` and
+  `HTTPS_PROXY` to the environment of the program, for example with `--env` of `claude mcp add`.
 - **Several sessions.** Each session of an agent starts its own copy of the program. The copies take
   turns with the wallet and share its limits, wherever the agents work.
 - **Without Node.js.** [Bun](X402_SUPPORT.md#in-one-file) turns the program into one file that runs on its own.

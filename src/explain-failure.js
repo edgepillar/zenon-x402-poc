@@ -1,3 +1,5 @@
+import { globalAgent } from 'node:https';
+
 import { plainText } from './plain-text.js';
 import { PUBLIC_TESTNET_EPOCHS } from './zenon/operator-trusted-testnet-profile.js';
 
@@ -11,7 +13,12 @@ function otherNetwork() {
   return 'The settings are for a public testnet that no longer exists. In your settings file, change these two lines to '
     + `ZENON_CHAIN_PROFILE_NAME=${profileName} and ZENON_DYNAMIC_PLASMA_EPOCH_EVENT_ID=${eventId}`;
 }
-const NODE = 'The Zenon node did not answer as expected. Try again in a minute';
+/** `fetch` and the connection to the node only use the proxy of the environment if Node.js is told to. */
+function silentNode() {
+  const { HTTPS_PROXY, https_proxy: proxy = HTTPS_PROXY } = process.env;
+  return !proxy || globalAgent.options.proxyEnv !== undefined ? 'The Zenon node did not answer as expected. Try again in a minute'
+    : 'The Zenon node did not answer. This computer has a proxy for the internet. Start the program with NODE_USE_ENV_PROXY=1 to use it';
+}
 const BEHIND = 'The Zenon node has not received the newest momentum yet, which usually takes a few seconds. If this stays, it is behind the network';
 const DISK = 'The disk is full';
 const JOURNAL = 'The facilitator cannot write its files. The disk may be full';
@@ -33,7 +40,7 @@ const SENTENCES = new Map([
     'operator_trusted_chain_observation_unavailable', 'operator_trusted_chain_observation_invalid', 'node_chain_identifier_mismatch',
     'connected_node_chain_profile_mismatch',
   ]],
-  [NODE, [
+  [silentNode, [
     'node_connection_unavailable', 'node_health_unavailable', 'live_rpc_read_timeout',
     'live_runtime_poisoned_restart_required', 'sdk_connection_cleanup_failed', 'node_network_identity_unavailable',
     'dynamic_plasma_compatibility_guard_failed', 'asset_lookup_failed', 'account_lookup_failed', 'frontier_lookup_failed',

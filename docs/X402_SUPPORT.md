@@ -99,7 +99,8 @@ The paths below `zenon-x402-poc/src/` still work for older programs. They can ch
 
 Bun 1.5 and Deno 2.9 run the shops and the buyers of these pages, and so does the
 [facilitator](OFFICIAL_X402_SERVER.md#the-facilitator) as a program of its own. With Deno, use Express or Hono for a
-shop, and Node.js for [MCP tools](PAID_MCP_TOOLS.md) that an agent starts by itself. The [prepaid provider](PREPAID_PROVIDER.md) needs Node.js.
+shop, and Node.js for [MCP tools](PAID_MCP_TOOLS.md) that an agent starts by itself. The [prepaid provider](PREPAID_PROVIDER.md) needs Node.js, and so does
+a buyer or a shop behind [a proxy for the internet](OFFICIAL_X402_CLIENT.md#in-your-own-program).
 
 Bun installs this package without an option, and it reads the file `.env` by itself:
 

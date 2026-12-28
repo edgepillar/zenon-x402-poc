@@ -127,6 +127,7 @@ jobs:
           test/simple-commands.test.mjs
           test/spending-limits.test.mjs
           test/stored-zenon-payments.test.mjs
+          test/through-a-proxy.test.mjs
           test/try-public-testnet.test.mjs
           test/turn-file.test.mjs
           test/unconfirmed-payments.test.mjs

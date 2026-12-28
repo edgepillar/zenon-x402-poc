@@ -628,3 +628,7 @@ a bundler ended at its first payment. The thread now has its program inside, and
 two others could take it at the same moment, and on Windows a program could end with an error when another one gave
 its turn back. Neither could pay twice for one purchase, but a payment could be in vain. The file now changes hands safely, and [a
 test](../test/turn-file.test.mjs) lets eight programs fight for it while three of them crash.
+
+**Buyers and shops work behind the proxy of a network.** Companies and the places where agents run often let programs out
+only through a proxy. Node.js uses it for `fetch` with `NODE_USE_ENV_PROXY=1`, but the connection to the Zenon node went around
+it. It [now uses it too](OFFICIAL_X402_CLIENT.md#in-your-own-program), and a program that needs the setting says so.
