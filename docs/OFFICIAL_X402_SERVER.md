@@ -220,7 +220,10 @@ A payment for this address is good for every query behind it. The pages for
 their servers need.
 
 The proxy should wait about 30 seconds longer than `maxTimeoutSeconds` for a reply. nginx gives
-up after 60 seconds, unless you change `proxy_read_timeout`.
+up after 60 seconds, unless you change `proxy_read_timeout`. Hosting platforms and some programs that run a shop, such as
+[gunicorn](PYTHON_X402_SERVER.md#flask-on-a-server) and [`Bun.serve`](X402_SUPPORT.md#with-bun-or-deno), have limits of their
+own. If one of them ends the request, the buyer has often paid already. `maxTimeoutSeconds: 20` keeps it short where you
+cannot change the limit. A buyer who gets `settlement_pending` then sends the same payment again.
 
 Offers and payments travel in headers. An offer has about 0.7 KB and a payment 2 KB, and both grow with
 the address, the description and extensions. nginx takes 4 or 8 KB from your server and 8 KB from a
