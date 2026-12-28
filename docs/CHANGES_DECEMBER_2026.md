@@ -746,3 +746,8 @@ packages. And the wallet of an agent only said "fetch failed" where it now gives
 part about [Cloudflare Workers](OFFICIAL_X402_SERVER.md#on-cloudflare-workers). The part about Next.js did not say where the settings
 belong, and the one about USDC gave no version for its package. A test now compares the packages that the programs of a guide use with
 those that it installs. A command that gets an offer for another address stops with one sentence and no longer with a stack trace.
+
+**A shop in Go waits for its facilitator.** After a new start of a server, the shop can be there before its facilitator. The one in
+JavaScript and the one in Python ask again with the next request. The one in Go asked only once, and then made offers without the network
+that no wallet could pay, until somebody started it again. `WaitFor` in [`zenon.go`](GO_X402_SERVER.md) now lets it wait. If you have
+such a shop, copy this file again and put `WaitFor` around the facilitator in `main.go`.

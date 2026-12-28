@@ -1,9 +1,9 @@
 // Follows docs/PRACTICE_NETWORK.md: the network in a folder, with the example shop and buyer, and the
 // network in a test of somebody's own shop.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { get } from 'node:https';
 import { join } from 'node:path';
@@ -20,7 +20,7 @@ import { readPurchases } from '../src/purchases.js';
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-profile.js';
-import { ROOT, createProject, createStarter, programsOf } from '../test-support/command-lab.mjs';
+import { ROOT, createProject, createStarter, isDeno, programsOf } from '../test-support/command-lab.mjs';
 import { createWorkspace, freePort, isPrivate } from '../test-support/workspace.mjs';
 
 const PACKAGES = join(ROOT, 'test-support', 'official-packages', 'node_modules'), PACKAGE = 'node_modules/zenon-x402-poc';
@@ -178,6 +178,56 @@ test('two agents practice with the lines of their page', official, async t => {
   await start('../../../seller.mjs', [], env, folder).ready('Selling at the port');
   const output = await start('../../../buyer.mjs', [], { NODE_EXTRA_CA_CERTS: 'tls-cert.pem', ...env }, folder).output();
   assert.equal(output.at(-1), 'payment-completed All about Zenon');
+});
+
+// Its program starts the tools with a flag of Node.js.
+test('an agent practices to buy a call of a tool with the lines of the page', { ...official, skip: isDeno ? 'Not with Deno' : official.skip }, async t => {
+  const { folder, start } = openProject(t, officialPackages()), PRACTICE_NETWORK_PORT = String(await freePort());
+  const [, settings, command] = /\*\*Without coins\.\*\* [\s\S]*?`cp (\.env network\.env)`[\s\S]*?`node --env-file=\.env (\S+)` buys/.exec(readFileSync(join(ROOT, 'docs', 'PAID_MCP_TOOLS.md'), 'utf8'));
+  await start('practice-network.mjs', ['practice'], { PRACTICE_NETWORK_PORT }).ready('A network for practice runs');
+  copyFileSync(...settings.split(' ').map(name => join(folder, name)));
+  const env = parseEnv(readFileSync(join(folder, '.env'), 'utf8')), [tools, agent] = programsOf('PAID_MCP_TOOLS.md', [["'z1...'", `'${env.ZENON_PAY_TO}'`]]);
+  writeFileSync(join(folder, 'tools.mjs'), tools);
+  writeFileSync(join(folder, command), agent);
+  assert.equal((await start(`../../../practice/${command}`, [], env, folder).output()).at(-1), 'All about Zenon');
+});
+
+const PYTHON = join(ROOT, 'test-support', 'official-python', '.venv', 'bin'), GO = join(ROOT, 'test-support', 'official-go');
+/** Go never downloads anything during the test. */
+const GO_ENV = { GOPROXY: 'off', GOSUMDB: 'off', GOTOOLCHAIN: 'local' };
+const LANGUAGES = {
+  Python: { page: 'PYTHON_X402_SERVER.md', files: ['zenon_x402.py', 'shop.py'], isThere: () => existsSync(PYTHON) },
+  Go: { page: 'GO_X402_SERVER.md', files: ['zenon.go', 'main.go'], isThere: () => spawnSync('go', ['mod', 'download'], { cwd: GO, env: { ...process.env, ...GO_ENV } }).status === 0 },
+};
+for (const [language, { page, files, isThere }] of Object.entries(LANGUAGES)) test(`a shop in ${language} practices with the lines of its page`, {
+  timeout: 180_000, skip: isThere() ? false : `The official package for ${language} is not there`,
+}, async t => {
+  // The page starts everything in a copy of this repository. Only the folder is another one here.
+  const { directory } = createWorkspace(t), folder = join(realpathSync(directory), 'practice');
+  const starter = createStarter({ home: ROOT, directory, settings: {}, atEnd: end => t.after(end) });
+  const [PRACTICE_NETWORK_PORT, FACILITATOR_PORT, PORT] = (await Promise.all([freePort(), freePort(), freePort()])).map(String);
+  const [network, facilitator, shop, buyer] = [...stepsWithoutCoins(page).matchAll(/^```sh\n([\s\S]*?)^```$/gm)].map(([, block]) => block.trim().split('\n'));
+  assert.deepEqual([network.at(-1), facilitator[0], shop[0], buyer[0]], ['node examples/practice-network.mjs practice', ...Array(3).fill('cd practice')]);
+  const programOf = line => /node \.\.\/(\S+)(?: (.*))?$/.exec(line).slice(1);
+  await starter('examples/practice-network.mjs', [folder], { PRACTICE_NETWORK_PORT }).ready('A network for practice runs');
+  await starter(programOf(facilitator[1])[0], [], { FACILITATOR_PORT }, folder).ready('x402 facilitator listening');
+  const { ZENON_PAY_TO } = parseEnv(readFileSync(join(folder, '.env'), 'utf8'));
+  const programs = programsOf(page, [['127.0.0.1:8403', `127.0.0.1:${FACILITATOR_PORT}`], ['z1...', ZENON_PAY_TO]], language.toLowerCase());
+  for (const [index, file] of files.entries()) writeFileSync(join(folder, file), programs[index].replace('127.0.0.1:8402', `127.0.0.1:${PORT}`));
+  // "go run" would leave the shop behind when it stops, so this builds the same program first.
+  const env = { ...process.env, ...GO_ENV, PATH: `${PYTHON}:${process.env.PATH}` };
+  const lines = shop.slice(1).flatMap(line => (line === 'go run .' ? ['go build -o shop .', './shop'] : [line.replace('8402', PORT)]));
+  for (const line of lines.slice(0, -1)) {
+    const { status, stderr } = spawnSync(line, { cwd: folder, env, shell: true, encoding: 'utf8' });
+    assert.equal(status, 0, stderr);
+  }
+  const [command, ...values] = lines.at(-1).split(' '), running = spawn(command, values, { cwd: folder, env, stdio: 'ignore' });
+  t.after(() => running.kill());
+  const [client, purchase] = programOf(buyer[1]), certificate = { NODE_EXTRA_CA_CERTS: /NODE_EXTRA_CA_CERTS=(\S+)/.exec(buyer[1])[1] };
+  const buy = () => starter(client, purchase.replace('8402', PORT).split(' '), certificate, folder);
+  // The shop needs a moment until it listens.
+  for (let isReady = false; !isReady; await sleep(200)) isReady = await fetch(`https://127.0.0.1:${PORT}/`).then(() => true, ({ cause }) => cause?.code !== 'ECONNREFUSED');
+  assert((await buy().output()).includes('Resource: {"report":"..."}'));
 });
 
 test('the test of the page buys from the shop of the page for sellers', official, async t => {

@@ -31,9 +31,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log"
 	"maps"
 	"net/http"
 	"regexp"
+	"time"
 
 	x402 "github.com/x402-foundation/x402/go/v2"
 	"github.com/x402-foundation/x402/go/v2/http/nethttp"
@@ -73,11 +75,29 @@ func (ExactZenonScheme) EnhancePaymentRequirements(
 	if !address.MatchString(offer.PayTo) {
 		return offer, errors.New("PayTo has to be the address that receives the money")
 	}
+	if len(kind.Extra) == 0 {
+		return offer, errors.New("the facilitator did not answer when the shop started")
+	}
 	extra := map[string]any{}
 	maps.Copy(extra, kind.Extra)
 	maps.Copy(extra, offer.Extra)
 	offer.Extra = extra
 	return offer, nil
+}
+
+// WaitFor returns the facilitator as soon as it answers. The shop asks it only once, when it starts, and no wallet can
+// pay an offer without that answer.
+func WaitFor(facilitator x402.FacilitatorClient) x402.FacilitatorClient {
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, err := facilitator.GetSupported(ctx)
+		cancel()
+		if err == nil {
+			return facilitator
+		}
+		log.Println("Waiting for the facilitator:", err)
+		time.Sleep(time.Second)
+	}
 }
 
 // CheckResource refuses a payment that its buyer signed for another address of this shop.
@@ -125,7 +145,7 @@ func main() {
 	// The facilitator waits up to 60 seconds for the network. Its answer needs a little more.
 	timeout := 90 * time.Second
 	pay := nethttp.X402Payment(nethttp.Config{
-		Facilitator: x402http.NewHTTPFacilitatorClient(&x402http.FacilitatorConfig{URL: "http://127.0.0.1:8403", Timeout: timeout}),
+		Facilitator: WaitFor(x402http.NewHTTPFacilitatorClient(&x402http.FacilitatorConfig{URL: "http://127.0.0.1:8403", Timeout: timeout})),
 		Timeout:     timeout,
 		Schemes:     []nethttp.SchemeConfig{{Network: "zenon:testnet", Server: ExactZenonScheme{}}},
 		Routes: x402http.RoutesConfig{"GET /report": {Accepts: x402http.PaymentOptions{{
@@ -150,7 +170,7 @@ func main() {
 Then [buy the report](OFFICIAL_X402_CLIENT.md) from `https://127.0.0.1:8402/report`. A buyer in Go
 pays [through a proxy](OFFICIAL_X402_CLIENT.md#from-other-languages).
 
-- **Next to USDC.** Use `Facilitators` in the place of `Facilitator`, add the scheme for the other
+- **Next to USDC.** Use `Facilitators` in the place of `Facilitator`, with `WaitFor` for the one of Zenon, add the scheme for the other
   network to `Schemes`, and add its offer to `Accepts`.
 - **On a server.** The facilitator can run [in a container](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go) next to the shop.
 - **People with a browser.** They see a page of the official package for wallets of Ethereum, which cannot pay in
@@ -177,8 +197,8 @@ cd practice
 node ../src/facilitator-cli.js
 ```
 
-Save `zenon.go` and `main.go` from above in the folder `practice`. The certificate is there already. Take the address after `ZENON_PAY_TO` in `practice/.env` for
-`z1...`, and start the shop in a third terminal:
+Save `zenon.go` and `main.go` from above in the folder `practice`. The certificate is there already. Take the address after
+`ZENON_PAY_TO` in `practice/.env` for `z1...`, and start the shop in a third terminal:
 
 ```sh
 cd practice
