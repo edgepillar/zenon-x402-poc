@@ -65,7 +65,9 @@ async function breakEach(t, how, { shop: shopFile, program }, breaksShop, stride
     // On a full disk, the wallet cannot always note that it has paid. It still gives the reply to the buyer.
     if (purchases[0].outcome === 'open' && how === 'FULL_AT') unnoted += 1;
     else assert.equal(purchases[0].outcome, 'paid', `at the change ${at}`);
-    assert(unnoted <= 2);
+    // It fails to do that at two changes. If the wallet had to wait for its turn, the same change has another number in
+    // the next purchase, so this can meet each of them twice.
+    assert(unnoted <= 4, `${unnoted} purchases are not noted`);
     if (!existsSync(join(folder, 'broken'))) return at;
   }
 }
