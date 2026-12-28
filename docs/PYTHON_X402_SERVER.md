@@ -109,8 +109,7 @@ can be a Python program too. It pays [through a proxy](OFFICIAL_X402_CLIENT.md#f
   `"custom_paywall_html": "<h1>My report</h1><p>0.001 ZNN, for programs and AI agents</p>"`.
 - **Status 500.** The offer has a mistake. The log says which one.
 - **Lost replies.** A payment succeeds once. A buyer who lost the reply and sends the same
-  payment again gets 402 with the reason `duplicate_settlement`. Keep your replies by the hash of
-  the payment, `payload["transaction"]["hash"]`, if you want to send them again.
+  payment again gets 402 with the reason `duplicate_settlement`, unless you [keep your replies](#keep-your-replies).
 
 ## With FastAPI
 
@@ -154,6 +153,64 @@ Start it with
 ```sh
 uvicorn shop:app --port 8402 --ssl-certfile tls-cert.pem --ssl-keyfile tls-key.pem
 ```
+
+## Keep your replies
+
+A connection can break after somebody has paid. This file gives the same reply to the same payment again. Save it as
+`replies.py`:
+
+```python
+"""Gives the same reply to the same payment again."""
+
+import base64
+import json
+import sqlite3
+
+
+class PaidReplies:
+    def __init__(self, path):
+        self.path = path
+        self.query("CREATE TABLE IF NOT EXISTS replies (payment TEXT PRIMARY KEY, reply TEXT NOT NULL)")
+
+    def query(self, *statement):
+        database = sqlite3.connect(self.path, timeout=10)
+        try:
+            with database:
+                return database.execute(*statement).fetchone()
+        finally:
+            database.close()
+
+    def serve(self, header, make):
+        """What `make` returns for the payment in the header PAYMENT-SIGNATURE, or what it returned before."""
+        payment = json.loads(base64.b64decode(header))["payload"]["transaction"]["hash"]
+        find = "SELECT reply FROM replies WHERE payment = ?", (payment,)
+        kept = self.query(*find)
+        if kept is None:
+            # Of two requests at the same moment, the first reply counts for both.
+            self.query("INSERT OR IGNORE INTO replies VALUES (?, ?)", (payment, json.dumps(make())))
+            kept = self.query(*find)
+        return json.loads(kept[0])
+```
+
+In `shop.py`, this takes the place of the route:
+
+```python
+from flask import request
+
+from replies import PaidReplies
+
+replies = PaidReplies("replies.sqlite")
+
+
+@app.get("/report")
+def report():
+    return replies.serve(request.headers["PAYMENT-SIGNATURE"], lambda: {"report": "..."})
+```
+
+With FastAPI, import `Request` from `fastapi`, and let the route begin with `def report(request: Request):`. Then start the
+facilitator with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`. Every shop that uses it has to keep its replies, because a used
+payment now succeeds again. A payment names the address, not the content of a request. If your route takes a body, also
+keep its hash, and refuse a payment that comes back with another one.
 
 ## Flask on a server
 

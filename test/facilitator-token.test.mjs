@@ -36,7 +36,9 @@ test('with a token, only those who have it can use the facilitator', async t => 
   assert.equal(settled.length, 1);
 });
 
-test('an empty token is a mistake', { timeout: 30_000 }, async t => {
-  const { start } = await createLab(t);
-  assert.match(await start('src/facilitator-cli.js', [], { FACILITATOR_PORT: String(await freePort()), FACILITATOR_TOKEN: '' }).failure(), /FACILITATOR_TOKEN is empty/);
+test('an unclear setting stops the facilitator', { timeout: 30_000 }, async t => {
+  const { start } = await createLab(t), fails = async env => start('src/facilitator-cli.js', [], { FACILITATOR_PORT: String(await freePort()), ...env }).failure();
+  assert.match(await fails({ FACILITATOR_TOKEN: '' }), /FACILITATOR_TOKEN is empty/);
+  // Whoever writes "no" does not want what every other text would do.
+  assert.match(await fails({ FACILITATOR_ACCEPTS_USED_PAYMENTS: 'no' }), /FACILITATOR_ACCEPTS_USED_PAYMENTS can only be "yes"/);
 });

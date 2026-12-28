@@ -28,15 +28,25 @@ if (existsSync(PACKAGES)) test('a Worker sells for ZNN with a facilitator on ano
   lab.node.setBalance(10n * BigInt(PRICE));
   const project = createProject(lab.directory, readdirSync(PACKAGES).filter(name => !name.startsWith('.')).map(name => join(PACKAGES, name)));
   const facilitator = `http://127.0.0.1:${FACILITATOR_PORT}`, address = `https://127.0.0.1:${port}/report`;
-  const program = programsOf(PAGE, [['z1...', PAYEE]]).find(text => text.startsWith('// shop.js\n'));
-  writeFileSync(join(project, 'shop.js'), program);
-  writeFileSync(join(project, 'wrangler.jsonc'), programsOf(PAGE, [['https://facilitator.example', facilitator]], 'json')[0]);
+  const programs = programsOf(PAGE, [['z1...', PAYEE]]), program = programs.find(text => text.startsWith('// shop.js\n'));
+  const [settings] = programsOf(PAGE, [['https://facilitator.example', facilitator]], 'json');
   writeFileSync(join(project, '.dev.vars'), `FACILITATOR_TOKEN="${TOKEN}"\n`);
-  const runtime = lab.start(join(PACKAGES, 'wrangler/bin/wrangler.js'), [
-    'dev', '--ip', '127.0.0.1', '--port', String(port), '--local-protocol', 'https', '--https-key-path', lab.server.TLS_KEY_FILE,
-    '--https-cert-path', lab.certPath, '--show-interactive-dev-session=false',
-  ], { HOME: project, CI: '1', NO_COLOR: '1', WRANGLER_SEND_METRICS: 'false', WRANGLER_HIDE_BANNER: 'true' }, project);
-  runtime.lines.resume?.();
+  const open = (shop, config) => {
+    writeFileSync(join(project, 'shop.js'), shop);
+    writeFileSync(join(project, 'wrangler.jsonc'), config);
+    const runtime = lab.start(join(PACKAGES, 'wrangler/bin/wrangler.js'), [
+      'dev', '--ip', '127.0.0.1', '--port', String(port), '--local-protocol', 'https', '--https-key-path', lab.server.TLS_KEY_FILE,
+      '--https-cert-path', lab.certPath, '--show-interactive-dev-session=false',
+    ], { HOME: project, CI: '1', NO_COLOR: '1', WRANGLER_SEND_METRICS: 'false', WRANGLER_HIDE_BANNER: 'true' }, project);
+    runtime.lines.resume();
+    return runtime;
+  };
+  const openFacilitator = async env => {
+    const running = lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT: String(FACILITATOR_PORT), FACILITATOR_TOKEN: TOKEN, ...env });
+    await running.ready('x402 facilitator listening');
+    return running;
+  };
+  const first = open(program, settings);
   const ask = () => new Promise(resolve => {
     get(address, { ca: lab.tls.cert }, reply => resolve(reply.resume().statusCode)).once('error', () => resolve(undefined));
   });
@@ -44,11 +54,27 @@ if (existsSync(PACKAGES)) test('a Worker sells for ZNN with a facilitator on ano
   let status;
   await lab.waitUntil(async () => (status = await ask()) !== undefined);
   assert(status >= 500, String(status));
-  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT: String(FACILITATOR_PORT), FACILITATOR_TOKEN: TOKEN }).ready('x402 facilitator listening');
+  const firstFacilitator = await openFacilitator();
   // Many visitors come at once, before the shop has asked its facilitator.
   assert.deepEqual(await Promise.all(Array.from({ length: 10 }, ask)), Array(10).fill(402));
   await buyReport(lab, address, PRICE);
   await assertOwnPage(lab, address, '<p class="price">0.001 ZNN</p>');
   // Everybody else needs the token too.
   assert.equal((await fetch(`${facilitator}/supported`)).status, 401);
+
+  // With a namespace of Workers KV, the shop keeps its replies.
+  await first.interrupt();
+  await firstFacilitator.stop();
+  await openFacilitator({ FACILITATOR_ACCEPTS_USED_PAYMENTS: 'yes' });
+  const page = readFileSync(join(ROOT, 'docs', PAGE), 'utf8'), [, binding] = /`("kv_namespaces": .*?)` to the settings/.exec(page);
+  const keeping = programs.find(text => text.startsWith("app.get('/report', async context")), last = /^app\.get\('\/report'.*\n/m;
+  assert.match(program, last);
+  const shop = `import { decodePaymentSignatureHeader } from '@x402/core/http';\n${program.replace(last, keeping.replace("'...' }", "'...', id: crypto.randomUUID() }"))}`;
+  const config = settings.replace(/\n\}\n$/, `,\n  ${binding}\n}\n`), second = open(shop, config);
+  await lab.waitUntil(async () => await ask() === 402);
+  const repeat = await buyReport(lab, address, PRICE, { keepsReplies: true });
+  await repeat();
+  await second.interrupt();
+  open(shop, config);
+  await lab.waitUntil(() => repeat().then(() => true, () => false));
 });

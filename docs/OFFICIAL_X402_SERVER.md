@@ -195,8 +195,23 @@ Save this as `wrangler.jsonc`, with the address of your facilitator:
 ```
 
 `npx wrangler secret put FACILITATOR_TOKEN` stores the token, and `npx wrangler deploy` publishes the shop. The test sells from
-the local runtime of Cloudflare, `npx wrangler dev`, and not from its network. The shop keeps no replies, so a buyer who
-loses one has paid for nothing.
+the local runtime of Cloudflare, `npx wrangler dev`, and not from its network.
+
+This shop keeps no replies, so a buyer who loses one has paid for nothing. With a namespace of Workers KV, it can give the same
+reply to the same payment again. Start [the facilitator](#several-servers) with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`
+then, add `"kv_namespaces": [{ "binding": "REPLIES" }]` to the settings, import `decodePaymentSignatureHeader` from
+`@x402/core/http`, and let this take the place of the last route:
+
+```js
+app.get('/report', async context => {
+  const { REPLIES } = context.env, { payload } = decodePaymentSignatureHeader(context.req.header('PAYMENT-SIGNATURE'));
+  const { hash } = payload.transaction, kept = await REPLIES.get(hash);
+  const reply = kept ?? JSON.stringify({ report: '...' });
+  // A month is long enough for a buyer to come back.
+  if (kept === null) await REPLIES.put(hash, reply, { expirationTtl: 30 * 86_400 });
+  return context.body(reply, 200, { 'Content-Type': 'application/json' });
+});
+```
 
 ### Settings
 
@@ -398,6 +413,12 @@ caddy reverse-proxy --from facilitator.example --to 127.0.0.1:8403
 ```
 
 For servers in [other containers](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go), it can listen on their network.
+
+A payment succeeds once, so a buyer who lost the reply gets nothing for it any more. A shop that keeps its replies can do
+better: with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`, a used payment succeeds again, and the shop gives the reply that it
+has kept. The pages for [Python](PYTHON_X402_SERVER.md#keep-your-replies) and [Go](GO_X402_SERVER.md#keep-your-replies) and
+the shop [for Cloudflare](#on-cloudflare-workers) show how. All shops that use this facilitator have to do that. Any other one
+would sell twice for one payment.
 
 ## What the test shows
 
