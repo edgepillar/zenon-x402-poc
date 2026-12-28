@@ -177,6 +177,8 @@ The method, the headers and the content of the request go to the seller, and the
 back with the receipt in its `PAYMENT-RESPONSE` header. If the proxy cannot pay, it answers with
 502 and the reason.
 
+- **Without coins.** Start the proxy and your program in the folder of a [practice network](PRACTICE_NETWORK.md), the proxy
+  with `NODE_EXTRA_CA_CERTS=tls-cert.pem`. Your program needs no certificate.
 - **Time.** A payment can take a minute or more. If your program gives up earlier, the payment
   waits for its next request to the same address.
 - **Containers.** The proxy listens on 127.0.0.1, which another container cannot reach. `PAYING_PROXY_HOST`

@@ -740,3 +740,8 @@ the Plasma for the momentum that a block names. It now makes this block again. A
 and [agents that pay agents](PAID_AGENTS.md#try-it-without-coins) now have the lines for the practice network. Following them in an
 empty folder also showed two mistakes. The shop in Go did not build with the commands of its page, because `go get` left out some
 packages. And the wallet of an agent only said "fetch failed" where it now gives the reason, with the new `explainFailure`.
+
+**The remaining pages without coins.** [Credits](CREDITS.md), [Next.js](OFFICIAL_X402_SERVER.md#with-nextjs) and the
+[proxy for other languages](OFFICIAL_X402_CLIENT.md#from-other-languages) also say how to try them on a practice network. The part about
+Next.js did not say where the settings belong, and the one about USDC gave no version for its package. A test now compares the packages
+that the programs of a guide use with those that it installs.

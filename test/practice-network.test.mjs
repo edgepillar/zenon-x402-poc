@@ -16,6 +16,7 @@ import { WebSocket } from 'ws';
 import { createLocalCertificate } from '../src/local-certificate.js';
 import { startLocalHttps } from '../src/local-https.js';
 import { startPracticeNetwork } from '../src/practice-network.js';
+import { readPurchases } from '../src/purchases.js';
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-profile.js';
@@ -150,6 +151,18 @@ test('the wallet of an agent practices with the lines of its page', official, as
   assert.match(await ask(url, trusting), /^Status 200\nPaid with the transaction [0-9a-f]{64}\n\n\{"message":"Paid with Zenon"/);
   // The real wallet of the page keeps its own list and its own limits.
   assert.deepEqual([existsSync(join(folder, '.runtime')), existsSync(join(project, '.runtime'))], [true, false]);
+});
+
+test('one payment buys many requests with the lines of the page', { timeout: 60_000 }, async t => {
+  const { folder, start } = openProject(t), page = readFileSync(join(ROOT, 'docs', 'CREDITS.md'), 'utf8').split('## In your own program')[0].split('Without coins')[1];
+  const [PRACTICE_NETWORK_PORT, PORT] = (await Promise.all([freePort(), freePort()])).map(String);
+  const [[, seller], [, buyer, values]] = page.matchAll(/node \.\.\/examples\/(\S+) ?(.*)$/gm), args = values.replaceAll('"', '').replaceAll('8402', PORT).split(' ');
+  await start('practice-network.mjs', ['practice'], { PRACTICE_NETWORK_PORT }).ready('A network for practice runs');
+  await start(seller, [], { PORT }, folder).ready('Selling ');
+  const buy = values => start(buyer, values, { NODE_EXTRA_CA_CERTS: 'tls-cert.pem' }, folder);
+  assert.match(await buy(args.slice(0, 2)).failure(), /at most 1\. The third value of this command is the limit for one payment/);
+  for (let index = 0; index < 2; index += 1) assert.match((await buy(args).output()).at(-1), /^200 \{"about":"zenon"/);
+  assert.deepEqual(readPurchases(join(folder, '.runtime', 'payments')).map(({ outcome }) => outcome), ['paid']);
 });
 
 test('two agents practice with the lines of their page', official, async t => {

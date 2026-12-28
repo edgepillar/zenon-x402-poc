@@ -22,6 +22,9 @@ try {
   const reply = await ask(address);
   console.log(reply.status, await reply.text());
 } catch (error) {
-  console.error(`Stopped: ${explainFailure(error) ?? error.message}. The same command continues, and it does not pay twice.`);
+  // Nothing is paid after a refusal of the limit, and the same command would only meet it again.
+  const next = error.code === 'spending_limit' ? 'The third value of this command is the limit for one payment, and ZENON_DAILY_LIMIT the one for 24 hours'
+    : 'The same command continues, and it does not pay twice';
+  console.error(`Stopped: ${explainFailure(error) ?? error.message}. ${next}.`);
   process.exitCode = 1;
 }

@@ -25,6 +25,17 @@ can come. This works only on the testnet.
 
    Ask again, and the reply comes at once, without a payment.
 
+Without coins, start a [practice network](PRACTICE_NETWORK.md) and run both programs in its folder. The credit costs 0.001 ZNN
+there, so the buyer needs a limit of 100000 behind the two addresses:
+
+```sh
+node ../examples/credits-server.mjs
+```
+
+```sh
+NODE_EXTRA_CA_CERTS=tls-cert.pem node ../examples/credits-client.mjs https://127.0.0.1:8402/credits "https://127.0.0.1:8402/report?about=zenon" 100000
+```
+
 `.runtime/credit.json` contains the private key of the credit. Whoever has it can use the
 remaining requests, but it cannot touch the wallet.
 

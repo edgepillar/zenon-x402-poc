@@ -98,12 +98,16 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node ../node_modules/zenon-x402-poc/examples/of
 ### Next to USDC
 
 If your shop already takes USDC, add ZNN as a second offer. Each buyer pays with what their
-wallet has. This shop offers both on their testnets. It also needs the package `@x402/evm`.
+wallet has. This shop offers both on their testnets.
 You can keep an older version of the official packages, but not one before 2.29.0. Those let
 some requests pass without a payment: with Fastify a [complete address](https://github.com/x402-foundation/x402/pull/3577)
 in the first line, and everywhere the [method `HEAD`](https://github.com/x402-foundation/x402/pull/3796),
 for which your shop does its work but sends no content. The tests run the programs of these pages
 with 2.35.0 and again with 2.23.0, and the types of this repository fit both.
+
+```sh
+npm install @x402/evm@2.35.0
+```
 
 ```js
 import express from 'express';
@@ -136,10 +140,11 @@ app.get('/report', (request, response) => { response.json({ report: '...' }); })
 
 ### With Next.js
 
-A route of Next sells with its own package:
+A route of Next sells with its own package. Next reads the settings from the file `.env.local` in your project:
 
 ```sh
 npm install --allow-git=root @x402/next@2.35.0 github:edgepillar/zenon-x402-poc
+node node_modules/zenon-x402-poc/examples/settings.mjs .env.local
 ```
 
 ```js
@@ -168,6 +173,9 @@ export const GET = withX402(async () => NextResponse.json({ report: '...' }), {
 // next.config.mjs
 export default { serverExternalPackages: ['zenon-x402-poc'] };
 ```
+
+To try it without coins, start a [practice network](PRACTICE_NETWORK.md#with-your-own-programs) for the port 3000, copy its
+settings with `cp practice/.env .env.local`, and use `https://127.0.0.1:8443/report` as the `resource`. `npx next dev` then sells there.
 
 A platform that runs each route as a function, such as Vercel, keeps no folder for the used
 payments. Let the route use [a facilitator that runs on its own](#several-servers) there.
