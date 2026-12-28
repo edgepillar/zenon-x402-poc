@@ -657,3 +657,7 @@ streams. The page for Python has [one for FastAPI](PYTHON_X402_SERVER.md#replies
 **A reply in parts is kept too.** `PaidReplies` and [credits](CREDITS.md#answers-that-come-in-parts) only knew replies that are
 complete. They now send each part on at once and keep the whole. A buyer whose connection broke gets the answer again,
 and the model does not have to write it twice.
+
+**A broken reply costs a buyer of credits only one request.** The seller gives a lost reply again for nothing, but only to
+the same request. A program whose reply had broken off asked again with a new id, and so it used up two. The same happened
+after an error of the seller. The buyer now [remembers such a request](CREDITS.md#how-it-works) and repeats it.

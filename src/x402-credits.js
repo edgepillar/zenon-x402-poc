@@ -1,48 +1,30 @@
-import { createHash, createPublicKey, randomUUID, sign, verify } from 'node:crypto';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { createHash, createPublicKey, verify } from 'node:crypto';
 
+import { CreditRequests, signedBytes } from './credit-requests.js';
 import { inTransaction, openSharedDatabase } from './shared-database.js';
 import { endAfter, isInParts, keepParts } from './shared-parts.js';
-import { discard, isWithoutShop } from './watched-reply.js';
+
+export { authorizeCreditRequest } from './credit-requests.js';
 
 const SPKI_ED25519_PREFIX = Buffer.from('302a300506032b6570032100', 'hex');
 const KEY = /^[\w-]{43}$/;
 const AUTHORIZATION = /^Credits ([0-9a-f]{64})\.([\w-]{1,64})\.([\w-]{86})$/;
 const TYPE = 'application/json';
-const PAUSE_MS = 3_000, TRIES = 6;
 
 const refuse = (status, error) => ({ status, type: TYPE, body: Buffer.from(JSON.stringify({ error })) });
-
-/** The signature covers everything that the seller acts on. */
-function signedBytes({ credit, request, method, url, body }) {
-  const digest = createHash('sha256').update(body).digest('hex');
-  return Buffer.from(['zenon-x402-credits-v1', credit, request, method, new URL(url).href, digest].join('\n'));
-}
-
-/** The `Authorization` of one request. `request` is an id of the buyer's choice, new for each request. */
-export function authorizeCreditRequest(privateKey, { credit, request, method = 'GET', url, body = '' }) {
-  const signature = sign(null, signedBytes({ credit, request, method, url, body }), privateKey);
-  return `Credits ${credit}.${request}.${signature.toString('base64url')}`;
-}
 
 /**
  * A `fetch` that pays with a credit. After a lost connection it sends the same request once
  * more, which costs nothing. While a proxy answers for a seller who starts again, it does that for up to
- * 15 seconds. Pass your own `request` id to repeat a request later.
+ * 15 seconds.
+ *
+ * If the content of a reply breaks off, reading it fails as usual. The next request for the same then gets this
+ * reply again for nothing. So it is if the seller has failed. Only this program knows that: pass your own `request`
+ * id to repeat a request after a restart.
  */
-export function createCreditFetch({ privateKey, credit }) {
-  return async (url, { method = 'GET', body, headers, request = randomUUID(), ...options } = {}) => {
-    const all = new Headers(headers);
-    all.set('Authorization', authorizeCreditRequest(privateKey, { credit, request, method, url, body }));
-    const send = () => fetch(url, { ...options, method, body, headers: all });
-    for (let left = TRIES; ; left -= 1) {
-      const reply = await send().catch(send);
-      if (left === 1 || !isWithoutShop(reply)) return reply;
-      discard(reply);
-      // If the request ends meanwhile, the next one fails at once.
-      await sleep(PAUSE_MS, undefined, { signal: options.signal ?? undefined }).catch(() => {});
-    }
-  };
+export function createCreditFetch(credit) {
+  const requests = new CreditRequests();
+  return async (url, init) => await requests.repeat(url, init) ?? requests.send(credit, url, init);
 }
 
 /** The public key as it stands in the address of a credit: `/credits?key=...`. */

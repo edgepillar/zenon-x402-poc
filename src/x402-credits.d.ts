@@ -21,7 +21,10 @@ export interface CreditState {
 /** The `Authorization` header of one request. */
 export function authorizeCreditRequest(privateKey: KeyObject, request: CreditRequest): string;
 
-/** A `fetch` that pays with a credit. Pass your own `request` id to repeat a request later. */
+/**
+ * A `fetch` that pays with a credit. The next request for the same gets a lost reply for nothing. Pass your own
+ * `request` id to repeat a request after a restart.
+ */
 export function createCreditFetch(credit: { privateKey: KeyObject; credit: string }): (
   url: string, init?: Omit<RequestInit, 'body'> & { body?: string | Uint8Array; request?: string },
 ) => Promise<Response>;

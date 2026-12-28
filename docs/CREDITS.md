@@ -64,6 +64,9 @@ The tools of an MCP server can be sold [in the same way](PAID_MCP_TOOLS.md#many-
   same request again and gets the same reply. If the seller failed, the repeated request
   runs again and costs nothing. While the seller starts again behind a proxy, which then says 502,
   503 or 504, the buyer repeats its request for up to 15 seconds.
+- **Broken replies.** If a reply breaks off in the middle, your program gets an error as with any `fetch`. Ask for the same
+  again, with the same method, address and body. That is still the same request, so it costs nothing, even if its credit is
+  used up. So it is if the seller answers with an error of its own, from 500 on. Your program forgets this when it ends.
 - **Lost purchases.** If the reply to the payment is lost, the buyer sends the same payment
   again. It opens the same credit, never a second one. The buyer of this repository also does that
   after a restart, if it had paid but had not yet kept the credit.

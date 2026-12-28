@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { createPrivateKey } from 'node:crypto';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { createZenonCreditFetch } from '../src/zenon-credit-fetch.js';
+import { X402Credits, createCreditFetch } from '../src/x402-credits.js';
 import { asset, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { offerFor, openShop } from '../test-support/in-process-shop.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
@@ -136,4 +138,45 @@ test('a dishonest seller of credits gets one payment, and a bad credit is not ke
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), credit: 'bad' }));
   sold = `{"credit":"${name}","requests":100}`;
   assert.deepEqual([await ask(start()), kept(), node.published.length], [402, name, 2]);
+});
+
+test('a lost reply needs no new credit, also if it was the last one of its credit', { timeout: 60_000 }, async t => {
+  const { settle, node, directory, settings } = await openShop(t), { fetch } = globalThis, credits = new X402Credits(join(directory, 'credits.sqlite'));
+  t.after(() => credits.close());
+  let served = 0, lose = true, isOpen = true;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const request = new Request(input, init), { url, headers, method } = request, payment = headers.get('PAYMENT-SIGNATURE');
+    if (!url.startsWith('https://shop.example/')) return fetch(input, init);
+    const reply = async () => {
+      if (url.includes('/report')) {
+        if (!isOpen) throw new TypeError('fetch failed');
+        const { status, body } = await credits.serve({ authorization: headers.get('Authorization'), method, url }, async () => ({ body: `reply ${served += 1}` }));
+        return new Response(lose ? new ReadableStream({ pull(controller) { controller.error(new TypeError('terminated')); } }) : body, { status });
+      }
+      if (payment === null) return new Response(null, { status: 402, headers: { 'PAYMENT-REQUIRED': encodeB64Json({ ...offerFor(), resource: { url } }) } });
+      const receipt = await settle(decodeB64Json(payment));
+      const credit = credits.open({ transaction: receipt.transaction, key: new URL(url).searchParams.get('key'), requests: 1 });
+      return Response.json(credit, { headers: { 'PAYMENT-RESPONSE': encodeB64Json(receipt) } });
+    };
+    return Object.defineProperty(await reply(), 'url', { value: url });
+  });
+  const pay = createZenonCreditFetch({
+    credits: 'https://shop.example/credits', file: join(directory, 'credit.json'), folder: join(directory, 'buyer'), limits: { [asset]: { day: '9' } },
+    environment: { ...settings, ZENON_MNEMONIC: mnemonic },
+  });
+  const ask = async topic => {
+    try { return [await (await pay(`https://shop.example/report?about=${topic}`)).text(), node.published.length]; } catch (error) { return error.message; }
+  };
+  assert.equal(await ask('a'), 'terminated');
+  lose = false;
+  // The credit was for one request. Another one needs the next credit, and the lost one does not.
+  assert.deepEqual([await ask('b'), await ask('a')], [['reply 2', 2], ['reply 1', 2]]);
+  // This request never arrives, and another program uses the credit. So the next one for the same needs a new credit.
+  isOpen = false;
+  assert.equal(await ask('c'), 'fetch failed');
+  isOpen = true;
+  const { privateKey, credit } = JSON.parse(readFileSync(join(directory, 'credit.json'), 'utf8'));
+  const other = await createCreditFetch({ privateKey: createPrivateKey(privateKey), credit })('https://shop.example/report?about=other');
+  assert.deepEqual([await other.text(), node.published.length], ['reply 3', 3]);
+  assert.deepEqual([await ask('c'), await ask('d')], [['reply 4', 4], ['reply 5', 5]]);
 });
