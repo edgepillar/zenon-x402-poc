@@ -404,6 +404,19 @@ On Zenon, money waits until its recipient receives it. `examples/wallet.mjs` doe
 the words of the wallet that your shop is paid to, and shows its balance. The shop itself never
 needs these words.
 
+### Give money back
+
+Nobody can take a payment back from the network. If you could not deliver, send the money back yourself. This takes the transaction from
+the list above, and the words of the wallet that your shop is paid to:
+
+```sh
+node --env-file=.env --env-file=wallet.env node_modules/zenon-x402-poc/examples/wallet.mjs refund 0283ee71...
+```
+
+It sends the same amount to the buyer who has paid. The refund names the payment, and everybody can read that on the
+network. So the same command does nothing the second time, also on another computer. Receive the money of your shop first, with
+the command from above. The buyer receives the refund like any other coins.
+
 ## The facilitator
 
 It has no wallet and only sends blocks that buyers have signed. `createZenonFacilitator` runs it

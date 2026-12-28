@@ -699,3 +699,6 @@ payment without an outcome still stays with the account that made it. `examples/
 the next try would have worked. It now takes the new offer up to twice, within its limits. A seller who asks for another
 payment on purpose can use only one of them. The page for sellers shows [prices that depend on the request or follow a
 rate](OFFICIAL_X402_SERVER.md#changing-prices).
+
+**A shop can give money back.** `examples/wallet.mjs refund <transaction>` [sends a payment back](OFFICIAL_X402_SERVER.md#give-money-back) to its
+buyer. The refund names the payment on the network, so nobody gets the same money back twice.

@@ -14,6 +14,8 @@ const TRIES = 3; // For a node that does not answer.
 const PAUSE_MS = 1_000;
 // A node shows waiting transfers in pages of this size, and only so many pages.
 const PAGE_SIZE = 50, PAGES = 10;
+// Everybody can read this in the block, for example in an explorer.
+const REFUND = 'Refund of ';
 const connections = new SeparateSdkConnections();
 
 /**
@@ -132,6 +134,58 @@ export class ZenonTestWallet {
     if (last !== null) await this.#untilIncluded(last);
   }
 
+  /**
+   * Sends a payment that this account got back to its payer. `payment` is its hash. The refund names it, and its block
+   * comes right after those in which this has looked for an earlier one. The network takes one block for each
+   * place, so nobody gets the same money back twice. Returns the amount, the token, the payer and the hash of
+   * the `refund`. `isNew` is false if there was one already. `onSend` hears before the coins leave.
+   */
+  async refund(payment, onSend = () => {}) {
+    const data = Buffer.from(`${REFUND}${payment}`);
+    for (;;) {
+      const { height, refund, ...sale } = await this.#findRefund(payment, data);
+      if (refund !== undefined) return { ...sale, refund, isNew: false };
+      onSend(sale);
+      const hash = await this.#publish(() => Object.assign(
+        sdk.AccountBlockTemplate.send(sdk.Address.parse(sale.payer), sdk.TokenStandard.parse(sale.asset), sale.amount), { data },
+      ), height + 1);
+      // Something else has used the account meanwhile. It may have been the same refund.
+      if (hash === null) continue;
+      await this.#untilIncluded(hash);
+      return { ...sale, refund: hash.toString(), isNew: true };
+    }
+  }
+
+  /** The sale, the height of the account, and the `refund` in one of its blocks if there is one. */
+  #findRefund(payment, data) {
+    const address = this.#keyPair.getAddress();
+    return this.#connect(async ({ ledger }, ask) => {
+      const paid = await ask('getAccountBlockByHash', () => ledger.getAccountBlockByHash(sdk.Hash.parse(payment)));
+      if (paid?.confirmationDetail == null) throw new Error('The network does not have this transaction, or no momentum has it yet');
+      if (paid.blockType !== sdk.BlockTypeEnum.UserSend || paid.toAddress.toString() !== this.address || paid.amount <= 0n) {
+        throw new Error(`This transaction pays nothing to ${this.address}. If another account of the wallet sells, set ZENON_ACCOUNT_INDEX`);
+      }
+      if (paid.data.toString().startsWith(REFUND)) throw new Error('This transaction is a refund itself');
+      const sale = { amount: paid.amount, asset: paid.tokenStandard.toString(), payer: paid.address.toString() };
+      const { blockCount: height, balanceInfoMap } = await ask('getAccountInfoByAddress', () => ledger.getAccountInfoByAddress(address));
+      // Whoever has not seen every block must not say that there is no refund.
+      const missing = () => new Error('The Zenon node does not show all blocks of the account, so there may be a refund already');
+      if (!Number.isSafeInteger(height)) throw missing();
+      // A refund can only be younger than its payment, so this looks at the newest blocks first.
+      for (let end = height; end > 0; end -= PAGE_SIZE) {
+        const first = Math.max(1, end - PAGE_SIZE + 1), count = end - first + 1;
+        const { list } = await ask('getAccountBlocksByHeight', () => ledger.getAccountBlocksByHeight(address, first, count));
+        if (list.length !== count) throw missing();
+        const known = list.find(block => block.data.equals(data));
+        if (known !== undefined) return { ...sale, height, refund: known.hash.toString() };
+        if (list[0].confirmationDetail?.momentumHeight < paid.confirmationDetail.momentumHeight) break;
+      }
+      const balance = balanceInfoMap[sale.asset]?.balance ?? 0n;
+      if (balance < sale.amount) throw new Error(`The account has only ${showAmount(balance, sale.asset)}. Receive the money of your shop first`);
+      return { ...sale, height };
+    });
+  }
+
   /** Locks QSR for this wallet. Its blocks then need less proof of work, or none. */
   async fuse(amount) {
     const address = this.#keyPair.getAddress(), { fused } = await this.status();
@@ -153,9 +207,13 @@ export class ZenonTestWallet {
     }, deadline);
   }
 
-  /** Sends a block, usually after a proof of work, and returns its hash. */
-  async #publish(create) {
+  /**
+   * Sends a block, usually after a proof of work, and returns its hash. If the block has to be at one `height` of the
+   * account and another one is there already, this sends nothing and returns null.
+   */
+  async #publish(create, height) {
     const block = await this.#connect((zenon, ask) => ask('prepareBlock', () => zenon.prepareBlock(create(zenon), this.#keyPair), PREPARE_MS));
+    if (height !== undefined && block.height !== height) return null;
     let isSent = false;
     // The proof of work can take minutes. The node may have closed the connection meanwhile.
     await this.#connect(async ({ ledger }, ask) => {
