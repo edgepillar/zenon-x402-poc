@@ -1,12 +1,11 @@
-import {
-  closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { paymentIntentDigest, sha256Hex } from './canonical.js';
 import { isWithoutAnswer } from './live-runtime.js';
 import { findPaid, keepPurchase, readPurchases } from './purchases.js';
+import { writeToDisk } from './saved-file.js';
 import { SpendingLimits } from './spending-limits.js';
 import { ageOf, endTurn, tryTurn } from './turn-file.js';
 
@@ -204,14 +203,10 @@ export class StoredZenonPayments {
 
   /** Nobody has seen the payment yet. It must not leave this process without its file. */
   #keep(path, payment) {
-    const file = openSync(path, 'wx', 0o600);
-    try {
-      writeFileSync(file, JSON.stringify(payment));
-      fsyncSync(file);
-    } catch (error) {
-      rmSync(path);
+    try { writeToDisk(path, JSON.stringify(payment), 'wx'); } catch (error) {
+      if (error.code !== 'EEXIST') rmSync(path, { force: true });
       throw error;
-    } finally { closeSync(file); }
+    }
   }
 
   /** Another block of the account has taken the place of the payment, so it never costs anything. */

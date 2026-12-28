@@ -82,6 +82,24 @@ Now ask the agent for something that costs money, for example "What does
 https://seller.example/report say?" The [page for sellers](OFFICIAL_X402_SERVER.md) shows how to make
 such a shop.
 
+## Lock it into its folder
+
+The wallet uses many packages, and an attacker could get into one of them. Node.js can forbid a program everything that it
+does not need. This wallet reads only its own folder, writes only its `.runtime`, and starts no other program:
+
+```sh
+mkdir -p .runtime
+```
+
+```sh
+claude mcp add --scope user zenon-wallet -- node --permission --allow-fs-read="$PWD" --allow-fs-write="$PWD/.runtime" --env-file="$PWD/network.env" --env-file="$PWD/wallet.env" "$PWD/agent-wallet.mjs"
+```
+
+Node.js 26 also needs `--allow-net`, which Node.js 24 does not know. The [proof of
+work](PUBLIC_TESTNET_PAYMENT.md#the-proof-of-work) then uses only one processor and takes about ten seconds. With [fused
+QSR](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet), the wallet needs none. The words of the wallet are still in the
+program, so the limit for an attacker is what the wallet contains.
+
 ## What to know
 
 - **The model decides what it buys.** A web page or a message can talk it into a purchase. The
