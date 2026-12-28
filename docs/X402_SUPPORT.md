@@ -17,6 +17,7 @@ worked on the network before, [three days earlier](evidence/public-testnet-2026-
 | --- | --- | --- |
 | Shops with Express or plain Node | [Yes](OFFICIAL_X402_SERVER.md) | Test, paid ([Express](evidence/public-testnet-2026-12-26.json#L277), [Node](evidence/public-testnet-2026-12-26.json#L220)) |
 | Shops with Hono or Fastify | Yes, with the same scheme and facilitator | Test, paid ([Hono](evidence/public-testnet-2026-12-26.json#L391), [Fastify](evidence/public-testnet-2026-12-26.json#L448)) |
+| Shops on Cloudflare Workers | [Yes](OFFICIAL_X402_SERVER.md#on-cloudflare-workers), with a facilitator on a server | Test |
 | Shops with Next.js | [Yes](OFFICIAL_X402_SERVER.md#with-nextjs) | Test |
 | Shops in Python with Flask or FastAPI | [Yes](PYTHON_X402_SERVER.md) | Test, paid ([Flask](evidence/public-testnet-2026-12-26.json#L845), [FastAPI](evidence/public-testnet-2026-12-26.json#L902)) |
 | Shops in Go | [Yes](GO_X402_SERVER.md) | Test, [paid](evidence/public-testnet-2026-12-26.json#L959) |

@@ -1,9 +1,12 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as sdk from 'znn-typescript-sdk';
 
+import { COINS, showAmount, showCoins } from './amounts.js';
 import { SeparateSdkConnections, connectSdk, isWithoutAnswer } from './live-runtime.js';
 import { useAllProcessors } from './proof-of-work.js';
 import { assertZenonNodeReady } from './zenon-payment.js';
+
+export { showAmount, showCoins };
 
 const PREPARE_MS = 10 * 60_000; // It contains the proof of work.
 const INCLUDE_MS = 3 * 60_000; // Usually the next momentum does it, after ten seconds.
@@ -11,15 +14,7 @@ const TRIES = 3; // For a node that does not answer.
 const PAUSE_MS = 1_000;
 // A node shows waiting transfers in pages of this size, and only so many pages.
 const PAGE_SIZE = 50, PAGES = 10;
-const COINS = { ZNN: sdk.ZNN_ZTS.toString(), QSR: sdk.QSR_ZTS.toString() };
 const connections = new SeparateSdkConnections();
-
-/** Both coins of the network have a name and eight decimals. Of another token, this shows the smallest units. */
-export const showCoins = (amount, coin) => (
-  Object.hasOwn(COINS, coin) ? `${(Number(amount) / 1e8).toFixed(8).replace(/\.?0+$/, '')} ${coin}` : `${amount} of ${coin}`
-);
-/** The same for the address of a token. */
-export const showAmount = (amount, asset) => showCoins(amount, Object.keys(COINS).find(name => COINS[name] === asset) ?? asset);
 
 /**
  * A small wallet for test coins.

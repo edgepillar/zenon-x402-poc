@@ -113,6 +113,7 @@ jobs:
           test/ask-ahead.test.mjs
           test/early-answers.test.mjs
           test/explain-failure.test.mjs
+          test/facilitator-token.test.mjs
           test/testnet-records.test.mjs
           test/local-certificate.test.mjs
           test/official-packages.test.mjs
@@ -189,7 +190,7 @@ jobs:
           test/zenon-credit-fetch.test.mjs
           test/zenon-fetch.test.mjs
 
-  # The shops of the page about servers, in containers and as a service of the system.
+  # The shops of the page about servers, in containers and as a service of the system, and the one for Cloudflare.
   servers:
     name: Shops on a server
     runs-on: ubuntu-24.04
@@ -211,8 +212,11 @@ jobs:
       - name: Install the locked packages without lifecycle scripts
         run: npm ci --ignore-scripts --no-audit --no-fund
 
+      - name: Install the tool of Cloudflare and its local runtime
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix test-support/official-workers
+
       # npm installs this commit from GitHub, as it does for the readers of the page.
       - name: Run the shops
         env:
           SHOP_PACKAGE: github:edgepillar/zenon-x402-poc#${{ github.event.pull_request.head.sha || github.sha }}
-        run: node --test test/shop-on-a-server.test.mjs
+        run: node --test test/shop-on-a-server.test.mjs test/official-workers.test.mjs

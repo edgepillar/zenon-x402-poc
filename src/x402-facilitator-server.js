@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 
 import { createListener } from './x402-node-http.js';
@@ -5,6 +6,7 @@ import { createListener } from './x402-node-http.js';
 const OPERATIONS = new Map([['/verify', 'verify'], ['/settle', 'settle']]);
 const MAXIMUM_BODY_BYTES = 65_536;
 
+const sha256 = text => createHash('sha256').update(text).digest();
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** The content of a request, or null if it is too long. */
@@ -21,12 +23,15 @@ async function readBody(request) {
 
 /**
  * Serves a facilitator with the three endpoints that official servers call:
- * GET /supported, POST /verify and POST /settle. It has no authentication, so keep
- * it on the computer or in the network of the servers that use it.
+ * GET /supported, POST /verify and POST /settle. With a `token`, each request needs the header
+ * `Authorization: Bearer <token>`. Without one, everybody who can reach it can use it, so keep it on the
+ * computer or in the network of the servers.
  */
-export function createFacilitatorServer(facilitator) {
+export function createFacilitatorServer(facilitator, { token } = {}) {
+  const wanted = token === undefined ? undefined : sha256(`Bearer ${token}`);
   const reply = (status, body) => ({ status, headers: { 'Cache-Control': 'no-store' }, body });
   return createServer(createListener('http://facilitator', async (request, { pathname: path }) => {
+    if (wanted !== undefined && !timingSafeEqual(sha256(request.headers.authorization ?? ''), wanted)) return reply(401, { error: 'unauthorized' });
     if (request.method === 'GET' && path === '/supported') return reply(200, await facilitator.getSupported());
     const operation = request.method === 'POST' ? OPERATIONS.get(path) : undefined;
     if (operation === undefined) return reply(404, { error: 'not_found' });

@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { HTTPFacilitatorClient } from '@x402/core/server';
+
+import { createFacilitatorServer } from '../src/x402-facilitator-server.js';
+import { createLab } from '../test-support/command-lab.mjs';
+import { freePort } from '../test-support/workspace.mjs';
+
+const supported = { kinds: [{ x402Version: 2, scheme: 'exact', network: 'zenon:testnet' }], extensions: [], signers: {} };
+
+test('with a token, only those who have it can use the facilitator', async t => {
+  const settled = [], server = createFacilitatorServer({
+    getSupported: async () => supported,
+    settle: async payment => {
+      settled.push(payment);
+      return { success: true, transaction: '1', network: 'zenon:testnet' };
+    },
+  }, { token: 'secret' });
+  await new Promise(resolve => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}`, body = JSON.stringify({ paymentPayload: {}, paymentRequirements: {} });
+  for (const Authorization of [undefined, '', 'secret', 'Bearer', 'Bearer ', 'Bearer Secret', 'Bearer secret2', 'Basic secret', 'bearer secret']) {
+    const headers = Authorization === undefined ? {} : { Authorization };
+    for (const [path, options] of [['/supported', {}], ['/settle', { method: 'POST', body }], ['/other', {}]]) {
+      const reply = await fetch(url + path, { ...options, headers });
+      assert.deepEqual([reply.status, await reply.json()], [401, { error: 'unauthorized' }], `${path} ${Authorization}`);
+    }
+  }
+  assert.equal(settled.length, 0);
+
+  // The official client sends it.
+  const headers = { Authorization: 'Bearer secret' };
+  const client = new HTTPFacilitatorClient({ url, createAuthHeaders: async () => ({ supported: headers, verify: headers, settle: headers }) });
+  assert.deepEqual((await client.getSupported()).kinds, supported.kinds);
+  assert.equal((await client.settle({}, {})).success, true);
+  assert.equal(settled.length, 1);
+});
+
+test('an empty token is a mistake', { timeout: 30_000 }, async t => {
+  const { start } = await createLab(t);
+  assert.match(await start('src/facilitator-cli.js', [], { FACILITATOR_PORT: String(await freePort()), FACILITATOR_TOKEN: '' }).failure(), /FACILITATOR_TOKEN is empty/);
+});
