@@ -208,25 +208,29 @@ def quote():
   assert.equal(lab.node.published.at(-1).amount, '2000000');
 });
 
-for (const [index, [name, [certificate, key, ...command]]] of Object.entries(SHOPS).entries()) test(`no buyer gets more from a ${name} shop than they have paid for`, {
+for (const [index, [name, [certificate, key, ...command]]] of Object.entries(SHOPS).entries()) for (const keepsReplies of [false, true]) test(`no buyer gets more from a ${name} shop${keepsReplies ? ' that keeps its replies' : ''} than they have paid for`, {
   timeout: 300_000, skip: existsSync(PYTHON) ? false : 'The official Python package is not installed',
 }, async t => {
   const lab = await createLab(t), [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), folder = join(lab.directory, 'cheated');
-  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
+  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT, ...keepsReplies ? { FACILITATOR_ACCEPTS_USED_PAYMENTS: 'yes' } : {} }).ready('x402 facilitator listening');
   mkdirSync(folder);
   const programs = programsOf(PAGE, [['127.0.0.1:8403', `127.0.0.1:${FACILITATOR_PORT}`], ['z1...', PAYEE]], 'python'), route = /    "GET \/report": \{[\s\S]*?\n    \},\n/;
   writeFileSync(join(folder, 'zenon_x402.py'), programs[0]);
   const [known] = route.exec(programs[index + 1]), paths = Object.entries(PRICES);
   const routes = paths.map(([path, price]) => known.replace('/report', path).replace(`"${PRICE}"`, `"${price}"`).replace('60', '5')).join('');
-  const handlers = paths.map(([path]) => `
+  // Each work of the shop takes a moment and makes something else. With FastAPI, the page says what changes in the route.
+  const goodsOf = path => `{"report": "${path}", "id": (__import__("time").sleep(0.1), __import__("uuid").uuid4().hex)[1]}`, handlers = paths.map(([path]) => `
 @app.get("${path}")
-def ${path.slice(1)}():
-    return {"report": "${path}"}
+def ${path.slice(1)}(${keepsReplies && name === 'FastAPI' ? 'request: Request' : ''}):
+    return ${keepsReplies ? `replies.serve(request.headers["PAYMENT-SIGNATURE"], lambda: ${goodsOf(path)})` : goodsOf(path)}
 `);
-  writeFileSync(join(folder, 'shop.py'), programs[index + 1].replace(route, routes) + handlers.join(''));
+  const [keeping, start] = ['class PaidReplies', 'replies = PaidReplies('].map(text => programs.find(program => program.includes(text)));
+  writeFileSync(join(folder, 'replies.py'), keeping);
+  const opening = keepsReplies ? start.split('@app.get')[0].replace('from flask import request', name === 'Flask' ? 'from flask import request' : 'from fastapi import Request') : '';
+  writeFileSync(join(folder, 'shop.py'), programs[index + 1].replace(route, routes) + opening + handlers.join(''));
   const shop = spawn(PYTHON, ['-m', ...command, '--port', PORT, certificate, lab.certPath, key, lab.server.TLS_KEY_FILE], { cwd: folder, stdio: 'ignore' });
   t.after(() => shop.kill());
-  const counts = await cheatShopAt(`https://127.0.0.1:${PORT}`, lab, { seed: randomInt(2 ** 31), steps: STEPS });
+  const counts = await cheatShopAt(`https://127.0.0.1:${PORT}`, lab, { seed: randomInt(2 ** 31), steps: STEPS, keepsReplies });
   t.diagnostic(JSON.stringify(counts));
   assert(counts.delivered > 0);
 });

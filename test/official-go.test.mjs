@@ -134,18 +134,40 @@ test('a shop in Go follows a rate, and no buyer gets more than they have paid fo
   for (const name of ['go.mod', 'go.sum']) copyFileSync(join(FOLDER, name), join(folder, name));
   copyFileSync(lab.certPath, join(folder, 'tls-cert.pem'));
   copyFileSync(lab.server.TLS_KEY_FILE, join(folder, 'tls-key.pem'));
-  const { status, stderr } = go(folder, 'build', '-o', 'shop', '.');
-  assert.equal(status, 0, stderr);
-  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT }).ready('x402 facilitator listening');
-  const shop = spawn('./shop', { cwd: folder, stdio: 'ignore' });
-  t.after(() => shop.kill());
+  function start() {
+    const { status, stderr } = go(folder, 'build', '-o', 'shop', '.');
+    assert.equal(status, 0, stderr);
+    const running = spawn('./shop', { cwd: folder, stdio: 'ignore' });
+    t.after(() => running.kill());
+    return running;
+  }
+  const facilitator = lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT });
+  await facilitator.ready('x402 facilitator listening');
+  const shop = start();
 
   await buyReport(lab, `https://127.0.0.1:${PORT}/quote`, '2000000');
   writeFileSync(join(folder, 'buyer.mjs'), lateBuyer(`https://127.0.0.1:${PORT}/quote`, '1'));
   const output = await lab.start(join(folder, 'buyer.mjs'), [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath }, folder).output();
   assert.equal(output.at(-1), '2000000,2000000 1000000,2000000 200 ...');
 
-  const counts = await cheatShopAt(`https://127.0.0.1:${PORT}`, lab, { seed: randomInt(2 ** 31), steps: STEPS });
-  t.diagnostic(JSON.stringify(counts));
-  assert(counts.delivered > 0);
+  const cheat = async keepsReplies => {
+    const counts = await cheatShopAt(`https://127.0.0.1:${PORT}`, { ...lab, directory: join(lab.directory, `buyers-${keepsReplies}`) }, { seed: randomInt(2 ** 31), steps: STEPS, keepsReplies });
+    t.diagnostic(JSON.stringify(counts));
+    assert(counts.delivered > 0);
+  };
+  await cheat(false);
+
+  // The same shop keeps its replies, so a used payment is good again. Each work of the shop makes something else.
+  shop.kill();
+  await once(shop, 'exit');
+  await facilitator.stop();
+  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT, FACILITATOR_ACCEPTS_USED_PAYMENTS: 'yes' }).ready('x402 facilitator listening');
+  const [replies, keeping] = ['func KeepReplies(', 'KeepReplies("replies"'].map(text => programs.find(program => program.includes(text)));
+  mkdirSync(join(folder, 'replies'));
+  writeFileSync(join(folder, 'replies.go'), replies);
+  const other = paths.map(([path]) => keeping.replace('/report', path).replace('"..."}`', '"...","id":"` + rand.Text() + `"}`')).join('');
+  writeFileSync(join(folder, 'main.go'), paths.reduce((program, [path]) => program.replace(handler.replace('/report', path), ''), main)
+    .replace(waiting, other + waiting).replace('import (\n', 'import (\n\t"crypto/rand"\n'));
+  start();
+  await cheat(true);
 });
