@@ -607,3 +607,11 @@ programs before, copy it once more.
 **An agent in a container can pay.** The [paying proxy](OFFICIAL_X402_CLIENT.md#from-another-container) only listened on
 127.0.0.1, so a program in another container could not reach it. It now has a setting for that, and the guide has the
 container for it.
+
+**An agent pays once for many calls of a tool.** Each call of a paid MCP tool waited ten seconds for its payment. With
+[two new programs](PAID_MCP_TOOLS.md#many-calls-for-one-payment), a server sells 100 calls at once with
+[credits](CREDITS.md), and any MCP client can buy them. Only the first call waits.
+
+**A Flask shop on a server.** With its usual settings, gunicorn answers nobody else while one buyer waits for the network,
+and after 30 seconds it ends the request of somebody who has paid. The page for Python has [the command that
+works](PYTHON_X402_SERVER.md#flask-on-a-server).

@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { request } from 'node:https';
 import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
 import test from 'node:test';
@@ -53,6 +54,13 @@ async function officialMcp() {
   const folder = join(PACKAGES, '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'client');
   return { ...await load(join(folder, 'index.js')), ...await load(join(folder, 'stdio.js')) };
 }
+
+/** What a shop answers to a message in JSON. */
+const askShop = (tls, url, body, headers) => new Promise((resolve, reject) => {
+  request(url, {
+    method: 'POST', ca: tls.cert, agent: false, headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...headers },
+  }, async reply => resolve((await reply.toArray()).join(''))).once('error', reject).end(body);
+});
 
 /** Such a project with the settings of a synthetic network. */
 async function openProject(t) {
@@ -348,6 +356,46 @@ test('no agent pays a server that passes on the offer of another one', options, 
   const failure = await project.start('agent.mjs', { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }, address).failure();
   assert.match(failure, /Payment request denied/);
   assert.equal(project.node.published.length, 0);
+});
+
+test('one payment buys many calls of a tool', options, async t => {
+  const { Client, StdioClientTransport } = await officialMcp(), project = await openProject(t), port = await freePort();
+  const address = await startTlsProxy(t, project.tls, port), [, , , , shop, proxy] = officialProgramsOf('PAID_MCP_TOOLS.md', [
+    ["'z1...'", `'${PAYEE}'`], ["'https://shop.example'", `'${address}'`], ['3000', String(port)], ['CALLS = 100', 'CALLS = 5'],
+  ]);
+  project.write('credit-shop.mjs', shop, CHECK);
+  project.write('credit-proxy.mjs', proxy);
+  const open = async () => {
+    const running = project.start('credit-shop.mjs');
+    await running.ready('Selling');
+    return running;
+  };
+  const running = await open(), client = new Client({ name: 'ordinary', version: '1.0.0' }), { published } = project.node;
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [join(project.folder, 'credit-proxy.mjs'), address], cwd: project.directory,
+    env: { ...project.settings, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }, stderr: 'ignore',
+  }));
+  const call = async about => (await client.callTool({ name: 'report', arguments: { about } })).content[0].text;
+  assert.deepEqual((await client.listTools()).tools.map(({ name }) => name), ['report']);
+  assert.equal(published.length, 0);
+  assert.deepEqual(await Promise.all(['a', 'b', 'c'].map(call)), ['All about a', 'All about b', 'All about c']);
+  // The credit is still there after a new start of the shop.
+  await running.kill();
+  await open();
+  assert.deepEqual([await call('d'), await call('e'), published.length], ['All about d', 'All about e', 1]);
+  // This one needs the next credit.
+  assert.deepEqual([await call('f'), published.length], ['All about f', 2]);
+  assert.deepEqual(published.map(({ toAddress, amount }) => [toAddress, amount]), Array(2).fill([PAYEE, PRICE]));
+
+  // Nobody gets a report without a credit, in whatever form they ask, and also not with the one of somebody else.
+  const message = id => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'report', arguments: { about: 'nothing' } } });
+  const bad = `Credits ${published[1].hash}.1.${'a'.repeat(86)}`;
+  for (const [body, headers] of [[message(1)], [[message(1), message(2)]], [message(1), { Authorization: bad }], [[message(1)], { Authorization: bad }]]) {
+    const text = await askShop(project.tls, `${address}/mcp`, JSON.stringify(body), headers);
+    assert.match(text, /needs a credit from|"error":"invalid_signature"/);
+    assert.doesNotMatch(text, /All about/);
+  }
 });
 
 test('an agent with a wallet buys from a shop', options, async t => {
