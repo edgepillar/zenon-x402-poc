@@ -1,5 +1,6 @@
 // What buyers can do to get more than they have paid for, with real payments and parts of them.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { get } from 'node:https';
 import { join } from 'node:path';
 
@@ -47,6 +48,27 @@ export function createCheats({ dice: { roll, pick }, offers, directory, settings
   };
 }
 
+/**
+ * The header of a payment, written in a way that two programs could read differently: names twice or in capitals, which Go does
+ * not tell apart, or another kind of base64. `other` is what the second name says.
+ */
+function spell(payment, other, { roll, pick }) {
+  const text = JSON.stringify(payment), { hash } = payment.payload.transaction, { url } = payment.resource, [first, second] = roll() < 0.5 ? [0, 1] : [1, 0];
+  /** Puts another field in front of the known one or behind it. */
+  const beside = (known, added) => text.replace(known, [known, added].toSorted(() => first - second).join(','));
+  const changed = pick([
+    () => beside(`"hash":"${hash}"`, `"${pick(['hash', 'Hash', 'HASH'])}":"${other.hash}"`),
+    () => beside(`"url":${JSON.stringify(url)}`, `"${pick(['url', 'URL'])}":${JSON.stringify(other.url)}`),
+    () => text.replace(/\}$/, `,"${pick(['Payload', 'PAYLOAD'])}":{"${pick(['transaction', 'Transaction'])}":{"hash":"${other.hash}"}}}`),
+    () => text.replace('{', `{"${pick(['payload', 'Payload'])}":{"transaction":{"hash":"${other.hash}"}},`),
+    () => text.replace('"payload":{', `"payload":{"Transaction":{"hash":"${other.hash}"},`),
+    () => text.replace('"hash"', '"\\u0068ash"'),
+    () => JSON.stringify(payment, null, 2),
+  ])();
+  const header = Buffer.from(changed).toString(pick(['base64', 'base64', 'base64', 'base64url']));
+  return roll() < 0.1 ? `${header.slice(0, 40)} ${header.slice(40)}` : header;
+}
+
 /** Every delivered thing has a payment on the network, with the right price and for this thing. */
 export function assertAllPaid({ delivered, payments, prices, node, where }) {
   const blocks = new Map(node.published.map(block => [block.hash, block])), intended = new Map(payments.map(({ path, payment }) => [payment.payload.transaction.hash, path]));
@@ -58,10 +80,11 @@ export function assertAllPaid({ delivered, payments, prices, node, where }) {
 }
 
 /**
- * Cheats a running shop for so many `steps`. It sells each path of `prices` once for each payment. `ask(path, payment)` resolves with the
- * status, and for something that was delivered also with the `hash` in its receipt.
+ * Cheats a running shop for so many `steps`. It sells each path of `prices` once for each payment. If it `keepsReplies`, the same
+ * payment gets the same `goods` again, and each work of the shop makes others. `ask(path, header)` resolves with the
+ * status, and for something that was delivered also with the `goods` and the `hash` in the receipt.
  */
-export async function cheatShop({ node, ask, prices, offers, dice, seed, steps, directory, settings }) {
+export async function cheatShop({ node, ask, prices, offers, dice, seed, steps, directory, settings, keepsReplies = false }) {
   const { roll, pick } = dice, paths = Object.keys(prices), story = [], delivered = [], cheats = createCheats({ dice, offers, directory, settings });
   for (let step = 0; step < steps; step += 1) {
     const action = cheats.payments.length === 0 ? 'sign' : pick(['sign', 'show', 'show', 'show', 'show', 'publish', 'wait']);
@@ -72,31 +95,35 @@ export async function cheatShop({ node, ask, prices, offers, dice, seed, steps, 
       const shown = Array.from({ length: pick([1, 1, 2, 3]) }, cheats.forge), same = roll() < 0.5 ? shown[0] : undefined;
       const answers = await Promise.all(shown.map(async payment => {
         const own = new URL((same ?? payment).resource.url).pathname, path = roll() < 0.6 && own in prices ? own : pick(paths);
-        const { status, hash } = await ask(`${path}${pick(['', '', '?for=me'])}`, same ?? payment);
-        if (status === 200) delivered.push({ path, hash });
-        return status;
+        const isSpelled = roll() < 0.3, { payment: another } = pick(cheats.payments);
+        const other = { hash: roll() < 0.5 ? another.payload.transaction.hash : createHash('sha256').update(`${step}`).digest('hex'), url: pick([another.resource.url, offers[path].resource.url]) };
+        const header = isSpelled ? spell(same ?? payment, other, dice) : encodeB64Json(same ?? payment);
+        const { status, hash, goods } = await ask(`${path}${pick(['', '', '?for=me'])}`, header);
+        if (status === 200) delivered.push({ path, hash, goods });
+        // Nobody has to understand such a header.
+        return isSpelled && [400, 500].includes(status) ? 402 : status;
       }));
       story.push(`shows ${shown.length}: ${answers.join()}`);
       for (const answer of answers) assert([200, 402].includes(answer), `seed ${seed}, step ${step}: ${answer}\n${story.slice(-12).join('\n')}`);
     }
     const where = () => `seed ${seed}, step ${step}\n${story.slice(-12).join('\n')}`;
-    assert.equal(new Set(delivered.map(({ hash }) => hash)).size, delivered.length, `One payment has bought two things: ${where()}`);
+    const bought = new Set(delivered.map(({ hash }) => hash)).size;
+    assert.equal(keepsReplies ? new Set(delivered.map(({ goods }) => goods)).size : delivered.length, bought, `One payment has bought two things: ${where()}`);
     assertAllPaid({ delivered, payments: cheats.payments, prices, node, where });
   }
-  return { signed: cheats.payments.length, delivered: delivered.length };
+  return { signed: cheats.payments.length, delivered: delivered.length, bought: new Set(delivered.map(({ hash }) => hash)).size };
 }
 
 /** Three things, two of them for the same price. */
 export const PRICES = { '/cheap': '1', '/other': '1', '/dear': '3' };
 
 /** Cheats a shop at `origin` that sells `PRICES`, over its real connection. It may still be starting. */
-export async function cheatShopAt(origin, { node, directory, settings, tls, waitUntil }, { seed, steps }) {
-  const ask = (path, payment) => new Promise((resolve, reject) => {
-    get(origin + path, { ca: tls.cert, headers: payment === undefined ? {} : { 'PAYMENT-SIGNATURE': encodeB64Json(payment) } }, async reply => {
+export async function cheatShopAt(origin, { node, directory, settings, tls, waitUntil }, { seed, steps, keepsReplies }) {
+  const ask = (path, header) => new Promise((resolve, reject) => {
+    get(origin + path, { ca: tls.cert, headers: header === undefined ? {} : { 'PAYMENT-SIGNATURE': header } }, async reply => {
       try {
-        const receipt = reply.headers['payment-response'];
-        await reply.toArray();
-        resolve({ status: reply.statusCode, headers: reply.headers, hash: receipt === undefined ? undefined : decodeB64Json(receipt).transaction });
+        const receipt = reply.headers['payment-response'], goods = Buffer.concat(await reply.toArray()).toString();
+        resolve({ status: reply.statusCode, headers: reply.headers, goods, hash: receipt === undefined ? undefined : decodeB64Json(receipt).transaction });
       } catch (error) { reject(error); }
     }).once('error', reject);
   });
@@ -104,5 +131,5 @@ export async function cheatShopAt(origin, { node, directory, settings, tls, wait
   const offers = {};
   for (const path of Object.keys(PRICES)) offers[path] = decodeB64Json((await ask(path)).headers['payment-required']);
   node.setBalance(1_000_000n);
-  return cheatShop({ node, ask, prices: PRICES, offers, dice: createDice(seed), seed, steps, directory, settings });
+  return cheatShop({ node, ask, prices: PRICES, offers, dice: createDice(seed), seed, steps, directory, settings, keepsReplies });
 }
