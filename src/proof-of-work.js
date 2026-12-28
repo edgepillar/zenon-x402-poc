@@ -4,8 +4,8 @@ import { Worker } from 'node:worker_threads';
 import { Address, Hash, Zenon } from 'znn-typescript-sdk';
 
 import { searchProgram } from './proof-of-work-program.js';
+import { WORKER } from './proof-of-work-worker.js';
 
-const SCRIPT = new URL('./proof-of-work-worker.js', import.meta.url);
 // A program that has paid what it wanted has ended by then.
 const PAUSE_MS = 500;
 const NO_WORK = { workers: [] };
@@ -20,8 +20,8 @@ async function search(work) {
   const program = await compiled, { hash, difficulty } = work;
   if (isInVain(work)) throw new Error('Nobody needs this work any more');
   // The options and the environment of the main program are not for them. With "--eval", they would not even start.
-  const options = { workerData: { program, hash, difficulty }, execArgv: [], env: {} };
-  work.workers = Array.from({ length: Math.max(1, availableParallelism() - 1) }, () => new Worker(SCRIPT, options));
+  const options = { workerData: { program, hash, difficulty }, execArgv: [], env: {}, eval: true };
+  work.workers = Array.from({ length: Math.max(1, availableParallelism() - 1) }, () => new Worker(WORKER, options));
   const found = Promise.race(work.workers.map(worker => once(worker, 'message')));
   // Nobody waits for work that is only prepared, so it must not keep the program alive. This has
   // to come after the listeners, because each of them undoes it.

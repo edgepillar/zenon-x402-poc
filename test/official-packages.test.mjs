@@ -8,9 +8,9 @@
 //
 // older-official-packages.test.mjs runs all of this again with older packages.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
-import { copyFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { request } from 'node:https';
 import { join } from 'node:path';
@@ -236,6 +236,40 @@ if (isBun || isDeno) test('a shop on the own server of Bun or Deno waits for the
   await sleep(14_000);
   project.node.hold(false);
   assert.deepEqual((await purchase).slice(-2), ['200 {"report":"from Hono"}', 'Requests: 2']);
+});
+
+if (isBun) test('the wallet of an agent and a shop run as one file each', options, async t => {
+  const { Client, StdioClientTransport } = await officialMcp(), project = await openProject(t), port = await freePort();
+  const page = readFileSync(join(ROOT, 'docs', 'X402_SUPPORT.md'), 'utf8'), [, line] = /^(process\.chdir\(\(await .*;)$/m.exec(page);
+  const [wallet] = officialProgramsOf('AGENT_WALLET.md', [['process.chdir(import.meta.dirname);', line]]);
+  const [shop] = officialProgramsOf('SHOP_ON_A_SERVER.md', [["'z1...'", `'${PAYEE}'`]]);
+  const [, ...build] = /^bun (build --compile agent-wallet\.mjs --outfile agent-wallet)$/m.exec(page)[0].split(' ');
+  for (const [name, program] of [['agent-wallet', wallet], ['shop', shop]]) {
+    project.write(`${name}.mjs`, program);
+    const { status, stderr } = spawnSync(process.env.OTHER_RUNTIME, build.map(part => part.replace('agent-wallet', name)), { cwd: project.folder, encoding: 'utf8' });
+    assert.equal(status, 0, stderr);
+  }
+  // The wallet needs a proof of work, which takes a thread of its own.
+  project.node.setPlasma(0);
+  // Each of them is alone in a folder, without any package.
+  const place = name => {
+    const folder = join(project.directory, `only-${name}`);
+    mkdirSync(folder);
+    copyFileSync(join(project.folder, name), join(folder, name));
+    return { folder, command: join(folder, name) };
+  };
+  const { folder: cwd, command: sell } = place('shop'), seller = spawn(sell, { cwd, env: { ...project.settings, PORT: String(port) }, stdio: 'ignore' });
+  t.after(() => seller.kill());
+  const address = await startTlsProxy(t, project.tls, port), { folder, command } = place('agent-wallet');
+  const client = new Client({ name: 'agent', version: '1.0.0' });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command, cwd: project.directory, env: { ...project.settings, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }, stderr: 'ignore',
+  }));
+  const { content: [{ text }] } = await client.callTool({ name: 'fetch_and_pay', arguments: { url: `${address}/report` } });
+  assert.match(text, /^Status 200\nPaid with the transaction [0-9a-f]{64}\n\n\{"report":"\.\.\."\}$/);
+  assert.equal(readPurchases(join(folder, '.runtime', 'payments')).length, 1);
+  assert(project.node.published[0].difficulty > 0);
 });
 
 // Versions before 2.29.0 have this fault.

@@ -40,6 +40,7 @@ worked on the network before, [three days earlier](evidence/public-testnet-2026-
 | Shops in Java | No. The official Java package speaks only version 1 of x402 | |
 | Shops in containers or as a service of Linux | [Yes](SHOP_ON_A_SERVER.md) | Test |
 | Programs with Bun or Deno in the place of Node.js | [Yes](#with-bun-or-deno) | Test |
+| Programs in one file | [Yes](#in-one-file) | Test |
 | Linux and macOS | Yes | Test |
 | Windows | Yes, but not the [prepaid provider](PREPAID_PROVIDER.md) | Test |
 
@@ -121,6 +122,25 @@ Bun.serve({ port: 3000, idleTimeout: 120, fetch: app.fetch });
 ```
 
 `Deno.serve({ port: 3000 }, app.fetch)` needs no such setting, and neither does `app.listen` of Express.
+
+### In one file
+
+Bun can turn a buyer or a shop into one program that needs neither Node.js nor `node_modules`, for example the
+[wallet of an AI agent](AGENT_WALLET.md):
+
+```sh
+bun build --compile agent-wallet.mjs --outfile agent-wallet
+```
+
+In such a program, `import.meta.dirname` is no real folder. Where a guide has `process.chdir(import.meta.dirname);`, write
+this instead, so that the wallet stays in the folder of the program:
+
+```js
+process.chdir((await import('node:path')).dirname(process.execPath));
+```
+
+With esbuild, use `--packages=external`. It then leaves the packages in `node_modules`. Next.js has [a setting of its
+own](OFFICIAL_X402_SERVER.md#with-nextjs) for that.
 
 One thing is missing outside of the code: a place in the specification. The
 [draft](SCHEME_EXACT_ZENON.md) is complete, but nobody has proposed it to the x402 project.

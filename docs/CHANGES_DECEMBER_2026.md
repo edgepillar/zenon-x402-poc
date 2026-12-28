@@ -619,3 +619,12 @@ works](PYTHON_X402_SERVER.md#flask-on-a-server).
 **Several programs share a credit.** Two programs that started at the same moment with the same file of
 [credits](CREDITS.md) each bought one, and one of them could end with an error about the file. MCP clients start a program
 for each session, so this was easy to meet. They now take turns, and one of them buys for all.
+
+**A buyer or a shop fits into one file.** The proof of work ran in a thread that needed a file of its own, so a program from
+a bundler ended at its first payment. The thread now has its program inside, and Bun can make
+[one program](X402_SUPPORT.md#in-one-file) of a wallet that runs without Node.js.
+
+**Only one program has the turn.** Programs with one wallet take turns with a file. If one of them crashed in its turn,
+two others could take it at the same moment, and on Windows a program could end with an error when another one gave
+its turn back. Neither could pay twice for one purchase, but a payment could be in vain. The file now changes hands safely, and [a
+test](../test/turn-file.test.mjs) lets eight programs fight for it while three of them crash.
