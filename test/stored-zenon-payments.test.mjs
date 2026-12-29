@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { paidFetch, reconcilePayment } from '../src/buyer.js';
 import { paymentIntentDigest } from '../src/canonical.js';
 import { findPaid, isPaid, readPurchases } from '../src/purchases.js';
+import { keepRefund } from '../src/refunds.js';
 import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
 import { HEADERS, decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { isPrivate, removeFolder } from '../test-support/workspace.mjs';
@@ -106,6 +107,31 @@ test('a refused payment, or one for an old offer, stays if the network may have 
   wallet.placeOf = async () => 'open';
   await refuse(second);
   assert.equal(payments.unfinished(second), null);
+});
+
+test('a payment for an old offer can be sent again, until its money has come back', async t => {
+  const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder });
+  const now = challengeOf(offer('2')), first = await payments.createPaymentPayload(challengeOf(offer('1')));
+  // Its request still runs.
+  assert.equal(await payments.paidBefore(now), null);
+  await payments.finish(first);
+  // For the same offer, the wallet uses it anyway. A block that never reached the network buys nothing at an old price.
+  assert.equal(await payments.paidBefore(challengeOf(offer('1'))), null);
+  wallet.placeOf = async () => 'open';
+  assert.equal(await payments.paidBefore(now), null);
+  wallet.placeOf = async () => 'published';
+  assert.deepEqual(await payments.paidBefore(now), first);
+  // One request at a time.
+  assert.equal(await payments.paidBefore(now), null);
+  await payments.finish(first, { success: false, errorReason: 'No matching payment requirements' });
+  await assert.rejects(payments.createPaymentPayload(now), /^Error: The offer has changed since the payment in /);
+
+  keepRefund(folder, first.payload.transaction.hash, 'a'.repeat(64));
+  assert.equal(await payments.paidBefore(now), null);
+  assert.equal((await payments.createPaymentPayload(now)).accepted.amount, '2');
+  assert.deepEqual(readPurchases(folder).map(({ outcome, transaction, refund }) => [outcome, transaction, refund?.[0]]), [
+    ['paid', first.payload.transaction.hash, 'a'], ['open', '2'.padStart(64, '0'), undefined],
+  ]);
 });
 
 test('the wallet lists what it has paid for', async t => {

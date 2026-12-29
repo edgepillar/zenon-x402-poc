@@ -211,7 +211,7 @@ import { createPaymentWrapper, x402ResourceServer } from '@x402/mcp';
 import express from 'express';
 import { ExactZenonServerScheme, paymentIdOf } from 'zenon-x402-poc/exact/server';
 import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
-import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
+import { PaidReplies, acceptOldPrices, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
 import { z } from 'zod';
 
 const ADDRESS = 'https://shop.example/mcp';
@@ -225,8 +225,9 @@ const accepts = await payments.buildPaymentRequirements({
 });
 // A payment is good for this tool of this server only.
 const paid = createPaymentWrapper(payments, { accepts, resource: { url: `${ADDRESS}/report` } });
-// The same payment gets the same reply, in case the first one gets lost.
+// The same payment gets the same reply, in case the first one gets lost, also after a new price.
 const replies = new PaidReplies('.runtime/replies.sqlite');
+acceptOldPrices(payments, replies);
 
 function createServer() {
   const server = new McpServer({ name: 'reports', version: '1.0.0' });
@@ -292,15 +293,16 @@ import express from 'express';
 import { X402Credits } from 'zenon-x402-poc/credits';
 import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
 import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
-import { acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
+import { acceptOldPrices, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
 import { z } from 'zod';
 
 const SHOP = 'https://shop.example', CALLS = 100;
 
-// The same payment always opens the same credit, so it may come again.
+// The same payment always opens the same credit, so it may come again, also after a new price.
 const payments = new x402ResourceServer(acceptUsedPayments(createZenonFacilitator()))
   .register('zenon:testnet', new ExactZenonServerScheme());
 const credits = new X402Credits('.runtime/credits.sqlite');
+acceptOldPrices(payments, credits);
 
 /** `isPaid` is true only for the one call that a credit has paid for. */
 function createServer(isPaid) {

@@ -832,3 +832,11 @@ with it. The draft of the specification says that a field that nobody knows, suc
 **An agent that has paid gets its report, or an error.** If the work of a selling agent failed after a payment, its task ended. The buying agent of
 [our guide](PAID_AGENTS.md) printed `undefined` and stopped as if all was well, and its next start paid again. Now the task stays open, and the same
 payment is good for another try. If a seller does not do that, the buyer stops with an error that names the task.
+
+**A payment stays good after a new price.** Somebody had paid and got no reply, and then the seller changed the price. The official server compares a
+payment only with its offers of now. So the buyer paid once more, or could never buy at this address again, and the list of the seller did not show the
+payment. Now [`acceptOldPrices`](OFFICIAL_X402_SERVER.md#changing-prices) lets a shop take a payment that it has sent to the network itself, and
+`createZenonFetch` sends it again. A payment that never reached the network has to fit the offers of now. A refund frees the wallet too, and
+[the list of what is not delivered](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows a payment that the shop has sent and never seen again. The
+guides for [Python](PYTHON_X402_SERVER.md#changing-prices) and [Go](GO_X402_SERVER.md#changing-prices) have a function for the price of a route that does the
+same for a payment that has bought there before.

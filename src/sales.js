@@ -11,20 +11,14 @@ const subfolders = (folder, name) => (
   readdirSync(folder, { withFileTypes: true }).filter(entry => entry.isDirectory() && name.test(entry.name)).map(entry => join(folder, entry.name))
 );
 
-/**
- * The payments that a facilitator has seen in a momentum, the oldest first. `folder` is the one
- * of the facilitator, with a journal for each payment as `PaymentJournals` keeps it.
- *
- * The buyer of a payment that is not `delivered` has not come back for the reply yet. One with a `refund` went back.
- */
-export function readSales(folder = resolve('.runtime', 'facilitator')) {
+/** Every payment that a facilitator has sent, the oldest first. One that it has not seen in a momentum is `isUncertain`. */
+function readSent(folder = resolve('.runtime', 'facilitator')) {
   if (!existsSync(folder)) return [];
   const refunds = readRefunds(folder), paths = subfolders(folder, /^[0-9a-f]{2}$/).flatMap(part => subfolders(part, /^[0-9a-f]{64}$/))
     .map(path => join(path, 'settlement-journal.json')).filter(existsSync);
   return paths.flatMap(path => Object.values(JSON.parse(readFileSync(path, 'utf8')).records))
-    .filter(({ momentumEvidence }) => momentumEvidence != null)
-    .map(({ momentumEvidence: { confirmationDetail }, resourceIdentity, signedAccountBlock, ...record }) => ({
-      at: new Date(confirmationDetail.momentumTimestamp * 1_000).toISOString(),
+    .map(({ momentumEvidence: evidence, resourceIdentity, signedAccountBlock, ...record }) => ({
+      at: evidence == null ? record.createdAt : new Date(evidence.confirmationDetail.momentumTimestamp * 1_000).toISOString(),
       delivered: record.deliveryState !== 'NONE',
       url: resourceIdentity.url,
       ...(resourceIdentity.description === undefined ? {} : { description: resourceIdentity.description }),
@@ -34,9 +28,18 @@ export function readSales(folder = resolve('.runtime', 'facilitator')) {
       payer: record.payer,
       transaction: record.transactionHash,
       ...(refunds.has(record.transactionHash) ? { refund: refunds.get(record.transactionHash) } : {}),
+      ...(evidence == null ? { isUncertain: true } : {}),
     }))
     .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
+
+/**
+ * The payments that a facilitator has seen in a momentum, the oldest first. `folder` is the one
+ * of the facilitator, with a journal for each payment as `PaymentJournals` keeps it.
+ *
+ * The buyer of a payment that is not `delivered` has not come back for the reply yet. One with a `refund` went back.
+ */
+export const readSales = folder => readSent(folder).filter(({ isUncertain }) => isUncertain !== true);
 
 /** Finds out whether a shop keeps a reply: in the SQLite file of `PaidReplies` or of our guide for Python, or in the folder of the one for Go. */
 async function openReplies(path) {
@@ -60,13 +63,16 @@ async function openReplies(path) {
  * A shop may have begun to keep its replies later. Nobody knows what became of the sales before that, so they are left out:
  * the ones that are older than the files and than the first kept reply.
  *
+ * One that `isUncertain` was sent, but the shop has stopped before it saw the payment in a momentum, and nobody has asked for it again. The
+ * network may have it or not.
+ *
  * `replies` is the file or the folder with the replies, and `credits` the file of `X402Credits`. If neither of them exists,
  * only a payment whose buyer has not come back shows here.
  */
 export async function readUndelivered({
   folder, replies = resolve('.runtime', 'replies.sqlite'), credits = resolve('.runtime', 'credits.sqlite'),
 } = {}) {
-  const sales = readSales(folder), files = [replies, credits].filter(existsSync), records = [];
+  const sales = readSent(folder), files = [replies, credits].filter(existsSync), records = [];
   if (files.length === 0) return sales.filter(({ delivered, refund }) => !delivered && refund === undefined);
   try {
     if (files.includes(replies)) records.push(await openReplies(replies));

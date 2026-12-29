@@ -7,7 +7,7 @@ import test from 'node:test';
 import timers from 'node:timers/promises';
 
 import { onlyOwnOffers } from '../src/offered-address.js';
-import { isUndecided } from '../src/stored-zenon-payments.js';
+import { isUndecided } from '../src/undecided-reasons.js';
 import { createFetchFor } from '../src/zenon-fetch.js';
 import { asset, network } from '../test-support/command-lab.mjs';
 import { JUNK, createDice } from '../test-support/strange.mjs';
@@ -79,7 +79,12 @@ test('no shop confuses a buyer, whatever it answers', { timeout: 120_000 }, asyn
           if (receipt?.success === true || (receipt?.errorReason !== undefined && !isUndecided(receipt.errorReason))) open = null;
         },
         unfinished: payment => (hashOf(payment) === open ? 'a file' : null),
-        isReplaced: payment => replaced.has(hashOf(payment)), reopen() {}, undelivered() {}, delivered: async () => dice.roll() < 0.5,
+        isReplaced: payment => replaced.has(hashOf(payment)), reopen() {}, undelivered() {},
+        // Sometimes the network has the open payment, and it was for another price.
+        paidBefore: async ({ x402Version, resource }) => (open === null || dice.roll() < 0.5 ? null : {
+          x402Version, resource, accepted: { ...accepted, amount: '9' }, payload: { salt: 'b'.repeat(64), transaction: { hash: open } },
+        }),
+        delivered: async () => dice.roll() < 0.5,
       };
       const check = async (buyer, buying) => {
         try {

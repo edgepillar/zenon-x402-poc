@@ -1,6 +1,6 @@
 import type { KeyObject } from 'node:crypto';
 
-import type { HandlerParts, HandlerReply, KeptParts, KeptReply } from './x402-paid-replies.js';
+import type { HandlerParts, HandlerReply, KeptParts, KeptReply, SentPayments } from './x402-paid-replies.js';
 
 export interface CreditRequest {
   /** The name of the credit, from the reply to its payment. */
@@ -35,6 +35,8 @@ export function creditKey(privateKey: KeyObject): string;
 /** Credits: one payment for many signed requests, in a SQLite file. */
 export class X402Credits {
   constructor(path: string);
+  /** For `acceptOldPrices`. */
+  readonly sent: SentPayments;
   static isKey(key: unknown): key is string;
   open(credit: { transaction: string; key: string; requests: number }): CreditState;
   /** Whether a payment has opened its credit. */

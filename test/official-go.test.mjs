@@ -139,34 +139,45 @@ func TestUSDC(t *testing.T) {
   const working = start();
   await lab.waitUntil(() => repeat().then(() => true, () => false));
 
-  // The work fails after somebody has paid. As soon as it can, the next request gets the report for the same payment.
+  // The work fails after somebody has paid, and then the price changes. The next request gets the report for the payment of before.
   working.kill();
   await once(working, 'exit');
   const file = join(folder, 'main.go'), work = 'KeepReplies("replies", func(r *http.Request) ([]byte, error) {\n', kept = readFileSync(file, 'utf8');
-  assert(kept.includes(work));
-  writeFileSync(file, kept.replace(work, `${work}\t\tif _, err := os.Stat("broken"); err == nil {\n\t\t\treturn nil, errors.New("the database is away")\n\t\t}\n`).replace('import (\n', 'import (\n\t"errors"\n\t"os"\n'));
+  const [priceLine] = /^Price: PriceOf\(.*$/m.exec(programs.find(program => program.startsWith('Price: PriceOf('))), known = 'Price: x402.AssetAmount{Amount: "100000", Asset: "zts1znnxxxxxxxxxxxxx9z4ulx"},';
+  assert(kept.includes(work) && kept.includes(known));
+  writeFileSync(file, kept.replace(known, priceLine.replace('200000', PRICE)).replace(work, `${work}\t\tif _, err := os.Stat("broken"); err == nil {\n\t\t\treturn nil, errors.New("the database is away")\n\t\t}\n`).replace('import (\n', 'import (\n\t"errors"\n\t"os"\n'));
   writeFileSync(join(folder, 'broken'), '');
-  const last = start(), reasons = [], paid = lab.node.published.length;
-  createInterface(last.stderr).on('line', line => reasons.push(line));
-  await lab.waitUntil(() => fetch(`http://127.0.0.1:${PORT}/report`).then(({ status }) => status === 402, () => false));
+  const reasons = [], paid = lab.node.published.length, open = async () => {
+    const shop = start();
+    createInterface(shop.stderr).on('line', line => reasons.push(line));
+    await lab.waitUntil(() => fetch(`http://127.0.0.1:${PORT}/report`).then(({ status }) => status === 402, () => false));
+    return shop;
+  };
+  let last = await open();
   const buyer = join(folder, 'patient-buyer.mjs');
   writeFileSync(buyer, `
     import { spawnSync } from 'node:child_process';
-    import { unlinkSync } from 'node:fs';
     import { createZenonFetch } from ${JSON.stringify(pathToFileURL(join(ROOT, 'src', 'zenon-fetch.js')).href)};
     const pay = createZenonFetch({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: {} } });
-    for (const isBroken of [true, false]) {
-      if (!isBroken) unlinkSync('broken');
-      const reply = await pay('${proxy}');
-      console.log(reply.status, (await reply.text()).trim().slice(0, 15));
-      const sales = ${JSON.stringify([join(ROOT, 'examples', 'sales.mjs'), 'undelivered', join(lab.directory, '.runtime', 'facilitator'), 'replies'])};
-      const { stdout } = spawnSync(process.execPath, ['--no-warnings', ...sales], { encoding: 'utf8' });
-      console.log('open:', stdout.match(/keeps no reply|No payment without a reply/g)?.join());
-    }`);
-  const lines = await lab.start(buyer, [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath }, folder).output();
-  assert.deepEqual([lines.filter(line => /^\d{3} /.test(line)), lab.node.published.length - paid], [['500 work_failed', '200 {"report":"..."'], 1], reasons.join('\n'));
+    const reply = await pay('${proxy}');
+    console.log(reply.status, (await reply.text()).trim().slice(0, 15));
+    const sales = ${JSON.stringify([join(ROOT, 'examples', 'sales.mjs'), 'undelivered', join(lab.directory, '.runtime', 'facilitator'), 'replies'])};
+    const { stdout } = spawnSync(process.execPath, ['--no-warnings', ...sales], { encoding: 'utf8' });
+    console.log('open:', stdout.match(/keeps no reply|No payment without a reply/g)?.join());`);
+  const buy = async () => {
+    const lines = await lab.start(buyer, [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath }, folder).output();
+    return [...lines.filter(line => /^(\d{3}|open:) /.test(line)), ...lab.node.published.slice(paid).map(({ amount }) => amount)];
+  };
   // Meanwhile the seller sees this one payment, and none of the sales from before the shop kept its replies.
-  assert.deepEqual(lines.filter(line => line.startsWith('open: ')), ['open: keeps no reply', 'open: No payment without a reply']);
+  assert.deepEqual(await buy(), ['500 work_failed', 'open: keeps no reply', PRICE], reasons.join('\n'));
+  last.kill();
+  await once(last, 'exit');
+  rmSync(join(folder, 'broken'));
+  writeFileSync(file, readFileSync(file, 'utf8').replace(priceLine.replace('200000', PRICE), priceLine));
+  last = await open();
+  for (const amounts of [[PRICE], [PRICE, '200000']]) {
+    assert.deepEqual(await buy(), ['200 {"report":"..."', 'open: No payment without a reply', ...amounts], reasons.join('\n'));
+  }
   assert.equal(reasons.filter(line => line.endsWith('work_failed: the database is away')).length, 1, reasons.join('\n'));
 
   // The price depends on the request. This shop keeps no replies, so a payment is good only once again.
@@ -273,7 +284,10 @@ test('a shop in Go follows a rate, and no buyer gets more than they have paid fo
   const [replies, keeping] = ['func KeepReplies(', 'KeepReplies("replies"'].map(text => programs.find(program => program.includes(text)));
   writeFileSync(join(folder, 'replies.go'), replies);
   const other = paths.map(([path]) => keeping.replace('/report', path).replace('"..."}`', '"...","id":"` + rand.Text() + `"}`')).join('');
-  writeFileSync(join(folder, 'main.go'), paths.reduce((program, [path]) => program.replace(handler.replace('/report', path), ''), main)
+  // It also takes payments for the price of then. That must be no way to a cheaper price.
+  const priced = main.replaceAll(/Price: (x402\.AssetAmount\{.*?\}),/g, 'Price: PriceOf("replies", $1),');
+  assert.equal(priced.split('PriceOf(').length, paths.length + 1);
+  writeFileSync(join(folder, 'main.go'), paths.reduce((program, [path]) => program.replace(handler.replace('/report', path), ''), priced)
     .replace(waiting, other + waiting).replace('import (\n', 'import (\n\t"crypto/rand"\n'));
   start();
   await cheat(true);

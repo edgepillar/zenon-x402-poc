@@ -78,6 +78,10 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
 - **Status 500 after a payment.** The seller has the money, but its work failed. The next request to this address uses the same
   payment. A seller who [keeps the replies](OFFICIAL_X402_SERVER.md#settings) then tries the work again for nothing. Another one
   answers 402 with `duplicate_settlement`, and the request after that pays anew.
+- **A new price before the reply.** You have paid and got no reply, and meanwhile the seller has changed the offer. The next request first sends
+  your payment, because the seller [can still take it](OFFICIAL_X402_SERVER.md#changing-prices). If the seller refuses it and has never confirmed
+  it, you get an error with the name of its file. Ask the seller then. If the money comes back, and
+  [your wallet has received it](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet), the next request pays anew.
 - **Status 402 after a payment.** The seller refused the payment. `readReceipt(reply)`, from the same
   module as `createZenonFetch`, reads the `PAYMENT-RESPONSE` header. The reason is its `errorReason`. If
   there is no receipt, the new offer in `PAYMENT-REQUIRED` can have an `error`.

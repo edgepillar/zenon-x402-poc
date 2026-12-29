@@ -209,6 +209,7 @@ class PaidReplies:
     def __init__(self, path):
         self.path = path
         self.query("CREATE TABLE IF NOT EXISTS replies (payment TEXT PRIMARY KEY, reply TEXT NOT NULL)")
+        self.query("CREATE TABLE IF NOT EXISTS paid (payment TEXT PRIMARY KEY)")
 
     def query(self, *statement):
         database = sqlite3.connect(self.path, timeout=10)
@@ -225,6 +226,7 @@ class PaidReplies:
             # Nobody can use a payment in another coin twice, so there is nothing to repeat.
             return make()
         payment = payment.payload["transaction"]["hash"]
+        self.query("INSERT OR IGNORE INTO paid VALUES (?)", (payment,))
         find = "SELECT reply FROM replies WHERE payment = ?", (payment,)
         kept = self.query(*find)
         if kept is None:
@@ -232,6 +234,21 @@ class PaidReplies:
             self.query("INSERT OR IGNORE INTO replies VALUES (?, ?)", (payment, json.dumps(make())))
             kept = self.query(*find)
         return json.loads(kept[0])
+
+    def price(self, price):
+        """The price of a route with `serve`. A payment that has bought here before is good for the price of then."""
+
+        def price_of(context):
+            try:
+                payment = decode_payment_signature_header(context.payment_header)
+                known = self.query("SELECT 1 FROM paid WHERE payment = ?", (payment.payload["transaction"]["hash"],))
+            except Exception:
+                known = None  # Without a payment, or with something else in its place.
+            if known:
+                return {"amount": payment.accepted.amount, "asset": payment.accepted.asset}
+            return price(context) if callable(price) else price
+
+        return price_of
 ```
 
 In `shop.py`, this takes the place of the route:
@@ -327,6 +344,17 @@ one_cent = [
 
 The route then has `"accepts": one_cent`. If your server runs several processes, a buyer can get the offer from one and pay at another.
 Let all of them read the two rates from the same file then.
+
+Somebody can have paid just before you change a price, and get no reply, because the connection broke or the work of your shop failed. Then
+the same payment fits none of your offers any more. If your shop [keeps its replies](#keep-your-replies), create `replies` above the routes, and let it
+give the price, also if that is a function:
+
+```python
+"price": replies.price({"amount": "200000", "asset": "zts1znnxxxxxxxxxxxxx9z4ulx"}),
+```
+
+A payment that has bought here before then counts for the price of then. Everybody else pays the price of now. If the shop stopped while a payment was on
+its way, it does not know it. [This list](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows such a payment, so that you can give the money back.
 
 ## Replies in parts
 
