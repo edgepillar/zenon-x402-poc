@@ -815,3 +815,6 @@ use that: they took the status 500 for an outcome, and the next request paid a s
 [the next request](OFFICIAL_X402_CLIENT.md#in-your-own-program) uses the same payment. In Go, `KeepReplies` had no way to say that the work failed, so an error
 was kept as the reply for ever. The function for the work [now returns an error too](GO_X402_SERVER.md#keep-your-replies). If you have such a shop, copy
 `replies.go` again and add `, nil` to what the work returns.
+
+**A paid tool that fails.** An agent paid again if a [tool](PAID_MCP_TOOLS.md) had failed after its payment. `onceMoreAfterFailure` from
+`zenon-x402-poc/offers` lets the next call use the same payment, once. Both programs of the page have this line. If you use them, add it.

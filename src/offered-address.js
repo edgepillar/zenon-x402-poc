@@ -62,3 +62,22 @@ export function onlyOwnOffers(fetch, wallet) {
     return watchReply(reply, () => wallet.reopen(payment));
   };
 }
+
+/**
+ * For `onAfterPayment` of the official MCP client: a tool that got the money and then failed is called once more with the same
+ * payment by the next call. A seller who keeps the replies then tries the work again for nothing.
+ *
+ * An error of a tool can also mean something else, for example that the payment belongs to another request. So this happens
+ * only once for each payment, and the call after that pays anew.
+ */
+export function onceMoreAfterFailure(wallet) {
+  const failed = new Set();
+  return ({ paymentPayload, result, settleResponse }) => {
+    const { accepted, payload } = paymentPayload;
+    if (!accepted.network.startsWith('zenon:') || result.isError !== true || settleResponse?.success !== true) return;
+    if (!failed.delete(payload.transaction.hash)) {
+      failed.add(payload.transaction.hash);
+      wallet.undelivered(paymentPayload);
+    }
+  };
+}

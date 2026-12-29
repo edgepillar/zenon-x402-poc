@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { request } from 'node:https';
 import { join } from 'node:path';
@@ -431,6 +431,34 @@ test('agents buy a tool from a server far away', options, async t => {
   project.node.setBalance(0n);
   await assert.rejects(buy(next), /The wallet does not have enough coins\./);
   assert.equal(published.length, 3);
+});
+
+test('a tool that fails after its payment gets one more try with the same one', options, async t => {
+  const { Client, StdioClientTransport } = await officialMcp(), project = await openProject(t), port = await freePort(), broken = join(project.folder, 'broken');
+  const address = `${await startTlsProxy(t, project.tls, port)}/mcp`, [, , proxy, shop] = officialProgramsOf('PAID_MCP_TOOLS.md', [
+    ["'z1...'", `'${PAYEE}'`], ["'https://shop.example/mcp'", `'${address}'`], ['3000', String(port)],
+  ]), work = '() => ({ body: `All about ${about}` })';
+  assert(shop.includes(work));
+  project.write('shop.mjs', "import { existsSync } from 'node:fs';", shop.replace(work, "() => { if (existsSync('broken')) throw new Error('the database is away'); return { body: `All about ${about}` }; }"));
+  project.write('proxy.mjs', proxy);
+  await project.start('shop.mjs').ready('Selling');
+  const client = new Client({ name: 'ordinary', version: '1.0.0' }), { published } = project.node;
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [join(project.folder, 'proxy.mjs'), address], stderr: 'ignore',
+    env: { ...project.settings, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath },
+  }));
+  const call = async about => {
+    const { content, isError = false } = await client.callTool({ name: 'report', arguments: { about } });
+    return [isError ? 'failed' : content[0].text, published.length];
+  };
+  writeFileSync(broken, '');
+  assert.deepEqual(await call('a'), ['failed', 1]);
+  rmSync(broken);
+  assert.deepEqual([await call('a'), await call('b')], [['All about a', 1], ['All about b', 2]]);
+  // If it fails twice, the call after that pays anew. So no error can keep an agent from this tool for ever.
+  writeFileSync(broken, '');
+  assert.deepEqual([await call('c'), await call('c'), await call('c')], [['failed', 3], ['failed', 3], ['failed', 4]]);
 });
 
 test('no agent pays a server that passes on the offer of another one', options, async t => {

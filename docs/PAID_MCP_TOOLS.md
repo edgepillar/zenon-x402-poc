@@ -67,6 +67,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { x402Client } from '@x402/core/client';
 import { x402MCPClient } from '@x402/mcp';
 import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
+import { onceMoreAfterFailure } from 'zenon-x402-poc/offers';
 import { openZenonWallet } from 'zenon-x402-poc/wallet';
 
 const network = 'zenon:testnet', asset = 'zts1znnxxxxxxxxxxxxx9z4ulx';
@@ -82,6 +83,8 @@ const options = {
   onPaymentRequested: ({ toolName, paymentRequired }) => paymentRequired.resource.url === `${address ?? 'mcp://tool'}/${toolName}`,
 };
 const agent = new x402MCPClient(new Client({ name: 'agent', version: '1.0.0' }), payer, options);
+// If the tool fails after the payment, the next call tries it once more with the same one.
+agent.onAfterPayment(onceMoreAfterFailure(wallet));
 await agent.connect(address ? new StreamableHTTPClientTransport(new URL(address)) : new StdioClientTransport({
   command: process.execPath, args: ['--env-file=network.env', 'tools.mjs'],
 }));
@@ -107,6 +110,8 @@ The server gets none of the agent's settings, so it never sees the words of the 
   for one after the other.
 - **Late payments.** If the network needs more time, the reply names `settlement_pending`. Call
   the tool again. The wallet then sends the same payment.
+- **A tool that fails.** If a tool fails after its payment, the next call uses the same payment. A seller who keeps the replies then
+  tries the work again for nothing. This happens once for each payment, because an error can also mean something else.
 - **A person in between.** `onPaymentRequested` sees each offer first and returns `false` to
   refuse it. It can also wait for the answer of a person.
 - **Lost replies.** The seller can [keep the replies](OFFICIAL_X402_SERVER.md), with the
@@ -130,6 +135,7 @@ import { x402Client } from '@x402/core/client';
 import { x402MCPClient } from '@x402/mcp';
 import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
 import { explainFailure } from 'zenon-x402-poc/fetch';
+import { onceMoreAfterFailure } from 'zenon-x402-poc/offers';
 import { openZenonWallet } from 'zenon-x402-poc/wallet';
 
 // The standard output belongs to the protocol.
@@ -150,6 +156,8 @@ const options = {
   onPaymentRequested: ({ toolName, paymentRequired }) => paymentRequired.resource.url === `${isFarAway ? command : 'mcp://tool'}/${toolName}`,
 };
 const buyer = new x402MCPClient(new Client({ name: 'paying-proxy', version: '1.0.0' }), payer, options);
+// If the tool fails after the payment, the next call tries it once more with the same one.
+buyer.onAfterPayment(onceMoreAfterFailure(wallet));
 await buyer.connect(isFarAway ? new StreamableHTTPClientTransport(new URL(command)) : new StdioClientTransport({ command, args }));
 
 const proxy = new Server({ name: 'paying-proxy', version: '1.0.0' }, { capabilities: { tools: {} } });

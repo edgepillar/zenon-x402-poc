@@ -17,3 +17,6 @@ export function refuseSentOn(address: string | URL, reply: { url: string }): nev
  * next request uses the same payment again if the content of a paid reply breaks off.
  */
 export function onlyOwnOffers(fetch: typeof globalThis.fetch, wallet?: ZenonWallet): typeof globalThis.fetch;
+
+/** For `onAfterPayment` of the official MCP client: if a tool fails after its payment, the next call uses the same one, once. */
+export function onceMoreAfterFailure(wallet: ZenonWallet): (context: { paymentPayload: object; result: object; settleResponse?: object | null }) => void;
