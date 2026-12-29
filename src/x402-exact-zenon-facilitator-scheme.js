@@ -1,3 +1,4 @@
+import { sha256Hex } from './canonical.js';
 import { explainFailure } from './explain-failure.js';
 import { plainText } from './plain-text.js';
 import { EVIDENCE_STATES } from './settlement-journal.js';
@@ -46,6 +47,11 @@ const TOO_LATE = /^account-block prev|tie-break|ratio is smaller|block price/;
 // These only mean that a payment needs more time.
 const WAITING = ['momentum_inclusion_timeout', 'momentum_confirmation_threshold_pending', 'submission_outcome_unknown'];
 const QUIET_MS = 10 * 60_000;
+// After these, a settlement has waited for as long as the offer allows. The official servers for JavaScript, Python and
+// Go then ask once more at once, and would make the buyer wait for the same time again. Proxies give up before that. A
+// buyer waits a few seconds before the next try.
+const WAITED = ['momentum_inclusion_timeout', 'momentum_confirmation_threshold_pending'];
+const AT_ONCE_MS = 1_000;
 
 /** The problem that a seller has to know, or null. No buyer can solve it. */
 function problemOf(reason, refusal) {
@@ -90,6 +96,8 @@ export class ExactZenonFacilitatorScheme {
   #facilitator;
   #extra;
   #report;
+  // The answers to the settlements that have just waited, with the time at which they ended.
+  #waited = new Map();
 
   scheme = 'exact';
   caipFamily = 'zenon:*';
@@ -114,7 +122,23 @@ export class ExactZenonFacilitatorScheme {
     return { isValid, invalidReason: nameOf(invalidReason, 'unexpected_verify_error'), invalidMessage: invalidReason };
   }
 
+  /** The first question right after a settlement that has waited gets the same answer. The next one waits again. */
   async settle(paymentPayload, requirements) {
+    const now = performance.now(), key = sha256Hex(JSON.stringify([paymentPayload.payload, requirements]));
+    for (const [key, { at }] of this.#waited) if (now - at >= AT_ONCE_MS) this.#waited.delete(key);
+    const last = this.#waited.get(key);
+    if (last !== undefined) {
+      this.#waited.delete(key);
+      return { ...last.answer };
+    }
+    const answer = await this.#settle(paymentPayload, requirements);
+    if (answer.errorReason === 'settlement_pending' && WAITED.includes(answer.errorMessage)) {
+      this.#waited.set(key, { answer: { ...answer }, at: performance.now() });
+    }
+    return answer;
+  }
+
+  async #settle(paymentPayload, requirements) {
     const payload = withoutExtensions(paymentPayload), { network } = requirements;
     const failed = (errorReason, errorMessage, transaction = '') => (
       { success: false, transaction, network, errorReason, errorMessage }

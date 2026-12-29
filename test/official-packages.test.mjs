@@ -21,6 +21,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { readPurchases } from '../src/purchases.js';
+import { ExactZenonFacilitatorScheme } from '../src/x402-exact-zenon-facilitator-scheme.js';
 import { ROOT, createLab, createProject, isBun, isDeno, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
@@ -161,6 +162,29 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
 const client = new x402Client().register('eip155:84532', new ExactEvmScheme(privateKeyToAccount(generatePrivateKey())));
 const reply = await wrapFetchWithPayment(fetch, client)(process.env.REPORT);
 `;
+
+// The servers for Python and Go do the same. Without our part in it, a slow network would keep the buyer for twice the time of the offer.
+if (older === null) test('the official server asks a second time at once, but the network only once', { skip: options.skip }, async () => {
+  const { x402ResourceServer } = await load(join(PACKAGES, '@x402', 'core', 'dist', 'esm', 'server', 'index.mjs')), network = 'zenon:testnet';
+  const asked = { facilitator: 0, network: 0 }, scheme = new ExactZenonFacilitatorScheme({
+    chainProfile: {},
+    facilitator: { settle: async () => {
+      asked.network += 1;
+      return { success: false, transaction: 'a'.repeat(64), errorReason: 'momentum_inclusion_timeout', state: 'SUBMISSION_ACKNOWLEDGED' };
+    } },
+  });
+  const server = new x402ResourceServer({
+    getSupported: async () => ({ kinds: [{ x402Version: 2, scheme: 'exact', network, extra: scheme.getExtra() }], extensions: [], signers: {} }),
+    settle: (...values) => { asked.facilitator += 1; return scheme.settle(...values); },
+  }).register(network, {
+    // Ours also compares the address, which needs a whole sale.
+    scheme: 'exact', defaultAssetTransferMethod: 'default', paymentFlows: { default: { supported: ['upfront'], default: 'upfront' } },
+  });
+  await server.initialize();
+  const receipt = await server.settlePayment({ x402Version: 2, resource: {}, payload: { salt: 'b', transaction: {} } }, { scheme: 'exact', network });
+  assert.equal(receipt.errorReason, 'settlement_pending');
+  assert.deepEqual(asked, { facilitator: 2, network: 1 });
+});
 
 test('a shop can take USDC and ZNN, and use extensions of x402', options, async t => {
   const project = await openProject(t), usdc = await startUsdcFacilitator(t, 'eip155:84532');

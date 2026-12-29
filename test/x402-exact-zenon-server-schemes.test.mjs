@@ -120,10 +120,33 @@ test('problems get the names that the x402 specification shares', async () => {
     ['insufficient_payer_balance', 'VALIDATED', 'insufficient_funds', ''],
   ]) {
     outcome = { reason, state };
-    assert.deepEqual(await scheme.settle(payment, { network }), {
+    assert.deepEqual(await scheme.settle({ ...payment, payload: { ...payment.payload, salt: `${reason} ${state}` } }, { network }), {
       success: false, transaction: named, network, errorReason, errorMessage: reason,
     });
   }
+});
+
+test('a server that asks again at once does not make the buyer wait twice', async () => {
+  let reason = 'momentum_inclusion_timeout', settlements = 0;
+  const scheme = new ExactZenonFacilitatorScheme({
+    chainProfile: {},
+    facilitator: { settle: async () => { settlements += 1; return { success: false, transaction, errorReason: reason, state: 'SUBMISSION_ACKNOWLEDGED' }; } },
+  });
+  const settle = async (given = payment, requirements = { network }) => {
+    const { errorReason, errorMessage } = await scheme.settle(given, requirements);
+    return [settlements, errorReason, errorMessage];
+  };
+  const pending = count => [count, 'settlement_pending', reason];
+  // The next request of the buyer comes after these two, and waits again.
+  assert.deepEqual([await settle(), await settle(), await settle(), await settle()], [pending(1), pending(1), pending(2), pending(2)]);
+  // Another salt or another offer is another question.
+  assert.deepEqual(await settle(), pending(3));
+  assert.deepEqual(await settle({ ...payment, payload: { ...payment.payload, salt: 'c' } }), pending(4));
+  assert.deepEqual(await settle(payment, { network, amount: '2' }), pending(5));
+  // A block that perhaps did not reach the node has not waited. Asking again sends it again.
+  reason = 'submission_outcome_unknown';
+  assert.deepEqual(await settle({ ...payment, payload: { ...payment.payload, salt: 'd' } }), pending(6));
+  assert.deepEqual(await settle({ ...payment, payload: { ...payment.payload, salt: 'd' } }), pending(7));
 });
 
 /** Starts an official server with this offer, and with a facilitator that supports `extra`. */
