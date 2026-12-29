@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, readlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readlinkSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -87,10 +87,12 @@ test('of many programs, only one has the turn, also when some of them crash', { 
   }
 });
 
-test('a program that starts again in its container does not wait for itself', async t => {
+test('a program does not wait for one from before the start of its container, and never takes its own turn away', async t => {
   const { directory } = createWorkspace(t), turn = join(directory, 'turn'), own = `${process.pid} ${hostname()}`, numbers = numbersOf();
-  // The container has the same name after a restart, and its program the same number.
-  writeFileSync(turn, `${own} 1 ${numbers}`);
+  // The container has the same name after a restart, and its program the same number. Only Linux says when a process started.
+  writeFileSync(turn, `${own} -1 ${numbers}`);
+  assert.equal(tryTurn(turn), process.platform === 'linux');
+  rmSync(turn, { force: true });
   assert.equal(tryTurn(turn), true);
   // The turn of this program is its own one, also for another thread of it.
   assert.equal(tryTurn(turn), false);
@@ -110,10 +112,10 @@ test('two containers with the same name do not take the turn from each other', t
   const { directory } = createWorkspace(t), turn = join(directory, 'turn'), ended = spawnSync(process.execPath, ['--version']).pid;
   // Neither of them can see the processes of the other one. The same number says nothing there, and a missing one neither.
   for (const pid of [process.pid, ended]) {
-    writeFileSync(turn, `${pid} ${hostname()} 1 pid:[1]`);
+    writeFileSync(turn, `${pid} ${hostname()} -1 pid:[1]`);
     assert.equal(tryTurn(turn), false);
   }
-  writeFileSync(turn, `${ended} ${hostname()} 1 ${numbersOf()}`);
+  writeFileSync(turn, `${ended} ${hostname()} NaN ${numbersOf()}`);
   assert.equal(tryTurn(turn), true);
 });
 

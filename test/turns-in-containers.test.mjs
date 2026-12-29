@@ -21,9 +21,10 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { inTurn } from '/repository/src/turn-file.js';
 const from = performance.now();
-await inTurn('/shared/turn', async () => {
-  console.log(Math.round(performance.now() - from), readFileSync('/shared/turn', 'utf8'));
-  await sleep(Number(process.argv[2]));
+const [ms, folder] = process.argv.slice(2), turn = folder + '/turn';
+await inTurn(turn, async () => {
+  console.log(Math.round(performance.now() - from), readFileSync(turn, 'utf8'));
+  await sleep(Number(ms));
 });
 console.log('ended');
 `;
@@ -32,8 +33,8 @@ console.log('ended');
 function openContainers(t) {
   const { directory } = createWorkspace(t), docker = async (...args) => (await promisify(execFile)('docker', args)).stdout.trim();
   writeFileSync(join(directory, 'program.mjs'), PROGRAM);
-  return async (ms, { runtime = 'node', hostname, inShell = false } = {}) => {
-    const name = `turn-${randomUUID()}`, command = `${runtime} /shared/program.mjs ${ms}`;
+  return async function start(ms, { runtime = 'node', hostname, inShell = false, folder = '/shared' } = {}) {
+    const name = `turn-${randomUUID()}`, command = `${runtime} /shared/program.mjs ${ms} ${folder}`;
     await docker(
       'run', '--detach', '--name', name, ...hostname === undefined ? [] : ['--hostname', hostname],
       '--user', `${process.getuid()}:${process.getgid()}`, '--env', 'HOME=/tmp',
@@ -50,8 +51,10 @@ function openContainers(t) {
           await sleep(200);
         }
       },
-      async restart() {
+      /** With `isCrowded`, another container starts in between and gets the numbers that this one had. */
+      async restart(isCrowded) {
         await docker('kill', name);
+        if (isCrowded) await start(600_000, { folder: '/tmp' });
         await docker('start', name);
       },
     };
@@ -61,12 +64,14 @@ const waited = line => Number(line.split(' ')[0]);
 
 for (const [name, runtime] of Object.entries(RUNTIMES)) {
   test(`a container that was killed does not wait for itself with ${name}`, options, async t => {
-    const container = await openContainers(t)(600_000, { runtime }), first = await container.line(0);
-    await container.restart();
-    const second = await container.line(1);
-    t.diagnostic(`${first} | ${second}`);
-    assert.notEqual(first.replace(/^\d+ /, ''), second.replace(/^\d+ /, ''));
-    assert(waited(second) < 15_000, second);
+    const container = await openContainers(t)(600_000, { runtime });
+    t.diagnostic(await container.line(0));
+    for (const [index, isCrowded] of [false, true].entries()) {
+      await container.restart(isCrowded);
+      const line = await container.line(index + 1);
+      t.diagnostic(line);
+      assert(waited(line) < 15_000, line);
+    }
   });
 }
 

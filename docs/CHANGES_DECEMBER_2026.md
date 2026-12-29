@@ -875,4 +875,6 @@ account had some. Now the others are asked too.
 **Programs in containers do not mistake each other.** Programs that share a wallet or a credit take turns with a small file, which has the number of its
 process. The program of a container often gets the same number after a restart. If it had been stopped in the middle of a payment, it then waited up to
 ninety seconds for itself. And if two containers had the same name, for example the one of their host, a program in one could take the turn away from a
-program in the other one that was still at work. The file now also says when the process started, and on Linux to which container its number belongs.
+program in the other one that was still at work. The file now also says when the process started, as Linux counts it, and to which container its number
+belongs. [A test with real containers](../test/turns-in-containers.test.mjs) kills them and starts them again, with Node.js, Bun and Deno. A container to
+which you have given a name can still wait after a restart, because another one could have the same name.

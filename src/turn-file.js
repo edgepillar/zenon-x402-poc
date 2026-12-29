@@ -10,12 +10,18 @@ const PAUSE_MS = 500, BEAT_MS = 5_000, SILENT_MS = 60_000;
 // Only Linux has containers and these files, and it may not let a program read them.
 const ask = read => { try { return read(); } catch { return '-'; } };
 
-/** When this process started, as Linux counts it. All threads of the process have the same. The second value of the file can have spaces. */
-const START = ask(() => readFileSync('/proc/self/stat', 'utf8').split(') ').at(-1).split(' ')[19]);
+/** When a process started, as Linux counts it since the start of the computer. The second value of the file can have spaces. */
+const startOf = process => Number(ask(() => readFileSync(`/proc/${process}/stat`, 'utf8').split(') ').at(-1).split(' ')[19]));
+
+/** The first process of a container starts with it, again after each restart. */
+const BEGIN = startOf(1);
 
 /** A container has its own numbers for its processes, and Linux has a name for each such set of numbers. */
 const NUMBERS = ask(() => readlinkSync('/proc/self/ns/pid'));
-const OWNER = `${process.pid} ${hostname()} ${START} ${NUMBERS}`;
+const OWNER = `${process.pid} ${hostname()} ${startOf('self')} ${NUMBERS}`;
+
+/** The name that a container gets if nobody gives it one. No other container has the same. */
+const OWN_NAME = /^[0-9a-f]{12}$/;
 
 /**
  * How long nobody has touched the file. One that is not there any more, or not yet, is new. One from the future
@@ -37,10 +43,11 @@ function isAbandoned(path) {
   if (owner === '') return ageOf(path) > CREATE_MS;
   // Before 29 December 2026, the last two were missing.
   const [pid, host, start, numbers = NUMBERS] = owner.split(' ');
-  // Two containers can have the same name, for example the one of their host.
-  if (host !== hostname() || numbers !== NUMBERS) return false;
-  // The program of a container has often the same number after a restart.
-  if (Number(pid) === process.pid && start !== undefined) return start !== START;
+  // Two containers can have the same name, for example the one of their host. A restarted one can have another set of numbers.
+  if (host !== hostname() || (numbers !== NUMBERS && !OWN_NAME.test(host))) return false;
+  // After a restart, another program can have the same number, and often it is the same program again.
+  if (Number(start) < BEGIN) return true;
+  if (numbers !== NUMBERS) return false;
   try { process.kill(Number(pid), 0); } catch (error) { return error.code === 'ESRCH'; }
   return false;
 }
