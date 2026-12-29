@@ -6,6 +6,7 @@ import { explainFailure } from './explain-failure.js';
 import { assertOfferFor, isSentOn, refuseSentOn } from './offered-address.js';
 import { PaymentIdentifier } from './payment-identifier.js';
 import { plainText } from './plain-text.js';
+import { discard } from './watched-reply.js';
 import { readOffer, readReceipt } from './x402-headers.js';
 import { encodeB64Json, validateActiveUpfrontRequirement } from './x402-wire.js';
 import { computeBlockHash } from './zenon-payment.js';
@@ -62,54 +63,132 @@ function emptyPayment({ resource, x402Version }, accepted, sdk) {
   return { x402Version, resource, accepted, payload: { salt, intentDigest, transaction: block.toJson() } };
 }
 
+/** Something that keeps a buyer from paying, in a sentence for the seller. */
+class Problem extends Error {}
+
 /** What a shop says in its own words, if it is short. A page for people is not. */
 async function wordsOf(reply) {
   const text = /json|text\/plain/.test(reply.headers.get('Content-Type')) ? (await reply.text()).trim() : '';
-  return text === '' || text.length > 300 ? '' : `: ${plainText(text)}`;
+  return text === '' || text.length > 300 ? '' : `: ${text}`;
 }
 
-/** What the reply to such a payment says about the shop: a `problem`, or whether the shop `answers`. */
-function readRefusal(reply) {
-  if (reply.ok) return { problem: 'The shop has delivered for a payment that is worth nothing. It does not check its payments' };
-  if (reply.status >= 500) return { problem: `With a payment, the shop fails with the status ${reply.status}. Its log says why` };
-  let error;
-  try { ({ error } = readOffer(reply)); } catch { /* The receipt can have the reason too. */ }
-  const { errorReason: reason = error, errorMessage = '' } = readReceipt(reply) ?? {};
+/** Something that is sold at an address of its own. `ask` gives its offer or the answer to a payment. */
+function openAddress(address, { method, fetch }) {
+  const ask = async headers => {
+    const reply = await fetch(address, { method, headers, signal: AbortSignal.timeout(WAIT_MS) });
+    if (isSentOn(address, reply)) refuseSentOn(address, reply);
+    return reply;
+  };
+  return {
+    async readOffer() {
+      const reply = await ask(), { status, headers } = reply;
+      if (reply.ok) throw new Problem('The shop gives this away without a payment');
+      if (status === 404 || status === 405) throw new Problem(`The shop does not know this address, or not with ${method} (${status})`);
+      if (status >= 500) throw new Problem(`The shop fails with the status ${status}. Its log says why. Perhaps its facilitator does not run`);
+      if (status !== 402) throw new Problem(`The shop answers with the status ${status} and does not ask for a payment${await wordsOf(reply)}`);
+      if (!headers.has('PAYMENT-REQUIRED')) throw new Problem('The shop asks for a payment without the header PAYMENT-REQUIRED. Perhaps a proxy in front of it removes that');
+      return readOffer(reply);
+    },
+    assertOwn: ({ resource }) => assertOfferFor(address, resource),
+    async pay(payment) {
+      const reply = await ask({ 'PAYMENT-SIGNATURE': encodeB64Json(payment) });
+      let error;
+      try { ({ error } = readOffer(reply)); } catch { /* The receipt can have the reason too. */ }
+      const { errorReason: reason = error, errorMessage: message } = readReceipt(reply) ?? {};
+      return { isDelivered: reply.ok, hasFailed: reply.status >= 500 ? `the status ${reply.status}` : null, reason, message };
+    },
+  };
+}
+
+/** A tool of an MCP server far away. This speaks only as much of the protocol as it needs. */
+function openTool(address, { tool, input, fetch }) {
+  const VERSION = '2025-06-18', own = `${address.replace(/\/$/, '')}/${tool}`;
+  let id = 0, session;
+  async function send(method, params) {
+    const isNotice = method.startsWith('notifications/'), message = { jsonrpc: '2.0', ...isNotice ? {} : { id: id += 1 }, method, params };
+    const reply = await fetch(address, {
+      method: 'POST', body: JSON.stringify(message), signal: AbortSignal.timeout(WAIT_MS),
+      headers: {
+        'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+        ...session === undefined ? {} : { 'Mcp-Session-Id': session }, ...method === 'initialize' ? {} : { 'MCP-Protocol-Version': VERSION },
+      },
+    });
+    if (isSentOn(address, reply)) refuseSentOn(address, reply);
+    session ??= reply.headers.get('Mcp-Session-Id') ?? undefined;
+    if (!reply.ok) throw new Problem(`This is no address of an MCP server, or it fails. It answers with the status ${reply.status}${await wordsOf(reply)}`);
+    if (isNotice) return discard(reply);
+    // The answer is the last message of a stream, or the whole content.
+    const text = await reply.text(), isStream = /event-stream/.test(reply.headers.get('Content-Type'));
+    const answers = (isStream ? text.split('\n').filter(line => line.startsWith('data:')).map(line => line.slice(5)) : [text]).flatMap(content => {
+      try { return [JSON.parse(content)]; } catch { return []; }
+    });
+    const answer = answers.find(message => message?.id === id);
+    if (answer?.result === undefined) throw new Problem(`The MCP server gives no result${answer?.error === undefined ? '' : `: ${answer.error.message}`}`);
+    return answer.result;
+  }
+  const call = _meta => send('tools/call', { name: tool, arguments: input, ..._meta === undefined ? {} : { _meta } });
+  /** The offer in a result. Some servers have it only as text. */
+  function offerIn({ structuredContent, content }) {
+    try {
+      const offer = structuredContent ?? JSON.parse(content[0].text);
+      return Array.isArray(offer.accepts) ? offer : null;
+    } catch { return null; }
+  }
+  return {
+    async readOffer() {
+      await send('initialize', { protocolVersion: VERSION, capabilities: {}, clientInfo: { name: 'check-shop', version: '1.0.0' } });
+      await send('notifications/initialized');
+      const { tools } = await send('tools/list'), names = tools.map(({ name }) => name);
+      if (!names.includes(tool)) throw new Problem(`The server has no tool "${tool}". It has: ${names.join(', ')}`);
+      const result = await call(), offer = offerIn(result);
+      if (offer !== null) return offer;
+      if (result.isError !== true) throw new Problem('The server gives this tool away without a payment');
+      throw new Problem(`The tool fails and does not ask for a payment. If it needs arguments, give them as JSON: ${result.content?.[0]?.text ?? ''}`);
+    },
+    assertOwn({ resource }) {
+      if (resource?.url !== own) throw new Problem(`The offer is for ${resource?.url}. Agents pay only if it names this server and its tool: ${own}`);
+    },
+    async pay(payment) {
+      const result = await call({ 'x402/payment': payment }), { errorReason, errorMessage: message } = result._meta?.['x402/payment-response'] ?? {};
+      const reason = errorReason ?? offerIn(result)?.error?.replace(/^Payment (?:settlement|verification) failed: /, '');
+      return { isDelivered: result.isError !== true, hasFailed: null, reason, message };
+    },
+  };
+}
+
+/** What the answer to such a payment says about the shop: a `problem`, or whether the shop `answers`. */
+function readRefusal({ isDelivered, hasFailed, reason, message = '' }) {
+  if (isDelivered) return { problem: 'The shop has delivered for a payment that is worth nothing. It does not check its payments' };
+  if (hasFailed !== null) return { problem: `With a payment, the shop fails with ${hasFailed}. Its log says why` };
   if (REFUSED.includes(reason) || UNKNOWN.includes(reason)) return { answers: REFUSED.includes(reason) };
-  const words = plainText(`${reason ?? 'It does not say why'} ${errorMessage}`).trim();
+  const words = `${reason ?? 'It does not say why'} ${message}`.trim();
   // Without an answer of its facilitator, a shop gives an error text of its own language in place of a name.
   if (/^(?!unexpected_)[a-z\d]+(_[a-z\d]+)+$/.test(reason)) return { problem: `The shop refuses every payment: ${words}` };
-  return { problem: `The shop cannot check a payment. ${explainFailure({ code: errorMessage }) ?? `Look at its log and at the one of its facilitator: ${words}`}` };
+  return { problem: `The shop cannot check a payment. ${explainFailure({ code: message }) ?? `Look at its log and at the one of its facilitator: ${words}`}` };
 }
 
 /**
  * Looks at a shop as a buyer does, without a wallet and without coins. It also sends one payment that can never succeed, to see whether
  * the facilitator of the shop and its Zenon node answer. The shop can be in any language.
  *
+ * With the name of a `tool`, the address is the one of an MCP server, and `input` has the arguments for the tool.
+ *
  * `offers` are the ones for a token of Zenon, `isPublic` says whether they are on the public testnet of today, and
  * `problems` has a sentence for everything that keeps a buyer from paying. `answers` is true if the shop has asked its node
  * about the payment. Without a problem, it is false if the shop does not tell.
  */
-export async function checkShop(address, { method = 'GET', fetch = globalThis.fetch } = {}) {
-  const result = { offers: [], isPublic: false, answers: false, problems: [] }, note = problem => { result.problems.push(problem); return result; };
-  const ask = headers => fetch(address, { method, headers, signal: AbortSignal.timeout(WAIT_MS) });
-  let reply, offer;
+export async function checkShop(address, { method = 'GET', tool, input = {}, fetch = globalThis.fetch } = {}) {
+  const result = { offers: [], isPublic: false, answers: false, problems: [] };
+  const note = problem => { result.problems.push(plainText(problem)); return result; };
+  const say = error => note(error instanceof Problem ? error.message : explainFailure(error) ?? error.message);
   if (new URL(address).protocol !== 'https:') return note('Buyers pay only at an address that starts with https');
-  try {
-    reply = await ask();
-    if (isSentOn(address, reply)) refuseSentOn(address, reply);
-    const { status, headers } = reply;
-    if (reply.ok) return note('The shop gives this away without a payment');
-    if (status === 404 || status === 405) return note(`The shop does not know this address, or not with ${method} (${status})`);
-    if (status >= 500) return note(`The shop fails with the status ${status}. Its log says why. Perhaps its facilitator does not run`);
-    if (status !== 402) return note(`The shop answers with the status ${status} and does not ask for a payment${await wordsOf(reply)}`);
-    if (!headers.has('PAYMENT-REQUIRED')) return note('The shop asks for a payment without the header PAYMENT-REQUIRED. Perhaps a proxy in front of it removes that');
-    offer = readOffer(reply);
-  } catch (error) { return note(explainFailure(error) ?? plainText(error.message)); }
+  const shop = tool === undefined ? openAddress(address, { method, fetch }) : openTool(address, { tool, input, fetch });
+  let offer;
+  try { offer = await shop.readOffer(); } catch (error) { return say(error); }
 
   result.offers = offer.accepts.filter(({ network }) => network.startsWith('zenon:'));
   if (result.offers.length === 0) return note('The shop does not take ZNN or another token of Zenon here');
-  try { assertOfferFor(reply.url, offer.resource); } catch (error) { note(plainText(error.message)); }
+  try { shop.assertOwn(offer); } catch (error) { note(error.message); }
   const sdk = await import('znn-typescript-sdk');
   for (const accepted of result.offers) {
     const problems = problemsOf(accepted, sdk);
@@ -120,9 +199,8 @@ export async function checkShop(address, { method = 'GET', fetch = globalThis.fe
   const [accepted] = result.offers;
   result.isPublic = isCurrent(accepted.extra.zenonChain);
   try {
-    const payment = await PaymentIdentifier.enrichPaymentPayload(emptyPayment(offer, accepted, sdk), offer);
-    const { problem, answers = false } = readRefusal(await ask({ 'PAYMENT-SIGNATURE': encodeB64Json(payment) }));
+    const { problem, answers = false } = readRefusal(await shop.pay(await PaymentIdentifier.enrichPaymentPayload(emptyPayment(offer, accepted, sdk), offer)));
     result.answers = answers;
     return problem === undefined ? result : note(problem);
-  } catch (error) { return note(error.name === 'TimeoutError' ? 'With a payment, the shop does not answer. Look at the log of its facilitator' : explainFailure(error) ?? plainText(error.message)); }
+  } catch (error) { return error.name === 'TimeoutError' ? note('With a payment, the shop does not answer. Look at the log of its facilitator') : say(error); }
 }

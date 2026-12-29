@@ -2,20 +2,25 @@
 //
 //   node examples/check-shop.mjs https://shop.example/report
 //   node examples/check-shop.mjs https://shop.example/report POST
+//   node examples/check-shop.mjs https://shop.example/mcp report '{"about":"Zenon"}'
 //
-// It needs no wallet and no coins, and the shop can be in any language. It asks for the offer, and then sends one
-// payment from a new account that has nothing. A shop that works refuses it, and its facilitator has asked the node before.
-// The exit status is 1 if there is a problem. For a certificate of your own, start it with NODE_EXTRA_CA_CERTS=tls-cert.pem.
+// The last one looks at the tool `report` of an MCP server, with arguments that the tool takes. This needs no wallet and no coins, and
+// the shop can be in any language. It asks for the offer, and then sends one payment from a new account that has nothing. A shop
+// that works refuses it, and its facilitator has asked the node before. The exit status is 1 if there is a problem. For a
+// certificate of your own, start it with NODE_EXTRA_CA_CERTS=tls-cert.pem.
 import { plainText } from '../src/plain-text.js';
 import { checkShop } from '../src/shop-check.js';
 import { showAmount } from '../src/amounts.js';
 
-const [address, method] = process.argv.slice(2);
-if (!URL.canParse(address)) {
-  console.error('Usage: node examples/check-shop.mjs https://shop.example/report [POST]');
+const [address, name = 'GET', content = '{}'] = process.argv.slice(2), isMethod = /^(GET|HEAD|POST|PUT|PATCH|DELETE)$/.test(name);
+let input;
+try { input = JSON.parse(content); } catch { /* The next lines say it. */ }
+if (!URL.canParse(address) || input === undefined) {
+  console.error(`Usage: node examples/check-shop.mjs https://shop.example/report [POST]
+       node examples/check-shop.mjs https://shop.example/mcp <tool> ['{"about":"Zenon"}']`);
   process.exit(1);
 }
-const { offers, isPublic, answers, problems } = await checkShop(address, { method });
+const { offers, isPublic, answers, problems } = await checkShop(address, isMethod ? { method: name } : { tool: name, input });
 for (const { amount, asset, payTo } of offers) console.log(plainText(`Price: ${/^\d+$/.test(amount) ? showAmount(amount, asset) : amount}, paid to ${payTo}`));
 for (const problem of problems) console.log(`Problem: ${problem}`);
 if (problems.length > 0) process.exit(1);
