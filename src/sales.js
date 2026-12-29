@@ -16,20 +16,21 @@ function readSent(folder = resolve('.runtime', 'facilitator')) {
   if (!existsSync(folder)) return [];
   const refunds = readRefunds(folder), paths = subfolders(folder, /^[0-9a-f]{2}$/).flatMap(part => subfolders(part, /^[0-9a-f]{64}$/))
     .map(path => join(path, 'settlement-journal.json')).filter(existsSync);
-  return paths.flatMap(path => Object.values(JSON.parse(readFileSync(path, 'utf8')).records))
-    .map(({ momentumEvidence: evidence, resourceIdentity, signedAccountBlock, ...record }) => ({
-      at: evidence == null ? record.createdAt : new Date(evidence.confirmationDetail.momentumTimestamp * 1_000).toISOString(),
-      delivered: record.deliveryState !== 'NONE',
-      url: resourceIdentity.url,
-      ...(resourceIdentity.description === undefined ? {} : { description: resourceIdentity.description }),
-      amount: signedAccountBlock.amount,
-      asset: signedAccountBlock.tokenStandard,
-      payTo: signedAccountBlock.toAddress,
-      payer: record.payer,
-      transaction: record.transactionHash,
-      ...(refunds.has(record.transactionHash) ? { refund: refunds.get(record.transactionHash) } : {}),
-      ...(evidence == null ? { isUncertain: true } : {}),
-    }))
+  const toSale = ({ momentumEvidence: evidence, resourceIdentity, signedAccountBlock, ...record }) => ({
+    at: evidence == null ? record.createdAt : new Date(evidence.confirmationDetail.momentumTimestamp * 1_000).toISOString(),
+    delivered: record.deliveryState !== 'NONE',
+    url: resourceIdentity.url,
+    ...(resourceIdentity.description === undefined ? {} : { description: resourceIdentity.description }),
+    amount: signedAccountBlock.amount,
+    asset: signedAccountBlock.tokenStandard,
+    payTo: signedAccountBlock.toAddress,
+    payer: record.payer,
+    transaction: record.transactionHash,
+    ...(refunds.has(record.transactionHash) ? { refund: refunds.get(record.transactionHash) } : {}),
+    ...(evidence == null ? { isUncertain: true } : {}),
+  });
+  // One file after the other, because a journal is much larger than its line in this list.
+  return paths.flatMap(path => Object.values(JSON.parse(readFileSync(path, 'utf8')).records).map(toSale))
     .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
 
