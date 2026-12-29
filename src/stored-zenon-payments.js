@@ -357,6 +357,8 @@ export class StoredZenonPayments {
       try {
         await this.#release(path, outcome.place);
         keepPurchase(this.#folder, JSON.parse(readFileSync(path, 'utf8')), outcome.receipt);
+        // The file goes last. A program that ends before that has its payment again after the next start, and does not pay anew.
+        this.#letGo(path);
         rmSync(path);
       } catch (error) {
         this.#unwritten.set(path, outcome);
