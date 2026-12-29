@@ -416,7 +416,7 @@ proxy such as nginx or Caddy adds TLS in front of your server, the server does n
 address. With Express, add `app.set('trust proxy', 'loopback')`, and with Fastify the option
 `trustProxy: 'loopback'`. If the proxy is not on the same computer, write its address instead of
 `loopback`. The proxy has to pass on the header `Host` and to set `X-Forwarded-Proto`. Caddy does
-both by itself. nginx needs a `proxy_set_header` for each.
+both by itself. nginx needs a `proxy_set_header` for each, as [below](#many-requests).
 
 Other servers for JavaScript need the address in the route:
 
@@ -441,6 +441,39 @@ Offers and payments travel in headers. An offer has about 0.7 KB and a payment 2
 the address, the description and extensions. nginx takes 4 or 8 KB from your server and 8 KB from a
 buyer. If your addresses have more than 2,000 letters, raise `proxy_buffer_size` and
 `large_client_header_buffers`.
+
+### Many requests
+
+Anybody can send worthless payments, and your facilitator asks its node about each of them. In a trial on one computer, 300 programs
+did that at once. The shop refused about 300 payments in a second, and an honest buyer waited four seconds instead of one. A node far away is
+slower, and it may belong to somebody else. So let the proxy limit how often each visitor may ask. This is a whole site for nginx, for example
+`/etc/nginx/conf.d/shop.conf`:
+
+```nginx
+limit_req_zone $binary_remote_addr zone=shop:10m rate=5r/s;
+
+server {
+  listen 443 ssl;
+  server_name shop.example;
+  ssl_certificate /etc/letsencrypt/live/shop.example/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/shop.example/privkey.pem;
+
+  location / {
+    # A visitor may ask 20 times at once, and then five times in a second.
+    limit_req zone=shop burst=20 nodelay;
+    limit_req_status 429;
+    proxy_pass http://127.0.0.1:3000;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    # A payment waits for the network.
+    proxy_read_timeout 90s;
+  }
+}
+```
+
+A purchase needs two requests, and a few more while the payment waits. If a buyer of this repository gets 429 for a paid request, it
+waits a little and sends the same payment again. Caddy needs a [module](https://github.com/mholt/caddy-ratelimit) for such a limit. For
+[credits](CREDITS.md), allow as many requests as your buyers may make.
 
 ## Check your shop
 
@@ -548,7 +581,7 @@ node. Others wait for their turn. A payment that only waits for its momentum giv
 payment fails, and the buyer can send it again. If the payment got lost on its way to the
 network, the facilitator then sends the same block once more. A worthless payment also
 occupies a connection for a few seconds until it is refused. If your server is public,
-limit the requests of each visitor in front of it.
+[limit the requests of each visitor](#many-requests) in front of it.
 
 Each payment succeeds once. After that, the facilitator answers `duplicate_settlement`. It
 remembers used payments in `.runtime/facilitator`, with one small folder for each. Their

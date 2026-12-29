@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { chmodSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
 import { createServer } from 'node:https';
@@ -6,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import { promisify } from 'node:util';
 import * as sdk from 'znn-typescript-sdk';
 
 import { assertOfferFor } from '../src/offered-address.js';
@@ -171,6 +173,17 @@ test('the commands explain the usual mistakes', { timeout: 120_000 }, async t =>
 });
 
 // Windows has other rules for folders, and root may write everywhere.
+test('a command ends once with its sentence, also where it has to wait a moment', async () => {
+  const module = JSON.stringify(new URL('../src/explain-failure.js', import.meta.url).href), run = platform => promisify(execFile)(process.execPath, ['--input-type=module', '--eval', `
+    import { explainFailures } from ${module};
+    explainFailures(${JSON.stringify(platform)});
+    // Something keeps this program alive, as a server does, and another request fails right after the first one.
+    setInterval(() => {}, 1_000);
+    setTimeout(() => { throw new Error('the next one'); }, 5);
+    await Promise.reject(Object.assign(new Error('x'), { code: 'mnemonic_invalid' }));`]).catch(({ code, stderr }) => [code, stderr]);
+  for (const platform of ['linux', 'win32']) assert.deepEqual(await run(platform), [1, 'Stopped: ZENON_MNEMONIC has to contain the words of a test wallet\n'], platform);
+});
+
 test('a folder of another user has a sentence in every command, and nothing is paid', {
   timeout: 120_000, skip: process.platform === 'win32' || process.getuid() === 0 ? 'This user may write everywhere' : false,
 }, async t => {

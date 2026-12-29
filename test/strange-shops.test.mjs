@@ -32,11 +32,11 @@ function createShop({ roll, pick, spoil }) {
     const text = Buffer.from(JSON.stringify(value)).toString('base64');
     return pick([text, text, text, text.replace(/=+$/, ''), 'junk!', '', 'bm90IEpTT04=']);
   }
-  const offers = () => pick([offer, offer, offer, spoil(offer), spoil(offer), pick(JUNK), { ...offer, error: pick(REASONS) }]);
+  const offers = () => pick([offer, offer, offer, { ...offer, accepts: [{ ...accepted, amount: '2' }] }, spoil(offer), spoil(offer), pick(JUNK), { ...offer, error: pick(REASONS) }]);
   const receipts = () => pick([good, spoil(good), pick(JUNK), { success: false, errorReason: pick(REASONS), network, transaction: '' }]);
   return isPaid => {
     if (roll() < 0.08) throw new TypeError('fetch failed');
-    const status = pick([...isPaid ? [] : [402, 402, 402, 402], 200, 200, 201, 204, 304, 400, 402, 402, 402, 404, 409, 500, 503]), headers = {};
+    const status = pick([...isPaid ? [] : [402, 402, 402, 402], 200, 200, 201, 204, 304, 400, 402, 402, 402, 404, 409, 429, 500, 503]), headers = {};
     if (roll() < (isPaid ? 0.4 : 0.95)) headers['PAYMENT-REQUIRED'] = encode(offers());
     if (isPaid && roll() < 0.8) headers['PAYMENT-RESPONSE'] = encode(receipts());
     return Object.defineProperty(new Response([204, 304].includes(status) ? null : 'goods', { status, headers }), 'url', { value: url });

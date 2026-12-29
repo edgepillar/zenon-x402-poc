@@ -29,7 +29,7 @@ function createSeller({ roll, pick }, chain, goodsFor = () => 'goods') {
     const error = pick(WORDS), offer = {
       x402Version: 2, resource: { url: pick([url, url, url, ADDRESS]) }, accepts: [offerAt(pick(['1', '1', '2', '3']))], ...payment && error !== undefined ? { error } : {},
     };
-    const answers = {}, status = payment ? pick([200, 402, 402, 402, 500, 502]) : 402;
+    const answers = {}, status = payment ? pick([200, 402, 402, 402, 500, 502, 429]) : 402;
     if (status === 402 && roll() < 0.9) answers['PAYMENT-REQUIRED'] = encodeB64Json(offer);
     if (payment && roll() < 0.5) {
       const success = status === 200 || roll() < 0.1;
@@ -88,7 +88,7 @@ function createCreditSeller(dice, chain) {
     if (new Request(input, init).url.startsWith(CREDITS)) return sell(input, init);
     if (roll() < 0.05) throw new TypeError('fetch failed');
     const body = roll() < 0.8 ? 'goods' : new ReadableStream({ pull(controller) { controller.error(new TypeError('terminated')); } });
-    return new Response(body, { status: pick([200, 200, 200, 402, 402, 401, 409, 410, 500, 503]) });
+    return new Response(body, { status: pick([200, 200, 200, 402, 402, 401, 409, 410, 500, 503, 429]) });
   };
 }
 

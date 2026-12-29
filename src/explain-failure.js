@@ -145,10 +145,15 @@ export function explained(error) {
 }
 
 /** Ends a command with that sentence instead of a stack trace. Other errors keep their trace. */
-export function explainFailures() {
-  process.once('uncaughtException', error => {
+export function explainFailures(platform = process.platform) {
+  let isEnding = false;
+  process.on('uncaughtException', error => {
+    if (isEnding) return;
+    isEnding = true;
     const sentence = explainFailure(error);
     console.error(sentence === null ? error : `Stopped: ${sentence}`);
-    process.exit(1);
+    // Node.js on Windows stops with an error of its own, and with another exit status, if a program ends in the same moment as a `fetch`.
+    if (platform === 'win32') setTimeout(() => process.exit(1), 100);
+    else process.exit(1);
   });
 }
