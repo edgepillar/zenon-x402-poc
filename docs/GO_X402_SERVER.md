@@ -170,6 +170,7 @@ func main() {
 Then [buy the report](OFFICIAL_X402_CLIENT.md) from `https://127.0.0.1:8402/report`. A buyer in Go
 pays [through a proxy](OFFICIAL_X402_CLIENT.md#from-other-languages).
 
+- **On a server.** [This page](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go) runs the shop in containers.
 - **Next to USDC.** Use `Facilitators` in the place of `Facilitator`, with `WaitFor` for the one of Zenon, add the scheme for the other
   network to `Schemes`, and add its offer to `Accepts`.
 - **On a server.** The facilitator can run [in a container](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go) next to the shop.

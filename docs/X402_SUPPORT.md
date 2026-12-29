@@ -62,7 +62,8 @@ for. One person owned both sides, and test coins have no value.
 npm install --allow-git=root github:edgepillar/zenon-x402-poc
 ```
 
-npm writes the exact state into your `package-lock.json`, so nothing changes until you install it again.
+npm writes the exact state into your `package-lock.json`, so nothing changes until you
+[get a new version](SHOP_ON_A_SERVER.md#a-new-version-of-this-package).
 This package comes from GitHub, and npm 12 refuses that with `EALLOWGIT` unless you allow it. `--allow-git=root`
 allows it for one command. For `npm ci`, for example on your server, put the line `allow-git=root` into the file
 `.npmrc` next to your `package.json`. The first installation also needs `git`, and `npm ci` does not.
@@ -83,7 +84,7 @@ Each part has a name and types for TypeScript:
 
 | Name | For | What it gives |
 | --- | --- | --- |
-| `zenon-x402-poc/fetch` | Buyers | `createZenonFetch`, a `fetch` that pays |
+| `zenon-x402-poc/fetch` | Buyers | `createZenonFetch`, a `fetch` that pays, and `explainFailure`, which says why something failed |
 | `zenon-x402-poc/credit-fetch` | Buyers | `createZenonCreditFetch`, a `fetch` that buys [credits](CREDITS.md) |
 | `zenon-x402-poc/wallet` | Buyers | `openZenonWallet`, a wallet with limits for the official client |
 | `zenon-x402-poc/exact/client` | Buyers | `ExactZenonScheme` for the official client |

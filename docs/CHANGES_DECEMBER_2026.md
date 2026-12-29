@@ -786,3 +786,6 @@ for it. This repository itself still uses 2.23.0, which does not ask twice.
 [token](OFFICIAL_X402_SERVER.md#several-servers). Only the page for JavaScript said how a shop sends it. The pages for
 [Python](PYTHON_X402_SERVER.md#a-facilitator-on-another-computer) and [Go](GO_X402_SERVER.md#a-facilitator-on-another-computer) now have the
 lines too.
+
+**A shop in Go in a container.** The page about servers named Go in a title, but had only the file for Python. It now has
+[one for Go](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go), and a test sells with it through Caddy.
