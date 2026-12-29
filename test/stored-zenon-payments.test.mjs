@@ -386,6 +386,41 @@ test('programs that share the folder take turns', async t => {
   }
 });
 
+test('a seller who works for a long time after the payment does not hold the other purchases up', async t => {
+  const folder = createFolder(t), wallet = createWallet(), [payments, other] = [1, 2].map(() => new StoredZenonPayments(wallet, { folder })), asked = [];
+  const pay = (name, store = payments) => store.createPaymentPayload({ ...challengeOf(offer('1')), resource: { url: `${url}/${name}` } });
+  const first = await pay('slow'), file = payments.unfinished(first), set = ms => utimesSync(file, new Date(Date.now() - ms), new Date(Date.now() - ms));
+  let place = async () => 'published';
+  wallet.placeOf = async payment => {
+    asked.push(payment.payload.transaction.hash);
+    return place();
+  };
+  // For the first two momentums, nobody asks the node.
+  const second = pay('b');
+  await sleep(1_200);
+  assert.deepEqual([wallet.signed, asked.length], [1, 0]);
+  // The network does not have it, or the node does not answer.
+  for (const answer of [async () => 'open', async () => { throw new Error('no answer'); }]) {
+    place = answer;
+    set(25_000);
+    await sleep(6_000);
+    assert.equal(wallet.signed, 1);
+  }
+  assert(asked.length > 0 && asked.length < 6, String(asked.length));
+  place = async () => 'published';
+  await payments.finish(await second, { success: true });
+  // Another program sees that too, and the request of the first purchase still has its payment.
+  await other.finish(await pay('c', other), { success: true });
+  assert.deepEqual(new Set(asked), new Set([first.payload.transaction.hash]));
+  let isSigned = false;
+  const same = pay('slow').then(payment => { isSigned = true; return payment; });
+  await sleep(1_200);
+  assert.equal(isSigned, false);
+  await payments.finish(first, { success: true });
+  await payments.finish(await same, { success: true });
+  assert.equal(wallet.signed, 4);
+});
+
 test('the wallet waits for a momentum when something else has used the account', async t => {
   const wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder: createFolder(t) }), { createPaymentPayload } = wallet;
   let unconfirmed = 2;
