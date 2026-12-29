@@ -1,4 +1,4 @@
-import { closeSync, openSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readlinkSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -6,7 +6,19 @@ import { removeFile } from './saved-file.js';
 
 const CREATE_MS = 5_000; // Creating a small file never takes that long.
 const PAUSE_MS = 500, BEAT_MS = 5_000, SILENT_MS = 60_000;
-const OWNER = `${process.pid} ${hostname()}`;
+const SAME_MS = 1_000;
+
+/**
+ * When this process started, on the clock that nobody can set. All threads of the process have the same. Bun and Deno begin to count
+ * with each process, so it is about 0 there.
+ */
+const START = Number(process.hrtime.bigint() / 1_000_000n) - Math.round(process.uptime() * 1_000);
+
+/** A container has its own numbers for its processes, and Linux has a name for each such set of numbers. */
+const NUMBERS = (() => {
+  try { return readlinkSync('/proc/self/ns/pid'); } catch { return '-'; }
+})();
+const OWNER = `${process.pid} ${hostname()} ${START} ${NUMBERS}`;
 
 /**
  * How long nobody has touched the file. One that is not there any more, or not yet, is new. One from the future
@@ -26,8 +38,12 @@ function isAbandoned(path) {
   if (owner === undefined) return false;
   // It ended, or its disk was full, before it could write its name.
   if (owner === '') return ageOf(path) > CREATE_MS;
-  const [pid, host] = owner.split(' ');
-  if (host !== hostname()) return false;
+  // Before 29 December 2026, the last two were missing.
+  const [pid, host, start, numbers = NUMBERS] = owner.split(' ');
+  // Two containers can have the same name, for example the one of their host.
+  if (host !== hostname() || numbers !== NUMBERS) return false;
+  // The program of a container has often the same number after a restart.
+  if (Number(pid) === process.pid && start !== undefined) return Math.abs(Number(start) - START) > SAME_MS;
   try { process.kill(Number(pid), 0); } catch (error) { return error.code === 'ESRCH'; }
   return false;
 }
