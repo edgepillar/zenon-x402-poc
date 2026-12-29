@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { ExactZenonFacilitatorScheme } from '../src/x402-exact-zenon-facilitator-scheme.js';
-import { preflightZenonPayment } from '../src/zenon-payment.js';
+import { ExactZenonClient, preflightZenonPayment } from '../src/zenon-payment.js';
 
 const page = readFileSync(new URL('../docs/SCHEME_EXACT_ZENON.md', import.meta.url), 'utf8');
 const [requirements, payment, kind, receipt, pending] = [...page.matchAll(/```json\n([\s\S]*?)```/g)].map(([, text]) => JSON.parse(text));
@@ -81,4 +81,14 @@ test('the facilitator accepts the example, but not with another resource or with
   await assert.rejects(preflightZenonPayment(copied, requirements, challenge), { code: 'intent_mismatch' });
   const malformed = { ...payment, payload: { ...payment.payload, salt: salt.toUpperCase() } };
   await assert.rejects(preflightZenonPayment(malformed, requirements, challenge), { code: 'malformed_payment' });
+});
+
+test('neither the buyer nor the facilitator ignores a field that this method does not have', async () => {
+  const shared = { ...requirements, extra: { ...requirements.extra, splits: [{ payTo: accepted.payTo, amount: '1' }] } };
+  const challenge = { x402Version, resource, accepts: [shared] };
+  // This wallet has no words and no node. It has to refuse the offer before it needs them.
+  const wallet = new ExactZenonClient({ environment: { ZENON_LIVE_ACK: 'I_UNDERSTAND_TESTNET_ONLY' }, mnemonic: 'none' });
+  const refuses = code => error => error.code === code && /extra contains an unexpected field/.test(error.cause.message);
+  await assert.rejects(preflightZenonPayment({ ...payment, accepted: shared }, shared, challenge), refuses('malformed_payment'));
+  await assert.rejects(wallet.createPaymentPayload(challenge, shared), refuses('malformed_requirements'));
 });

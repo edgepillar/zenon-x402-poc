@@ -29,15 +29,17 @@ of work, or with both.
 This **facilitator-submitted** method uses the `upfront` flow: settle, run the handler,
 respond.
 
-- **Fee payer:** nobody, so there is no fee to sponsor. The client provides the Plasma of
-  the block.
+- **Fee payer:** self-funded by the client, which provides the Plasma of the block. That
+  costs no token, so there is no fee to sponsor, and the facilitator only relays.
 - **Replay primitive:** the next position in the account chain of the client, which is
   its address, `height` and `previousHash`. All transactions of the account share it.
-  Only one payment built on the same block can settle, and other activity of the
-  account can invalidate a payment.
+  Only one payment built on the same block can settle, so a client has one pending
+  payment at a time. Other activity of the account can invalidate a payment, but with
+  `upfront` never after the handler has run.
 - **Validity window:** none. A signed block stays valid until the account chain moves
   on. The client invalidates an unused payment with another block at the same height.
-  A facilitator MUST send a block only as the answer to a `/settle` request.
+  A facilitator MUST send a block only as the answer to a `/settle` request. It MAY keep
+  the block until the payment has an outcome.
 - **Duplicate submission:** not distinguishable. The network knows a block by its hash
   and takes it once. A facilitator therefore MUST deduplicate settlements itself.
 
@@ -77,6 +79,9 @@ respond.
 - `extra.minimumMomentumConfirmations` is optional, from 2 to 30. It is the number of
   momentums that must confirm the payment. Without it, one is enough.
 - `extra.poc` and `extra.settlement` mark this experimental format.
+- Any other field in `extra` asks for something that this method does not have. The client
+  and the facilitator MUST refuse it instead of ignoring it. With `extra.splits`, for
+  example, one recipient would get the parts of all the others.
 
 ## PaymentPayload `payload` field
 
