@@ -13,7 +13,7 @@ import test from 'node:test';
 
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
-import { PRICES, cheatShopAt } from '../test-support/cheating-buyers.mjs';
+import { PRICES, USDC_HEADER, cheatShopAt } from '../test-support/cheating-buyers.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { ROOT, createLab, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
@@ -96,6 +96,36 @@ test('a shop with the official Go package sells for ZNN', {
   writeFileSync(join(folder, 'replies.go'), replies);
   writeFileSync(join(folder, 'main.go'), main.replace(handler, route.replace('"..."}`', '"...","id":"` + rand.Text() + `"}`')).replace(/\tlog\.Fatal\(.*\n/, lastLine)
     .replace('import (\n', 'import (\n\t"crypto/rand"\n'));
+  // The shop next to USDC gets such a header only after the facilitator for USDC has checked it. Each work makes something else.
+  writeFileSync(join(folder, 'usdc_test.go'), `package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"testing"
+)
+
+func TestUSDC(t *testing.T) {
+	folder, works := t.TempDir(), 0
+	serve := KeepReplies(folder, func(*http.Request) []byte { works++; return []byte(strconv.Itoa(works)) })
+	for _, expected := range []string{"1", "2"} {
+		request, reply := httptest.NewRequest("GET", "/report", nil), httptest.NewRecorder()
+		request.Header.Set("PAYMENT-SIGNATURE", "${USDC_HEADER}")
+		serve(reply, request)
+		if reply.Code != 200 || reply.Body.String() != expected {
+			t.Fatal(reply.Code, reply.Body.String())
+		}
+	}
+	// Only the file with which the shop has tried the folder.
+	if files, _ := os.ReadDir(folder); len(files) != 1 {
+		t.Fatal(files)
+	}
+}
+`);
+  const usdc = go(folder, 'test', '-run', 'TestUSDC', '.');
+  assert.equal(usdc.status, 0, usdc.stdout + usdc.stderr);
   // Where it cannot keep them, the shop would take money for nothing. So it does not start.
   writeFileSync(join(folder, 'replies'), 'a file');
   const refused = start(), [reason] = await once(createInterface(refused.stderr), 'line');

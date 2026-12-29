@@ -63,6 +63,10 @@ function spell(payment, other, { roll, pick }) {
     () => text.replace('{', `{"${pick(['payload', 'Payload'])}":{"transaction":{"hash":"${other.hash}"}},`),
     () => text.replace('"payload":{', `"payload":{"Transaction":{"hash":"${other.hash}"},`),
     () => text.replace('"hash"', '"\\u0068ash"'),
+    // A shop that keeps its replies keeps none for a payment on another network.
+    () => beside('"network":"zenon:testnet"', `"${pick(['network', 'Network'])}":"eip155:84532"`),
+    () => text.replace(/\}$/, `,"${pick(['accepted', 'Accepted'])}":{"network":"eip155:84532"}}`),
+    () => text.replace('{', `{"${pick(['accepted', 'Accepted'])}":{"network":"eip155:84532"},`),
     () => JSON.stringify(payment, null, 2),
   ])();
   const header = Buffer.from(changed).toString(pick(['base64', 'base64', 'base64', 'base64url']));
@@ -114,6 +118,13 @@ export async function cheatShop({ node, ask, prices, offers, dice, seed, steps, 
   }
   return { signed: cheats.payments.length, delivered: delivered.length, bought: new Set(delivered.map(({ hash }) => hash)).size };
 }
+
+/** The header of a payment in USDC, as the official client makes it. Its signature is not real, so only a shop that has checked it before takes it. */
+export const USDC_HEADER = encodeB64Json({
+  x402Version: 2, resource: { url: 'https://shop.example/report' },
+  accepted: { scheme: 'exact', network: 'eip155:84532', asset: `0x${'1'.repeat(40)}`, amount: '1000', payTo: `0x${'2'.repeat(40)}`, maxTimeoutSeconds: 60, extra: { name: 'USDC', version: '2' } },
+  payload: { signature: `0x${'3'.repeat(130)}`, authorization: { from: `0x${'4'.repeat(40)}`, to: `0x${'2'.repeat(40)}`, value: '1000', validAfter: '0', validBefore: '9999999999', nonce: `0x${'5'.repeat(64)}` } },
+});
 
 /** Three things, two of them for the same price. */
 export const PRICES = { '/cheap': '1', '/other': '1', '/dear': '3' };

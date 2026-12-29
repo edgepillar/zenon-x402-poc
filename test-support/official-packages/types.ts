@@ -12,7 +12,7 @@ import { readPurchases, type Purchase } from 'zenon-x402-poc/purchases';
 import { readSales, type Sale } from 'zenon-x402-poc/sales';
 import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey } from 'zenon-x402-poc/credits';
 import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
-import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
+import { ExactZenonServerScheme, paymentIdOf } from 'zenon-x402-poc/exact/server';
 import { createListener, takePayment } from 'zenon-x402-poc/node-http';
 import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
 import { zenonPaywall } from 'zenon-x402-poc/paywall';
@@ -55,6 +55,7 @@ createServer(createListener('https://seller.example', async (request, url) => {
   return { ...kept, headers: settlement.headers };
 }));
 async function* story() { yield 'Once'; }
+const alsoUsdc = await replies.serve(paymentIdOf('a header'), async () => ({ body: 'a report' }));
 const inParts = await replies.serve('b', async () => ({ type: 'text/event-stream', body: story() }));
 if (!Buffer.isBuffer(inParts.body)) for await (const part of inParts.body) console.log(part.length);
 const today: Sale[] = readSales().filter(({ at, delivered }) => delivered && Date.now() - Date.parse(at) < 86_400_000);

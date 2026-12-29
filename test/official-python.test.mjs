@@ -1,7 +1,7 @@
 // Runs both shops of docs/PYTHON_X402_SERVER.md with the official Python package. It has a folder
 // of its own. The first lines of test-support/official-python/requirements.txt install it.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomInt } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
-import { PRICES, cheatShopAt } from '../test-support/cheating-buyers.mjs';
+import { PRICES, USDC_HEADER, cheatShopAt } from '../test-support/cheating-buyers.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { ROOT, createLab, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
@@ -90,6 +90,18 @@ for (const [index, [name, [certificate, key, ...command]]] of Object.entries(SHO
   let status;
   await lab.waitUntil(async () => (status = await ask()) !== undefined);
   assert.equal(status, 500);
+});
+
+test('kept replies in Python leave a payment in USDC alone', { skip: existsSync(PYTHON) ? false : 'The official Python package is not installed' }, async t => {
+  const { directory } = await createLab(t);
+  writeFileSync(join(directory, 'replies.py'), programsOf(PAGE, [], 'python').find(program => program.includes('class PaidReplies')));
+  // The shop next to USDC gets such a header only after the facilitator for USDC has checked it. Each work makes something else.
+  const { stdout, stderr } = spawnSync(PYTHON, ['-c', `
+import itertools, sys
+from replies import PaidReplies
+replies, work = PaidReplies("replies.sqlite"), itertools.count()
+print([replies.serve(sys.argv[1], lambda: next(work)) for _ in range(2)], replies.query("SELECT count(*) FROM replies"))`, USDC_HEADER], { cwd: directory, encoding: 'utf8' });
+  assert.equal(stdout, '[0, 1] (0,)\n', stderr);
 });
 
 // With its usual settings, gunicorn answers nobody else meanwhile, and it ends the request after 30 seconds.

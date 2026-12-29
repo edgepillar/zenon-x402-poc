@@ -66,8 +66,14 @@ export class PaidReplies {
    *
    * If the `body` comes in parts, so does the reply, and it is kept when it is complete. That goes on if the buyer
    * is gone. Until then, the same payment gets all parts from the first one on.
+   *
+   * If `payment` is null, which `paymentIdOf` gives for other networks, the handler just runs, and nothing is kept.
    */
   async serve(payment, handler, request = '') {
+    if (payment === null) {
+      const { status = 200, type = TYPE, body } = await handler();
+      return { status, type, body: isInParts(body) ? body : Buffer.from(body) };
+    }
     const known = this.#find.get(payment) ?? this.#running.get(payment);
     if (known === undefined) {
       const reply = endAfter(this.#run(payment, handler, request), () => this.#running.delete(payment));

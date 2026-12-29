@@ -107,15 +107,27 @@ test('a command shares the coins, and an account without any is left out', { tim
   assert.deepEqual(lines(await share('3', '0.01')), [...balances, advice]);
 
   // The fourth account has no coins. Whoever gets a payment first, all four are paid by the other three.
-  const wallet = openZenonWallet({ limits: { [ZNN]: {} }, environment: { ...network.settings, ZENON_ACCOUNTS: '4' }, folder: join(directory, 'four') });
+  const wallet = openZenonWallet({ limits: { [ZNN]: {} }, environment: { ...network.settings, ZENON_ACCOUNTS: '4' }, folder: join(directory, '.runtime', 'payments') });
   const facilitator = createZenonFacilitator({ environment: network.settings, folder: join(directory, 'facilitator') });
   const { chainProfile } = selectOperatorTrustedExecutionPolicy(network.settings), [offer] = offerFor().accepts;
   const accepts = [{ ...offer, payTo, extra: { ...offer.extra, zenonChain: { ...chainProfile } } }];
-  const payers = await Promise.all(['a', 'b', 'c', 'd'].map(async name => {
+  const transactions = new Map(), payers = await Promise.all(['a', 'b', 'c', 'd'].map(async name => {
     const payment = await wallet.createPaymentPayload({ ...offerFor(name), accepts }), receipt = await facilitator.settle(payment, payment.accepted);
     assert.equal(receipt.success, true, receipt.errorMessage);
     await wallet.finish(payment, receipt);
+    transactions.set(payerOf(payment), receipt.transaction);
     return payerOf(payment);
   }));
-  assert.deepEqual([...new Set(payers)].sort(), own.slice(0, 3).sort());
+  assert.deepEqual([...new Set(payers)].sort(), own.slice(0, 3).toSorted());
+
+  // The shop, which is the second account here, gives back what the third one has paid. The command also looks there, and so does "share".
+  const command = async (env, ...args) => lines(await promisify(execFile)(process.execPath, ['--no-warnings', join(ROOT, 'examples', 'wallet.mjs'), ...args], {
+    cwd: directory, env: { PATH: process.env.PATH, ...network.settings, ...env },
+  }).catch(error => error));
+  await command({ ZENON_ACCOUNT_INDEX: '1' });
+  await command({ ZENON_ACCOUNT_INDEX: '1' }, 'refund', transactions.get(own[2]));
+  assert.match((await command({}, 'purchases')).at(-1), /^Paid: [\d.]+ ZNN$/);
+  const shown = await command({ ZENON_ACCOUNTS: '3' }), others = shown.slice(shown.indexOf('The other accounts that pay:') + 1);
+  assert.deepEqual([others[0].split(' ')[0], others[1].startsWith('Receiving '), / came back for https:/.test(others[2]), others[3].split(' ')[0]], [own[1], true, true, own[2]], shown.join('\n'));
+  assert.match((await command({}, 'purchases')).at(-1), /^Paid: .* ZNN came back$/);
 });

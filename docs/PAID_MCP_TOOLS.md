@@ -201,7 +201,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createPaymentWrapper, x402ResourceServer } from '@x402/mcp';
 import express from 'express';
-import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
+import { ExactZenonServerScheme, paymentIdOf } from 'zenon-x402-poc/exact/server';
 import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
 import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
 import { z } from 'zod';
@@ -223,8 +223,7 @@ const replies = new PaidReplies('.runtime/replies.sqlite');
 function createServer() {
   const server = new McpServer({ name: 'reports', version: '1.0.0' });
   server.tool('report', 'Writes a report. Costs 0.001 ZNN.', { about: z.string() }, paid(async ({ about }, { meta }) => {
-    const { payload } = meta['x402/payment'];
-    const { status, body } = await replies.serve(payload.transaction.hash, () => ({ body: `All about ${about}` }), about);
+    const { status, body } = await replies.serve(paymentIdOf(meta['x402/payment']), () => ({ body: `All about ${about}` }), about);
     return { content: [{ type: 'text', text: body.toString() }], isError: status !== 200 };
   }));
   return server;
