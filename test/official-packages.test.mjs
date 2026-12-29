@@ -432,9 +432,12 @@ test('agents buy a tool from a server far away', options, async t => {
   await sleep(4_000);
   const last = () => readPurchases(join(project.folder, '.runtime', 'payments')).at(-1);
   assert.deepEqual([published.length, last().transaction, last().outcome], [3, published[2].hash, 'open']);
+  // An agent asks again at once, through the same program.
+  const again = performance.now();
+  assert.deepEqual(await buy(client, { timeout: 150_000 }), ['All about momentums', `Paid with ${published[2].hash}`]);
+  assert(performance.now() - again < 20_000);
   await client.close();
   const next = await connect();
-  assert.deepEqual(await buy(next), ['All about momentums', `Paid with ${published[2].hash}`]);
   assert.deepEqual([published.length, last().outcome], [3, 'paid']);
   // The model behind the client learns why it gets nothing.
   project.node.setBalance(0n);

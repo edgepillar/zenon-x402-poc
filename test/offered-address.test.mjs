@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { isOfferFor, onlyOwnOffers } from '../src/offered-address.js';
+import { isOfferFor, leaveUnanswered, onlyOwnOffers } from '../src/offered-address.js';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { readReceipt } from '../src/zenon-fetch.js';
 
@@ -123,6 +123,22 @@ test('a paid request that gets no reply leaves its payment for the next one at o
   await assert.rejects(ask(new Request(ADDRESS, { headers: headers('b', 'zenon:testnet') })), lost);
   assert.deepEqual(finished, [['a', undefined], ['b', undefined]]);
   await assert.rejects(onlyOwnOffers(async () => { throw lost; })(ADDRESS, { headers: headers('no wallet', 'zenon:testnet') }), lost);
+});
+
+test('a paid call of a tool that ends without an answer leaves its payment for the next call', async () => {
+  const finished = [], gone = new Error('Request timed out'), wallet = { finish: async (...values) => finished.push(values) };
+  const answer = { content: [] }, paid = (id, network) => ({ name: 'report', _meta: { 'x402/payment': { id, accepted: { network } } } });
+  const client = { calls: 0, async callTool(request, schema, { fails }) {
+    this.calls += 1;
+    if (fails) throw gone;
+    return answer;
+  } };
+  assert.equal(leaveUnanswered(client, wallet), client);
+  assert.equal(await client.callTool(paid('answered', 'zenon:testnet'), undefined, { fails: false }), answer);
+  for (const request of [{ name: 'report' }, paid('dollars', 'eip155:84532'), paid('unanswered', 'zenon:testnet')]) {
+    await assert.rejects(client.callTool(request, undefined, { fails: true }), gone);
+  }
+  assert.deepEqual([client.calls, finished.map(([{ id }, receipt]) => [id, receipt])], [4, [['unanswered', undefined]]]);
 });
 
 test('a shop whose work fails after a payment leaves it for the next request', async () => {

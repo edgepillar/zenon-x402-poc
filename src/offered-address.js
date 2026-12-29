@@ -106,6 +106,22 @@ export function onlyOwnOffers(fetch, wallet) {
 }
 
 /**
+ * For the MCP client that an `x402MCPClient` gets. If a paid call ends without an answer, for example because its agent gives up or the
+ * connection breaks, its payment is for the next call at once. The official client tells nobody about that. Returns the same client.
+ */
+export function leaveUnanswered(client, wallet) {
+  const callTool = client.callTool.bind(client);
+  client.callTool = async (request, ...more) => {
+    try { return await callTool(request, ...more); } catch (error) {
+      const payment = request._meta?.['x402/payment'];
+      if (payment?.accepted?.network?.startsWith('zenon:')) await wallet.finish(payment);
+      throw error;
+    }
+  };
+  return client;
+}
+
+/**
  * For `onAfterPayment` of the official MCP client: a tool that got the money and then failed is called once more with the same
  * payment by the next call. A seller who keeps the replies then tries the work again for nothing.
  *

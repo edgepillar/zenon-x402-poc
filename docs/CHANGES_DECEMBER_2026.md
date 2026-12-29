@@ -891,3 +891,7 @@ request uses it, and the other program waits and pays for itself. If the first p
 **Each wallet of a program has its own payments.** The same happened inside of one program if it opened a wallet for each request that it got, as a route of
 Next.js can do. Each wallet now uses only its own payments, and leaves them to the next one with `close()`, or when the program ends. With the official client
 and `onlyOwnOffers`, a paid request that gets no reply at all leaves its payment to the next one at once. Before, the same program waited for up to ninety seconds.
+
+**An agent can call a paid tool again at once.** If an agent gave up a call while the network had its payment, the official MCP client told nobody. The next call
+through the same program waited for more than a minute until the wallet took the payment for free, and many agents give up before that. With
+[`leaveUnanswered`](PAID_MCP_TOOLS.md) around the MCP client, the next call uses the payment at once. Both programs of the guide have it.
