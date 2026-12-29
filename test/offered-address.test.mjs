@@ -114,6 +114,17 @@ test('an official client sends a payment for an earlier offer first, and pays an
   assert.deepEqual(await ask(() => { throw new TypeError('fetch failed'); }), ['fetch failed', [['finish', 'unknown']]]);
 });
 
+test('a paid request that gets no reply leaves its payment for the next one at once', async () => {
+  const finished = [], wallet = { finish: async (payment, receipt) => finished.push([payment.id, receipt]) }, lost = new TypeError('fetch failed');
+  const ask = onlyOwnOffers(async () => { throw lost; }, wallet), headers = (id, network) => ({ 'PAYMENT-SIGNATURE': encodeB64Json({ id, accepted: { network } }) });
+  await assert.rejects(ask(ADDRESS), lost);
+  await assert.rejects(ask(ADDRESS, { headers: headers('dollars', 'eip155:84532') }), lost);
+  await assert.rejects(ask(ADDRESS, { headers: headers('a', 'zenon:testnet') }), lost);
+  await assert.rejects(ask(new Request(ADDRESS, { headers: headers('b', 'zenon:testnet') })), lost);
+  assert.deepEqual(finished, [['a', undefined], ['b', undefined]]);
+  await assert.rejects(onlyOwnOffers(async () => { throw lost; })(ADDRESS, { headers: headers('no wallet', 'zenon:testnet') }), lost);
+});
+
 test('a shop whose work fails after a payment leaves it for the next request', async () => {
   const failed = [], wallet = { undelivered: payment => failed.push(payment.id), reopen: () => assert.fail('the reply is complete') };
   const receipt = success => ({ 'PAYMENT-RESPONSE': encodeB64Json({ success, transaction: '', network: 'zenon:testnet' }) });

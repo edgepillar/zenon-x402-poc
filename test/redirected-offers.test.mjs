@@ -73,7 +73,7 @@ test('the paid request goes to the shop without the secrets for the first site',
       signed += 1;
       return { x402Version, resource, accepted, payload: { salt: 'b'.repeat(64), transaction: {} } };
     },
-    async finish() {}, undelivered() {}, paidBefore: async () => null, isReplaced: () => false,
+    async finish() {}, undelivered() {}, goesOn() {}, paidBefore: async () => null, isReplaced: () => false,
   };
   const pay = createFetchFor(wallet, { [asset]: {} }), headers = { Authorization: 'for the first site', 'Accept-Language': 'en' };
   const ask = async (url, init) => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -50,7 +50,12 @@ test('a resource gets the same payment until it has an outcome', async t => {
   const folder = createFolder(t), wallet = createWallet();
   const payments = new StoredZenonPayments(wallet, { folder }), pay = (store = payments) => store.createPaymentPayload(challengeOf(offer('1')));
   const first = await pay();
-  assert.deepEqual(await pay(new StoredZenonPayments(wallet, { folder })), first);
+  payments.close();
+  assert.deepEqual(await pay(), first);
+  payments.close();
+  const next = new StoredZenonPayments(wallet, { folder });
+  assert.deepEqual(await pay(next), first);
+  next.close();
   assert.equal(isPrivate(payments.unfinished(first)), true);
   assert.equal(wallet.signed, 1);
 
@@ -69,8 +74,10 @@ test('a resource gets the same payment until it has an outcome', async t => {
   assert.equal(payments.unfinished(first), null);
   const second = await pay();
   assert.notDeepEqual(second.payload, first.payload);
-  // A late reply to the first payment does not touch the second one.
+  // A late reply to the first payment does not touch the second one, which another request still uses.
   await payments.finish(first, { success: true });
+  assert.equal(existsSync(`${payments.unfinished(second)}.use`), true);
+  await payments.finish(second);
   assert.deepEqual(await pay(), second);
 });
 
@@ -272,6 +279,7 @@ test('a program that stopped while it wrote a payment can buy again', async t =>
   const open = () => new StoredZenonPayments(wallet, { folder, limits: { [asset]: { day: '2' } } });
   const stopped = open(), path = stopped.unfinished(await stopped.createPaymentPayload(challengeOf(offer('1'))));
   writeFileSync(path, readFileSync(path, 'utf8').slice(0, 100));
+  stopped.close();
   // Nobody has seen the incomplete payment, so nobody waits for it, and it does not count in the limit.
   for (const resource of [{ url }, { url: `${url}/another` }]) {
     const payments = open(), payment = await payments.createPaymentPayload({ ...challengeOf(offer('1')), resource });
@@ -419,6 +427,52 @@ test('a seller who works for a long time after the payment does not hold the oth
   await payments.finish(first, { success: true });
   await payments.finish(await same, { success: true });
   assert.equal(wallet.signed, 4);
+});
+
+test('a payment that another program uses is not for the next request, until that program has gone', async t => {
+  const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder }), pay = () => payments.createPaymentPayload(challengeOf(offer('1')));
+  const first = await pay(), file = payments.unfinished(first), mark = `${file}.use`, longAgo = new Date(Date.now() - 100_000);
+  assert.equal(existsSync(mark), true);
+  // The seller needs more time. Only a request that says so goes on with its payment.
+  await payments.finish(first, { success: false, errorReason: 'settlement_pending' });
+  assert.equal(existsSync(mark), false);
+  payments.goesOn(first);
+  assert.equal(existsSync(mark), true);
+  await payments.finish(first);
+  assert.equal(existsSync(mark), false);
+
+  // A program on another computer uses it now, and says so again and again.
+  writeFileSync(mark, `1 not-${hostname()} 1 pid:[1]`);
+  utimesSync(file, longAgo, longAgo);
+  let next;
+  const waiting = pay().then(payment => { next = payment; });
+  await sleep(1_500);
+  assert.deepEqual([next, payments.isWaiting({ url }, offer('1')), await payments.paidBefore(challengeOf(offer('2')))], [undefined, false, null]);
+  // It has stopped. Its payment is good for the next request.
+  utimesSync(mark, longAgo, longAgo);
+  await waiting;
+  assert.deepEqual([next, wallet.signed], [first, 1]);
+  await payments.finish(first, { success: true });
+  assert.deepEqual(readdirSync(folder).filter(name => name.endsWith('.use')), []);
+  // This has ended, so nobody can go on with it.
+  payments.goesOn(first);
+  assert.equal(existsSync(mark), false);
+});
+
+test('two wallets of one program do not use the payment of each other', async t => {
+  // A server can open a wallet for each request that it gets.
+  const folder = createFolder(t), wallet = createWallet(), open = () => new StoredZenonPayments(wallet, { folder }), [one, two] = [open(), open()];
+  const pay = payments => payments.createPaymentPayload(challengeOf(offer('1'))), first = await pay(one);
+  let second;
+  const waiting = pay(two).then(payment => { second = payment; });
+  await sleep(1_500);
+  assert.equal(second, undefined);
+  await one.finish(first, { success: true });
+  await waiting;
+  assert.deepEqual([second.payload.transaction.hash === first.payload.transaction.hash, wallet.signed], [false, 2]);
+  // A wallet that the program closes leaves its payment to the next one.
+  two.close();
+  assert.deepEqual(await pay(open()), second);
 });
 
 test('the wallet waits for a momentum when something else has used the account', async t => {

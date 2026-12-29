@@ -1,13 +1,13 @@
 // Several programs buy with the same wallet at the same time, as the sessions of an AI agent do.
 import assert from 'node:assert/strict';
-import { utimesSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { readPurchases } from '../src/purchases.js';
-import { ROOT, asset, createLab, mnemonic } from '../test-support/command-lab.mjs';
+import { ROOT, asset, createLab, createProject, mnemonic } from '../test-support/command-lab.mjs';
 import { openShop } from '../test-support/in-process-shop.mjs';
 import { freePort } from '../test-support/workspace.mjs';
 
@@ -50,4 +50,52 @@ test('a purchase does not wait for the work of another seller', { timeout: 60_00
   await wallet.finish(slow, receipt);
   assert.equal(node.published.length, 2);
   assert.deepEqual(readPurchases(join(directory, 'payments')).map(({ outcome }) => outcome), ['paid', 'paid']);
+});
+
+// Asks for something else at the same address, as the sessions of an agent do with a service for AI.
+const ASKER = `
+import { createZenonFetch } from '${pathToFileURL(ROOT).href}src/zenon-fetch.js';
+const [, , shop, question, folder] = process.argv, pay = createZenonFetch({ limits: { '${asset}': { day: '4' } }, folder });
+const reply = await pay(shop, { method: 'POST', body: question });
+console.log('RESULT', reply.status, await reply.text());
+`;
+
+test('two programs ask different things at the same address, and each gets its own answer', { timeout: 120_000 }, async t => {
+  const lab = await createLab(t), { node, directory } = lab, PORT = String(await freePort()), folder = join(directory, 'shared');
+  const project = createProject(directory, [join(ROOT, 'node_modules', '@x402')]), [asker, shop] = ['asker.mjs', 'shop.mjs'].map(name => join(project, name));
+  writeFileSync(asker, ASKER);
+  // Our example, with an answer to each question.
+  const program = [
+    ["'../src/", `'${pathToFileURL(ROOT).href}src/`], ['GET /paid', 'POST /paid'], ["message: 'Paid with Zenon', at: new Date().toISOString()", 'question'],
+    ['const document = ', "const question = await (await import('node:stream/consumers')).text(request), document = "], ['settlement.transaction, document)', 'settlement.transaction, document, question)'],
+  ].reduce((text, [from, to]) => {
+    assert(text.includes(from), from);
+    return text.replaceAll(from, to);
+  }, readFileSync(join(ROOT, 'examples', 'official-server.mjs'), 'utf8'));
+  writeFileSync(shop, program);
+  node.setBalance(1_000n);
+  await lab.start(shop, [], { PORT, ...lab.server }).ready('Selling ');
+  const ask = question => lab.start(asker, [`https://127.0.0.1:${PORT}/paid`, question, folder], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath });
+  const answerOf = async program => (await program.output()).find(line => line.startsWith('RESULT'));
+  // The first payment waits for its momentum when the second program starts.
+  node.hold(true);
+  const first = answerOf(ask('a'));
+  await lab.waitUntil(() => node.published.length === 1);
+  const second = answerOf(ask('b'));
+  await sleep(3_000);
+  node.hold(false);
+  assert.deepEqual(await Promise.all([first, second]), ['RESULT 200 {"question":"a"}', 'RESULT 200 {"question":"b"}']);
+  assert.equal(node.published.length, 2);
+
+  // If a program ends in the middle, the next one goes on at once with its payment.
+  node.hold(true);
+  const stopped = ask('c');
+  await lab.waitUntil(() => node.published.length === 3);
+  await stopped.kill();
+  node.hold(false);
+  const from = performance.now();
+  assert.equal(await answerOf(ask('c')), 'RESULT 200 {"question":"c"}');
+  assert(performance.now() - from < 15_000);
+  assert.equal(node.published.length, 3);
+  assert.deepEqual(readdirSync(folder).filter(name => name.endsWith('.use')), []);
 });

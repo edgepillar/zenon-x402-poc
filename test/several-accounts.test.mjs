@@ -71,6 +71,7 @@ test('a payment without an outcome is used again after a restart, whichever acco
   const shop = await openShop(t), { node, settle } = shop, wallet = openAccounts(shop);
   const payments = await Promise.all(['a', 'b', 'c'].map(name => wallet.createPaymentPayload(offerFor(name))));
   // The program stops. The next one asks for the same things, in another order.
+  wallet.close();
   const next = openAccounts(shop), again = await Promise.all(['c', 'a', 'b'].map(name => next.createPaymentPayload(offerFor(name))));
   assert.deepEqual(again, [payments[2], payments[0], payments[1]]);
   // The reply to one of them gets lost.

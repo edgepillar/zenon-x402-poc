@@ -123,6 +123,7 @@ export function createFetchFor(wallet, limits, onPayment = () => {}) {
     onPayment(payment);
     const from = performance.now(), deadline = end ?? from + PATIENCE_MS;
 
+    wallet.goesOn(payment);
     for (;;) {
       const paid = direct.clone(), isLate = performance.now() > deadline;
       for (const [name, value] of Object.entries(client.encodePaymentSignatureHeader(payment))) paid.headers.set(name, value);
@@ -157,6 +158,7 @@ export function createFetchFor(wallet, limits, onPayment = () => {}) {
         discard(reply);
         if (isReplaced) return buy(request, signal, deadline);
       }
+      wallet.goesOn(payment);
       // If the request ends meanwhile, the next one fails at once.
       await sleep(PAUSE_MS, undefined, { signal }).catch(() => {});
     }
