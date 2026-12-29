@@ -29,10 +29,10 @@ function createSeller({ roll, pick }, chain, goodsFor = () => 'goods') {
     const error = pick(WORDS), offer = {
       x402Version: 2, resource: { url: pick([url, url, url, ADDRESS]) }, accepts: [offerAt(pick(['1', '1', '2', '3']))], ...payment && error !== undefined ? { error } : {},
     };
-    const answers = {}, status = payment ? pick([200, 402, 402, 402, 500, 502, 429]) : 402;
+    const answers = {}, status = payment ? pick([200, 402, 402, 402, 409, 409, 500, 502, 429]) : 402;
     if (status === 402 && roll() < 0.9) answers['PAYMENT-REQUIRED'] = encodeB64Json(offer);
     if (payment && roll() < 0.5) {
-      const success = status === 200 || roll() < 0.1;
+      const success = status === 200 || roll() < (status === 409 ? 0.7 : 0.1);
       answers['PAYMENT-RESPONSE'] = encodeB64Json({ success, network, transaction: '', ...success ? {} : { errorReason: error ?? 'refused' } });
     }
     cheats();

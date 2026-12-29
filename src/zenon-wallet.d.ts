@@ -37,6 +37,8 @@ export interface ZenonWallet {
   close(): void;
   /** The file of a payment that has no outcome yet, or null. */
   unfinished(payment: PaymentPayload): string | null;
+  /** The payment was made for an earlier request, which perhaps asked for something else at the same address. */
+  isEarlier(payment: PaymentPayload): boolean;
   /** Another block of the account has taken the place of the payment, so it never costs anything. */
   isReplaced(payment: PaymentPayload): boolean;
   /** The request with this payment has ended, with the receipt of the server if there is one. */

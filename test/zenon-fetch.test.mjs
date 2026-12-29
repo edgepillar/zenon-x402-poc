@@ -186,7 +186,7 @@ test('a request that ends does not wait for its payment', async t => {
     Object.defineProperty(new Response(null, { status: 402, headers: { 'PAYMENT-REQUIRED': offered } }), 'url', { value: url })
   ));
   const payment = { x402Version: 2, resource: { url }, accepted, payload: { salt: 'b'.repeat(64), transaction: {} } };
-  const pay = createFetchFor({ paidBefore: async () => null, goesOn() {}, createPaymentPayload: () => signed.promise, finish: async (...values) => finished.resolve(values) }, { [asset]: {} });
+  const pay = createFetchFor({ paidBefore: async () => null, goesOn() {}, isEarlier: () => false, createPaymentPayload: () => signed.promise, finish: async (...values) => finished.resolve(values) }, { [asset]: {} });
   await assert.rejects(pay(url, { signal: AbortSignal.timeout(50) }), { name: 'TimeoutError' });
   // The payment comes too late. The wallet keeps it for the next request to this address.
   signed.resolve(payment);
@@ -221,7 +221,7 @@ test('a request also ends while a reply does not go on', { timeout: 30_000 }, as
   });
   const reopened = [], pay = createFetchFor({
     createPaymentPayload: async ({ x402Version, resource }) => ({ x402Version, resource, accepted, payload: { salt: 'b'.repeat(64), transaction: {} } }),
-    finish: async () => {}, isReplaced: () => false, goesOn() {}, paidBefore: async () => null, reopen: ({ resource }) => reopened.push(resource.url),
+    finish: async () => {}, isReplaced: () => false, goesOn() {}, isEarlier: () => false, paidBefore: async () => null, reopen: ({ resource }) => reopened.push(resource.url),
   }, { [asset]: {} });
   const origin = `http://127.0.0.1:${server.address().port}`;
   for (const path of ['/free', '/paid']) {
@@ -244,7 +244,7 @@ test('a request that waits for the network ends at once', { timeout: 30_000 }, a
   });
   const pay = createFetchFor({
     createPaymentPayload: async ({ x402Version, resource }) => ({ x402Version, resource, accepted, payload: { salt: 'b'.repeat(64), transaction: {} } }),
-    finish: async (_payment, receipt) => finished.push(receipt?.errorReason), isReplaced: () => false, goesOn() {}, paidBefore: async () => null,
+    finish: async (_payment, receipt) => finished.push(receipt?.errorReason), isReplaced: () => false, goesOn() {}, isEarlier: () => false, paidBefore: async () => null,
   }, { [asset]: {} });
   const from = performance.now();
   await assert.rejects(pay(url, { signal: AbortSignal.timeout(200) }), { name: 'TimeoutError' });

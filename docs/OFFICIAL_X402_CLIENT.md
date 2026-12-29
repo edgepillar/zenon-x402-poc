@@ -74,7 +74,8 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
   sends the same payment again. A shop that keeps its replies then repeats the lost one. Another
   shop answers 402 with the reason `duplicate_settlement`: it has your money, and it gives nothing
   more for it. The request after that pays anew. If a shop uses the extension `payment-identifier`
-  of x402, each payment gets an identifier for this.
+  of x402, each payment gets an identifier for this. If your next request asks for something else at this address and the shop answers 409,
+  because the payment belongs to the first one, `createZenonFetch` pays for the new request at once.
 - **Status 500 after a payment.** The seller has the money, but its work failed. The next request to this address uses the same
   payment. A seller who [keeps the replies](OFFICIAL_X402_SERVER.md#settings) then tries the work again for nothing. Another one
   answers 402 with `duplicate_settlement`, and the request after that pays anew.
