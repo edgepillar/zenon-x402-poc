@@ -95,7 +95,7 @@ Other programs can sign their requests with `createCreditFetch({ privateKey, cre
 ## In your own server
 
 [`X402Credits`](../src/x402-credits.js) does all of this with one SQLite file. The
-[example](../examples/credits-server.mjs) shows the complete code. Four things matter:
+[example](../examples/credits-server.mjs) shows the complete code. Five things matter:
 
 - Check the key with `X402Credits.isKey` before you ask for the payment.
 - Wrap the facilitator client in [`acceptUsedPayments`](../src/x402-paid-replies.js), but
@@ -103,6 +103,12 @@ Other programs can sign their requests with `createCreditFetch({ privateKey, cre
   the same payment again.
 - If you [give the money back](OFFICIAL_X402_SERVER.md#give-money-back), the credit has to end too. The command for that does it, or
   `credits.cancel(transaction)`.
+- To [check your shop](OFFICIAL_X402_SERVER.md#check-your-shop), name a key too, for example 43 times the letter `A`. Nobody gets a credit for that:
+
+  ```sh
+  node node_modules/zenon-x402-poc/examples/check-shop.mjs "https://seller.example/credits?key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" POST
+  ```
+
 - Keep the file. It knows every credit. `forgetReplies(before)` removes only old replies of
   used-up credits. [Several copies](OFFICIAL_X402_SERVER.md#several-servers) of your server on one
   computer can share it.

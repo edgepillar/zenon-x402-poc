@@ -80,7 +80,12 @@ const reports = {
       });
     }
 
-    const text = `All about ${task.history[0].parts[0].content.value}`;
+    let text;
+    try { text = `All about ${task.history[0].parts[0].content.value}`; } catch (error) {
+      // The buyer has paid. The task stays open, and the same payment is good for another try.
+      console.error(error);
+      return askForPayment('work_failed');
+    }
     events.publish(AgentEvent.artifactUpdate(TaskArtifactUpdateEvent.fromJSON({
       taskId, contextId, artifact: { artifactId: randomUUID(), parts: [{ text }] },
     })));
@@ -118,6 +123,8 @@ node --env-file=network.env seller.mjs
   [persistent stores](https://github.com/a2aproject/a2a-js/blob/main/docs/persistent-stores.md) of the
   package. A payment names its task, so the buyer can send it again after a restart.
   `acceptUsedPayments` then lets it count, although the facilitator has seen it before.
+- **Failures.** If the work fails after a payment, the task must stay open. An error that leaves `execute` ends the task, and then
+  the buyer has paid for nothing. [Give the money back](OFFICIAL_X402_SERVER.md#give-money-back) if you can never deliver.
 
 ## The agent that buys
 
@@ -152,14 +159,17 @@ if (new URL(offer.resource.url).origin !== new URL(AGENT).origin) throw new Erro
 const payment = await payer.createPaymentPayload(offer);
 
 let answer;
-do {
-  if (answer !== undefined) await sleep(3_000);
+for (let tries = 1; ; tries += 1) {
   task = await say('Here is the payment.', task, { 'x402.payment.status': 'payment-submitted', 'x402.payment.payload': payment });
-  answer = task.status.message.metadata;
-} while (answer['x402.payment.required']?.error === 'settlement_pending');
+  answer = task.status.message.metadata ?? {};
+  // The network needs more time, or the work of the seller has failed. The same payment is good for both.
+  if (!['settlement_pending', 'work_failed'].includes(answer['x402.payment.required']?.error) || tries === 100) break;
+  await sleep(3_000);
+}
 const [receipt] = answer['x402.payment.receipts'] ?? [];
 await wallet.finish(payment, receipt);
-console.log(answer['x402.payment.status'], task.artifacts[0]?.parts[0].content.value);
+if (task.artifacts.length === 0) throw new Error(`No report for the task ${task.id}: ${task.status.message.parts[0].content.value}`);
+console.log(answer['x402.payment.status'], task.artifacts[0].parts[0].content.value);
 ```
 
 The wallet and its limits are those of the [page for buyers](OFFICIAL_X402_CLIENT.md). The words of

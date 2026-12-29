@@ -151,6 +151,7 @@ func TestUSDC(t *testing.T) {
   await lab.waitUntil(() => fetch(`http://127.0.0.1:${PORT}/report`).then(({ status }) => status === 402, () => false));
   const buyer = join(folder, 'patient-buyer.mjs');
   writeFileSync(buyer, `
+    import { spawnSync } from 'node:child_process';
     import { unlinkSync } from 'node:fs';
     import { createZenonFetch } from ${JSON.stringify(pathToFileURL(join(ROOT, 'src', 'zenon-fetch.js')).href)};
     const pay = createZenonFetch({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: {} } });
@@ -158,9 +159,14 @@ func TestUSDC(t *testing.T) {
       if (!isBroken) unlinkSync('broken');
       const reply = await pay('${proxy}');
       console.log(reply.status, (await reply.text()).trim().slice(0, 15));
+      const sales = ${JSON.stringify([join(ROOT, 'examples', 'sales.mjs'), 'undelivered', join(lab.directory, '.runtime', 'facilitator'), 'replies'])};
+      const { stdout } = spawnSync(process.execPath, ['--no-warnings', ...sales], { encoding: 'utf8' });
+      console.log('open:', stdout.match(/keeps no reply|No payment without a reply/g)?.join());
     }`);
   const lines = await lab.start(buyer, [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath }, folder).output();
   assert.deepEqual([lines.filter(line => /^\d{3} /.test(line)), lab.node.published.length - paid], [['500 work_failed', '200 {"report":"..."'], 1], reasons.join('\n'));
+  // Meanwhile the seller sees this one payment, and none of the sales from before the shop kept its replies.
+  assert.deepEqual(lines.filter(line => line.startsWith('open: ')), ['open: keeps no reply', 'open: No payment without a reply']);
   assert.equal(reasons.filter(line => line.endsWith('work_failed: the database is away')).length, 1, reasons.join('\n'));
 
   // The price depends on the request. This shop keeps no replies, so a payment is good only once again.

@@ -430,6 +430,27 @@ the address, the description and extensions. nginx takes 4 or 8 KB from your ser
 buyer. If your addresses have more than 2,000 letters, raise `proxy_buffer_size` and
 `large_client_header_buffers`.
 
+## Check your shop
+
+A wrong character in the address that receives the money, a price of `0.001` or an old network: buyers then leave without a word. This
+looks at your shop as a buyer does, and says what would keep somebody from paying:
+
+```sh
+node node_modules/zenon-x402-poc/examples/check-shop.mjs https://shop.example/report
+```
+
+```text
+Price: 0.001 ZNN, paid to z1qzal...
+Buyers on the public testnet can pay here
+```
+
+It needs no wallet and no coins. At the end, it sends one payment from a new account that has nothing. Your facilitator refuses that, but it has
+to ask its Zenon node first, so both of them work. Nothing reaches the network or your list of sales. For another method than GET, write it
+behind the address. The exit status is 1 if there is a problem, so a program can watch your shop with it.
+
+The shop can be in any language. This cannot see whether your shop keeps its replies, or what it delivers.
+The simple server of `npm run server` does not tell a buyer whether its node answers, and then this says so.
+
 ## What you have sold
 
 This shows the sales of each day. Start it in the folder of your shop:
@@ -451,6 +472,24 @@ address that was paid for and the transaction. A program gets the same list from
 On Zenon, money waits until its recipient receives it. `examples/wallet.mjs` does that with
 the words of the wallet that your shop is paid to, and shows its balance. The shop itself never
 needs these words.
+
+### What you have not delivered
+
+The work of your shop can fail after a payment. If your shop [keeps its replies](#settings) in `.runtime/replies.sqlite`, or
+[credits](CREDITS.md) in `.runtime/credits.sqlite`, as in our guides, this lists the payments for which it has neither:
+
+```sh
+node node_modules/zenon-x402-poc/examples/sales.mjs undelivered
+```
+
+It also lists a payment whose work still runs, and one whose buyer has not come back for the reply. The same payment is good for another
+try, so most of them end by themselves. If one stays, give the money back.
+
+The list knows only these files. An address of your shop that keeps no replies shows here with every sale, although you have delivered.
+Sales from before your shop kept anything are left out. If the replies are elsewhere, name the folder of the facilitator and then the
+file: `undelivered .runtime/facilitator other/replies.sqlite`. That also works for a shop in
+[Python](PYTHON_X402_SERVER.md#keep-your-replies) or [Go](GO_X402_SERVER.md#keep-your-replies). A program gets the list from
+`readUndelivered()` of `zenon-x402-poc/sales`.
 
 ### Give money back
 
@@ -519,6 +558,7 @@ The [draft specification](SCHEME_EXACT_ZENON.md) lists all rules and names.
 
 ### If payments fail
 
+[The check](#check-your-shop) finds most mistakes in the settings of a shop.
 Some problems no buyer can solve: the disk of your shop is full, its Zenon node does not answer or does
 not send transactions, or the testnet was reset. The facilitator then writes a line such as this one to the error output, for each
 problem at most once in ten minutes:

@@ -114,12 +114,17 @@ Copy the folder to the server, without `node_modules`, and start it there:
 docker compose up --detach --build
 ```
 
-The same command brings a new version of your files. `docker compose logs shop` shows
+Then [check your shop](OFFICIAL_X402_SERVER.md#check-your-shop) from your own computer, with its address in the internet.
+
+The command from above also brings a new version of your files. `docker compose logs shop` shows
 [problems](OFFICIAL_X402_SERVER.md#if-payments-fail), and this shows your sales:
 
 ```sh
 docker compose exec shop node node_modules/zenon-x402-poc/examples/sales.mjs
 ```
+
+With `undelivered` behind it, it shows
+[the payments for which your shop has delivered nothing](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered).
 
 ### A shop in Python or Go
 

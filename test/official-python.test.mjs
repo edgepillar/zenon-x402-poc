@@ -79,7 +79,7 @@ for (const [index, [name, [certificate, key, ...command]]] of Object.entries(SHO
   writeFileSync(join(folder, 'shop.py'), programs[index + 1].replace(known, name === 'Flask' ? lines : lines.replace('ClientSync(', 'Client(')));
   for (const [place, FACILITATOR_TOKEN] of ['secret', 'wrong'].entries()) {
     const shop = spawn(PYTHON, ['-m', ...command, '--port', ports[place], certificate, lab.certPath, key, lab.server.TLS_KEY_FILE], {
-      cwd: folder, stdio: 'ignore', env: { ...process.env, FACILITATOR_TOKEN },
+      cwd: folder, stdio: 'inherit', env: { ...process.env, FACILITATOR_TOKEN },
     });
     t.after(() => shop.kill());
   }

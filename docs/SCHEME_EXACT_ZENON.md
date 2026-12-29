@@ -29,15 +29,17 @@ of work, or with both.
 This **facilitator-submitted** method uses the `upfront` flow: settle, run the handler,
 respond.
 
-- **Fee payer:** nobody, so there is no fee to sponsor. The client provides the Plasma of
-  the block.
+- **Fee payer:** self-funded by the client, which provides the Plasma of the block. That
+  costs no token, so there is no fee to sponsor, and the facilitator only relays.
 - **Replay primitive:** the next position in the account chain of the client, which is
   its address, `height` and `previousHash`. All transactions of the account share it.
-  Only one payment built on the same block can settle, and other activity of the
-  account can invalidate a payment.
+  Only one payment built on the same block can settle, so a client has one pending
+  payment at a time. Other activity of the account can invalidate a payment, but with
+  `upfront` never after the handler has run.
 - **Validity window:** none. A signed block stays valid until the account chain moves
   on. The client invalidates an unused payment with another block at the same height.
-  A facilitator MUST send a block only as the answer to a `/settle` request.
+  A facilitator MUST send a block only as the answer to a `/settle` request. It MAY keep
+  the block until the payment has an outcome.
 - **Duplicate submission:** not distinguishable. The network knows a block by its hash
   and takes it once. A facilitator therefore MUST deduplicate settlements itself.
 
@@ -77,6 +79,9 @@ respond.
 - `extra.minimumMomentumConfirmations` is optional, from 2 to 30. It is the number of
   momentums that must confirm the payment. Without it, one is enough.
 - `extra.poc` and `extra.settlement` mark this experimental format.
+- Any other field in `extra` asks for something that this method does not have. The client
+  and the facilitator MUST refuse it instead of ignoring it. With `extra.splits`, for
+  example, one recipient would get the parts of all the others.
 
 ## PaymentPayload `payload` field
 
@@ -282,7 +287,8 @@ payment to that first site. The first site could use the payment itself.
 4. It reports success when enough momentums confirm the block. `transaction` is the
    block hash, and `payer` is the address.
 5. If that takes longer than `maxTimeoutSeconds`, it reports `settlement_pending` with
-   the block hash. The client sends the same payment again later.
+   the block hash. The client sends the same payment again later. A server can ask once more right after this answer. The
+   facilitator SHOULD then repeat it, because another wait would take twice as long as the offer says.
 6. If the network then has neither the block nor another one in its place, the block got lost on its
    way. The facilitator SHOULD send the same block again. An account has only one block at each
    height, so the client cannot pay twice.
@@ -329,7 +335,8 @@ payment that is already on the network and not in its record. This keeps the sta
 ### Lost replies
 
 A client cannot tell a lost reply from a lost request. It sends the same payment again,
-never a new one. If the payment was used, the facilitator reports `duplicate_settlement`, and
+never a new one. It SHOULD do the same if the server reports a success and an error of its own, such as the HTTP status 500: the
+server can then try its work again for this payment. If the payment was used, the facilitator reports `duplicate_settlement`, and
 the client has paid without a reply. It MAY then forget this payment and pay anew for the next
 request. A server that wants to repeat its reply uses the extension
 [`payment-identifier`](https://github.com/x402-foundation/x402/blob/main/specs/extensions/payment_identifier.md).
@@ -362,7 +369,7 @@ bind its reply to both.
 - **Refused payments.** A server that refuses a payment still has it, and the block stays
   valid until the account makes another one. A client that limits its spending counts it.
 - **No refund.** Nobody can take back a block. If the handler fails after the
-  settlement, the seller has to return the amount with a new transaction.
+  settlement, the seller tries again for the same payment, or returns the amount with a new transaction.
 - **Receiving.** The amount leaves the client with the momentum. The recipient spends
   it after a receive block of its own.
 - **Trust.** A facilitator believes its node. More confirmations make a replaced

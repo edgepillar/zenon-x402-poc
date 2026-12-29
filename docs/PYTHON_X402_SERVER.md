@@ -145,6 +145,9 @@ cd practice
 NODE_EXTRA_CA_CERTS=tls-cert.pem node ../examples/official-client.mjs https://127.0.0.1:8402/report 100000
 ```
 
+If your own shop does not sell, [this check](OFFICIAL_X402_SERVER.md#check-your-shop) says why. Here it is
+`node ../examples/check-shop.mjs https://127.0.0.1:8402/report`, with `NODE_EXTRA_CA_CERTS=tls-cert.pem` in front of it.
+
 ## With FastAPI
 
 The class is the same. Install FastAPI in the place of Flask:
@@ -250,6 +253,13 @@ With FastAPI, import `Request` from `fastapi`, and let the route begin with `def
 facilitator with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`. Every shop that uses it has to keep its replies, because a used
 payment now succeeds again. A payment names the address, not the content of a request. If your route takes a body, also
 keep its hash, and refuse a payment that comes back with another one.
+
+If the work of your shop fails after a payment, [this list](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows it, so that you can give
+the money back. Start it in the folder of the facilitator. The last word is the file with the replies of your shop:
+
+```sh
+node examples/sales.mjs undelivered .runtime/facilitator replies.sqlite
+```
 
 ## Changing prices
 

@@ -19,3 +19,11 @@ export interface Sale {
 
 /** What a facilitator has settled, the oldest first. `folder` is its own, `.runtime/facilitator` by default. */
 export function readSales(folder?: string): Sale[];
+
+/**
+ * The sales for which the buyer has got nothing yet, as far as the files of the shop say. `replies` is the file or the folder in which
+ * a shop in JavaScript, Python or Go keeps its replies, `.runtime/replies.sqlite` by default, and `credits` the file of `X402Credits`,
+ * `.runtime/credits.sqlite` by default. If neither of them exists, only a payment whose buyer has not come back shows. Sales from
+ * before the shop kept its replies are left out, because nobody knows what became of them.
+ */
+export function readUndelivered(files?: { folder?: string; replies?: string; credits?: string }): Promise<Sale[]>;

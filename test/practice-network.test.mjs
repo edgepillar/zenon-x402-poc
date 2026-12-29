@@ -47,7 +47,14 @@ test('a shop and a buyer practice in a folder, and the network goes on after a n
 
   const shop = await start('official-server.mjs', [], { PORT }, folder);
   await shop.ready('Selling ');
-  const buy = () => start('official-client.mjs', [`https://127.0.0.1:${PORT}/paid`, '100000'], { NODE_EXTRA_CA_CERTS: 'tls-cert.pem' }, folder).output();
+  const address = `https://127.0.0.1:${PORT}/paid`, trust = { NODE_EXTRA_CA_CERTS: 'tls-cert.pem' };
+  const buy = () => start('official-client.mjs', [address, '100000'], trust, folder).output();
+  // Without coins, the seller can see that somebody could pay here. The network never hears of it.
+  const [price, result, ...more] = await start('check-shop.mjs', [address], trust, folder).output();
+  assert.match(price, /^Price: 0\.001 ZNN, paid to z1\w{38}$/);
+  assert.match(result, /^Only buyers on the same network can pay here\. /);
+  assert.deepEqual([more, seen.filter(line => line.includes(' ZNN from '))], [[], []]);
+  assert.match(await start('check-shop.mjs').failure(), /^Usage: /);
   const run = (...args) => start('wallet.mjs', args, {}, folder).output();
   assert((await buy()).some(line => line.includes('Paid with Zenon')));
   assert((await run()).includes('Balance: 999.999 ZNN and 1000 QSR'));

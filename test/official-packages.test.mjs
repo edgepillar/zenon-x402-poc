@@ -669,6 +669,23 @@ test('an agent pays another one for a task', options, async t => {
   ]);
 });
 
+test('an agent whose work fails after the payment tries again for the same one', options, async t => {
+  const project = await openProject(t), PORT = String(await freePort());
+  const [seller, buyer] = officialProgramsOf('PAID_AGENTS.md', [['https://agent.example', `https://127.0.0.1:${PORT}`], ['z1...', PAYEE]]);
+  // The database is away for the first two tries. For another subject, the error leaves the agent, as in a program without the lines of the page.
+  const work = 'text = `All about', broken = seller.replace(work, `if ((tries += 1) < 3) throw new Error('the database is away'); ${work}`)
+    .replace("    let text;\n", "    if (task.history[0].parts[0].content.value === 'QSR') throw new Error('the database is away');\n    let text;\n");
+  assert.equal(broken.split('the database is away').length, 3);
+  project.write('seller.mjs', 'let tries = 0;', broken, CHECK, LISTEN);
+  project.write('buyer.mjs', buyer.replace('await sleep(3_000);', "console.log('Again');"));
+  project.write('unlucky.mjs', buyer.replace("say('Zenon')", "say('QSR')"));
+  await project.start('seller.mjs', { PORT, ...project.server }).ready('Selling');
+  assert.deepEqual((await project.purchase('buyer.mjs')).slice(-2), ['Again', 'payment-completed All about Zenon']);
+  const unlucky = project.start('unlucky.mjs', { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath });
+  assert.match(await unlucky.failure(), /No report for the task \S+: Agent execution error: the database is away/);
+  assert.equal(project.node.published.length, 2);
+});
+
 test('an ordinary MCP client pays through the proxy until the limit of the day', options, async t => {
   const { Client, StdioClientTransport } = await officialMcp();
   const project = await openProject(t);

@@ -1,0 +1,23 @@
+// Looks at a shop as a buyer does, and says what would keep somebody from paying.
+//
+//   node examples/check-shop.mjs https://shop.example/report
+//   node examples/check-shop.mjs https://shop.example/report POST
+//
+// It needs no wallet and no coins, and the shop can be in any language. It asks for the offer, and then sends one
+// payment from a new account that has nothing. A shop that works refuses it, and its facilitator has asked the node before.
+// The exit status is 1 if there is a problem. For a certificate of your own, start it with NODE_EXTRA_CA_CERTS=tls-cert.pem.
+import { plainText } from '../src/plain-text.js';
+import { checkShop } from '../src/shop-check.js';
+import { showAmount } from '../src/amounts.js';
+
+const [address, method] = process.argv.slice(2);
+if (!URL.canParse(address)) {
+  console.error('Usage: node examples/check-shop.mjs https://shop.example/report [POST]');
+  process.exit(1);
+}
+const { offers, isPublic, answers, problems } = await checkShop(address, { method });
+for (const { amount, asset, payTo } of offers) console.log(plainText(`Price: ${/^\d+$/.test(amount) ? showAmount(amount, asset) : amount}, paid to ${payTo}`));
+for (const problem of problems) console.log(`Problem: ${problem}`);
+if (problems.length > 0) process.exit(1);
+if (!answers) console.log('The shop refuses a payment without coins, but does not say whether its Zenon node answers');
+console.log(isPublic ? 'Buyers on the public testnet can pay here' : 'Only buyers on the same network can pay here. It is not the public testnet of today, but for example a practice network');
