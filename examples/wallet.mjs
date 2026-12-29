@@ -57,8 +57,8 @@ function createWallet(file) {
 }
 
 function showPurchases(folder) {
-  const sums = { paid: new Map(), open: new Map(), back: new Map() }, add = (sum, asset, amount) => sum?.set(asset, (sum.get(asset) ?? 0n) + BigInt(amount));
-  for (const { at, outcome, reason, url, description, amount, asset, transaction, genesis, refund: back } of readPurchases(folder)) {
+  const sums = { paid: new Map(), open: new Map(), back: new Map(), owed: new Map() }, add = (sum, asset, amount) => sum?.set(asset, (sum.get(asset) ?? 0n) + BigInt(amount));
+  for (const { at, outcome, reason, url, description, amount, asset, transaction, genesis, refund: back, isOwed } of readPurchases(folder)) {
     const time = new Date(at).toLocaleString('sv'), why = reason === undefined ? '' : `: ${plainText(reason)}`;
     print(`${time}  ${outcome} ${showAmount(amount, asset)} for ${plainText(url)}${why}`);
     if (description) print(`  ${plainText(description)}`);
@@ -66,11 +66,16 @@ function showPurchases(folder) {
     const link = genesis === CURRENT ? EXPLORER : 'Transaction ';
     if (outcome === 'paid') print(`  ${link}${transaction}`);
     if (back !== undefined) print(`  Came back: ${link}${back}`);
+    if (isOwed) {
+      print(`  The seller has this money, but your program got no complete reply. ${reason === undefined ? 'The next request to this address asks for it again' : 'Ask the seller'}`);
+      add(sums.owed, asset, amount);
+    }
     add(sums[outcome], asset, amount);
     if (back !== undefined) add(sums.back, asset, amount);
   }
   const show = sum => [...sum].map(([asset, amount]) => showAmount(amount, asset)).join(', ');
   print(sums.paid.size === 0 ? 'Nothing is paid yet' : `Paid: ${show(sums.paid)}${sums.back.size === 0 ? '' : `, ${show(sums.back)} came back`}`);
+  if (sums.owed.size > 0) print(`Paid without a reply: ${show(sums.owed)}`);
   if (sums.open.size > 0) print(`Open: ${show(sums.open)}. The next request to the same address uses this payment`);
 }
 

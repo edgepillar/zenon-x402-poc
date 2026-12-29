@@ -45,7 +45,7 @@ server.tool('fetch_and_pay', 'Asks for a web address. If it costs something, thi
   // A long page would fill the memory of the agent.
   return show(`Status ${reply.status}\n${payment}\n${(await reply.text()).slice(0, 50_000)}`);
 });
-server.tool('list_purchases', 'Lists what this wallet has paid for, the oldest first.', {}, () => (
+server.tool('list_purchases', 'Lists what this wallet has paid for, the oldest first. With isOwed, the seller has the money but did not deliver.', {}, () => (
   show(JSON.stringify(readPurchases(), null, 2))
 ));
 await server.connect(new StdioServerTransport());

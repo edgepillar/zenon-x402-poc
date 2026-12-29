@@ -149,7 +149,8 @@ Paid: 0.001 ZNN
 ```
 
 It also shows the payments that a seller refused, with the reason, and those without an outcome.
-A `paid` line with `duplicate_settlement` is a payment whose reply got lost. With `network_changed`, the
+If a seller has the money and your program got no complete reply, the list says so, and its last lines have the sum. Such a payment
+is a reason to write to the seller. With `duplicate_settlement`, another try does not help any more. With `network_changed`, the
 [testnet was reset](PUBLIC_TESTNET_PAYMENT.md#when-the-network-was-reset) before the wallet knew the outcome.
 A program gets the same list from `readPurchases()` of `zenon-x402-poc/purchases`.
 

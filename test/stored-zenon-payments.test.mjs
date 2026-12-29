@@ -170,6 +170,20 @@ test('the wallet lists what it has paid for', async t => {
   await payments.finish(last, { success: true });
   writeFileSync(path, JSON.stringify(last));
   assert.deepEqual(list(), [...lines, purchase(4, 'fourth', '7', { outcome: 'paid' })]);
+  rmSync(path);
+
+  // Nothing came for the next two: the seller failed, and another one says that the payment was used already.
+  const failed = await payments.createPaymentPayload({ ...challengeOf(offer('8')), resource: { url: `${url}/fifth`, description: 'fifth' } });
+  payments.undelivered(failed);
+  await payments.finish(failed, { success: true });
+  await sleep(5);
+  const used = await pay('sixth', '9', { success: false, errorReason: 'duplicate_settlement' });
+  const owed = { outcome: 'paid', isOwed: true };
+  assert.deepEqual(list().slice(4), [purchase(5, 'fifth', '8', owed), purchase(6, 'sixth', '9', { ...owed, reason: 'duplicate_settlement' })]);
+  // The next request gets the goods for the first one, and the money for the second one comes back.
+  await payments.finish(await payments.createPaymentPayload({ ...challengeOf(offer('8')), resource: { url: `${url}/fifth`, description: 'fifth' } }), { success: true });
+  keepRefund(folder, used.payload.transaction.hash, 'a'.repeat(64));
+  assert.deepEqual(list().slice(4).map(({ url, isOwed, refund }) => [url.slice(-5), isOwed, refund?.[0]]).sort(), [['fifth', undefined, undefined], ['sixth', undefined, 'a']]);
 });
 
 test('a long history is read in pieces, from its end', t => {
