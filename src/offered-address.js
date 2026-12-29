@@ -43,8 +43,8 @@ export function refuseSentOn(address, { url }) {
  * fails if another site sent the request on to the shop.
  *
  * With the `wallet` of `openZenonWallet`, it also notices when the content of a paid reply breaks
- * off. The next request to this address then uses the same payment, in case the seller has kept
- * the reply.
+ * off, or that the seller got the money and answers with an error of its own. The next request to this address then uses
+ * the same payment, in case the seller has kept the reply or tries its work again.
  */
 export function onlyOwnOffers(fetch, wallet) {
   const isZenon = ({ network }) => network.startsWith('zenon:');
@@ -57,6 +57,8 @@ export function onlyOwnOffers(fetch, wallet) {
     }
     if (wallet === undefined || readReceipt(reply)?.success !== true) return reply;
     const paid = new Headers(init?.headers ?? input.headers).get('PAYMENT-SIGNATURE'), payment = paid === null ? null : decodePaymentSignatureHeader(paid);
-    return payment !== null && isZenon(payment.accepted) ? watchReply(reply, () => wallet.reopen(payment)) : reply;
+    if (payment === null || !isZenon(payment.accepted)) return reply;
+    if (reply.status >= 500) wallet.undelivered(payment);
+    return watchReply(reply, () => wallet.reopen(payment));
   };
 }

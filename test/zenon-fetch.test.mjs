@@ -133,6 +133,19 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
   const names = new Map(), order = payments.slice(bought).map(([, hash]) => names.get(hash) ?? names.set(hash, names.size).get(hash));
   assert.deepEqual(order, [0, 0, 1, 2, 2, 3]);
 
+  // This shop has the money, and its work fails twice. The next requests use the same payment until it works. After a shop that
+  // keeps nothing for a payment, only the one after the next request pays again.
+  const worked = payments.length, fail = step => (...values) => [500, step(...values)[1], 'the work failed'];
+  steps.splice(
+    0, Infinity, offer('/failing'), take(fail(sell)), offer('/failing'), take(fail(sell)), offer('/failing'), take(sell), offer('/failing'), take(sell),
+    offer('/careless'), take(fail(sell)), offer('/careless'), take(used), offer('/careless'), take(sell),
+  );
+  assert.deepEqual(await buy([...Array(4).fill(['/failing']), ...Array(3).fill(['/careless'])]), [
+    [500, 'the work failed'], [500, 'the work failed'], [200, 'goods'], [200, 'goods'], [500, 'the work failed'], [402, ''], [200, 'goods'],
+  ]);
+  names.clear();
+  assert.deepEqual(payments.slice(worked).map(([, hash]) => names.get(hash) ?? names.set(hash, names.size).get(hash)), [0, 0, 0, 1, 2, 2, 3]);
+
   // Some shops refuse without a receipt, or say something that nobody can read. A refusal is an outcome, so
   // neither the same address nor another one has to wait.
   const before = payments.length, from = performance.now(), again = offer('/rude', { error: 'pay_more' });

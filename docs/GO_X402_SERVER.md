@@ -266,8 +266,9 @@ import (
 
 var hash = regexp.MustCompile("^[0-9a-f]{64}$")
 
-// KeepReplies answers each payment with what work returns, and again with the same. The folder has a file for each.
-func KeepReplies(folder string, work func(*http.Request) []byte) http.HandlerFunc {
+// KeepReplies answers each payment with what work returns, and again with the same. The folder has a file for each. If work
+// fails, nothing is kept, and the same payment is good for another try.
+func KeepReplies(folder string, work func(*http.Request) ([]byte, error)) http.HandlerFunc {
 	// A shop that cannot write here would take the money and give nothing. So it does not even start.
 	err := os.MkdirAll(folder, 0o700)
 	if err == nil {
@@ -285,8 +286,13 @@ func KeepReplies(folder string, work func(*http.Request) []byte) http.HandlerFun
 		}
 		if !strings.HasPrefix(payment.Accepted.Network, "zenon:") {
 			// Nobody can use a payment in another coin twice, so there is nothing to repeat.
+			reply, err := work(r)
+			if err != nil {
+				fail(w, "work_failed", err)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
-			w.Write(work(r))
+			w.Write(reply)
 			return
 		}
 		transaction, _ := payment.Payload["transaction"].(map[string]any)
@@ -298,18 +304,27 @@ func KeepReplies(folder string, work func(*http.Request) []byte) http.HandlerFun
 		file := filepath.Join(folder, id)
 		reply, err := os.ReadFile(file)
 		if os.IsNotExist(err) {
-			err = keep(folder, file, work(r))
-		}
-		if err == nil {
-			reply, err = os.ReadFile(file)
+			if reply, err = work(r); err != nil {
+				fail(w, "work_failed", err)
+				return
+			}
+			if err = keep(folder, file, reply); err == nil {
+				reply, err = os.ReadFile(file)
+			}
 		}
 		if err != nil {
-			http.Error(w, "reply_not_kept", http.StatusInternalServerError)
+			fail(w, "reply_not_kept", err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(reply)
 	}
+}
+
+// fail tells the buyer only a name. The log of the shop has the reason.
+func fail(w http.ResponseWriter, name string, err error) {
+	log.Print(name, ": ", err)
+	http.Error(w, name, http.StatusInternalServerError)
 }
 
 // keep writes the whole file or none. Of two requests at the same moment, the first reply counts for both.
@@ -333,11 +348,12 @@ func keep(folder, file string, reply []byte) error {
 }
 ```
 
-In `main.go`, this takes the place of `shop.HandleFunc`. The replies are in the folder `replies`, below the one in which the shop starts:
+If the work of your shop fails, return the error. The buyer gets the status 500, your log has the reason, and the same payment is good for
+another try. In `main.go`, this takes the place of `shop.HandleFunc`. The replies are in the folder `replies`, below the one in which the shop starts:
 
 ```go
-	shop.HandleFunc("GET /report", KeepReplies("replies", func(r *http.Request) []byte {
-		return []byte(`{"report":"..."}`)
+	shop.HandleFunc("GET /report", KeepReplies("replies", func(r *http.Request) ([]byte, error) {
+		return []byte(`{"report":"..."}`), nil
 	}))
 ```
 

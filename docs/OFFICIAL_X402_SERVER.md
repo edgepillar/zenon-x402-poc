@@ -99,6 +99,8 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node ../node_modules/zenon-x402-poc/examples/of
 
 If your shop already takes USDC, add ZNN as a second offer. Each buyer pays with what their
 wallet has. This shop offers both on their testnets. It can also [keep its replies](#settings), which then happens for ZNN only.
+People with a wallet for USDC in their browser need the page of `@x402/paywall`, [together with ours](#settings). The first offer decides which
+page they see.
 You can keep an older version of the official packages, but not one before 2.29.0. Those let
 some requests pass without a payment: with Fastify a [complete address](https://github.com/x402-foundation/x402/pull/3577)
 in the first line, and everywhere the [method `HEAD`](https://github.com/x402-foundation/x402/pull/3796),

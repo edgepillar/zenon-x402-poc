@@ -84,3 +84,17 @@ test('a receipt that nobody can read does not cost the reply', async () => {
   assert.deepEqual(readReceipt(new Response('', { headers: { 'PAYMENT-RESPONSE': encodeB64Json(refusal) } })), refusal);
   assert.equal(readReceipt(new Response()), null);
 });
+
+test('a shop whose work fails after a payment leaves it for the next request', async () => {
+  const failed = [], wallet = { undelivered: payment => failed.push(payment.id), reopen: () => assert.fail('the reply is complete') };
+  const receipt = success => ({ 'PAYMENT-RESPONSE': encodeB64Json({ success, transaction: '', network: 'zenon:testnet' }) });
+  for (const [id, status, headers, network = 'zenon:testnet'] of [
+    ['delivered', 200, receipt(true)], ['not found', 404, receipt(true)], ['failed', 500, receipt(true)], ['late', 504, receipt(true)],
+    ['refused', 500, receipt(false)], ['unknown', 502, {}], ['another coin', 500, receipt(true), 'eip155:84532'],
+  ]) {
+    const ask = onlyOwnOffers(async () => Object.defineProperty(new Response('x', { status, headers }), 'url', { value: ADDRESS }), wallet);
+    const reply = await ask(ADDRESS, { headers: { 'PAYMENT-SIGNATURE': encodeB64Json({ id, accepted: { network } }) } });
+    assert.deepEqual([reply.status, await reply.text()], [status, 'x']);
+  }
+  assert.deepEqual(failed, ['failed', 'late']);
+});

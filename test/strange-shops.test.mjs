@@ -79,7 +79,7 @@ test('no shop confuses a buyer, whatever it answers', { timeout: 120_000 }, asyn
           if (receipt?.success === true || (receipt?.errorReason !== undefined && !isUndecided(receipt.errorReason))) open = null;
         },
         unfinished: payment => (hashOf(payment) === open ? 'a file' : null),
-        isReplaced: payment => replaced.has(hashOf(payment)), reopen() {}, delivered: async () => dice.roll() < 0.5,
+        isReplaced: payment => replaced.has(hashOf(payment)), reopen() {}, undelivered() {}, delivered: async () => dice.roll() < 0.5,
       };
       const check = async (buyer, buying) => {
         try {
