@@ -66,6 +66,8 @@ export class StoredZenonPayments {
   // Another wallet of the same program, for example one for each request to a server, does not use its payments.
   #name = randomUUID();
   #replaced = new Set();
+  // Payments that a request has got from an earlier one.
+  #earlier = new Set();
   // Payments without an outcome that the network has. The account can go on.
   #arrived = new Set();
   // Payments that a seller has taken without delivering for them.
@@ -150,7 +152,7 @@ export class StoredZenonPayments {
       const { intentDigest, salt } = stored.payload;
       if (accepts.some(now => intentDigest === paymentIntentDigest({ x402Version, resource }, now, salt))) return null;
       if (!this.#use(path)) continue;
-      if (await this.#placeOf(stored) === 'published' && this.unfinished(stored) !== null) return stored;
+      if (await this.#placeOf(stored) === 'published' && this.unfinished(stored) !== null) return this.#again(stored);
       this.#letGo(path);
     }
     return null;
@@ -187,7 +189,7 @@ export class StoredZenonPayments {
       let payment = null;
       try { payment = await this.#keptFor(paymentRequired, accepted); }
       finally { if (payment === null) this.#letGo(path); }
-      if (payment !== null) return payment;
+      if (payment !== null) return this.#again(payment);
     }
     const turn = this.#turn.then(() => this.#create(paymentRequired, accepted));
     this.#turn = turn.catch(() => {});
@@ -237,7 +239,7 @@ export class StoredZenonPayments {
     for (let failedAt; ;) {
       const turn = await this.#takeTurn(path);
       try {
-        const payment = await this.#keptFor(paymentRequired, accepted) ?? await this.#sign(path, paymentRequired, accepted);
+        const kept = await this.#keptFor(paymentRequired, accepted), payment = kept === null ? await this.#sign(path, paymentRequired, accepted) : this.#again(kept);
         // The signature can have taken a while.
         this.#use(path);
         return payment;
@@ -296,6 +298,14 @@ export class StoredZenonPayments {
       throw error;
     }
   }
+
+  #again(payment) {
+    this.#earlier.add(payment.payload.transaction.hash);
+    return payment;
+  }
+
+  /** The payment was made for an earlier request, which perhaps asked for something else at the same address. */
+  isEarlier({ payload: { transaction: { hash } } }) { return this.#earlier.has(hash); }
 
   /** Another block of the account has taken the place of the payment, so it never costs anything. */
   isReplaced({ payload: { transaction: { hash } } }) { return this.#replaced.has(hash); }

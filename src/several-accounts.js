@@ -75,6 +75,8 @@ export class SeveralAccounts {
 
   close() { for (const { payments } of this.#accounts) payments.close(); }
 
+  isEarlier(payment) { return this.#of(payment).isEarlier(payment); }
+
   isReplaced(payment) { return this.#of(payment).isReplaced(payment); }
 
   unfinished(payment) { return this.#of(payment).unfinished(payment); }

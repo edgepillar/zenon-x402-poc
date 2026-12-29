@@ -81,7 +81,7 @@ test('no shop confuses a buyer, whatever it answers', { timeout: 120_000 }, asyn
         unfinished: payment => (hashOf(payment) === open ? 'a file' : null),
         isReplaced: payment => replaced.has(hashOf(payment)), reopen() {}, undelivered() {},
         // Sometimes the network has the open payment, and it was for another price.
-        goesOn() {},
+        goesOn() {}, isEarlier: () => false,
         paidBefore: async ({ x402Version, resource }) => (open === null || dice.roll() < 0.5 ? null : {
           x402Version, resource, accepted: { ...accepted, amount: '9' }, payload: { salt: 'b'.repeat(64), transaction: { hash: open } },
         }),

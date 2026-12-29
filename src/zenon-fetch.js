@@ -62,6 +62,9 @@ function requestTo(shop, request) {
  * address then uses the same payment, in case the seller has kept the reply. So it does if the seller got the money and
  * then answers with an error of its own, from 500 on.
  *
+ * An earlier request may have asked for something else at this address. If the seller has worked for that one already and answers with
+ * 409, this pays for its own request.
+ *
  * If the network has a payment for this address and the seller now has another offer, this first sends that payment. A seller who has
  * the money already can still deliver for it.
  *
@@ -144,6 +147,11 @@ export function createFetchFor(wallet, limits, onPayment = () => {}) {
           ? isWithoutShop(reply) || NO_ANSWER.includes(reason) : reason !== undefined && isUndecided(reason);
         const isOpen = reason === 'settlement_pending' || (isUnclear && performance.now() < from + NODE_MS);
         const isPaid = settleResponse?.success === true || (settleResponse === undefined && reply.ok && await wallet.delivered(payment));
+        // The seller has worked for an earlier request with this payment already, and that asked for something else. This one has paid nothing yet.
+        if (isPaid && reply.status === 409 && earlier === undefined && !isLate && wallet.isEarlier(payment)) {
+          discard(reply);
+          return buy(request, signal, deadline, payment);
+        }
         if (isPaid) return watchReply(reply, () => wallet.reopen(payment));
         if (old !== null && !isOpen) {
           discard(reply);
