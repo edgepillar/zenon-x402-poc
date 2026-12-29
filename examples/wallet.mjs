@@ -21,6 +21,7 @@ import { explainFailure } from '../src/explain-failure.js';
 import { plainText } from '../src/plain-text.js';
 import { readPurchases } from '../src/purchases.js';
 import { keepRefund } from '../src/refunds.js';
+import { X402Credits } from '../src/x402-credits.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 import { ZenonTestWallet, showAmount, showCoins } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
@@ -28,7 +29,7 @@ import { PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-pro
 import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 
 const ENOUGH = 12; // The Plasma of one payment at the lowest price.
-const SHOP = '.runtime/facilitator', BUYER = '.runtime/payments'; // Both lists are below the folder in which this starts.
+const SHOP = '.runtime/facilitator', CREDITS = '.runtime/credits.sqlite', BUYER = '.runtime/payments'; // All are below the folder in which this starts.
 const AT_ONCE = 50; // If the command stops, the network has the transfers so far.
 const CURRENT = PUBLIC_TESTNET_EPOCHS.at(-1).chainProfile.genesisMomentumHash;
 const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/', FAUCET = 'https://faucet.zenonhub.io/';
@@ -74,12 +75,12 @@ function showPurchases(folder) {
 }
 
 /** The account of the settings, and `count - 1` more of the same wallet. */
-async function openAccounts(count = 1) {
+async function openAccounts(count = 1, hasWords = true) {
   loadDotEnv();
   const env = publicTestnetSettings(process.env), first = Number(env.ZENON_ACCOUNT_INDEX ?? 0), asset = await resolveZenonAsset(env.ZENON_ASSET || 'ZNN');
   const { policy, chainProfile, rpcUrl = env.ZENON_RPC_URL } = selectOperatorTrustedExecutionPolicy(env);
   return Array.from({ length: count }, (_, number) => new ZenonTestWallet({
-    mnemonic: env.ZENON_MNEMONIC, accountIndex: first + number, policy, chainProfile, rpcUrl, asset,
+    mnemonic: hasWords ? env.ZENON_MNEMONIC : null, accountIndex: first + number, policy, chainProfile, rpcUrl, asset,
   }));
 }
 
@@ -107,13 +108,22 @@ async function shareCoins(count, value) {
 
 async function refund(transaction) {
   if (!/^[0-9a-f]{64}$/.test(transaction)) throw new Error(USAGE);
-  const [shop] = await openAccounts(), { refund: hash, isNew } = await shop.refund(transaction, ({ amount, asset, payer }) => {
+  loadDotEnv();
+  // The words of the wallet do not belong on the server of a shop. Without them, this only looks for the refund and notes it.
+  const canSend = Boolean(process.env.ZENON_MNEMONIC), [shop] = await openAccounts(1, canSend);
+  const { refund: hash, isNew } = canSend ? await shop.refund(transaction, ({ amount, asset, payer }) => {
     print(`Sending ${showAmount(amount, asset)} back to ${payer}. This can take a minute`);
-  });
+  }) : { refund: await shop.findRefund(transaction), isNew: false };
+  if (hash === null) throw new Error('This payment did not go back yet, and there is no wallet here. Send it back where you have the wallet of the shop, then start this again');
   if (!isNew) print('This payment went back already. Nothing was sent');
   print(`${EXPLORER}${hash}`);
+  if (existsSync(CREDITS)) {
+    const credits = new X402Credits(CREDITS), left = credits.cancel(transaction);
+    credits.close();
+    if (left > 0) print(`The credit of this payment had ${left} requests left. They are not good any more`);
+  }
   if (existsSync(SHOP)) keepRefund(SHOP, transaction, hash);
-  else print('There is no list of sales in this folder. In the folder of your shop, the same command notes the refund there');
+  else print('There is no list of sales in this folder. In the folder of your shop, the same command notes the refund there. It needs no wallet for that');
 }
 
 async function showWallet(amount) {

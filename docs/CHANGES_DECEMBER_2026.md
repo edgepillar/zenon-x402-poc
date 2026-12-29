@@ -794,3 +794,8 @@ lines too.
 write. A shop in Python that keeps its replies did not start there. The one in Go started, took the payment and answered `reply_not_kept`.
 Now [the images](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go) have this folder, the page has the lines for its volume, and a shop in Go that
 cannot write its replies does not start. If you have such a shop, copy `replies.go` again.
+
+**After a refund, a payment is good for nothing any more.** A shop that keeps its replies accepts a used payment again, for buyers who have
+lost the reply. It did so also for a payment that it had [sent back](OFFICIAL_X402_SERVER.md#give-money-back). And a [credit](CREDITS.md) kept
+its requests after the refund. Now the command for refunds ends both. The words of the wallet do not belong on a server, so
+[the same command](SHOP_ON_A_SERVER.md#if-you-gave-money-back) finds the refund there without them.

@@ -205,12 +205,13 @@ volumes:
 
 This needs Node.js 24 or 26 as `/usr/bin/node`, and [Caddy](https://caddyserver.com/docs/install). Copy the folder
 to `/srv/shop`, without `node_modules`, and install the packages there with `npm ci --omit=dev --ignore-scripts`. The
-shop gets a user of its own, who can only change one folder:
+shop gets a user of its own, who can read the settings and only change one folder:
 
 ```sh
-sudo useradd --system shop
+sudo useradd --system --user-group shop
 sudo install --directory --owner shop --mode 700 /srv/shop/.runtime
-sudo chown root /srv/shop/.env
+sudo chown root:shop /srv/shop/.env
+sudo chmod 640 /srv/shop/.env
 ```
 
 Save this as `/etc/systemd/system/shop.service`:
@@ -256,6 +257,23 @@ start it:
 
 ```sh
 cd /srv/shop && sudo -u shop node node_modules/zenon-x402-poc/examples/sales.mjs
+```
+
+## If you gave money back
+
+Send the money back [with your wallet](OFFICIAL_X402_SERVER.md#give-money-back) on your own computer. The shop does not know that yet, and the
+words of the wallet do not belong on the server. The same command without them finds the refund on the network and notes it. The payment
+is then good for nothing any more, and the rest of its credit ends. In a container of `shop`, or of `facilitator` if the shop is in Python
+or Go:
+
+```sh
+docker compose exec shop node node_modules/zenon-x402-poc/examples/wallet.mjs refund 0283ee71...
+```
+
+As a service of Linux:
+
+```sh
+cd /srv/shop && sudo -u shop node node_modules/zenon-x402-poc/examples/wallet.mjs refund 0283ee71...
 ```
 
 ## What to keep

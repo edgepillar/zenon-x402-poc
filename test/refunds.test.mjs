@@ -1,7 +1,8 @@
 // A shop sends a payment back with the command of the page for sellers. The lists of the shop and of the buyer show it.
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
@@ -10,6 +11,8 @@ import * as sdk from 'znn-typescript-sdk';
 import { COINS } from '../src/amounts.js';
 import { startPracticeNetwork } from '../src/practice-network.js';
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
+import { X402Credits, authorizeCreditRequest, creditKey } from '../src/x402-credits.js';
+import { acceptUsedPayments } from '../src/x402-paid-replies.js';
 import { createZenonFacilitator } from '../src/zenon-facilitator.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
@@ -37,9 +40,22 @@ test('a payment goes back to its buyer once', { timeout: 120_000 }, async t => {
     const payment = await wallet.createPaymentPayload({ ...offerFor(name), accepts }), receipt = await facilitator.settle(payment, payment.accepted);
     assert.equal(receipt.success, true, receipt.errorMessage);
     await wallet.finish(payment, receipt);
+    payments.set(receipt.transaction, payment);
     return receipt.transaction;
   };
-  const payment = await buy('a'), another = await buy('b');
+  const payments = new Map(), payment = await buy('a'), another = await buy('b');
+  // This shop gives the same thing again to whoever has lost it. After a refund, the payment is good for nothing any more.
+  const accepting = acceptUsedPayments(facilitator), isGood = async transaction => (await accepting.settle(payments.get(transaction), payments.get(transaction).accepted)).success;
+  assert.deepEqual([await isGood(payment), await isGood(another)], [true, true]);
+  // The other payment bought a credit for five requests, and one of them is used.
+  const { privateKey } = generateKeyPairSync('ed25519'), credits = new X402Credits(join(directory, 'shop', '.runtime', 'credits.sqlite')), request = { transaction: another, key: creditKey(privateKey), requests: 5 };
+  t.after(() => credits.close());
+  assert.equal(credits.open(request).left, 5);
+  const use = async id => {
+    const content = { method: 'GET', url: 'https://shop.example/report', body: '' };
+    return (await credits.serve({ ...content, authorization: authorizeCreditRequest(privateKey, { credit: another, request: id, ...content }) }, () => ({ body: id }))).status;
+  };
+  assert.equal(await use('one'), 200);
   // The network runs in this process, so this one must not stand still. A failure has the same two texts.
   // It also needs the same time zone, because the list of sales has days.
   const { PATH, TZ } = process.env, run = async (folder, script, args = [], env = {}) => {
@@ -59,6 +75,7 @@ test('a payment goes back to its buyer once', { timeout: 120_000 }, async t => {
   const link = 'https://explorer.testnet.zenon.info/transaction/', [sending, sent] = (await refund(payment)).trim().split('\n');
   assert.equal(sending, `Sending 0.000001 ZNN back to ${buyer.address}. This can take a minute`);
   assert.equal(await refund(payment), `This payment went back already. Nothing was sent\n${sent}\n`);
+  assert.deepEqual([await isGood(payment), await isGood(another), await use('two')], [false, true, 200]);
   const { balance: { ZNN: left } } = await seller.status(), { waiting } = await buyer.status();
   assert.deepEqual([left, waiting.map(({ hash, amount }) => [link + hash, amount])], [100n, [[sent, 100n]]]);
   const day = new Date().toLocaleDateString('sv');
@@ -78,8 +95,20 @@ test('a payment goes back to its buyer once', { timeout: 120_000 }, async t => {
   assert.match(purchases, /\nPaid: 0\.000002 ZNN, 0\.000001 ZNN came back\n$/);
 
   // The other payment is still there, and each has its own refund. Three commands at once make only one.
-  const outputs = await Promise.all([refund(another), refund(another), refund(another)]);
+  // This shop runs on a server without its wallet, which is at home.
+  const noWords = { ZENON_MNEMONIC: '' };
+  assert.match(await refund(another, noWords), /^Stopped: This payment did not go back yet, and there is no wallet here\./);
+  mkdirSync(join(directory, 'home'));
+  const outputs = await Promise.all(Array.from({ length: 3 }, () => run('home', 'wallet.mjs', ['refund', another])));
   assert.equal(outputs.some(output => /^Sending .*\nhttps:/.test(output)), true, outputs.join('\n'));
+  assert.deepEqual([await isGood(another), credits.open(request).left], [true, 3]);
+  // The server finds the refund on the network. It ends the credit, whose last three requests nobody has used.
+  const noted = await refund(another, noWords);
+  assert.match(noted, /^This payment went back already\. Nothing was sent\nhttps:.*\nThe credit of this payment had 3 requests left\. They are not good any more\n$/);
+  assert.equal(await refund(another, noWords), noted.split('\n').slice(0, 2).join('\n') + '\n');
+  assert.deepEqual([await isGood(another), await use('three'), await use('one'), credits.open(request).left], [false, 402, 200, 0]);
+  // A payment can also go back before it has opened its credit. Then it never opens one.
+  assert.deepEqual([credits.cancel(payment), credits.open({ ...request, transaction: payment }).left], [0, 0]);
   await receive(buyer);
   assert.deepEqual([(await seller.status()).balance.ZNN, (await buyer.status()).balance.ZNN], [0n, 1100n]);
   // On another computer, the same command says where the list would be. In the shop, it notes the refund once.

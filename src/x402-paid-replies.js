@@ -1,3 +1,4 @@
+import { WENT_BACK } from './refunds.js';
 import { openSharedDatabase } from './shared-database.js';
 import { endAfter, isInParts, keepParts } from './shared-parts.js';
 
@@ -7,7 +8,7 @@ const TYPE = 'application/json';
  * Wraps a facilitator client. A facilitator lets each payment succeed only once, so a buyer
  * who lost the reply would have paid for nothing. Here a used payment counts as paid again
  * if `isRepeatable(url)` allows it. The seller then has to give the same thing, not another
- * one: a kept reply, or a credit that is already open.
+ * one: a kept reply, or a credit that is already open. A payment that the shop has sent back counts no more.
  *
  * This is only about payments on Zenon. Other networks have the same name for a payment that
  * comes twice, but there it does not say that the payment succeeded.
@@ -19,7 +20,7 @@ export function acceptUsedPayments(client, isRepeatable = () => true) {
     async settle(payload, requirements) {
       const result = await client.settle(payload, requirements);
       const { network } = requirements, isUsed = network.startsWith('zenon:') && result.errorReason === 'duplicate_settlement';
-      if (!isUsed || !isRepeatable(new URL(payload.resource.url))) return result;
+      if (!isUsed || result.errorMessage === WENT_BACK || !isRepeatable(new URL(payload.resource.url))) return result;
       const { hash: transaction, address: payer } = payload.payload.transaction;
       return { success: true, transaction, payer, network };
     },

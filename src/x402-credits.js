@@ -49,6 +49,7 @@ export class X402Credits {
   #running = new Map();
   #credit;
   #insertCredit;
+  #end;
   #charge;
   #request;
   #insertRequest;
@@ -68,6 +69,7 @@ export class X402Credits {
     this.#database = database;
     this.#credit = database.prepare('SELECT key, granted, used FROM credits WHERE id = ?');
     this.#insertCredit = database.prepare('INSERT INTO credits (id, key, granted) VALUES (?, ?, ?) ON CONFLICT DO NOTHING');
+    this.#end = database.prepare('UPDATE credits SET granted = used WHERE id = ?');
     this.#charge = database.prepare('UPDATE credits SET used = used + 1 WHERE id = ? AND used < granted');
     this.#request = database.prepare('SELECT signed, status, type, body FROM requests WHERE credit = ? AND id = ?');
     this.#insertRequest = database.prepare('INSERT INTO requests (credit, id, signed, at) VALUES (?, ?, ?, ?)');
@@ -87,6 +89,19 @@ export class X402Credits {
   }
 
   /**
+   * Ends the credit of a payment that went back to its buyer, also if the payment has not opened one yet. Returns how many
+   * requests were left. A request that was served before still gets its reply again.
+   */
+  cancel(transaction) {
+    return inTransaction(this.#database, () => {
+      const { granted, used } = this.#credit.get(transaction) ?? { granted: 0, used: 0 };
+      this.#insertCredit.run(transaction, '', 0);
+      this.#end.run(transaction);
+      return granted - used;
+    });
+  }
+
+  /**
    * Serves one request. `handler` returns `{ status, type, body }` and runs for new requests
    * only, or again if the first attempt failed. Such a repeated request costs nothing.
    *
@@ -96,7 +111,8 @@ export class X402Credits {
   async serve({ authorization, method, url, body = '' }, handler) {
     const [, credit, request, signature] = AUTHORIZATION.exec(authorization) ?? [];
     const account = credit === undefined ? undefined : this.#credit.get(credit);
-    if (account === undefined) return refuse(401, 'unknown_credit');
+    // One that ended before it was opened has no key.
+    if (account === undefined || account.key === '') return refuse(401, 'unknown_credit');
     const key = createPublicKey({
       key: Buffer.concat([SPKI_ED25519_PREFIX, Buffer.from(account.key, 'base64url')]), format: 'der', type: 'spki',
     });

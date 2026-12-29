@@ -1,6 +1,7 @@
 import { sha256Hex } from './canonical.js';
 import { explainFailure } from './explain-failure.js';
 import { plainText } from './plain-text.js';
+import { WENT_BACK } from './refunds.js';
 import { EVIDENCE_STATES } from './settlement-journal.js';
 import { isNodeFailure } from './zenon-payment.js';
 
@@ -96,14 +97,17 @@ export class ExactZenonFacilitatorScheme {
   #facilitator;
   #extra;
   #report;
+  #wentBack;
   // The answers to the settlements that have just waited, with the time at which they ended.
   #waited = new Map();
 
   scheme = 'exact';
   caipFamily = 'zenon:*';
 
-  constructor({ facilitator, chainProfile, onProblem = message => console.error(message) }) {
+  /** `wentBack(transaction)` tells whether the shop has sent a payment back. */
+  constructor({ facilitator, chainProfile, onProblem = message => console.error(message), wentBack = () => false }) {
     this.#facilitator = facilitator;
+    this.#wentBack = wentBack;
     this.#report = createReport(onProblem);
     this.#extra = { paymentFlow: 'upfront', poc: true, settlement: 'account-block', zenonChain: { ...chainProfile } };
   }
@@ -148,7 +152,7 @@ export class ExactZenonFacilitatorScheme {
       payload, requirements, challengeOf(payload, requirements), { requireUnpublished: true },
     );
     const { success, payer, transaction, errorReason, state, refusal } = settlement;
-    const used = () => failed('duplicate_settlement', 'the payment was already used', transaction);
+    const used = () => failed('duplicate_settlement', this.#wentBack(transaction) ? WENT_BACK : 'the payment was already used', transaction);
     if (success) {
       try {
         const { deliveryClaimed } = await this.#facilitator.markDeliveryPending(
