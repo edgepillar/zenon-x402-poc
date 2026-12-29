@@ -88,6 +88,9 @@ export class X402Credits {
     return { credit: transaction, requests: granted, left: granted - used };
   }
 
+  /** Whether a payment has opened its credit. */
+  has(transaction) { return Boolean(this.#credit.get(transaction)?.key); }
+
   /**
    * Ends the credit of a payment that went back to its buyer, also if the payment has not opened one yet. Returns how many
    * requests were left. A request that was served before still gets its reply again.

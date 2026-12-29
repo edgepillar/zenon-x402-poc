@@ -818,3 +818,8 @@ was kept as the reply for ever. The function for the work [now returns an error 
 
 **A paid tool that fails.** An agent paid again if a [tool](PAID_MCP_TOOLS.md) had failed after its payment. `onceMoreAfterFailure` from
 `zenon-x402-poc/offers` lets the next call use the same payment, once. Both programs of the page have this line. If you use them, add it.
+
+**A shop sees what it has not delivered.** The list of sales showed every payment, also one for which the work of the shop had failed.
+[`examples/sales.mjs undelivered`](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) lists the payments without a kept reply and without a credit, so that
+the seller can look at them or give the money back. It also reads the replies of a shop in Python or Go. The [draft of the specification](SCHEME_EXACT_ZENON.md#lost-replies) now says when a client
+sends a payment again after an error of the server.

@@ -452,6 +452,24 @@ On Zenon, money waits until its recipient receives it. `examples/wallet.mjs` doe
 the words of the wallet that your shop is paid to, and shows its balance. The shop itself never
 needs these words.
 
+### What you have not delivered
+
+The work of your shop can fail after a payment. If your shop [keeps its replies](#settings) in `.runtime/replies.sqlite`, or
+[credits](CREDITS.md) in `.runtime/credits.sqlite`, as in our guides, this lists the payments for which it has neither:
+
+```sh
+node node_modules/zenon-x402-poc/examples/sales.mjs undelivered
+```
+
+It also lists a payment whose work still runs, and one whose buyer has not come back for the reply. The same payment is good for another
+try, so most of them end by themselves. If one stays, give the money back.
+
+The list knows only these files. An address of your shop that keeps no replies shows here with every sale, although you have delivered.
+Sales from before your shop kept anything are left out. If the replies are elsewhere, name the folder of the facilitator and then the
+file: `undelivered .runtime/facilitator other/replies.sqlite`. That also works for a shop in
+[Python](PYTHON_X402_SERVER.md#keep-your-replies) or [Go](GO_X402_SERVER.md#keep-your-replies). A program gets the list from
+`readUndelivered()` of `zenon-x402-poc/sales`.
+
 ### Give money back
 
 Nobody can take a payment back from the network. If you could not deliver, send the money back yourself. This takes the transaction from

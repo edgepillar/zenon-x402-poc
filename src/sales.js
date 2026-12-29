@@ -1,7 +1,11 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { readRefunds } from './refunds.js';
+
+const PATIENCE_MS = 10_000;
+/** The clocks of a shop and of the network differ a little. */
+const CLOCK_MS = 60_000;
 
 const subfolders = (folder, name) => (
   readdirSync(folder, { withFileTypes: true }).filter(entry => entry.isDirectory() && name.test(entry.name)).map(entry => join(folder, entry.name))
@@ -32,4 +36,43 @@ export function readSales(folder = resolve('.runtime', 'facilitator')) {
       ...(refunds.has(record.transactionHash) ? { refund: refunds.get(record.transactionHash) } : {}),
     }))
     .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+}
+
+/** Finds out whether a shop keeps a reply: in the SQLite file of `PaidReplies` or of our guide for Python, or in the folder of the one for Go. */
+async function openReplies(path) {
+  if (statSync(path).isDirectory()) return { has: transaction => existsSync(join(path, transaction)), close() {} };
+  const { DatabaseSync } = await import('node:sqlite'), database = new DatabaseSync(path, { readOnly: true, timeout: PATIENCE_MS });
+  const hasTable = database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?");
+  const table = ['paid_replies', 'replies'].find(name => hasTable.get(name) !== undefined);
+  if (table === undefined) {
+    database.close();
+    throw Object.assign(new Error(`${path} keeps no replies`), { code: 'no_replies', path });
+  }
+  const find = database.prepare(`SELECT 1 FROM ${table} WHERE payment = ?`);
+  return { has: transaction => find.get(transaction) !== undefined, close: () => database.close() };
+}
+
+/**
+ * The sales for which the buyer has got nothing yet, as far as the files of the shop say: nobody has come back for the reply, or
+ * the shop keeps its replies and has none for this payment. Its work has failed then, or still runs. A sale that went back is
+ * not one of them.
+ *
+ * A shop may have begun to keep its replies later. Nobody knows what became of the sales before that, so they are left out:
+ * the ones that are older than the files and than the first kept reply.
+ *
+ * `replies` is the file or the folder with the replies, and `credits` the file of `X402Credits`. If neither of them exists,
+ * only a payment whose buyer has not come back shows here.
+ */
+export async function readUndelivered({
+  folder, replies = resolve('.runtime', 'replies.sqlite'), credits = resolve('.runtime', 'credits.sqlite'),
+} = {}) {
+  const sales = readSales(folder), files = [replies, credits].filter(existsSync), records = [];
+  if (files.length === 0) return sales.filter(({ delivered, refund }) => !delivered && refund === undefined);
+  try {
+    if (files.includes(replies)) records.push(await openReplies(replies));
+    if (files.includes(credits)) records.push(new (await import('./x402-credits.js')).X402Credits(credits));
+    const isKept = ({ transaction }) => records.some(record => record.has(transaction)), timeOf = ({ at }) => Date.parse(at);
+    const begin = Math.min(...files.map(file => statSync(file).birthtimeMs - CLOCK_MS), ...sales.filter(isKept).slice(0, 1).map(timeOf));
+    return sales.filter(sale => sale.refund === undefined && (!sale.delivered || (timeOf(sale) >= begin && !isKept(sale))));
+  } finally { for (const record of records) record.close(); }
 }

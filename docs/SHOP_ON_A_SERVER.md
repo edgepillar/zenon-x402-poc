@@ -121,6 +121,9 @@ The same command brings a new version of your files. `docker compose logs shop` 
 docker compose exec shop node node_modules/zenon-x402-poc/examples/sales.mjs
 ```
 
+With `undelivered` behind it, it shows
+[the payments for which your shop has delivered nothing](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered).
+
 ### A shop in Python or Go
 
 Such a shop uses the facilitator, which then has a container of its own. It listens on 127.0.0.1, and other

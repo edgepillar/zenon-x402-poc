@@ -37,6 +37,8 @@ export class X402Credits {
   constructor(path: string);
   static isKey(key: unknown): key is string;
   open(credit: { transaction: string; key: string; requests: number }): CreditState;
+  /** Whether a payment has opened its credit. */
+  has(transaction: string): boolean;
   /** Ends the credit of a payment that went back to its buyer. Returns how many requests were left. */
   cancel(transaction: string): number;
   serve(

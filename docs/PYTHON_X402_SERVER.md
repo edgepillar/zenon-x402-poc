@@ -251,6 +251,13 @@ facilitator with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`. Every shop that uses i
 payment now succeeds again. A payment names the address, not the content of a request. If your route takes a body, also
 keep its hash, and refuse a payment that comes back with another one.
 
+If the work of your shop fails after a payment, [this list](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows it, so that you can give
+the money back. Start it in the folder of the facilitator. The last word is the file with the replies of your shop:
+
+```sh
+node examples/sales.mjs undelivered .runtime/facilitator replies.sqlite
+```
+
 ## Changing prices
 
 A price can be a function of the request. This one is for a text whose length the buyer chooses, at 0.000001 ZNN for each word:

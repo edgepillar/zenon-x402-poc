@@ -3,18 +3,21 @@
 // used two of them. The private key in them is only for this credit. Do not make the file anew when a test here
 // fails: a version that cannot read it also fails for every shop that runs already.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { gunzipSync } from 'node:zlib';
 
 import { readPurchases } from '../src/purchases.js';
-import { readSales } from '../src/sales.js';
+import { keepRefund } from '../src/refunds.js';
+import { readSales, readUndelivered } from '../src/sales.js';
 import { X402Credits, authorizeCreditRequest } from '../src/x402-credits.js';
 import { PaidReplies } from '../src/x402-paid-replies.js';
 import { createZenonFacilitator } from '../src/zenon-facilitator.js';
-import { createLab, mnemonic } from '../test-support/command-lab.mjs';
+import { ROOT, createLab } from '../test-support/command-lab.mjs';
 import { removeFolder } from '../test-support/workspace.mjs';
 
 const FILES = JSON.parse(readFileSync(new URL('./fixtures/files-of-2026-12-23.json', import.meta.url), 'utf8'));
@@ -66,4 +69,40 @@ test('a payment that an older version has used does not count again', async t =>
   const receipt = await settle(join(folder, 'facilitator'));
   assert.deepEqual([receipt.success, receipt.errorReason], [false, 'duplicate_settlement'], JSON.stringify(receipt));
   assert.equal(lab.node.published.length, 0);
+});
+
+test('a shop finds the payments for which it has delivered nothing', async t => {
+  const folder = openFolder(t), files = { folder: join(folder, 'facilitator'), replies: join(folder, 'replies.sqlite'), credits: join(folder, 'credits.sqlite') };
+  const open = async (some = {}) => (await readUndelivered({ ...files, ...some })).map(({ transaction }) => transaction), none = 'nothing';
+  // One payment has its reply, and the other one its credit.
+  assert.deepEqual([await open(), await open({ credits: none })], [[], [CREDIT]]);
+  // The older sale is from before this shop kept anything. Nobody knows what became of it, so the seller must not send the money back.
+  assert.deepEqual(await open({ replies: none }), []);
+  // A shop in Python has another table, and one in Go a file for each reply.
+  const python = join(folder, 'python.sqlite'), go = join(folder, 'go'), table = new DatabaseSync(python);
+  table.exec('CREATE TABLE replies (payment TEXT PRIMARY KEY, reply TEXT NOT NULL)');
+  table.prepare('INSERT INTO replies VALUES (?, ?)').run(DOCUMENT, '{}');
+  table.close();
+  mkdirSync(go);
+  writeFileSync(join(go, DOCUMENT), '{}');
+  assert.deepEqual([await open({ replies: python, credits: none }), await open({ replies: go, credits: none })], [[CREDIT], [CREDIT]]);
+  await assert.rejects(open({ replies: files.credits }), { code: 'no_replies' });
+  // Without both files, nobody knows more than the facilitator.
+  assert.deepEqual(await open({ replies: none, credits: none }), []);
+  // The work of a new sale failed, so nothing is kept. After a refund, it is not open any more.
+  const [path] = readdirSync(files.folder, { recursive: true }).filter(name => name.endsWith(join(DOCUMENT, 'settlement-journal.json'))).map(name => join(files.folder, name));
+  const journal = JSON.parse(readFileSync(path, 'utf8'));
+  for (const { momentumEvidence } of Object.values(journal.records)) momentumEvidence.confirmationDetail.momentumTimestamp = Math.floor(Date.now() / 1_000);
+  writeFileSync(path, JSON.stringify(journal));
+  const database = new DatabaseSync(files.replies);
+  database.exec('DELETE FROM paid_replies');
+  database.close();
+  assert.deepEqual([await open(), await open({ credits: none })], [[DOCUMENT], [DOCUMENT]]);
+  const place = join(folder, 'shop');
+  mkdirSync(place);
+  symlinkSync(folder, join(place, '.runtime'), 'junction');
+  const show = () => spawnSync(process.execPath, ['--no-warnings', join(ROOT, 'examples', 'sales.mjs'), 'undelivered'], { cwd: place, encoding: 'utf8' }).stdout;
+  assert.match(show(), new RegExp(`^20.* 0\\.001 ZNN from z1\\w+ for https://127\\.0\\.0\\.1:8402/paid\\n  https://.*/${DOCUMENT}\\n  The shop keeps no reply for it, so its work has failed or still runs\\nSum: 0\\.001 ZNN from 1 payment of 1 buyer\\n.*refund <transaction>\\n$`));
+  keepRefund(files.folder, DOCUMENT, 'a'.repeat(64));
+  assert.equal(show(), 'No payment without a reply was found\n');
 });
