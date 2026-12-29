@@ -41,14 +41,14 @@ export async function buyReport({ directory, node, settings, tls, waitUntil }, u
     return ![undefined, 502].includes(unpaid?.statusCode);
   });
   const offer = client.getPaymentRequiredResponse(headerOf(unpaid)), before = node.published.length;
-  const { problems } = await checkShop(url, {
+  const { answers, problems } = await checkShop(url, {
     async fetch(address, { headers }) {
       const reply = await ask(address, headers);
       reply.resume();
       return Object.defineProperty(new Response(null, { status: reply.statusCode, headers: reply.headers }), 'url', { value: address });
     },
   });
-  assert.deepEqual([problems, node.published.length], [[], before]);
+  assert.deepEqual([answers, problems, node.published.length], [true, [], before]);
   // Flask shows the letters of an address instead of their codes. It is the same address.
   assert.equal(new URL(offer.resource.url).href, url);
   const payload = await client.createPaymentPayload(offer), payment = client.encodePaymentSignatureHeader(payload);

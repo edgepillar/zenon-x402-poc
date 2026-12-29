@@ -7,7 +7,7 @@ import test from 'node:test';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { createZenonCreditFetch } from '../src/zenon-credit-fetch.js';
 import { X402Credits, createCreditFetch } from '../src/x402-credits.js';
-import { asset, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
+import { ROOT, asset, createLab, createProject, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { offerFor, openShop } from '../test-support/in-process-shop.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
 
@@ -45,6 +45,9 @@ test('the program of the page buys credits when it needs them, within its limits
 
   // Five requests need three credits for two requests each. One request is left over.
   let shop = await openShop({ CREDIT_REQUESTS: '2' });
+  const [, address, method] = /check-shop\.mjs "https:\/\/seller\.example(\S+)" (\w+)$/m.exec(readFileSync(join(ROOT, 'docs', 'CREDITS.md'), 'utf8'));
+  const checked = await start('examples/check-shop.mjs', [origin + address, method], { NODE_EXTRA_CA_CERTS: certPath }).output();
+  assert.deepEqual([checked[0], checked.length, node.published.length], [`Price: 0.001 ZNN, paid to ${PAYEE}`, 2, 0]);
   assert.deepEqual(await ask('a', 'b', 'c', 'd'), ['a', 'b', 'c', 'd'].map(about => [200, about]));
   assert.deepEqual(node.published.map(({ toAddress, amount }) => [toAddress, amount]), Array(3).fill([PAYEE, PRICE]));
   const [[refusal]] = await ask('e');

@@ -41,6 +41,11 @@ test('the commands trade with the settings of the public testnet', { timeout: 12
   await start('examples/official-server.mjs', [], { PORT, FACILITATOR_PORT, ...server }).ready('Selling ');
   await start('src/server-cli.js', [], { PORT: OTHER_PORT, ...server }).ready('Zenon resource server listening.');
   const env = { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath };
+  // The second server does not tell its buyers what its node says.
+  for (const [port, ...more] of [[PORT], [OTHER_PORT, 'The shop refuses a payment without coins, but does not say whether its Zenon node answers']]) {
+    const lines = await start('examples/check-shop.mjs', [`https://127.0.0.1:${port}/paid`], { NODE_EXTRA_CA_CERTS: certPath }).output();
+    assert.deepEqual(lines, [`Price: 0.00000001 ZNN, paid to ${PAYEE}`, ...more, 'Buyers on the public testnet can pay here']);
+  }
   const paid = await start('examples/official-client.mjs', [`https://127.0.0.1:${PORT}/paid`], env).output();
   assert(paid.some(line => line.includes('Paid with Zenon')), paid.join('\n'));
   assert((await start('src/buyer-cli.js', [`https://127.0.0.1:${OTHER_PORT}/paid`], env).output()).includes('HTTP status: 200'));

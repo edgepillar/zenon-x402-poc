@@ -449,6 +449,7 @@ to ask its Zenon node first, so both of them work. Nothing reaches the network o
 behind the address. The exit status is 1 if there is a problem, so a program can watch your shop with it.
 
 The shop can be in any language. This cannot see whether your shop keeps its replies, or what it delivers.
+The simple server of `npm run server` does not tell a buyer whether its node answers, and then this says so.
 
 ## What you have sold
 

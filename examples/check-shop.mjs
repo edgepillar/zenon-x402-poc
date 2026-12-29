@@ -15,8 +15,9 @@ if (!URL.canParse(address)) {
   console.error('Usage: node examples/check-shop.mjs https://shop.example/report [POST]');
   process.exit(1);
 }
-const { offers, isPublic, problems } = await checkShop(address, { method });
+const { offers, isPublic, answers, problems } = await checkShop(address, { method });
 for (const { amount, asset, payTo } of offers) console.log(plainText(`Price: ${/^\d+$/.test(amount) ? showAmount(amount, asset) : amount}, paid to ${payTo}`));
 for (const problem of problems) console.log(`Problem: ${problem}`);
 if (problems.length > 0) process.exit(1);
+if (!answers) console.log('The shop refuses a payment without coins, but does not say whether its Zenon node answers');
 console.log(isPublic ? 'Buyers on the public testnet can pay here' : 'Only buyers on the same network can pay here. It is not the public testnet of today, but for example a practice network');

@@ -10,7 +10,7 @@ import { PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-pro
 import { accepted, offerFor, openShop } from '../test-support/in-process-shop.mjs';
 
 const ADDRESS = 'https://shop.example/report';
-const reply = (status, headers = {}, url = ADDRESS) => Object.defineProperty(new Response(null, { status, headers }), 'url', { value: url });
+const reply = (status, headers = {}, url = ADDRESS, body = null) => Object.defineProperty(new Response(body, { status, headers }), 'url', { value: url });
 /** A shop with this offer. It answers a payment with `settle`. */
 const shopWith = (offer, settle = () => assert.fail('a payment came for an offer that nobody can pay')) => async (address, { method, headers }) => {
   assert.deepEqual([address, method], [ADDRESS, 'GET']);
@@ -27,7 +27,7 @@ test('a good shop has no problem, and the check leaves nothing behind', { timeou
     payments.push(payment);
     return reply(402, { ...header, ...receipt(await shop.settle(payment)) });
   };
-  assert.deepEqual(await checkShop(ADDRESS, { fetch: shopWith(offerFor('report'), settle) }), { offers: [accepted], isPublic: true, problems: [] });
+  assert.deepEqual(await checkShop(ADDRESS, { fetch: shopWith(offerFor('report'), settle) }), { offers: [accepted], isPublic: true, answers: true, problems: [] });
   // Another account each time, so nobody can keep one of them out. The network and the folder of the facilitator never see it.
   assert.deepEqual(await check(offerFor('report'), settle), []);
   assert.equal(new Set(payments.map(({ payload }) => payload.transaction.address)).size, 2);
@@ -64,6 +64,8 @@ test('the seller hears what is wrong with the shop itself', async () => {
     [reply(404), /^The shop does not know this address, or not with GET \(404\)$/],
     [reply(500), /^The shop fails with the status 500\. Its log says why/],
     [reply(401), /^The shop answers with the status 401 and does not ask for a payment$/],
+    [reply(400, { 'Content-Type': 'application/json' }, ADDRESS, '{"error":"invalid_key"}'), /status 400 and does not ask for a payment: \{"error":"invalid_key"\}$/],
+    [reply(403, { 'Content-Type': 'text/html' }, ADDRESS, '<p>A page'), /status 403 and does not ask for a payment$/],
     [reply(402), /^The shop asks for a payment without the header PAYMENT-REQUIRED/],
     [reply(402, { 'PAYMENT-REQUIRED': 'x' }), /^The shop wants a payment, but nobody can read its offer$/],
     [reply(402, {}, 'https://other.example/report'), /^https:\/\/shop\.example sends this request on to https:\/\/other\.example\/report\./],
@@ -84,6 +86,11 @@ test('the seller hears what happens with a payment', async () => {
     [402, { errorReason: '[Errno 61] Connection refused' }, /^The shop cannot check a payment\. Look at its log and at the one of its facilitator: \[Errno 61\] Connection refused$/],
     [402, { errorReason: 'invalid_exact_zenon_resource_mismatch' }, /^The shop refuses every payment: invalid_exact_zenon_resource_mismatch$/],
   ]) assert.match((await check(offer, async (_, header) => reply(status, { ...header, ...receipt(fields) }))).join('\n'), problem);
+  // The server of this repository says the same with and without its node.
+  for (const [status, errorReason] of [[402, 'payment_settlement_failed'], [409, 'payment_reconciliation_required']]) {
+    const { answers, problems } = await checkShop(ADDRESS, { fetch: shopWith(offer, async (_, header) => reply(status, { ...header, ...receipt({ errorReason }) })) });
+    assert.deepEqual([answers, problems], [false, []]);
+  }
   // A shop can want an identifier for each payment.
   const identified = { ...offer, extensions: { 'payment-identifier': { info: { required: true }, schema: {} } } };
   await check(identified, async ({ extensions }, header) => {
