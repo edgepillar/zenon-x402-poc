@@ -789,3 +789,8 @@ lines too.
 
 **A shop in Go in a container.** The page about servers named Go in a title, but had only the file for Python. It now has
 [one for Go](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go), and a test sells with it through Caddy.
+
+**Kept replies in containers of Python and Go.** The shops of these pages run without rights, and their images had no folder that they may
+write. A shop in Python that keeps its replies did not start there. The one in Go started, took the payment and answered `reply_not_kept`.
+Now [the images](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go) have this folder, the page has the lines for its volume, and a shop in Go that
+cannot write its replies does not start. If you have such a shop, copy `replies.go` again.

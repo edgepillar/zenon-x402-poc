@@ -93,10 +93,14 @@ test('a shop with the official Go package sells for ZNN', {
   await accepting.ready('x402 facilitator listening');
   const [replies, route] = programs.slice(4), handler = /\tshop\.HandleFunc\([\s\S]*?\n\t\}\)\n/;
   assert.match(main, handler);
-  mkdirSync(join(folder, 'replies'));
   writeFileSync(join(folder, 'replies.go'), replies);
   writeFileSync(join(folder, 'main.go'), main.replace(handler, route.replace('"..."}`', '"...","id":"` + rand.Text() + `"}`')).replace(/\tlog\.Fatal\(.*\n/, lastLine)
     .replace('import (\n', 'import (\n\t"crypto/rand"\n'));
+  // Where it cannot keep them, the shop would take money for nothing. So it does not start.
+  writeFileSync(join(folder, 'replies'), 'a file');
+  const refused = start(), [reason] = await once(createInterface(refused.stderr), 'line');
+  assert.match(reason, /The replies need a folder that this program may write: /);
+  rmSync(join(folder, 'replies'));
   const keeping = start(), repeat = await buyReport(lab, proxy, PRICE, { keepsReplies: true });
   await repeat();
   keeping.kill();
@@ -206,7 +210,6 @@ test('a shop in Go follows a rate, and no buyer gets more than they have paid fo
   await facilitator.stop();
   await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT, FACILITATOR_ACCEPTS_USED_PAYMENTS: 'yes' }).ready('x402 facilitator listening');
   const [replies, keeping] = ['func KeepReplies(', 'KeepReplies("replies"'].map(text => programs.find(program => program.includes(text)));
-  mkdirSync(join(folder, 'replies'));
   writeFileSync(join(folder, 'replies.go'), replies);
   const other = paths.map(([path]) => keeping.replace('/report', path).replace('"..."}`', '"...","id":"` + rand.Text() + `"}`')).join('');
   writeFileSync(join(folder, 'main.go'), paths.reduce((program, [path]) => program.replace(handler.replace('/report', path), ''), main)

@@ -185,6 +185,19 @@ testOnServer('the shop of the page runs in containers', async t => {
 /** The page puts these two in the place of the shop. */
 const withFacilitator = (compose, services) => compose.replace(/^services:\n {2}shop:\n[\s\S]*?(?=^ {2}caddy:)/m, services);
 
+/** The shop of the folder has changed and keeps its replies now, with the last services of the page. A new container has them too. */
+async function sellWithReplies(lab, folder, docker, buy) {
+  writeFileSync(join(folder, 'replies.yaml'), parts('yaml')[2]);
+  const compose = (...args) => docker('--file', 'compose.yaml', '--file', 'compose.override.yaml', '--file', 'replies.yaml', ...args);
+  await compose('up', '--detach', '--build');
+  let repeat;
+  // Nobody can pay before the facilitator is there.
+  await lab.waitUntil(async () => (repeat = await buy({ keepsReplies: true }).catch(() => undefined)) !== undefined);
+  await repeat();
+  await compose('up', '--detach', '--force-recreate', 'shop');
+  await lab.waitUntil(() => repeat().then(() => true, () => false));
+}
+
 testOnServer('the Python shop of the page runs in containers', async t => {
   const lab = await createLab(t), folder = await makeFolder(lab, 'python');
   lab.node.setBalance(10n * BigInt(PRICE));
@@ -199,8 +212,17 @@ testOnServer('the Python shop of the page runs in containers', async t => {
   await withContainers(t, lab, folder, 'facilitator', async (docker, buy) => {
     await buy();
     assert.match(await docker('exec', 'facilitator', 'node', SALES), SOLD);
+
+    const [replies, route] = ['class PaidReplies', 'replies = PaidReplies('].map(text => programsOf('PYTHON_X402_SERVER.md', [], 'python').find(program => program.includes(text)));
+    const [, given] = /`(PaidReplies\("replies\/[^`]+\))`/.exec(readFileSync(join(ROOT, 'docs', PAGE), 'utf8'));
+    // The page for Python says what is different with FastAPI. Each work of the shop makes something else.
+    const forFastApi = route.replace('from flask import request', 'from fastapi import Request').replace('def report():', 'def report(request: Request):')
+      .replace(/PaidReplies\("[^"]+"\)/, given).replace('{"report": "..."}', '{"report": "...", "id": __import__("uuid").uuid4().hex}');
+    writeFileSync(join(folder, 'replies.py'), replies);
+    writeFileSync(join(folder, 'shop.py'), shop.split('@app.get("/report")')[0] + forFastApi);
+    await sellWithReplies(lab, folder, docker, buy);
   }, withFacilitator);
-});
+}, 480_000);
 
 testOnServer('the shop in Go of the page runs in containers', async t => {
   const lab = await createLab(t), folder = await makeFolder(lab, 'go');
@@ -211,14 +233,22 @@ testOnServer('the shop in Go of the page runs in containers', async t => {
   // What the page changes in the shop.
   const [, facilitator, address] = /change the address of the facilitator to\s+`(\S+)` and the one in the last line to `(\S+)`\./.exec(page);
   const [scheme, main, proxy, lastLine] = programsOf('GO_X402_SERVER.md', [['http://127.0.0.1:8403', facilitator], ['z1...', PAYEE]], 'go');
-  const files = { 'zenon.go': scheme, 'proxy.go': proxy, 'main.go': main.replace(/\tlog\.Fatal\(.*\n/, lastLine.replace('127.0.0.1:8402', address)) };
-  for (const [name, program] of Object.entries(files)) writeFileSync(join(folder, name), program);
+  const shop = main.replace(/\tlog\.Fatal\(.*\n/, lastLine.replace('127.0.0.1:8402', address));
+  for (const [name, program] of Object.entries({ 'zenon.go': scheme, 'proxy.go': proxy, 'main.go': shop })) writeFileSync(join(folder, name), program);
   for (const name of ['go.mod', 'go.sum']) copyFileSync(join(ROOT, 'test-support', 'official-go', name), join(folder, name));
   await withContainers(t, lab, folder, 'facilitator', async (docker, buy) => {
     await buy();
     assert.match(await docker('exec', 'facilitator', 'node', SALES), SOLD);
+
+    const [replies, route] = ['func KeepReplies(', 'KeepReplies("replies"'].map(text => programsOf('GO_X402_SERVER.md', [], 'go').find(program => program.includes(text)));
+    const handler = /\tshop\.HandleFunc\([\s\S]*?\n\t\}\)\n/;
+    assert.match(shop, handler);
+    writeFileSync(join(folder, 'replies.go'), replies);
+    // Each work of the shop makes something else.
+    writeFileSync(join(folder, 'main.go'), shop.replace(handler, route.replace('"..."}`', '"...","id":"` + rand.Text() + `"}`')).replace('import (\n', 'import (\n\t"crypto/rand"\n'));
+    await sellWithReplies(lab, folder, docker, buy);
   }, withFacilitator);
-}, 480_000);
+}, 600_000);
 
 testOnServer('the shop of the page runs as a service', async t => {
   const lab = await createLab(t), folder = await makeFolder(lab, 'service'), sudo = (...args) => run('sudo', args);
