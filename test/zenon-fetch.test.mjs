@@ -194,6 +194,18 @@ test('a request that ends does not wait for its payment', async t => {
   assert.deepEqual([late.payload, receipt], [payment.payload, undefined]);
 });
 
+test('a request that ends does not wait until the wallet has looked for an earlier payment', { timeout: 30_000 }, async t => {
+  const url = 'https://shop.example/paid', offered = encodeB64Json({ x402Version: 2, resource: { url }, accepts: [accepted] }), looked = Promise.withResolvers(), finished = Promise.withResolvers();
+  t.mock.method(globalThis, 'fetch', async () => (
+    Object.defineProperty(new Response(null, { status: 402, headers: { 'PAYMENT-REQUIRED': offered } }), 'url', { value: url })
+  ));
+  const pay = createFetchFor({ paidBefore: () => looked.promise, finish: async (...values) => finished.resolve(values), createPaymentPayload: () => assert.fail('nobody waits for it') }, { [asset]: {} });
+  await assert.rejects(pay(url, { signal: AbortSignal.timeout(50) }), { name: 'TimeoutError' });
+  // The next request can use what the wallet has found.
+  looked.resolve('an earlier payment');
+  assert.deepEqual(await finished.promise, ['an earlier payment']);
+});
+
 test('a request also ends while a reply does not go on', { timeout: 30_000 }, async t => {
   const server = createHttpServer(({ url, headers, socket }, response) => {
     const offered = encodeB64Json({ x402Version: 2, resource: { url: `http://127.0.0.1:${socket.localPort}${url}` }, accepts: [accepted] });

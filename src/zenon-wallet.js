@@ -31,7 +31,7 @@ export function openZenonWallet({
   const open = (index, own) => new StoredZenonPayments(new ExactZenonClient({
     operatorTrustedChainPolicy: policy, rpcUrl, environment, accountIndex: index,
     checksBalance: true, asksAhead: true, separateConnections: true,
-  }), { folder: own, limits, spending: join(folder, 'spending.sqlite'), onPaid: prepareProofOfWork });
+  }), { folder: own, limits, spending: join(folder, 'spending.sqlite'), refunds: folder, onPaid: prepareProofOfWork });
   if (accounts === 1) return open(accountIndex, folder);
   const first = Number(accountIndex ?? environment.ZENON_ACCOUNT_INDEX ?? 0);
   // The first one has the same folder as a wallet with one account, so both know the same payments.

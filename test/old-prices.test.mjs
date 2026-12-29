@@ -14,7 +14,7 @@ import { createZenonFacilitator } from '../src/zenon-facilitator.js';
 import { ROOT, asset, createLab, createProject, mnemonic, network, programsOf } from '../test-support/command-lab.mjs';
 import { openShop } from '../test-support/in-process-shop.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
-import { PAYEE, freePort } from '../test-support/workspace.mjs';
+import { PAYEE, createWorkspace, freePort } from '../test-support/workspace.mjs';
 
 const PACKAGES = join(ROOT, 'test-support', 'official-packages', 'node_modules'), ORIGIN = 'https://shop.example';
 
@@ -105,6 +105,30 @@ test('nobody can keep a cheap payment for a time with higher prices', { timeout:
   const database = new DatabaseSync(routes.file, { readOnly: true });
   assert.deepEqual(database.prepare('SELECT payment FROM sent_payments').all().map(({ payment }) => payment), [early.payload.transaction.hash]);
   database.close();
+});
+
+test('a shop knows a payment that one of its copies has refused while another one took it', async t => {
+  const { directory } = createWorkspace(t), replies = new PaidReplies(join(directory, 'replies.sqlite')), answers = [];
+  t.after(() => replies.close());
+  const copy = () => acceptOldPrices({ findMatchingRequirements() {}, settlePayment: () => new Promise(resolve => { answers.push(resolve); }) }, replies);
+  const good = { success: true }, refused = { success: false, errorReason: 'invalid_exact_zenon_chain_state' };
+  // The first copy heard from the network that the payment is there already, before or after the second one got the money.
+  for (const [index, order] of [[1, 0], [0, 1]].entries()) {
+    const hash = String(index).repeat(64), payment = { accepted: { network }, payload: { transaction: { hash } } };
+    const settled = [copy(), copy()].map(server => server.settlePayment(payment));
+    assert.equal(replies.sent.has(hash), true);
+    for (const place of order) {
+      answers.splice(place, 1, answers[place](place === 0 ? refused : good));
+      await settled[place];
+    }
+    assert.equal(replies.sent.has(hash), true, `${order}`);
+    answers.length = 0;
+  }
+  // Both refuse it.
+  const hash = 'f'.repeat(64), settled = [copy(), copy()].map(server => server.settlePayment({ accepted: { network }, payload: { transaction: { hash } } }));
+  for (const answer of answers) answer(refused);
+  await Promise.all(settled);
+  assert.equal(replies.sent.has(hash), false);
 });
 
 const BUYER = `

@@ -45,12 +45,14 @@ function readPayment(path) {
  * folder take turns as well.
  *
  * `limits` says what the wallet may spend, as `SpendingLimits` describes. Without it, the
- * wallet pays whatever a seller asks. `spending` is the file for them, which several accounts can share. `onPaid`
+ * wallet pays whatever a seller asks. `spending` is the file for them, which several accounts can share. `refunds` is the folder with the
+ * list of what came back, which has a line for every account. `onPaid`
  * gets the block of each payment that succeeded.
  */
 export class StoredZenonPayments {
   #client;
   #folder;
+  #refunds;
   #limits;
   #onPaid;
   #turn = Promise.resolve();
@@ -63,10 +65,11 @@ export class StoredZenonPayments {
   #unwritten = new Map();
 
   constructor(client, {
-    folder = resolve('.runtime', 'payments'), limits, spending = join(folder, 'spending.sqlite'), onPaid = () => {},
+    folder = resolve('.runtime', 'payments'), limits, spending = join(folder, 'spending.sqlite'), refunds = folder, onPaid = () => {},
   } = {}) {
     this.#client = client;
     this.#folder = folder;
+    this.#refunds = refunds;
     this.#onPaid = onPaid;
     if (limits !== undefined) this.#limits = new SpendingLimits(limits, spending);
     const capabilities = Object.getOwnPropertyDescriptor(client, 'paymentCapabilities');
@@ -117,7 +120,7 @@ export class StoredZenonPayments {
   }
 
   /** The seller has sent the money back, and the wallet has received it. */
-  #wentBack({ payload: { transaction: { hash } } }) { return readRefunds(this.#folder).has(hash); }
+  #wentBack({ payload: { transaction: { hash } } }) { return readRefunds(this.#refunds).has(hash); }
 
   /** True while the account cannot sign, because another payment is on its way or a program has its turn. */
   isBusy() { return existsSync(join(this.#folder, 'turn')) || this.#hasPaymentOnItsWay(); }

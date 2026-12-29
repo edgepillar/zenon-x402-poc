@@ -48,8 +48,9 @@ interface Server {
 /** The payments that a shop has given to its facilitator. */
 export interface SentPayments {
   has(payment: string): boolean;
-  note(payment: string): boolean;
-  forget(payment: string): void;
+  begin(payment: string): void;
+  keep(payment: string): void;
+  drop(payment: string): void;
 }
 
 /**

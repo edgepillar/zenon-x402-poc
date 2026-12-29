@@ -13,7 +13,7 @@ import { computeBlockHash } from './zenon-payment.js';
 import { PUBLIC_TESTNET_EPOCHS } from './zenon/operator-trusted-testnet-profile.js';
 
 const WAIT_MS = 90_000; // A facilitator waits up to a minute for its node.
-const EMPTY = '0'.repeat(64);
+const MAX_PAGES = 50; // Of the list of tools. Some servers never end it.
 /** A facilitator says one of these only after it has asked its node about the account. */
 const REFUSED = ['insufficient_funds', 'invalid_exact_zenon_plasma', 'invalid_exact_zenon_chain_state'];
 /** The server of `npm run server` says these also when its node is away. */
@@ -126,6 +126,17 @@ function openTool(address, { tool, input, fetch }) {
     if (answer?.result === undefined) throw new Problem(`The MCP server gives no result${answer?.error === undefined ? '' : `: ${answer.error.message}`}`);
     return answer.result;
   }
+  /** The names of all tools. A server with many of them gives the list in pages. */
+  async function listTools() {
+    const names = new Set();
+    for (let page = 0, cursor; page < MAX_PAGES; page += 1) {
+      const { tools, nextCursor } = await send('tools/list', cursor === undefined ? undefined : { cursor });
+      for (const { name } of tools) names.add(name);
+      if (nextCursor == null || names.has(tool)) break;
+      cursor = nextCursor;
+    }
+    return names;
+  }
   const call = _meta => send('tools/call', { name: tool, arguments: input, ..._meta === undefined ? {} : { _meta } });
   /** The offer in a result. Some servers have it only as text. */
   function offerIn({ structuredContent, content }) {
@@ -138,8 +149,8 @@ function openTool(address, { tool, input, fetch }) {
     async readOffer() {
       await send('initialize', { protocolVersion: VERSION, capabilities: {}, clientInfo: { name: 'check-shop', version: '1.0.0' } });
       await send('notifications/initialized');
-      const { tools } = await send('tools/list'), names = tools.map(({ name }) => name);
-      if (!names.includes(tool)) throw new Problem(`The server has no tool "${tool}". It has: ${names.join(', ')}`);
+      const names = await listTools();
+      if (!names.has(tool)) throw new Problem(`The server has no tool "${tool}". It has: ${[...names].join(', ')}`);
       const result = await call(), offer = offerIn(result);
       if (offer !== null) return offer;
       if (result.isError !== true) throw new Problem('The server gives this tool away without a payment');

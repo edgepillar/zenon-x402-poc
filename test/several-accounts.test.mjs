@@ -10,6 +10,7 @@ import * as sdk from 'znn-typescript-sdk';
 import { COINS } from '../src/amounts.js';
 import { startPracticeNetwork } from '../src/practice-network.js';
 import { readPurchases } from '../src/purchases.js';
+import { keepRefund } from '../src/refunds.js';
 import { createZenonFacilitator } from '../src/zenon-facilitator.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
@@ -42,6 +43,27 @@ test('three accounts pay at the same time, and the fourth payment waits', option
   assert.deepEqual(readPurchases(folder).map(({ outcome, url }) => [outcome, url.at(-1)]).sort(), ['a', 'b', 'c', 'd'].map(name => ['paid', name]));
   assert.deepEqual(readdirSync(folder).filter(name => name.startsWith('account-')).sort(), ['account-1', 'account-2']);
   assert.equal(existsSync(join(folder, 'account-1', 'spending.sqlite')), false);
+});
+
+test('money that came back frees the address, whichever account has paid', options, async t => {
+  const shop = await openShop(t), { settle, directory } = shop, wallet = openAccounts(shop), folder = join(directory, 'several');
+  const payments = await Promise.all(['a', 'b', 'c'].map(name => wallet.createPaymentPayload(offerFor(name))));
+  // The network has all of them, and the wallet hears of none.
+  for (const payment of payments) {
+    assert.equal((await settle(payment)).success, true);
+    await wallet.finish(payment);
+  }
+  const dearer = ({ resource }) => ({ ...offerFor(), resource, accepts: [{ ...offerFor().accepts[0], amount: '2' }] });
+  for (const payment of payments) {
+    await assert.rejects(wallet.createPaymentPayload(dearer(payment)), /^Error: The offer has changed since the payment in /);
+    // The command for wallets notes this for all accounts in one place.
+    keepRefund(folder, payment.payload.transaction.hash, 'a'.repeat(64));
+    assert.equal(await wallet.paidBefore(dearer(payment)), null);
+    const next = await wallet.createPaymentPayload(dearer(payment));
+    assert.equal(next.accepted.amount, '2');
+    await wallet.finish(next, await settle(next));
+  }
+  assert.deepEqual(readPurchases(folder).map(({ outcome, isOwed, refund }) => [outcome, isOwed, refund !== undefined]).sort(), [...Array(3).fill(['paid', undefined, false]), ...Array(3).fill(['paid', undefined, true])]);
 });
 
 test('a payment without an outcome is used again after a restart, whichever account made it', options, async t => {

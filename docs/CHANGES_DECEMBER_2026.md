@@ -862,3 +862,8 @@ little and sends the same payment again. Before, the program got the status 429 
 **A buyer sees what a seller owes.** The list of purchases said `paid`, also if the work of the seller had failed or the reply had broken off. It now
 [says so](OFFICIAL_X402_CLIENT.md#what-your-program-has-bought) and has the sum of these payments. `readPurchases()` has `isOwed` for them, until the reply
 arrives or the money comes back.
+
+**Four faults that a second look at these changes found.** Each has a test now. Money that came back frees the address in a wallet with several accounts
+too, whichever account had paid. Before, only the first account noticed it. A request that ends does not wait until the wallet has looked for an earlier
+payment. If two copies of a shop get the same payment at the same moment, the refusal in one of them does not remove what the other one has noted for
+[`acceptOldPrices`](OFFICIAL_X402_SERVER.md#changing-prices). And the check for sellers finds the tool of an MCP server that gives its list in pages.
