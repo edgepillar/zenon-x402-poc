@@ -263,6 +263,13 @@ Agents then buy at your address:
 node --env-file=network.env agent.mjs https://shop.example/mcp
 ```
 
+- **Mistakes.** This looks at your tool as an agent does, without coins, and says what would keep one from paying. Behind the name of the tool
+  are arguments that it takes:
+
+  ```sh
+  node node_modules/zenon-x402-poc/examples/check-shop.mjs https://shop.example/mcp report '{"about":"Zenon"}'
+  ```
+
 - **The address.** A payment names it, together with the tool. If all servers used `mcp://tool/report`, a dishonest one could
   pass on your offer and collect your report with the payment of its own visitor. The agent and the proxy
   above refuse such an offer.

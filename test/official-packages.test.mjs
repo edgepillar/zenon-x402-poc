@@ -380,6 +380,15 @@ test('agents buy a tool from a server far away', options, async t => {
     return running;
   };
   const running = await open();
+  // The seller looks at the tool first, without coins.
+  const check = (tool, ...input) => project.start('node_modules/zenon-x402-poc/examples/check-shop.mjs', { NODE_EXTRA_CA_CERTS: project.certPath }, address, tool, ...input);
+  assert.deepEqual(await check('report', '{"about":"Zenon"}').output(), [`Price: 0.001 ZNN, paid to ${PAYEE}`, 'Only buyers on the same network can pay here. It is not the public testnet of today, but for example a practice network']);
+  for (const [values, problem] of [[['news'], /^Problem: The server has no tool "news"\. It has: report$/], [['report'], /^Problem: The tool fails and does not ask for a payment\. If it needs arguments, give them as JSON: .*about/]]) {
+    const { lines, exit } = check(...values), [line] = await once(lines, 'line');
+    assert.match(line, problem);
+    assert.equal(await exit, 1);
+  }
+  assert.equal(project.node.published.length, 0);
   // This agent sends the same payment twice more, once for another report. Meanwhile the shop starts again.
   project.write('agent.mjs', agent.replace('await agent.connect(', `let paid;
     agent.onAfterPayment(({ paymentPayload }) => { paid = paymentPayload; });

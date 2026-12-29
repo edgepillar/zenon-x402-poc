@@ -848,3 +848,6 @@ that one.
 **The official client also sends a payment for an earlier price.** It can only pay for the offer of now. With
 [`onlyOwnOffers(fetch, wallet)`](OFFICIAL_X402_CLIENT.md#with-the-official-x402-client) around its `fetch`, a payment that the network has already goes to
 the seller first, as with `createZenonFetch`.
+
+**The check for sellers also takes MCP tools.** Agents pay only if the offer of a tool names its server. A seller who had written another address into the
+program heard nothing of it. [`check-shop.mjs`](PAID_MCP_TOOLS.md#sell-it-from-your-server) now looks at a tool as an agent does.

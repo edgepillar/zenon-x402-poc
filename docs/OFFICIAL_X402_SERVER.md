@@ -460,7 +460,8 @@ It needs no wallet and no coins. At the end, it sends one payment from a new acc
 to ask its Zenon node first, so both of them work. Nothing reaches the network or your list of sales. For another method than GET, write it
 behind the address. The exit status is 1 if there is a problem, so a program can watch your shop with it.
 
-The shop can be in any language. This cannot see whether your shop keeps its replies, or what it delivers.
+The shop can be in any language. [For a tool of an MCP server](PAID_MCP_TOOLS.md#sell-it-from-your-server), write its name behind the address.
+This cannot see whether your shop keeps its replies, or what it delivers.
 The simple server of `npm run server` does not tell a buyer whether its node answers, and then this says so.
 
 ## What you have sold

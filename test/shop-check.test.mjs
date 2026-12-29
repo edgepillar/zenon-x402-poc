@@ -101,3 +101,54 @@ test('the seller hears what happens with a payment', async () => {
   assert.deepEqual(await check(offer, async () => reply(402, { 'PAYMENT-REQUIRED': encodeB64Json({ ...offer, error: 'insufficient_funds' }) })), []);
   assert.match((await check(offer, async () => reply(402))).join('\n'), /^The shop cannot check a payment\. .* It does not say why$/);
 });
+
+const SERVER = 'https://shop.example/mcp', OWN = `${SERVER}/report`;
+/** An MCP server with one tool. `call` gives the result of a call, with or without a payment. */
+function toolShop(call, { asStream = false, session, url = SERVER } = {}) {
+  const methods = [];
+  const fetch = async (address, { method, headers, body }) => {
+    const { id, method: name, params } = JSON.parse(body);
+    assert.deepEqual([address, method], [SERVER, 'POST']);
+    methods.push(name);
+    if (session !== undefined && name !== 'initialize') assert.equal(headers['Mcp-Session-Id'], session);
+    if (id === undefined) return reply(202, {}, url);
+    const results = { initialize: () => ({}), 'tools/list': () => ({ tools: [{ name: 'report' }, { name: 'news' }] }), 'tools/call': () => call(params._meta?.['x402/payment'], params) };
+    const result = results[name](), text = JSON.stringify({ jsonrpc: '2.0', id, ...result instanceof Error ? { error: { message: result.message } } : { result } });
+    const content = asStream ? `event: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress"}\n\nevent: message\ndata: ${text}\n\n` : text;
+    return reply(200, { 'Content-Type': asStream ? 'text/event-stream' : 'application/json', ...session === undefined ? {} : { 'Mcp-Session-Id': session } }, url, content);
+  };
+  return { fetch, methods };
+}
+const toolOffer = { ...offerFor(), resource: { url: OWN } }, refused = (offer, error) => ({ isError: true, structuredContent: { ...offer, error }, content: [] });
+const look = async (call, options, tool = 'report') => {
+  const { fetch, methods } = toolShop(call, options), { problems } = await checkShop(SERVER, { tool, input: { about: 'Zenon' }, fetch });
+  return [problems.join('\n'), methods.length];
+};
+
+test('the seller of an MCP tool hears the same', async () => {
+  const good = payment => refused(toolOffer, payment === undefined ? 'Payment required' : 'Payment settlement failed: insufficient_funds');
+  for (const options of [{}, { asStream: true }, { session: 'a-session' }]) assert.deepEqual(await look(good, options), ['', 5]);
+  // The tool gets the arguments, and some servers have the offer only as text.
+  const text = (payment, { arguments: input }) => {
+    assert.deepEqual(input, { about: 'Zenon' });
+    return { isError: true, content: [{ type: 'text', text: JSON.stringify(good(payment).structuredContent) }] };
+  };
+  assert.deepEqual(await look(text), ['', 5]);
+
+  for (const [call, problem, tool] of [
+    [good, /^The server has no tool "weather"\. It has: report, news$/, 'weather'],
+    [() => refused({ ...toolOffer, resource: { url: 'mcp://tool/report' } }), /^The offer is for mcp:\/\/tool\/report\. Agents pay only if it names this server and its tool: https:\/\/shop\.example\/mcp\/report$/],
+    [() => refused({ ...withOffer({ amount: '0.001' }), resource: { url: OWN } }), /^The price "0\.001" is no whole number/],
+    [() => ({ content: [{ type: 'text', text: 'All about Zenon' }] }), /^The server gives this tool away without a payment$/],
+    [() => ({ isError: true, content: [{ type: 'text', text: 'about is missing' }] }), /^The tool fails and does not ask for a payment\. If it needs arguments, give them as JSON: about is missing$/],
+    [() => new Error('Unknown method'), /^The MCP server gives no result: Unknown method$/],
+    [payment => (payment === undefined ? good() : { content: [] }), /^The shop has delivered for a payment that is worth nothing/],
+    [payment => refused(toolOffer, payment && 'Payment settlement failed: unexpected_settle_error'), /^The shop cannot check a payment\. Look at its log and at the one of its facilitator: unexpected_settle_error$/],
+    [payment => refused(toolOffer, payment && 'No matching payment requirements found'), /^The shop cannot check a payment\. .*: No matching payment requirements found$/],
+  ]) assert.match((await look(call, {}, tool))[0], problem);
+  assert.match((await look(good, { url: 'https://other.example/mcp' }))[0], /^https:\/\/shop\.example sends this request on to https:\/\/other\.example\/mcp\./);
+  // The address of a page, or of a server that wants a login.
+  for (const [answer, problem] of [
+    [reply(405, {}, SERVER), /^This is no address of an MCP server, or it fails\. It answers with the status 405$/], [reply(200, { 'Content-Type': 'text/html' }, SERVER, '<p>A page'), /^The MCP server gives no result$/],
+  ]) assert.match((await checkShop(SERVER, { tool: 'report', fetch: async () => answer })).problems.join('\n'), problem);
+});
