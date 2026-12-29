@@ -70,12 +70,20 @@ function isFirst(path) {
   } finally { closeSync(file); }
 }
 
+const isOverdue = (path, silentMs) => ageOf(path) > silentMs || isAbandoned(path);
+
+/** True while another program has the turn. */
+export function isTaken(path, silentMs = SILENT_MS) {
+  const owner = ownerOf(path);
+  return owner !== undefined && owner !== OWNER && !isOverdue(path, silentMs);
+}
+
 /**
  * Tries once to get the turn, which is the file `path`. Nobody has it, or its program has ended, or it has said
  * nothing for `silentMs`, for example on another computer.
  */
 export function tryTurn(path, silentMs = SILENT_MS) {
-  const isOver = () => ageOf(path) > silentMs || isAbandoned(path);
+  const isOver = () => isOverdue(path, silentMs);
   if (isFirst(path)) return true;
   if (!isOver()) return false;
   // Several programs can see that at the same moment. Only one of them may remove the file. The others
@@ -92,17 +100,29 @@ export function tryTurn(path, silentMs = SILENT_MS) {
 /** Gives the turn back. If this program was silent for too long, another one has it already. */
 export function endTurn(path) { if (ownerOf(path) === OWNER) removeFile(path); }
 
+/** Like `tryTurn`, but a program that has the turn already keeps it. */
+export const keepTurn = (path, silentMs) => tryTurn(path, silentMs) || ownerOf(path) === OWNER;
+
 /**
- * Does `work` while no other program does it for the file `path`, which exists only meanwhile. The program
- * touches it again and again. So another computer or container can also see that it has stopped.
+ * Touches the file again and again, for `ms` at most. So another computer or container can also see that this program still
+ * works. Returns a function that ends this.
  */
+export function showLife(path, ms = Infinity) {
+  const from = performance.now(), end = () => clearInterval(beat), touch = () => {
+    if (performance.now() - from > ms) return end();
+    try { if (ownerOf(path) === OWNER) utimesSync(path, new Date(), new Date()); } catch { /* Somebody has removed it. */ }
+  };
+  const beat = setInterval(touch, BEAT_MS).unref();
+  touch();
+  return end;
+}
+
+/** Does `work` while no other program does it for the file `path`, which exists only meanwhile. */
 export async function inTurn(path, work) {
   while (!tryTurn(path)) await sleep(PAUSE_MS);
-  const beat = setInterval(() => {
-    try { utimesSync(path, new Date(), new Date()); } catch { /* Somebody has removed it. */ }
-  }, BEAT_MS).unref();
+  const end = showLife(path);
   try { return await work(); } finally {
-    clearInterval(beat);
+    end();
     endTurn(path);
   }
 }

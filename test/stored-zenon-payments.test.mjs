@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -419,6 +419,36 @@ test('a seller who works for a long time after the payment does not hold the oth
   await payments.finish(first, { success: true });
   await payments.finish(await same, { success: true });
   assert.equal(wallet.signed, 4);
+});
+
+test('a payment that another program uses is not for the next request, until that program has gone', async t => {
+  const folder = createFolder(t), wallet = createWallet(), payments = new StoredZenonPayments(wallet, { folder }), pay = () => payments.createPaymentPayload(challengeOf(offer('1')));
+  const first = await pay(), file = payments.unfinished(first), mark = `${file}.use`, longAgo = new Date(Date.now() - 100_000);
+  assert.equal(existsSync(mark), true);
+  // The seller needs more time. Only a request that says so goes on with its payment.
+  await payments.finish(first, { success: false, errorReason: 'settlement_pending' });
+  assert.equal(existsSync(mark), false);
+  payments.goesOn(first);
+  assert.equal(existsSync(mark), true);
+  await payments.finish(first);
+  assert.equal(existsSync(mark), false);
+
+  // A program on another computer uses it now, and says so again and again.
+  writeFileSync(mark, `1 not-${hostname()} 1 pid:[1]`);
+  utimesSync(file, longAgo, longAgo);
+  let next;
+  const waiting = pay().then(payment => { next = payment; });
+  await sleep(1_500);
+  assert.deepEqual([next, payments.isWaiting({ url }, offer('1')), await payments.paidBefore(challengeOf(offer('2')))], [undefined, false, null]);
+  // It has stopped. Its payment is good for the next request.
+  utimesSync(mark, longAgo, longAgo);
+  await waiting;
+  assert.deepEqual([next, wallet.signed], [first, 1]);
+  await payments.finish(first, { success: true });
+  assert.deepEqual(readdirSync(folder).filter(name => name.endsWith('.use')), []);
+  // This has ended, so nobody can go on with it.
+  payments.goesOn(first);
+  assert.equal(existsSync(mark), false);
 });
 
 test('the wallet waits for a momentum when something else has used the account', async t => {

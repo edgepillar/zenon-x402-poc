@@ -8,7 +8,7 @@ import { findPaid, isPaid, keepPurchase } from './purchases.js';
 import { readRefunds } from './refunds.js';
 import { writeToDisk } from './saved-file.js';
 import { SpendingLimits } from './spending-limits.js';
-import { ageOf, endTurn, tryTurn } from './turn-file.js';
+import { ageOf, endTurn, isTaken, keepTurn, showLife, tryTurn } from './turn-file.js';
 import { isUndecided } from './undecided-reasons.js';
 
 // The seller has the money and gives nothing more for it, for example because its reply got lost.
@@ -22,6 +22,8 @@ const NODE_MS = 20_000; // For a node that does not answer.
 const PAUSE_MS = 500;
 // Two momentums. If a payment has no outcome after this time, its seller may still work, although the network has it.
 const SLOW_MS = 20_000, LOOK_MS = 5_000;
+// A program touches the file for a payment that it uses every five seconds. A request that says that it goes on can take so long.
+const SILENT_MS = 20_000, REQUEST_MS = 10 * 60_000;
 
 /** The payment in a file, or null. A program that stopped while it wrote the file has left an incomplete one. */
 function readPayment(path) {
@@ -98,7 +100,32 @@ export class StoredZenonPayments {
     return own !== undefined && own.genesisMomentumHash !== accepted.extra.zenonChain.genesisMomentumHash;
   }
 
-  #isInUse(path) { return performance.now() - (this.#inUse.get(path) ?? -Infinity) < WAIT_MS; }
+  /** A request of this program, or of another one that shares the folder, still runs with the payment in this file. */
+  #isInUse(path) { return performance.now() < (this.#inUse.get(path)?.until ?? -Infinity) || isTaken(`${path}.use`, SILENT_MS); }
+
+  /** Marks the payment in this file as in use. Returns false if another program was faster. */
+  #use(path, ms = WAIT_MS) {
+    const mark = `${path}.use`;
+    try { if (!keepTurn(mark, SILENT_MS)) return false; } catch { /* The disk is full. The payment is still good. */ }
+    this.#inUse.get(path)?.end();
+    this.#inUse.set(path, { until: performance.now() + ms, end: showLife(mark, ms) });
+    return true;
+  }
+
+  #letGo(path) {
+    this.#inUse.get(path)?.end();
+    this.#inUse.delete(path);
+    endTurn(`${path}.use`);
+  }
+
+  /**
+   * The request with this payment goes on, for example with another try after `finish`. Without this, the wallet takes it for
+   * ended after `finish`, or after ninety seconds, and the next request for the address uses the payment.
+   */
+  goesOn(payment) {
+    const path = this.unfinished(payment);
+    if (path !== null) this.#use(path, REQUEST_MS);
+  }
 
   /** True if an earlier request for this resource has ended, and its payment is still good for the next one. */
   isWaiting(resource, offer) {
@@ -116,9 +143,9 @@ export class StoredZenonPayments {
       if (stored === null || this.#isInUse(path) || this.#isElsewhere(stored) || this.#wentBack(stored)) continue;
       const { intentDigest, salt } = stored.payload;
       if (accepts.some(now => intentDigest === paymentIntentDigest({ x402Version, resource }, now, salt))) return null;
-      this.#inUse.set(path, performance.now());
-      if (await this.#placeOf(stored) === 'published') return stored;
-      this.#inUse.delete(path);
+      if (!this.#use(path)) continue;
+      if (await this.#placeOf(stored) === 'published' && this.unfinished(stored) !== null) return stored;
+      this.#letGo(path);
     }
     return null;
   }
@@ -149,12 +176,11 @@ export class StoredZenonPayments {
   async createPaymentPayload(paymentRequired, accepted = paymentRequired.accepts[0]) {
     await this.#writeOutcomes();
     const { path, stored } = this.#find(paymentRequired.resource, accepted);
-    if (stored !== null && !this.#isInUse(path)) {
+    if (stored !== null && !this.#isInUse(path) && this.#use(path)) {
       // An earlier request has ended without an outcome. Its payment is still good.
-      this.#inUse.set(path, performance.now());
       let payment = null;
       try { payment = await this.#keptFor(paymentRequired, accepted); }
-      finally { if (payment === null) this.#inUse.delete(path); }
+      finally { if (payment === null) this.#letGo(path); }
       if (payment !== null) return payment;
     }
     const turn = this.#turn.then(() => this.#create(paymentRequired, accepted));
@@ -206,9 +232,11 @@ export class StoredZenonPayments {
       const turn = await this.#takeTurn(path);
       try {
         const payment = await this.#keptFor(paymentRequired, accepted) ?? await this.#sign(path, paymentRequired, accepted);
-        this.#inUse.set(path, performance.now());
+        // The signature can have taken a while.
+        this.#use(path);
         return payment;
       } catch (error) {
+        this.#letGo(path);
         failedAt ??= performance.now();
         // Something else has used the wallet, for example an app. Its block needs a momentum first. Or the
         // node did not answer, or its price for Plasma has just risen. No payment has left this program, so
@@ -222,12 +250,12 @@ export class StoredZenonPayments {
   }
 
   /**
-   * Waits until no other payment needs the account. Only the program that has created the file
+   * Waits until no other payment needs the account and nobody uses the one for this address, and marks that as in use. Only the program that has created the file
    * `turn` may look at the payments and sign. Whoever has not finished after a while has stopped,
    * also on another computer or in another container.
    */
   async #takeTurn(path) {
-    const turn = join(this.#folder, 'turn'), isFree = () => !this.#isInUse(path) && !this.#hasPaymentOnItsWay();
+    const turn = join(this.#folder, 'turn'), isFree = () => !this.#isInUse(path) && !this.#hasPaymentOnItsWay() && this.#use(path);
     for (let lookedAt = -Infinity; ;) {
       await this.#writeOutcomes();
       if (tryTurn(turn, WAIT_MS)) {
@@ -308,7 +336,7 @@ export class StoredZenonPayments {
       await this.#writeOutcomes().catch(error => process.emitWarning(`The wallet will note the payment in ${path} later: ${error.message}`));
       if (receipt.success === true) this.#onPaid(payment.payload.transaction);
       if (receipt.success === true && isUndelivered) this.reopen(payment);
-    } finally { this.#inUse.delete(path); }
+    } finally { this.#letGo(path); }
   }
 
   /**

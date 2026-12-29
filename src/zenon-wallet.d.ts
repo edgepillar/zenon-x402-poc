@@ -28,6 +28,11 @@ export interface ZenonWallet {
    * seller can still deliver for it. Call `finish` after its request. Null if there is none.
    */
   paidBefore(paymentRequired: PaymentRequired): Promise<PaymentPayload | null>;
+  /**
+   * The request with this payment goes on, for up to ten minutes, for example with another try after `finish`. Without this, the wallet takes it
+   * for ended after `finish`, or after ninety seconds, and the next request for the address uses the payment.
+   */
+  goesOn(payment: PaymentPayload): void;
   /** The file of a payment that has no outcome yet, or null. */
   unfinished(payment: PaymentPayload): string | null;
   /** Another block of the account has taken the place of the payment, so it never costs anything. */

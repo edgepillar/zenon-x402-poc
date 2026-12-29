@@ -71,6 +71,8 @@ export class SeveralAccounts {
 
   #of({ payload: { transaction: { address } } }) { return this.#ofPayer.get(address).payments; }
 
+  goesOn(payment) { this.#of(payment).goesOn(payment); }
+
   isReplaced(payment) { return this.#of(payment).isReplaced(payment); }
 
   unfinished(payment) { return this.#of(payment).unfinished(payment); }

@@ -882,3 +882,8 @@ which you have given a name can still wait after a restart, because another one 
 **A slow seller does not hold up the other purchases.** An account signs its next payment when the one before has an outcome. If a seller had the money and
 worked for a long time for its reply, the wallet could not pay anybody else for up to ninety seconds, and neither could a program that had stopped after a
 payment and started again. After twenty seconds, the wallet now asks its node whether the network has that payment, and goes on if it does.
+
+**Two programs can ask for different things at the same address.** A wallet knows a payment by its address. If a program was still waiting for its reply, and
+another one with the same wallet asked for something else at the same address, as the sessions of an agent do with a service for AI, the second one took
+the payment of the first for one that nobody needs any more. The seller then answered one of them with 409. A payment now has a file next to it as long as a
+request uses it, and the other program waits and pays for itself. If the first program ends in the middle, the next one goes on with its payment at once.
