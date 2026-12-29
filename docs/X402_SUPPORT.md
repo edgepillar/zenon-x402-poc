@@ -30,6 +30,8 @@ worked on the network before, [three days earlier](evidence/public-testnet-2026-
 | Replies that come in parts, such as the text of an AI model | [Yes](OFFICIAL_X402_SERVER.md#replies-in-parts) | Test |
 | Prices that depend on the request or follow a rate | Yes, in [JavaScript](OFFICIAL_X402_SERVER.md#changing-prices), [Python](PYTHON_X402_SERVER.md#changing-prices) and [Go](GO_X402_SERVER.md#changing-prices) | Test |
 | Payments of one wallet at the same time | [Yes](OFFICIAL_X402_CLIENT.md#pay-at-the-same-time), with several accounts | Test |
+| Payments for an earlier price | [Yes](OFFICIAL_X402_SERVER.md#changing-prices), if the shop has sent them to the network before | Test |
+| A check of a shop or an MCP tool | Not a part of x402. [One command](OFFICIAL_X402_SERVER.md#check-your-shop) needs no coins | Test |
 | Refunds | Not a part of x402. [One command](OFFICIAL_X402_SERVER.md#give-money-back) sends a payment back | Test |
 | Your own facilitator | [Yes](OFFICIAL_X402_SERVER.md#the-facilitator), in the shop or as a program of its own | Test, paid ([in the shop](evidence/public-testnet-2026-12-26.json#L277), [on its own](evidence/public-testnet-2026-12-26.json#L959)) |
 | Other tokens of the network, also with 18 decimals | [Yes](OFFICIAL_X402_SERVER.md#settings) | Test |
