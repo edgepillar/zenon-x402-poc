@@ -137,6 +137,7 @@ import { Message } from '@a2a-js/sdk';
 import { ClientFactory, ServiceParameters, withA2AExtensions } from '@a2a-js/sdk/client';
 import { x402Client } from '@x402/core/client';
 import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
+import { readPurchases } from 'zenon-x402-poc/purchases';
 import { openZenonWallet } from 'zenon-x402-poc/wallet';
 
 const AGENT = 'https://agent.example';
@@ -152,19 +153,24 @@ const say = (text, { id: taskId, contextId } = {}, metadata) => seller.sendMessa
   message: Message.fromJSON({ messageId: randomUUID(), taskId, contextId, role: 'ROLE_USER', parts: [{ text }], metadata }),
 }, { serviceParameters });
 
-let task = await say('Zenon');
-const offer = task.status.message.metadata['x402.payment.required'];
-// Otherwise this agent could use the payment to get something from another seller.
-if (new URL(offer.resource.url).origin !== new URL(AGENT).origin) throw new Error(`The offer is for ${offer.resource.url}`);
-const payment = await payer.createPaymentPayload(offer);
+// A payment names its task. If this program has stopped after one, it goes on with that task and does not pay again.
+const tasks = `${AGENT}/tasks/`;
+const open = readPurchases().find(({ outcome, url, refund }) => outcome === 'open' && url.startsWith(tasks) && refund === undefined);
+let task = open === undefined ? await say('Zenon') : await seller.getTask({ id: open.url.slice(tasks.length) });
+let answer = task.status.message?.metadata ?? {}, payment = task.history.map(({ metadata }) => metadata?.['x402.payment.payload']).findLast(Boolean);
 
-let answer;
-for (let tries = 1; ; tries += 1) {
-  task = await say('Here is the payment.', task, { 'x402.payment.status': 'payment-submitted', 'x402.payment.payload': payment });
-  answer = task.status.message.metadata ?? {};
-  // The network needs more time, or the work of the seller has failed. The same payment is good for both.
-  if (!['settlement_pending', 'work_failed'].includes(answer['x402.payment.required']?.error) || tries === 100) break;
-  await sleep(3_000);
+const offer = answer['x402.payment.required'];
+if (offer !== undefined) {
+  // Otherwise this agent could use the payment to get something from another seller.
+  if (new URL(offer.resource.url).origin !== new URL(AGENT).origin) throw new Error(`The offer is for ${offer.resource.url}`);
+  payment = await payer.createPaymentPayload(offer);
+  for (let tries = 1; ; tries += 1) {
+    task = await say('Here is the payment.', task, { 'x402.payment.status': 'payment-submitted', 'x402.payment.payload': payment });
+    answer = task.status.message?.metadata ?? {};
+    // The network needs more time, or the work of the seller has failed. The same payment is good for both.
+    if (!['settlement_pending', 'work_failed'].includes(answer['x402.payment.required']?.error) || tries === 100) break;
+    await sleep(3_000);
+  }
 }
 const [receipt] = answer['x402.payment.receipts'] ?? [];
 await wallet.finish(payment, receipt);
@@ -173,8 +179,9 @@ console.log(answer['x402.payment.status'], task.artifacts[0].parts[0].content.va
 ```
 
 The wallet and its limits are those of the [page for buyers](OFFICIAL_X402_CLIENT.md). The words of
-a test wallet belong into `ZENON_MNEMONIC`. If the connection breaks after the payment, ask for the
-same task again with `seller.getTask({ id })`. The report is in it.
+a test wallet belong into `ZENON_MNEMONIC`. If the connection breaks after the payment, or this program stops, start it again. It asks
+for the same task, and the report may be in it already. If the seller has forgotten the task, it stops with the error of the seller, and
+never pays twice. When the seller has sent the money back and your wallet has received it, the next start begins a new task.
 
 ```sh
 node --env-file=network.env buyer.mjs
