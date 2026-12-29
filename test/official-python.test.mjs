@@ -149,7 +149,14 @@ for (const [index, [name, [, , ...command]]] of Object.entries(SHOPS).entries())
   writeFileSync(join(folder, 'replies.py'), replies);
   // The reply is another one each time, so that a repeated one shows. The page says what is different with FastAPI.
   const forThis = name === 'Flask' ? route + programs.at(-1) : route.replace('from flask import request', 'from fastapi import Request').replace('def report():', 'def report(request: Request):');
-  writeFileSync(join(folder, 'shop.py'), head + forThis.replace('{"report": "..."}', '{"report": "...", "id": __import__("uuid").uuid4().hex}'));
+  const known = /"price": \{.*?\}/, [ofPage] = /^"price": replies\.price\(.*\)/.exec(programs.find(program => program.startsWith('"price": replies.price(')));
+  assert.match(head, known);
+  // The page says that `replies` has to stand above the routes then.
+  const write = price => writeFileSync(join(folder, 'shop.py'), [
+    'from replies import PaidReplies', 'replies = PaidReplies("replies.sqlite")', head.replace(known, ofPage.replace('200000', price)),
+    forThis.replace('{"report": "..."}', '{"report": "...", "id": __import__("uuid").uuid4().hex}'),
+  ].join('\n'));
+  write(PRICE);
   const start = () => {
     const shop = spawn(PYTHON, ['-m', ...command, '--port', PORT], { cwd: folder, stdio: 'inherit' });
     t.after(() => shop.kill());
@@ -160,8 +167,11 @@ for (const [index, [name, [, , ...command]]] of Object.entries(SHOPS).entries())
   await repeat();
   shop.kill();
   await once(shop, 'exit');
+  // The payment of before is still good, and the next one costs what the shop asks now.
+  write('200000');
   start();
   await lab.waitUntil(() => repeat().then(() => true, () => false));
+  await buyReport(lab, url, '200000', { keepsReplies: true });
 });
 
 test('a FastAPI shop sends each part of a reply at once', {
@@ -266,7 +276,10 @@ def ${path.slice(1)}(${keepsReplies && name === 'FastAPI' ? 'request: Request' :
   const [keeping, start] = ['class PaidReplies', 'replies = PaidReplies('].map(text => programs.find(program => program.includes(text)));
   writeFileSync(join(folder, 'replies.py'), keeping);
   const opening = keepsReplies ? start.split('@app.get')[0].replace('from flask import request', name === 'Flask' ? 'from flask import request' : 'from fastapi import Request') : '';
-  writeFileSync(join(folder, 'shop.py'), programs[index + 1].replace(route, routes) + opening + handlers.join(''));
+  // Such a shop also takes payments for the price of then. That must be no way to a cheaper price.
+  const priced = keepsReplies ? routes.replaceAll(/"price": (\{.*?\})/g, '"price": replies.price($1)') : routes;
+  assert.equal(priced.split('replies.price(').length, keepsReplies ? paths.length + 1 : 1);
+  writeFileSync(join(folder, 'shop.py'), `${keepsReplies ? 'from replies import PaidReplies\nreplies = PaidReplies("replies.sqlite")\n' : ''}${programs[index + 1].replace(route, priced)}${opening}${handlers.join('')}`);
   const shop = spawn(PYTHON, ['-m', ...command, '--port', PORT, certificate, lab.certPath, key, lab.server.TLS_KEY_FILE], { cwd: folder, stdio: 'ignore' });
   t.after(() => shop.kill());
   const counts = await cheatShopAt(`https://127.0.0.1:${PORT}`, lab, { seed: randomInt(2 ** 31), steps: STEPS, keepsReplies });

@@ -256,6 +256,7 @@ A connection can break after somebody has paid. This file gives the same reply t
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"log"
 	"net/http"
@@ -264,10 +265,37 @@ import (
 	"regexp"
 	"strings"
 
+	x402 "github.com/x402-foundation/x402/go/v2"
+	x402http "github.com/x402-foundation/x402/go/v2/http"
 	"github.com/x402-foundation/x402/go/v2/types"
 )
 
 var hash = regexp.MustCompile("^[0-9a-f]{64}$")
+
+// paymentIn reads the header PAYMENT-SIGNATURE. The id is the hash of the payment, or empty if it is none on Zenon.
+func paymentIn(header string) (payment *types.PaymentPayload, id string, err error) {
+	content, _ := base64.StdEncoding.DecodeString(header)
+	if payment, err = types.ToPaymentPayload(content); err == nil && strings.HasPrefix(payment.Accepted.Network, "zenon:") {
+		transaction, _ := payment.Payload["transaction"].(map[string]any)
+		id, _ = transaction["hash"].(string)
+	}
+	return
+}
+
+// PriceOf is the price of a route with KeepReplies in the same folder. A payment that has bought here before is good for the price of then.
+func PriceOf(folder string, price x402.Price) x402http.DynamicPriceFunc {
+	return func(ctx context.Context, request x402http.HTTPRequestContext) (x402.Price, error) {
+		if payment, id, err := paymentIn(request.Adapter.GetHeader("PAYMENT-SIGNATURE")); err == nil && hash.MatchString(id) {
+			if _, err := os.Stat(filepath.Join(folder, id+".paid")); err == nil {
+				return x402.AssetAmount{Amount: payment.Accepted.Amount, Asset: payment.Accepted.Asset}, nil
+			}
+		}
+		if now, isFunction := price.(x402http.DynamicPriceFunc); isFunction {
+			return now(ctx, request)
+		}
+		return price, nil
+	}
+}
 
 // KeepReplies answers each payment with what work returns, and again with the same. The folder has a file for each. If work
 // fails, nothing is kept, and the same payment is good for another try.
@@ -281,8 +309,7 @@ func KeepReplies(folder string, work func(*http.Request) ([]byte, error)) http.H
 		log.Fatal("The replies need a folder that this program may write: ", err)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		content, _ := base64.StdEncoding.DecodeString(r.Header.Get("PAYMENT-SIGNATURE"))
-		payment, err := types.ToPaymentPayload(content)
+		payment, id, err := paymentIn(r.Header.Get("PAYMENT-SIGNATURE"))
 		if err != nil {
 			http.Error(w, "invalid_payment", http.StatusBadRequest)
 			return
@@ -298,13 +325,15 @@ func KeepReplies(folder string, work func(*http.Request) ([]byte, error)) http.H
 			w.Write(reply)
 			return
 		}
-		transaction, _ := payment.Payload["transaction"].(map[string]any)
-		id, _ := transaction["hash"].(string)
 		if !hash.MatchString(id) {
 			http.Error(w, "invalid_payment", http.StatusBadRequest)
 			return
 		}
 		file := filepath.Join(folder, id)
+		if err = keep(folder, file+".paid", nil); err != nil {
+			fail(w, "reply_not_kept", err)
+			return
+		}
 		reply, err := os.ReadFile(file)
 		if os.IsNotExist(err) {
 			if reply, err = work(r); err != nil {
@@ -465,8 +494,16 @@ In `main.go`, the route has `Accepts: oneCent("z1...")`. Start the rate before t
 	}
 ```
 
-If you change a price or a description, a buyer who has paid before that and got no reply cannot come back with this payment.
-[This list](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows it, so that you can give the money back.
+Somebody can have paid just before you change a price, and get no reply, because the connection broke or the work of your shop failed. Then
+the same payment fits none of your offers any more. If your shop [keeps its replies](#keep-your-replies), put the price of the route into
+`PriceOf`, with the same folder. It can also be a function:
+
+```go
+Price: PriceOf("replies", x402.AssetAmount{Amount: "200000", Asset: "zts1znnxxxxxxxxxxxxx9z4ulx"}),
+```
+
+A payment that has bought here before then counts for the price of then. Everybody else pays the price of now. If the shop stopped while a payment was on
+its way, it does not know it. [This list](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows such a payment, so that you can give the money back.
 
 ## A facilitator on another computer
 

@@ -837,4 +837,6 @@ payment is good for another try. If a seller does not do that, the buyer stops w
 payment only with its offers of now. So the buyer paid once more, or could never buy at this address again, and the list of the seller did not show the
 payment. Now [`acceptOldPrices`](OFFICIAL_X402_SERVER.md#changing-prices) lets a shop take a payment that it has sent to the network itself, and
 `createZenonFetch` sends it again. A payment that never reached the network has to fit the offers of now. A refund frees the wallet too, and
-[the list of what is not delivered](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows a payment that the shop has sent and never seen again.
+[the list of what is not delivered](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows a payment that the shop has sent and never seen again. The
+guides for [Python](PYTHON_X402_SERVER.md#changing-prices) and [Go](GO_X402_SERVER.md#changing-prices) have a function for the price of a route that does the
+same for a payment that has bought there before.

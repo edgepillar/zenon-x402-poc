@@ -73,13 +73,16 @@ function spell(payment, other, { roll, pick }) {
   return roll() < 0.1 ? `${header.slice(0, 40)} ${header.slice(40)}` : header;
 }
 
-/** Every delivered thing has a payment on the network, with the right price and for this thing. */
-export function assertAllPaid({ delivered, payments, prices, node, where }) {
+/**
+ * Every delivered thing has a payment on the network, with the right price and for this thing. If the prices change, `agreed` has
+ * the one of the moment at which the shop has sent a payment.
+ */
+export function assertAllPaid({ delivered, payments, prices, agreed, node, where }) {
   const blocks = new Map(node.published.map(block => [block.hash, block])), intended = new Map(payments.map(({ path, payment }) => [payment.payload.transaction.hash, path]));
   for (const { path, hash } of delivered) {
     const block = blocks.get(hash);
     assert(block !== undefined && node.isIncluded(block), `Nobody has paid for ${path}: ${where()}`);
-    assert.deepEqual([block.toAddress, block.amount, intended.get(hash)], [PAYEE, prices[path], path], where());
+    assert.deepEqual([block.toAddress, block.amount, intended.get(hash)], [PAYEE, agreed === undefined ? prices[path] : agreed.get(hash), path], where());
   }
 }
 
