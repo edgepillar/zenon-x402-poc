@@ -19,5 +19,7 @@ export function refuseSentOn(address: string | URL, reply: { url: string }): nev
  */
 export function onlyOwnOffers(fetch: typeof globalThis.fetch, wallet?: ZenonWallet): typeof globalThis.fetch;
 
+/** For the MCP client that an `x402MCPClient` gets. A paid call that ends without an answer leaves its payment for the next one. Returns the same client. */
+export function leaveUnanswered<McpClient extends { callTool(...values: any[]): Promise<unknown> }>(client: McpClient, wallet: ZenonWallet): McpClient;
 /** For `onAfterPayment` of the official MCP client: if a tool fails after its payment, the next call uses the same one, once. */
 export function onceMoreAfterFailure(wallet: ZenonWallet): (context: { paymentPayload: object; result: object; settleResponse?: object | null }) => void;
