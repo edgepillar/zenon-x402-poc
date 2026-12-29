@@ -3015,8 +3015,8 @@
     },
     {
       "path": "src/x402-official-selected-settlement-server.js",
-      "bytes": 18480,
-      "sha256": "bb3b1f4897f86a2deb709ad2da03d3e86fbad4880e7add1a8e3ab7d9180db0c0",
+      "bytes": 19540,
+      "sha256": "98bec97f220ebb5b6f1ab2259fedb48217a72111b61714681eb16ad61bf27c42",
       "format": "module"
     },
     {
@@ -3027,8 +3027,8 @@
     },
     {
       "path": "src/x402-selected-settlement-server-bridge.js",
-      "bytes": 41527,
-      "sha256": "1ea66bfa91ebda77ee50fe4ec34981583f457875314eb6c026f3f74b3aa8214f",
+      "bytes": 40756,
+      "sha256": "63f465f3b6b946c93950c61f4bcc7d7322bd8750fb7f462f7880b1b917711605",
       "format": "module"
     },
     {

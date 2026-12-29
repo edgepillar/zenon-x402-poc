@@ -56,6 +56,8 @@ const CONFIG = FREEZE(['requirement', 'resource', 'localFacilitator', 'validateC
  * bounded observer. No automatic retry, new verifier/first settlement, signing,
  * replacement, refreshed quote or consumed-authority reset is introduced.
  * The private SDK hook checks original tuple identity again on continuation.
+ * If the SDK asks twice about one pending settlement within an operation, the
+ * second question gets the first reply, and the bridge does not hear of it.
  * All application request/resume operations share one synchronous busy fence.
  *
  * HTTP instructions and settlement receipts are detached frozen DATA. Success
@@ -99,6 +101,7 @@ async function createSelectedServer(options, fundingPost, issuedBinding = null) 
   const ROUTE_CAPTURE = fundingPost ? captureOfficialFundingPostHttpsRoute : CAPTURE_HTTP_ROUTE;
   const REQUEST_CAPTURE = fundingPost ? captureOfficialFundingPostHttpsRequest : CAPTURE_HTTP_REQUEST;
   let bridge, http, fixed, resource, requestLimit, observerBudget, httpRoute;
+  let operation = null;
   try {
     const c = record(options, CONFIG);
     bounded(c.requirement); REQUIREMENT(c.requirement); fixed = snapshot(c.requirement);
@@ -114,7 +117,20 @@ async function createSelectedServer(options, fundingPost, issuedBinding = null) 
     bridge = CREATE_BRIDGE({ requirement: fixed, localFacilitator: c.localFacilitator,
       validateChallenge: c.validateChallenge, reconcilePendingSettlement: c.reconcilePendingSettlement,
       maxPendingReconciliations: c.maxPendingReconciliations, contextLimit: c.contextLimit });
-    const server = new CoreServer(bridge.facilitatorClient);
+    const client = bridge.facilitatorClient, SETTLE = client.settle;
+    const server = new CoreServer(FREEZE({ ...client, settle: FREEZE(async function settle(...args) {
+      // After a pending reply, SDK 2.35.0 asks once more at once, and 2.23.0 does not. Within one operation this is the
+      // same question, so it gets the same DATA. It never reaches the bridge, where it would be another observation.
+      const current = operation, known = current?.pending ?? null;
+      if (known !== null && args.length === 2 && args[0] === known.payload && args[1] === known.requirements) {
+        current.pending = null;
+        return known.answer;
+      }
+      const answer = await APPLY(SETTLE, client, args);
+      if (current !== null && answer.success === false && answer.errorReason === 'settlement_pending')
+        current.pending = { payload: args[0], requirements: args[1], answer };
+      return answer;
+    }) }));
     const originalScheme = bridge.schemeServer;
     const originalEnrich = originalScheme.enrichPaymentRequiredResponse;
     const scheme = issuedBinding === null ? originalScheme : FREEZE({ ...originalScheme,
@@ -138,7 +154,7 @@ async function createSelectedServer(options, fundingPost, issuedBinding = null) 
   const REQUEST_LIMIT = requestLimit, OBSERVER_BUDGET = observerBudget;
   const HTTP_ROUTE = httpRoute;
   http = null; bridge = null; fixed = null; resource = null; httpRoute = null;
-  let operation = null, requestCalls = 0, resumeAttempts = 0;
+  let requestCalls = 0, resumeAttempts = 0;
 
   function capture(context) {
     if (operation === null || IS_PROXY(context) || context === null || typeof context !== 'object'
@@ -168,7 +184,7 @@ async function createSelectedServer(options, fundingPost, issuedBinding = null) 
         if (arguments.length !== 0) fail('input_rejected');
         if (operation !== null) fail('busy');
       } catch (error) { return new NativePromise((resolve, reject) => { reject(error); }); }
-      operation = { mode: 'continuation', tuple: null }; resumeAttempts++;
+      operation = { mode: 'continuation', tuple: null, pending: null }; resumeAttempts++;
       const receipt = raw.resume();
       APPLY(NATIVE_THEN, receipt, [() => { operation = null; }, () => { operation = null; }]);
       return receipt; // Preserve the existing continuation's actual receipt.
@@ -187,7 +203,7 @@ async function createSelectedServer(options, fundingPost, issuedBinding = null) 
           fail('input_rejected');
       }
     } catch { fail('input_rejected'); }
-    operation = { mode: 'request', tuple: null }; requestCalls++;
+    operation = { mode: 'request', tuple: null, pending: null }; requestCalls++;
     try {
       const PAYMENT_HEADER = header; // The private adapter retains the original scalar.
       const adapter = FREEZE({
