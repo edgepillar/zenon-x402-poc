@@ -19,6 +19,8 @@ export interface Purchase {
   genesis: string;
   /** The hash of the block that brought the money back, if the wallet has noted one. */
   refund?: string;
+  /** The seller has the money, but the program has got no complete reply for it. Not there if the money came back. */
+  isOwed?: true;
 }
 
 /** What a wallet has paid for, the oldest first. `folder` is the one of the wallet, `.runtime/payments` by default. */

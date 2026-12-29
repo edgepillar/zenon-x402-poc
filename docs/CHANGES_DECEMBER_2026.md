@@ -858,3 +858,7 @@ A person there saw our sentence and then this error, and a script got another ex
 **A limit for every visitor.** The guide said that a public shop should limit the requests of each visitor, but not how. It has [a whole site for
 nginx](OFFICIAL_X402_SERVER.md#many-requests) now, and a test puts it in front of a shop. If such a limit stops a paid request, `createZenonFetch` waits a
 little and sends the same payment again. Before, the program got the status 429 and had to ask again itself.
+
+**A buyer sees what a seller owes.** The list of purchases said `paid`, also if the work of the seller had failed or the reply had broken off. It now
+[says so](OFFICIAL_X402_CLIENT.md#what-your-program-has-bought) and has the sum of these payments. `readPurchases()` has `isOwed` for them, until the reply
+arrives or the money comes back.

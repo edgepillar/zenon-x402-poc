@@ -47,7 +47,9 @@ function* readKept(folder, text = '') {
   for (const line of linesFromEnd(fileOf(folder))) if (line.includes(text)) yield* parse(line);
 }
 
-const outcomeOf = receipt => (receipt.success === true || receipt.errorReason === 'duplicate_settlement' ? 'paid' : 'refused');
+// The payment was used, but the program does not have what it was for.
+const USED = 'duplicate_settlement';
+const outcomeOf = receipt => (receipt.success === true || receipt.errorReason === USED ? 'paid' : 'refused');
 
 /** The last payment for an address that succeeded, or undefined. */
 export function findPaid(folder, url) {
@@ -71,13 +73,14 @@ export function isPaid(folder, hash) {
  * The `outcome` is `paid`, `refused` for the `reason` of the seller, or `open` as long as the
  * wallet does not know. A `paid` one with the reason `duplicate_settlement` was used, but its
  * reply got lost. With the reason `network_changed`, the network was reset before the wallet knew more.
- * One with a `refund` came back. The texts come from the seller.
+ * One with a `refund` came back. One that `isOwed` was paid, but the program has got no complete reply for it. The texts come from the
+ * seller.
  */
 export function readPurchases(folder = resolve('.runtime', 'payments')) {
   if (!existsSync(folder)) return [];
-  const refunds = readRefunds(folder), withRefund = purchase => (
-    refunds.has(purchase.transaction) ? { ...purchase, refund: refunds.get(purchase.transaction) } : purchase
-  );
+  const refunds = readRefunds(folder), withRefund = ({ isOwed, ...purchase }) => ({
+    ...purchase, ...refunds.has(purchase.transaction) ? { refund: refunds.get(purchase.transaction) } : isOwed ? { isOwed } : {},
+  });
   return foldersOf(folder).flatMap(readAccount).map(withRefund).sort((a, b) => (a.at < b.at ? -1 : 1));
 }
 
@@ -97,7 +100,9 @@ function readAccount(folder) {
     transaction: payload.transaction.hash,
     genesis: accepted.extra?.zenonChain?.genesisMomentumHash,
   });
-  const purchases = [...open.map(show), ...readKept(folder).map(show).toArray().reverse()];
-  // A program that stopped in between has left a line and the file.
-  return [...new Map(purchases.map(purchase => [purchase.transaction, purchase])).values()];
+  const purchases = [...open.map(show), ...readKept(folder).map(show).toArray().reverse()], waiting = new Set(open.filter(({ at }) => Date.parse(at) === 0).map(({ payment }) => payment.payload.transaction.hash));
+  // If the reply to a paid one broke off or the seller failed, the wallet keeps its file for the next request and gives it the time 0. A
+  // program that stopped in between has also left a line and the file.
+  const isOwed = ({ outcome, reason, transaction }) => outcome === 'paid' && (waiting.has(transaction) || reason === USED);
+  return [...new Map(purchases.map(purchase => [purchase.transaction, { ...purchase, isOwed: isOwed(purchase) }])).values()];
 }

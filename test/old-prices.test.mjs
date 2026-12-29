@@ -143,15 +143,20 @@ for (const [name, buyerProgram] of Object.entries(BUYERS)) test(`a buyer with ${
   const buy = async () => (await start().output()).filter(line => line.startsWith('RESULT ')).join();
   const paid = () => lab.node.published.map(({ amount }) => amount);
 
+  /** The last lines of the list of purchases. */
+  const list = async () => (await lab.start('examples/wallet.mjs', ['purchases'], {}, project).output()).slice(-2);
+
   // The work fails after the payment.
   writeFileSync(join(project, 'broken'), '');
   let shop = await open('100000');
   assert.equal(await buy(), 'RESULT 500 ');
+  assert.deepEqual(await list(), ['Paid: 0.001 ZNN', 'Paid without a reply: 0.001 ZNN']);
   await shop.stop();
   rmSync(join(project, 'broken'));
   shop = await open('200000');
   assert.equal(await buy(), 'RESULT 200 {"report":"..."}');
   assert.deepEqual(paid(), ['100000']);
+  assert.equal((await list()).at(-1), 'Paid: 0.001 ZNN');
 
   // The buyer and the shop both stop while the network has the next payment.
   lab.node.hold(true);
