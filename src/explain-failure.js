@@ -109,6 +109,8 @@ const SENTENCES = new Map([...UNREACHABLE, ...byCode([
   // The last one has the address that the shop wrote into its offer.
   [({ message }) => plainText(message), ['spending_limit', 'no_offer', 'offer_for_other_address']],
   ['The shop asks for a payment, but not in the way of version 2 of x402', ['Invalid payment required response']],
+  // Node.js takes 16 KB for all of them together. The offer of a shop is one, with the examples of its extensions.
+  ['The headers of that answer are too large for this program. A shop can shorten the examples in its offer', ['UND_ERR_HEADERS_OVERFLOW']],
   ['The network does not know the token of this offer', ['asset_not_found']],
   ['The shop is on another Zenon network than this wallet', ['operator_trusted_profile_mismatch']],
   ['The offer of the shop is for another Zenon network than the one of its facilitator. After a reset of the testnet, start both again', [

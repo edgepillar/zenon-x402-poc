@@ -903,3 +903,7 @@ they are killed again and again: each gets its own answers, and nothing is paid 
 
 **The draft for x402 names the new general method.** x402 got a method for every network in which the buyer sends the transfer itself and then proves it. The
 [draft for Zenon](SCHEME_EXACT_ZENON.md#open-questions) now says why it uses a block that the facilitator sends, and what Zenon would need for the other method.
+
+**An offer that is too large has a sentence.** The specification of x402 now names limits for the header with the offer, which grows with the examples of
+extensions such as Bazaar. Above the first one, some buyers cannot read an offer, and [the check for sellers](OFFICIAL_X402_SERVER.md#check-your-shop) says so. Above
+the second one, a buyer with Node.js only got `fetch failed`, and now gets the reason.

@@ -75,6 +75,15 @@ test('the seller hears what is wrong with the shop itself', async () => {
   assert.deepEqual(await answers(async () => { throw refused; }), ['Nothing answers at 127.0.0.1:8402. Start that program first']);
 });
 
+test('the seller hears that an offer is too large for some buyers', async () => {
+  const withExamples = length => ({ ...offerFor('report'), extensions: { bazaar: { info: 'x'.repeat(length) } } });
+  const refuse = (payment, header) => reply(402, { ...header, ...receipt({ errorReason: 'insufficient_funds' }) });
+  assert.deepEqual(await check(withExamples(5_000), refuse), []);
+  const [problem, ...others] = await check(withExamples(6_000), refuse);
+  assert.match(problem, /^Some buyers cannot read this offer\. Its header has 8\d\d\d bytes, and common programs in Python take 8190\. Shorten the examples of its extensions$/);
+  assert.deepEqual(others, []);
+});
+
 test('the seller hears what happens with a payment', async () => {
   const offer = offerFor('report');
   for (const [status, fields, problem] of [
