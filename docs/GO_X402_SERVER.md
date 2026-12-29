@@ -255,6 +255,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -265,6 +266,14 @@ var hash = regexp.MustCompile("^[0-9a-f]{64}$")
 
 // KeepReplies answers each payment with what work returns, and again with the same. The folder has a file for each.
 func KeepReplies(folder string, work func(*http.Request) []byte) http.HandlerFunc {
+	// A shop that cannot write here would take the money and give nothing. So it does not even start.
+	err := os.MkdirAll(folder, 0o700)
+	if err == nil {
+		err = keep(folder, filepath.Join(folder, "ready"), nil)
+	}
+	if err != nil {
+		log.Fatal("The replies need a folder that this program may write: ", err)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		var payment struct {
 			Payload struct {
@@ -316,7 +325,7 @@ func keep(folder, file string, reply []byte) error {
 }
 ```
 
-In `main.go`, this takes the place of `shop.HandleFunc`. The folder `replies` has to exist:
+In `main.go`, this takes the place of `shop.HandleFunc`. The replies are in the folder `replies`, below the one in which the shop starts:
 
 ```go
 	shop.HandleFunc("GET /report", KeepReplies("replies", func(r *http.Request) []byte {

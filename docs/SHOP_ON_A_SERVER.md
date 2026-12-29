@@ -136,7 +136,8 @@ For the [shop with FastAPI](PYTHON_X402_SERVER.md#with-fastapi), change the addr
 FROM python:3.13-slim
 WORKDIR /shop
 RUN pip install --no-cache-dir "x402[httpx]==2.32.0" fastapi uvicorn
-COPY shop.py zenon_x402.py ./
+COPY *.py ./
+RUN mkdir replies && chown nobody replies
 USER nobody
 CMD ["uvicorn", "shop:app", "--host", "0.0.0.0", "--port", "3000", "--forwarded-allow-ips", "*"]
 ```
@@ -173,12 +174,31 @@ files of the shop, with [`proxy.go`](GO_X402_SERVER.md#behind-a-proxy). In `main
 FROM golang:1 AS build
 WORKDIR /build
 COPY go.mod go.sum *.go ./
-RUN CGO_ENABLED=0 go build -o /shop .
+RUN CGO_ENABLED=0 go build -o shop . && mkdir replies
 
 FROM scratch
-COPY --from=build /shop /shop
+WORKDIR /shop
+COPY --from=build /build/shop ./
+COPY --from=build --chown=65534 /build/replies ./replies
 USER 65534
-CMD ["/shop"]
+CMD ["/shop/shop"]
+```
+
+Both shops can keep their replies, so that a buyer whose connection broke gets the reply again. The folder `replies` in the image is for
+that. Change the shop as its page says, for [Python](PYTHON_X402_SERVER.md#keep-your-replies) with
+`PaidReplies("replies/replies.sqlite")` and for [Go](GO_X402_SERVER.md#keep-your-replies) as it stands there. Then add these lines to
+`compose.yaml`. The facilitator may accept a used payment only if the shop keeps its replies:
+
+```yaml
+services:
+  facilitator:
+    environment:
+      FACILITATOR_ACCEPTS_USED_PAYMENTS: "yes"
+  shop:
+    volumes:
+      - replies:/shop/replies
+volumes:
+  replies:
 ```
 
 ## As a service of Linux
@@ -240,7 +260,8 @@ cd /srv/shop && sudo -u shop node node_modules/zenon-x402-poc/examples/sales.mjs
 
 ## What to keep
 
-The folder `.runtime`, which is the volume `payments` in containers, has everything that the shop remembers.
+The folder `.runtime`, which is the volume `payments` in containers, has everything that the shop remembers. A shop in Python or Go has its
+replies in the volume `replies`.
 
 - **Used payments.** Without them, the facilitator refuses a payment that is already on the network. So nobody gets
   anything for free, but the list of your sales starts again.
