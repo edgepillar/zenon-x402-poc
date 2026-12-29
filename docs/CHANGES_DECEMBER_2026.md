@@ -828,3 +828,7 @@ sends a payment again after an error of the server.
 is wrong. Buyers only leave. [`examples/check-shop.mjs`](OFFICIAL_X402_SERVER.md#check-your-shop) looks at a shop in any language as a buyer does, and
 sends one payment that can never succeed, to see whether the facilitator and its Zenon node answer. The tests now check every shop of our guides
 with it. The draft of the specification says that a field that nobody knows, such as `splits`, has to be refused. Our programs did that already.
+
+**An agent that has paid gets its report, or an error.** If the work of a selling agent failed after a payment, its task ended. The buying agent of
+[our guide](PAID_AGENTS.md) printed `undefined` and stopped as if all was well, and its next start paid again. Now the task stays open, and the same
+payment is good for another try. If a seller does not do that, the buyer stops with an error that names the task.
