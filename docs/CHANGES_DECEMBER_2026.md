@@ -809,3 +809,12 @@ payment. In a shop that also takes [USDC](OFFICIAL_X402_SERVER.md#next-to-usdc),
 nothing. `paymentIdOf` from `zenon-x402-poc/exact/server` now gives the id of a payment in ZNN and null for another one, and `PaidReplies`
 takes both. The pages for [Python](PYTHON_X402_SERVER.md#keep-your-replies) and [Go](GO_X402_SERVER.md#keep-your-replies) have the same in
 `replies.py` and `replies.go`. All of them ask the official packages which network a payment is for, so nobody can hide a used one.
+
+**A shop whose work fails after a payment.** A shop that keeps its replies runs the work again if it failed, for the same payment. Our buyers did not
+use that: they took the status 500 for an outcome, and the next request paid a second time. Now
+[the next request](OFFICIAL_X402_CLIENT.md#in-your-own-program) uses the same payment. In Go, `KeepReplies` had no way to say that the work failed, so an error
+was kept as the reply for ever. The function for the work [now returns an error too](GO_X402_SERVER.md#keep-your-replies). If you have such a shop, copy
+`replies.go` again and add `, nil` to what the work returns.
+
+**A paid tool that fails.** An agent paid again if a [tool](PAID_MCP_TOOLS.md) had failed after its payment. `onceMoreAfterFailure` from
+`zenon-x402-poc/offers` lets the next call use the same payment, once. Both programs of the page have this line. If you use them, add it.

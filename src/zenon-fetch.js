@@ -73,7 +73,8 @@ function requestTo(shop, request) {
  * the payment stays in the wallet, and the next request to this address uses it.
  *
  * If the content of the paid reply breaks off, reading it fails as usual. The next request to this
- * address then uses the same payment, in case the seller has kept the reply.
+ * address then uses the same payment, in case the seller has kept the reply. So it does if the seller got the money and
+ * then answers with an error of its own, from 500 on.
  *
  * If something else has used the wallet meanwhile, another block has taken the place of the
  * payment, which then never costs anything. In this case this pays anew. It also does that once if the seller has
@@ -145,6 +146,7 @@ export function createFetchFor(wallet, limits, onPayment = () => {}) {
         // The official client also takes a receipt that says nothing. Then only the network knows the outcome.
         const hidden = readReceipt(reply) === null ? 'PAYMENT-RESPONSE' : null;
         const getHeader = name => (name === hidden ? null : reply.headers.get(name));
+        if (reply.status >= 500) wallet.undelivered(payment);
         const { settleResponse } = await client.processPaymentResult(payment, getHeader, reply.status);
         const isReplaced = wallet.isReplaced(payment), reason = reasonOf(reply, settleResponse);
         const isUnclear = settleResponse === undefined

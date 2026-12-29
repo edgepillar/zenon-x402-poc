@@ -31,6 +31,8 @@ export interface ZenonWallet {
   finish(payment: PaymentPayload, receipt?: SettleResponse): Promise<void>;
   /** The seller has delivered without a receipt. Returns whether the network has the payment. */
   delivered(payment: PaymentPayload): Promise<boolean>;
+  /** The seller got the money, but its work failed. Call this before `finish`, and the next request uses the same payment again. */
+  undelivered(payment: PaymentPayload): void;
   /** The reply to a payment that succeeded got lost. The next request uses the same payment again. */
   reopen(payment: PaymentPayload): void;
   /** The same after a restart, for the last payment that succeeded at this address. Returns it. */

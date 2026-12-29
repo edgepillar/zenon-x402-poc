@@ -75,6 +75,9 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
   shop answers 402 with the reason `duplicate_settlement`: it has your money, and it gives nothing
   more for it. The request after that pays anew. If a shop uses the extension `payment-identifier`
   of x402, each payment gets an identifier for this.
+- **Status 500 after a payment.** The seller has the money, but its work failed. The next request to this address uses the same
+  payment. A seller who [keeps the replies](OFFICIAL_X402_SERVER.md#settings) then tries the work again for nothing. Another one
+  answers 402 with `duplicate_settlement`, and the request after that pays anew.
 - **Status 402 after a payment.** The seller refused the payment. `readReceipt(reply)`, from the same
   module as `createZenonFetch`, reads the `PAYMENT-RESPONSE` header. The reason is its `errorReason`. If
   there is no receipt, the new offer in `PAYMENT-REQUIRED` can have an `error`.

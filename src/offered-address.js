@@ -43,8 +43,8 @@ export function refuseSentOn(address, { url }) {
  * fails if another site sent the request on to the shop.
  *
  * With the `wallet` of `openZenonWallet`, it also notices when the content of a paid reply breaks
- * off. The next request to this address then uses the same payment, in case the seller has kept
- * the reply.
+ * off, or that the seller got the money and answers with an error of its own. The next request to this address then uses
+ * the same payment, in case the seller has kept the reply or tries its work again.
  */
 export function onlyOwnOffers(fetch, wallet) {
   const isZenon = ({ network }) => network.startsWith('zenon:');
@@ -57,6 +57,27 @@ export function onlyOwnOffers(fetch, wallet) {
     }
     if (wallet === undefined || readReceipt(reply)?.success !== true) return reply;
     const paid = new Headers(init?.headers ?? input.headers).get('PAYMENT-SIGNATURE'), payment = paid === null ? null : decodePaymentSignatureHeader(paid);
-    return payment !== null && isZenon(payment.accepted) ? watchReply(reply, () => wallet.reopen(payment)) : reply;
+    if (payment === null || !isZenon(payment.accepted)) return reply;
+    if (reply.status >= 500) wallet.undelivered(payment);
+    return watchReply(reply, () => wallet.reopen(payment));
+  };
+}
+
+/**
+ * For `onAfterPayment` of the official MCP client: a tool that got the money and then failed is called once more with the same
+ * payment by the next call. A seller who keeps the replies then tries the work again for nothing.
+ *
+ * An error of a tool can also mean something else, for example that the payment belongs to another request. So this happens
+ * only once for each payment, and the call after that pays anew.
+ */
+export function onceMoreAfterFailure(wallet) {
+  const failed = new Set();
+  return ({ paymentPayload, result, settleResponse }) => {
+    const { accepted, payload } = paymentPayload;
+    if (!accepted.network.startsWith('zenon:') || result.isError !== true || settleResponse?.success !== true) return;
+    if (!failed.delete(payload.transaction.hash)) {
+      failed.add(payload.transaction.hash);
+      wallet.undelivered(paymentPayload);
+    }
   };
 }

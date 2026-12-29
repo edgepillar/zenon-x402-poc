@@ -42,6 +42,8 @@ async function pay() {
   const reply = await fetch(url, { headers: client.encodePaymentSignatureHeader(payment) });
   // The payment has an outcome only when the whole reply is here.
   const resource = await reply.text();
+  // The seller has the money, and its work failed. The same command tries it again without another payment.
+  if (reply.status >= 500) wallet.undelivered(payment);
   const { settleResponse } = await client.processPaymentResult(payment, name => reply.headers.get(name), reply.status);
   return { reply, resource, settleResponse };
 }

@@ -64,6 +64,8 @@ export class StoredZenonPayments {
   // Payments of requests that have no answer yet, with the time at which they started.
   #inUse = new Map();
   #replaced = new Set();
+  // Payments that a seller has taken without delivering for them.
+  #undelivered = new Set();
   // Payments with an outcome that could not be written down yet, with this outcome.
   #unwritten = new Map();
 
@@ -229,6 +231,12 @@ export class StoredZenonPayments {
   }
 
   /**
+   * The seller got the money, but its work failed, as a status from 500 on says. Call this before `finish`. The next request
+   * then uses the same payment again, because a seller who keeps the replies tries the work once more for it.
+   */
+  undelivered({ payload: { transaction: { hash } } }) { this.#undelivered.add(hash); }
+
+  /**
    * The request with this payment has ended, with the receipt of the server if there is one.
    * The file goes if the payment succeeded, or if the server refused it and the network does
    * not have it. It also goes if another block of the account has taken its place, or if the
@@ -236,7 +244,7 @@ export class StoredZenonPayments {
    * next request uses the same payment.
    */
   async finish(payment, receipt) {
-    const { path } = this.#find(payment.resource, payment.accepted);
+    const { path } = this.#find(payment.resource, payment.accepted), isUndelivered = this.#undelivered.delete(payment.payload.transaction.hash);
     try {
       if (this.unfinished(payment) === null) return;
       let place = null;
@@ -257,6 +265,7 @@ export class StoredZenonPayments {
       // The buyer has paid, so a full disk must not cost the reply too.
       await this.#writeOutcomes().catch(error => process.emitWarning(`The wallet will note the payment in ${path} later: ${error.message}`));
       if (receipt.success === true) this.#onPaid(payment.payload.transaction);
+      if (receipt.success === true && isUndelivered) this.reopen(payment);
     } finally { this.#inUse.delete(path); }
   }
 

@@ -75,6 +75,8 @@ export class SeveralAccounts {
 
   reopen(payment) { this.#of(payment).reopen(payment); }
 
+  undelivered(payment) { this.#of(payment).undelivered(payment); }
+
   reopenLast(url) {
     for (const { payments } of this.#accounts) {
       const payment = payments.reopenLast(url);

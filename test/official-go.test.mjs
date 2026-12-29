@@ -10,6 +10,7 @@ import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'no
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
@@ -109,7 +110,7 @@ import (
 
 func TestUSDC(t *testing.T) {
 	folder, works := t.TempDir(), 0
-	serve := KeepReplies(folder, func(*http.Request) []byte { works++; return []byte(strconv.Itoa(works)) })
+	serve := KeepReplies(folder, func(*http.Request) ([]byte, error) { works++; return []byte(strconv.Itoa(works)), nil })
 	for _, expected := range []string{"1", "2"} {
 		request, reply := httptest.NewRequest("GET", "/report", nil), httptest.NewRecorder()
 		request.Header.Set("PAYMENT-SIGNATURE", "${USDC_HEADER}")
@@ -135,8 +136,32 @@ func TestUSDC(t *testing.T) {
   await repeat();
   keeping.kill();
   await once(keeping, 'exit');
-  const last = start();
+  const working = start();
   await lab.waitUntil(() => repeat().then(() => true, () => false));
+
+  // The work fails after somebody has paid. As soon as it can, the next request gets the report for the same payment.
+  working.kill();
+  await once(working, 'exit');
+  const file = join(folder, 'main.go'), work = 'KeepReplies("replies", func(r *http.Request) ([]byte, error) {\n', kept = readFileSync(file, 'utf8');
+  assert(kept.includes(work));
+  writeFileSync(file, kept.replace(work, `${work}\t\tif _, err := os.Stat("broken"); err == nil {\n\t\t\treturn nil, errors.New("the database is away")\n\t\t}\n`).replace('import (\n', 'import (\n\t"errors"\n\t"os"\n'));
+  writeFileSync(join(folder, 'broken'), '');
+  const last = start(), reasons = [], paid = lab.node.published.length;
+  createInterface(last.stderr).on('line', line => reasons.push(line));
+  await lab.waitUntil(() => fetch(`http://127.0.0.1:${PORT}/report`).then(({ status }) => status === 402, () => false));
+  const buyer = join(folder, 'patient-buyer.mjs');
+  writeFileSync(buyer, `
+    import { unlinkSync } from 'node:fs';
+    import { createZenonFetch } from ${JSON.stringify(pathToFileURL(join(ROOT, 'src', 'zenon-fetch.js')).href)};
+    const pay = createZenonFetch({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: {} } });
+    for (const isBroken of [true, false]) {
+      if (!isBroken) unlinkSync('broken');
+      const reply = await pay('${proxy}');
+      console.log(reply.status, (await reply.text()).trim().slice(0, 15));
+    }`);
+  const lines = await lab.start(buyer, [], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath }, folder).output();
+  assert.deepEqual([lines.filter(line => /^\d{3} /.test(line)), lab.node.published.length - paid], [['500 work_failed', '200 {"report":"..."'], 1], reasons.join('\n'));
+  assert.equal(reasons.filter(line => line.endsWith('work_failed: the database is away')).length, 1, reasons.join('\n'));
 
   // The price depends on the request. This shop keeps no replies, so a payment is good only once again.
   last.kill();
