@@ -227,4 +227,4 @@ jobs:
       - name: Run the shops
         env:
           SHOP_PACKAGE: github:edgepillar/zenon-x402-poc#${{ github.event.pull_request.head.sha || github.sha }}
-        run: node --test test/shop-on-a-server.test.mjs test/official-workers.test.mjs test/turns-in-containers.test.mjs
+        run: node --test test/shop-on-a-server.test.mjs test/official-workers.test.mjs test/turn-file.test.mjs
