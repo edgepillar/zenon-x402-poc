@@ -254,12 +254,14 @@ package main
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
+
+	"github.com/x402-foundation/x402/go/v2/types"
 )
 
 var hash = regexp.MustCompile("^[0-9a-f]{64}$")
@@ -275,19 +277,25 @@ func KeepReplies(folder string, work func(*http.Request) []byte) http.HandlerFun
 		log.Fatal("The replies need a folder that this program may write: ", err)
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		var payment struct {
-			Payload struct {
-				Transaction struct {
-					Hash string `json:"hash"`
-				} `json:"transaction"`
-			} `json:"payload"`
-		}
 		content, _ := base64.StdEncoding.DecodeString(r.Header.Get("PAYMENT-SIGNATURE"))
-		if json.Unmarshal(content, &payment) != nil || !hash.MatchString(payment.Payload.Transaction.Hash) {
+		payment, err := types.ToPaymentPayload(content)
+		if err != nil {
 			http.Error(w, "invalid_payment", http.StatusBadRequest)
 			return
 		}
-		file := filepath.Join(folder, payment.Payload.Transaction.Hash)
+		if !strings.HasPrefix(payment.Accepted.Network, "zenon:") {
+			// Nobody can use a payment in another coin twice, so there is nothing to repeat.
+			w.Header().Set("Content-Type", "application/json")
+			w.Write(work(r))
+			return
+		}
+		transaction, _ := payment.Payload["transaction"].(map[string]any)
+		id, _ := transaction["hash"].(string)
+		if !hash.MatchString(id) {
+			http.Error(w, "invalid_payment", http.StatusBadRequest)
+			return
+		}
+		file := filepath.Join(folder, id)
 		reply, err := os.ReadFile(file)
 		if os.IsNotExist(err) {
 			err = keep(folder, file, work(r))

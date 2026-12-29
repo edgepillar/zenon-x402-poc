@@ -42,10 +42,10 @@ export function acceptUsedPayments<Client extends Facilitator>(
 /** Keeps the reply to each payment in a SQLite file. */
 export class PaidReplies {
   constructor(path: string);
-  /** `payment` is the hash of the transaction. `request` names the content of the request, if it has one. */
-  serve(payment: string, handler: () => Promise<HandlerReply>, request?: string): Promise<KeptReply>;
+  /** `payment` comes from `paymentIdOf`. If it is null, nothing is kept. `request` names the content of the request, if it has one. */
+  serve(payment: string | null, handler: () => Promise<HandlerReply>, request?: string): Promise<KeptReply>;
   /** In parts for the first request, and for others until the reply is complete. After that, it is a whole one. */
-  serve(payment: string, handler: () => Promise<HandlerParts>, request?: string): Promise<KeptReply | KeptParts>;
+  serve(payment: string | null, handler: () => Promise<HandlerParts>, request?: string): Promise<KeptReply | KeptParts>;
   /** Forgets the content of replies before this time in milliseconds. Returns their number. */
   forget(before: number): number;
   close(): void;

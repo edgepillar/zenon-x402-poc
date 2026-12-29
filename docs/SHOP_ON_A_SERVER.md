@@ -27,11 +27,10 @@ node node_modules/zenon-x402-poc/examples/settings.mjs .env
 Save this as `shop.mjs`, and write the address that receives the money into `payTo`:
 
 ```js
-import { decodePaymentSignatureHeader } from '@x402/core/http';
 import { x402ResourceServer } from '@x402/core/server';
 import { paymentMiddleware } from '@x402/express';
 import express from 'express';
-import { ExactZenonServerScheme } from 'zenon-x402-poc/exact/server';
+import { ExactZenonServerScheme, paymentIdOf } from 'zenon-x402-poc/exact/server';
 import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
 import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
 import { zenonPaywall } from 'zenon-x402-poc/paywall';
@@ -53,8 +52,7 @@ app.use(paymentMiddleware({
   },
 }, server, undefined, zenonPaywall));
 app.get('/report', async (request, response) => {
-  const { payload } = decodePaymentSignatureHeader(request.get('PAYMENT-SIGNATURE'));
-  const { status, type, body } = await replies.serve(payload.transaction.hash, () => ({
+  const { status, type, body } = await replies.serve(paymentIdOf(request.get('PAYMENT-SIGNATURE')), () => ({
     body: JSON.stringify({ report: '...' }),
   }));
   response.status(status).type(type).send(body);

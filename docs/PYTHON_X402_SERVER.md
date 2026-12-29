@@ -196,9 +196,10 @@ A connection can break after somebody has paid. This file gives the same reply t
 ```python
 """Gives the same reply to the same payment again."""
 
-import base64
 import json
 import sqlite3
+
+from x402.http import decode_payment_signature_header
 
 
 class PaidReplies:
@@ -216,7 +217,11 @@ class PaidReplies:
 
     def serve(self, header, make):
         """What `make` returns for the payment in the header PAYMENT-SIGNATURE, or what it returned before."""
-        payment = json.loads(base64.b64decode(header))["payload"]["transaction"]["hash"]
+        payment = decode_payment_signature_header(header)
+        if not payment.accepted.network.startswith("zenon:"):
+            # Nobody can use a payment in another coin twice, so there is nothing to repeat.
+            return make()
+        payment = payment.payload["transaction"]["hash"]
         find = "SELECT reply FROM replies WHERE payment = ?", (payment,)
         kept = self.query(*find)
         if kept is None:

@@ -803,3 +803,9 @@ its requests after the refund. Now the command for refunds ends both. The words 
 **Refunds for wallets with several accounts.** Money goes back to the account that has paid. `examples/wallet.mjs` looked only at the first one,
 and `share` received the money without a word, so [the list of purchases](OFFICIAL_X402_CLIENT.md#what-your-program-has-bought) did not
 show it. Both now note it, and with `ZENON_ACCOUNTS` the command shows every account that pays.
+
+**Kept replies next to USDC.** The programs that [keep their replies](OFFICIAL_X402_SERVER.md#settings) read the hash of a Zenon block out of each
+payment. In a shop that also takes [USDC](OFFICIAL_X402_SERVER.md#next-to-usdc), every buyer with USDC therefore got the status 500 and paid
+nothing. `paymentIdOf` from `zenon-x402-poc/exact/server` now gives the id of a payment in ZNN and null for another one, and `PaidReplies`
+takes both. The pages for [Python](PYTHON_X402_SERVER.md#keep-your-replies) and [Go](GO_X402_SERVER.md#keep-your-replies) have the same in
+`replies.py` and `replies.go`. All of them ask the official packages which network a payment is for, so nobody can hide a used one.

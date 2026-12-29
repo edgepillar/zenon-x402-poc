@@ -24,6 +24,7 @@ import { readPurchases } from '../src/purchases.js';
 import { ExactZenonFacilitatorScheme } from '../src/x402-exact-zenon-facilitator-scheme.js';
 import { ROOT, createLab, createProject, isBun, isDeno, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { assertOwnPage } from '../test-support/browser.mjs';
+import { buyReport } from '../test-support/buy-report.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { PAYEE, createWorkspace, freePort } from '../test-support/workspace.mjs';
 import { LISTEN, SHOW, SHOW_PARTS, axiosBuyer, honoAndFastify } from '../test-support/programs.mjs';
@@ -223,6 +224,24 @@ for (const name of ['verify', 'settle']) app.post('/' + name, async ({ body }, r
   response.json(await facilitator[name](body.paymentPayload, body.paymentRequirements));
 });
 `;
+
+test('a shop that keeps its replies also sells for USDC', options, async t => {
+  const project = await openProject(t), usdc = await startUsdcFacilitator(t, 'eip155:84532'), PORT = String(await freePort());
+  // The shop of the page about servers, with the second offer of the page for sellers. Each work makes something else.
+  const [shop] = officialProgramsOf('SHOP_ON_A_SERVER.md', [["'z1...'", `'${PAYEE}'`]]), evm = `'0x${'2'.repeat(40)}'`;
+  const program = shop.replace('acceptUsedPayments(createZenonFacilitator())', `[new HTTPFacilitatorClient({ url: '${usdc.url}' }), acceptUsedPayments(createZenonFacilitator())]`)
+    .replace(/accepts: (\{[\s\S]*?\n {4}\}),/, `accepts: [{ scheme: 'exact', network: 'eip155:84532', payTo: ${evm}, price: '$0.001' }, $1],`)
+    .replace('\n  .register(', "\n  .register('eip155:84532', new ExactEvmScheme())\n  .register(").replace("{ report: '...' }", "{ report: '...', id: crypto.randomUUID() }");
+  project.write('shop.mjs', "import { HTTPFacilitatorClient } from '@x402/core/server';\nimport { ExactEvmScheme } from '@x402/evm/exact/server';", program);
+  await project.start('shop.mjs', { PORT }).ready('Selling');
+  const REPORT = `${await startTlsProxy(t, project.tls, Number(PORT))}/report`;
+  project.write('usdc-buyer.mjs', USDC_BUYER, SHOW);
+  const buy = async () => (await project.start('usdc-buyer.mjs', { REPORT, NODE_EXTRA_CA_CERTS: project.certPath }).output()).at(-1), sold = [await buy(), await buy()];
+  assert.deepEqual([sold.every(line => line.startsWith('200 {"report":"...","id":')), new Set(sold).size, usdc.settled.length], [true, 2, 2]);
+  // Who pays in ZNN gets the same again.
+  const repeat = await buyReport({ ...project, directory: project.folder }, REPORT, PRICE, { keepsReplies: true });
+  await repeat();
+});
 
 test('a facilitator for another network adds ZNN with one line', options, async t => {
   const project = await openProject(t), PORT = String(await freePort());

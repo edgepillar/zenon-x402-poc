@@ -98,7 +98,7 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node ../node_modules/zenon-x402-poc/examples/of
 ### Next to USDC
 
 If your shop already takes USDC, add ZNN as a second offer. Each buyer pays with what their
-wallet has. This shop offers both on their testnets.
+wallet has. This shop offers both on their testnets. It can also [keep its replies](#settings), which then happens for ZNN only.
 You can keep an older version of the official packages, but not one before 2.29.0. Those let
 some requests pass without a payment: with Fastify a [complete address](https://github.com/x402-foundation/x402/pull/3577)
 in the first line, and everywhere the [method `HEAD`](https://github.com/x402-foundation/x402/pull/3796),
@@ -244,16 +244,16 @@ npx wrangler dev --local-protocol https --https-key-path practice/tls-key.pem --
 
 This shop keeps no replies, so a buyer who loses one has paid for nothing. With a namespace of Workers KV, it can give the same
 reply to the same payment again. Start [the facilitator](#several-servers) with `FACILITATOR_ACCEPTS_USED_PAYMENTS=yes`
-then, add `"kv_namespaces": [{ "binding": "REPLIES" }]` to the settings, import `decodePaymentSignatureHeader` from
-`@x402/core/http`, and let this take the place of the last route:
+then, add `"kv_namespaces": [{ "binding": "REPLIES" }]` to the settings, import `paymentIdOf` from
+`zenon-x402-poc/exact/server` too, and let this take the place of the last route:
 
 ```js
 app.get('/report', async context => {
-  const { REPLIES } = context.env, { payload } = decodePaymentSignatureHeader(context.req.header('PAYMENT-SIGNATURE'));
-  const { hash } = payload.transaction, kept = await REPLIES.get(hash);
+  // A payment on another network has no id here, because nobody can use it twice.
+  const { REPLIES } = context.env, id = paymentIdOf(context.req.header('PAYMENT-SIGNATURE')), kept = id === null ? null : await REPLIES.get(id);
   const reply = kept ?? JSON.stringify({ report: '...' });
   // A month is long enough for a buyer to come back.
-  if (kept === null) await REPLIES.put(hash, reply, { expirationTtl: 30 * 86_400 });
+  if (id !== null && kept === null) await REPLIES.put(id, reply, { expirationTtl: 30 * 86_400 });
   return context.body(reply, 200, { 'Content-Type': 'application/json' });
 });
 ```
@@ -368,8 +368,9 @@ shop is ready, [another page](SHOP_ON_A_SERVER.md) shows how to run it on a serv
   [`PaidReplies`](../src/x402-paid-replies.js) in a SQLite file. With `acceptUsedPayments`
   around the facilitator, the same payment gets the same reply again. Your handler does not
   run a second time. `forget(before)` removes old replies. Behind a middleware, the id of the
-  payment is `decodePaymentSignatureHeader(header).payload.transaction.hash`, with the
-  `PAYMENT-SIGNATURE` header and the function from `@x402/core/http`.
+  payment is `paymentIdOf(header)`, with the `PAYMENT-SIGNATURE` header and the function from
+  `zenon-x402-poc/exact/server`. For a payment in [another coin, such as USDC](#next-to-usdc), the id is null,
+  and `PaidReplies` then only runs your handler.
 - **Requests with a body.** A payment names the address, not the content of the request. Give
   `PaidReplies.serve` the hash of the body as its third argument. The same payment with
   another body then gets 409, not the reply to the first one.

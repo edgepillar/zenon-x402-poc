@@ -1,7 +1,22 @@
+import { decodePaymentSignatureHeader } from '@x402/core/http';
+
 import { sameResource, validateActiveUpfrontRequirement } from './x402-wire.js';
 
 const ADDRESS = /^z1[0-9a-z]{38}$/;
 const refuse = (code, message) => Object.assign(new Error(message), { code });
+
+/**
+ * The id under which a shop keeps the reply to a payment: the hash of its block. `payment` is the header `PAYMENT-SIGNATURE`, or
+ * what is in it. Null for a payment on another network, such as one in USDC. If that comes twice, nobody says that it succeeded
+ * before, so there is no reply to repeat. The official server reads the header in the same way, and a payment in another form fails here.
+ */
+export function paymentIdOf(payment) {
+  const { accepted, payload } = typeof payment === 'string' ? decodePaymentSignatureHeader(payment) : payment;
+  if (!accepted.network.startsWith('zenon:')) return null;
+  const { hash } = payload.transaction;
+  if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error('This payment has no hash');
+  return hash;
+}
 
 /**
  * Zenon for the official x402 resource server (`@x402/core`).

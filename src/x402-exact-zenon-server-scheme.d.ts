@@ -3,6 +3,12 @@ interface Kind {
   extra?: Record<string, unknown>;
 }
 
+/**
+ * The id under which a shop keeps the reply to a payment, from the header `PAYMENT-SIGNATURE` or from what is in it. Null for a payment on
+ * another network, such as one in USDC, whose reply nobody can ask for twice.
+ */
+export function paymentIdOf(payment: string | object): string | null;
+
 /** Zenon for the official x402 resource server. The types fit any version of it, because they name only what is here. */
 export class ExactZenonServerScheme {
   constructor();

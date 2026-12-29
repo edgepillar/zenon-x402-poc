@@ -71,7 +71,7 @@ if (existsSync(PACKAGES)) test('a Worker sells for ZNN with a facilitator on ano
   const page = readFileSync(join(ROOT, 'docs', PAGE), 'utf8'), [, binding] = /`("kv_namespaces": .*?)` to the settings/.exec(page);
   const keeping = programs.find(text => text.startsWith("app.get('/report', async context")), last = /^app\.get\('\/report'.*\n/m;
   assert.match(program, last);
-  const shop = `import { decodePaymentSignatureHeader } from '@x402/core/http';\n${program.replace(last, keeping.replace("'...' }", "'...', id: crypto.randomUUID() }"))}`;
+  const shop = `import { paymentIdOf } from 'zenon-x402-poc/exact/server';\n${program.replace(last, keeping.replace("'...' }", "'...', id: crypto.randomUUID() }"))}`;
   const config = settings.replace(/\n\}\n$/, `,\n  ${binding}\n}\n`), second = open(shop, config);
   await lab.waitUntil(async () => await ask() === 402);
   const repeat = await buyReport(lab, address, PRICE, { keepsReplies: true });

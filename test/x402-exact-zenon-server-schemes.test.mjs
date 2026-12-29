@@ -5,7 +5,7 @@ import test from 'node:test';
 import { x402HTTPResourceServer, x402ResourceServer } from '@x402/core/server';
 
 import { ExactZenonFacilitatorScheme } from '../src/x402-exact-zenon-facilitator-scheme.js';
-import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
+import { ExactZenonServerScheme, paymentIdOf } from '../src/x402-exact-zenon-server-scheme.js';
 import { OPERATOR_TRUSTED_PUBLIC_TESTNET_CHAIN_PROFILE as chainProfile } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { PAYEE } from '../test-support/workspace.mjs';
 
@@ -162,6 +162,16 @@ async function sell(offer, extra = new ExactZenonFacilitatorScheme({ chainProfil
   const adapter = { getHeader: () => undefined, getUrl: () => 'https://shop.invalid/paid', getAcceptHeader: () => '', getUserAgent: () => '' };
   return server.processHTTPRequest({ adapter, method: 'GET', path: '/paid' });
 }
+
+test('a payment has an id for its reply, and one on another network has none', () => {
+  const header = payment => Buffer.from(JSON.stringify(payment)).toString('base64'), zenon = { ...payment, accepted: { network } };
+  assert.deepEqual([paymentIdOf(header(zenon)), paymentIdOf(zenon)], [transaction, transaction]);
+  assert.equal(paymentIdOf(header({ accepted: { network: 'eip155:84532' }, payload: { signature: '0x', authorization: {} } })), null);
+  // Everything else is no payment that a shop has accepted. Without an id, somebody could get new goods for it each time.
+  for (const other of [undefined, '', 'x', header({}), header({ accepted: {} }), header({ accepted: { network } }), header({ ...zenon, payload: { transaction: {} } }), header({ ...zenon, payload: { transaction: { hash: ['a'] } } })]) {
+    assert.throws(() => paymentIdOf(other), Error, other);
+  }
+});
 
 test('the seller hears of an offer that no buyer could pay', async () => {
   const price = { amount: '1', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' };
