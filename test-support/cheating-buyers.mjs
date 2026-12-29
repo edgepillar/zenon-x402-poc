@@ -86,7 +86,8 @@ export function assertAllPaid({ delivered, payments, prices, node, where }) {
  */
 export async function cheatShop({ node, ask, prices, offers, dice, seed, steps, directory, settings, keepsReplies = false }) {
   const { roll, pick } = dice, paths = Object.keys(prices), story = [], delivered = [], cheats = createCheats({ dice, offers, directory, settings });
-  for (let step = 0; step < steps; step += 1) {
+  // In a few of a thousand games, nobody buys anything within a hundred steps. Such a game goes on, because it shows nothing yet.
+  for (let step = 0; step < steps || (delivered.length === 0 && step < 5 * steps); step += 1) {
     const action = cheats.payments.length === 0 ? 'sign' : pick(['sign', 'show', 'show', 'show', 'show', 'publish', 'wait']);
     node.advance(1);
     if (action === 'sign') story.push(await cheats.sign());

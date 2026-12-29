@@ -3015,8 +3015,8 @@
     },
     {
       "path": "src/x402-official-selected-settlement-server.js",
-      "bytes": 18480,
-      "sha256": "bb3b1f4897f86a2deb709ad2da03d3e86fbad4880e7add1a8e3ab7d9180db0c0",
+      "bytes": 19540,
+      "sha256": "98bec97f220ebb5b6f1ab2259fedb48217a72111b61714681eb16ad61bf27c42",
       "format": "module"
     },
     {

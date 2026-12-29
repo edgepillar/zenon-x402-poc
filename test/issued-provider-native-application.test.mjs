@@ -9,6 +9,7 @@ import test from 'node:test';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 
 import { x402Client, x402HTTPClient } from '@x402/core/client';
+import { x402ResourceServer } from '@x402/core/server';
 
 import { canonicalJson } from '../src/canonical.js';
 import { createFundingPostNativeHttpsTransport } from '../src/service-credit-funding-post-native-https-transport.js';
@@ -221,7 +222,21 @@ test('a payment that the node refuses or cannot check changes nothing', async t 
   await assertCleanClose(application, port);
 });
 
-test('a payment gets its receipt only after a pending settlement succeeded', async t => {
+/** After a pending reply, the official server 2.35.0 asks once more at once. This makes the installed one do the same. */
+function askTwice(t) {
+  const { getFacilitatorClient, settleWithPendingRetry } = x402ResourceServer.prototype;
+  if (settleWithPendingRetry !== undefined) return;
+  t.mock.method(x402ResourceServer.prototype, 'getFacilitatorClient', function getClient(...values) {
+    const client = getFacilitatorClient.apply(this, values);
+    return { ...client, settle: async (...given) => {
+      const { errorReason, ...first } = await client.settle(...given);
+      return errorReason === 'settlement_pending' ? client.settle(...given) : { ...first, errorReason };
+    } };
+  });
+}
+
+for (const asksTwice of [false, true]) test(`a payment gets its receipt only after a pending settlement succeeded${asksTwice ? ', also if the server asks twice' : ''}`, async t => {
+  if (asksTwice) askTwice(t);
   const { directory, tls } = createWorkspace(t), port = await freePort();
   const { application, calls } = await startProvider(t, providerProfile(directory, port), tls, undefined, true);
   const payment = signedPayment(await readChallenge(port, tls.cert));

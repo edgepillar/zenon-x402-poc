@@ -777,3 +777,7 @@ on a practice network, and a test follows them.
 Python and Go ask the facilitator once more. So a buyer waited for 120 seconds instead of the 60 of the offer, and a proxy such as
 nginx or gunicorn could end the request before. The facilitator now gives this second question the same answer at once. The buyer then
 sends the same payment again, as before. If the facilitator of your shop runs on its own, it needs the new version.
+
+**The prepaid provider is ready for newer official servers.** Version 2.35.0 of `@x402/core` asks once more at once after a pending payment. The
+provider took that for a second try that nobody had allowed, and answered 503. It now gives the same answer again without doing anything
+for it. This repository itself still uses 2.23.0, which does not ask twice.
