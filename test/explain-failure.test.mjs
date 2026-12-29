@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { chmodSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -99,6 +100,14 @@ test('a connection that cannot open has a reason, also one to the node', { timeo
   const wallet = openZenonWallet({ limits: { [accepted.asset]: {} }, folder, environment });
   const failure = explainFailure(await wallet.createPaymentPayload(challenge).catch(error => error));
   assert.match(failure, /^The Zenon node did not answer\. The certificate of that address is not good for today/);
+});
+
+test('an offer that is too large for Node.js has a sentence', async t => {
+  const server = createHttpServer((_request, response) => response.writeHead(402, { 'PAYMENT-REQUIRED': 'a'.repeat(17_000) }).end());
+  await new Promise(resolve => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => server.close());
+  const failure = await fetch(`http://127.0.0.1:${server.address().port}/`).catch(error => error);
+  assert.equal(explainFailure(failure), 'The headers of that answer are too large for this program. A shop can shorten the examples in its offer');
 });
 
 test('every problem with the node has a sentence', () => {

@@ -13,6 +13,7 @@ import { computeBlockHash } from './zenon-payment.js';
 import { PUBLIC_TESTNET_EPOCHS } from './zenon/operator-trusted-testnet-profile.js';
 
 const WAIT_MS = 90_000; // A facilitator waits up to a minute for its node.
+const MAX_HEADER = 8_190; // The specification of x402 names this limit of common clients in Python.
 const MAX_PAGES = 50; // Of the list of tools. Some servers never end it.
 /** A facilitator says one of these only after it has asked its node about the account. */
 const REFUSED = ['insufficient_funds', 'invalid_exact_zenon_plasma', 'invalid_exact_zenon_chain_state'];
@@ -74,12 +75,17 @@ async function wordsOf(reply) {
 
 /** Something that is sold at an address of its own. `ask` gives its offer or the answer to a payment. */
 function openAddress(address, { method, fetch }) {
+  let size = 0;
   const ask = async headers => {
     const reply = await fetch(address, { method, headers, signal: AbortSignal.timeout(WAIT_MS) });
     if (isSentOn(address, reply)) refuseSentOn(address, reply);
     return reply;
   };
   return {
+    /** What keeps only some buyers away. */
+    get limit() {
+      return size > MAX_HEADER ? `Some buyers cannot read this offer. Its header has ${size} bytes, and common programs in Python take ${MAX_HEADER}. Shorten the examples of its extensions` : undefined;
+    },
     async readOffer() {
       const reply = await ask(), { status, headers } = reply;
       if (reply.ok) throw new Problem('The shop gives this away without a payment');
@@ -87,6 +93,7 @@ function openAddress(address, { method, fetch }) {
       if (status >= 500) throw new Problem(`The shop fails with the status ${status}. Its log says why. Perhaps its facilitator does not run`);
       if (status !== 402) throw new Problem(`The shop answers with the status ${status} and does not ask for a payment${await wordsOf(reply)}`);
       if (!headers.has('PAYMENT-REQUIRED')) throw new Problem('The shop asks for a payment without the header PAYMENT-REQUIRED. Perhaps a proxy in front of it removes that');
+      size = headers.get('PAYMENT-REQUIRED').length;
       return readOffer(reply);
     },
     assertOwn: ({ resource }) => assertOfferFor(address, resource),
@@ -212,6 +219,7 @@ export async function checkShop(address, { method = 'GET', tool, input = {}, fet
   try {
     const { problem, answers = false } = readRefusal(await shop.pay(await PaymentIdentifier.enrichPaymentPayload(emptyPayment(offer, accepted, sdk), offer)));
     result.answers = answers;
-    return problem === undefined ? result : note(problem);
+    for (const found of [problem, shop.limit]) if (found !== undefined) note(found);
+    return result;
   } catch (error) { return error.name === 'TimeoutError' ? note('With a payment, the shop does not answer. Look at the log of its facilitator') : say(error); }
 }

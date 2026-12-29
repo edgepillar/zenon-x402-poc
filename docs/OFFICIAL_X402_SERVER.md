@@ -402,7 +402,8 @@ shop is ready, [another page](SHOP_ON_A_SERVER.md) shows how to run it on a serv
   [example](../examples/official-server.mjs). Next to the wallets of `@x402/paywall`, add it to
   `createPaywall()` with `withNetwork(zenonPaywall)`.
 - **Extensions.** Extensions of x402, for example the directory Bazaar, payment identifiers or
-  signed receipts, work as on other networks.
+  signed receipts, work as on other networks. They make an offer larger. Keep the examples for Bazaar short: programs in Python with
+  aiohttp take 8,190 bytes for one header, and Node.js takes 16 KB for all headers together. [The check](#check-your-shop) says if an offer has more.
 - **Confirmations.** `extra: { minimumMomentumConfirmations: 3 }` next to the price
   asks for more momentums. The buyer sends the same payment again until they exist,
   as the [example client](../examples/official-client.mjs) does. The network can replace its newest
