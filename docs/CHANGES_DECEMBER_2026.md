@@ -840,3 +840,11 @@ payment. Now [`acceptOldPrices`](OFFICIAL_X402_SERVER.md#changing-prices) lets a
 [the list of what is not delivered](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows a payment that the shop has sent and never seen again. The
 guides for [Python](PYTHON_X402_SERVER.md#changing-prices) and [Go](GO_X402_SERVER.md#changing-prices) have a function for the price of a route that does the
 same for a payment that has bought there before.
+
+**An agent that stops after its payment does not pay again.** The buying agent of [our guide](PAID_AGENTS.md#the-agent-that-buys) began a new task at each start.
+If it stopped after a payment, the next start waited for ninety seconds and paid once more. The payment names its task, so the program now goes on with
+that one.
+
+**The official client also sends a payment for an earlier price.** It can only pay for the offer of now. With
+[`onlyOwnOffers(fetch, wallet)`](OFFICIAL_X402_CLIENT.md#with-the-official-x402-client) around its `fetch`, a payment that the network has already goes to
+the seller first, as with `createZenonFetch`.

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { isOfferFor, onlyOwnOffers } from '../src/offered-address.js';
-import { encodeB64Json } from '../src/x402-wire.js';
+import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { readReceipt } from '../src/zenon-fetch.js';
 
 const ADDRESS = 'https://shop.example/report?day=1';
@@ -83,6 +83,35 @@ test('a receipt that nobody can read does not cost the reply', async () => {
   const refusal = { success: false, errorReason: 'insufficient_funds' };
   assert.deepEqual(readReceipt(new Response('', { headers: { 'PAYMENT-RESPONSE': encodeB64Json(refusal) } })), refusal);
   assert.equal(readReceipt(new Response()), null);
+});
+
+test('an official client sends a payment for an earlier offer first, and pays anew only if the seller refuses it', async () => {
+  const offer = { x402Version: 2, resource: { url: ADDRESS }, accepts: [{ network: 'zenon:testnet', asset: 'ZNN' }] }, old = { id: 'old', accepted: { network: 'zenon:testnet' } };
+  const ask = async (answer, { isOnNetwork = false } = {}) => {
+    const events = [], shown = [], wallet = {
+      paidBefore: async asked => (assert.deepEqual(asked, offer), old), finish: async (payment, receipt) => events.push(['finish', receipt?.success ?? 'unknown']),
+      undelivered: () => events.push('undelivered'), delivered: async () => isOnNetwork, reopen: () => events.push('reopen'),
+    };
+    const pay = onlyOwnOffers(async (input, init) => {
+      const request = new Request(input, init), payment = request.headers.get('PAYMENT-SIGNATURE');
+      shown.push([payment && decodeB64Json(payment).id, await request.text()]);
+      const reply = payment === null ? new Response('buy', { status: 402, headers: { 'PAYMENT-REQUIRED': encodeB64Json(offer) } }) : answer();
+      return Object.defineProperty(reply, 'url', { value: ADDRESS });
+    }, wallet);
+    const reply = await pay(new Request(ADDRESS, { method: 'POST', body: 'a question' })).then(async reply => [reply.status, await reply.text()], error => error.message);
+    // The second request has the same content.
+    assert.deepEqual(shown, [[null, 'a question'], ['old', 'a question']]);
+    return [reply, events];
+  };
+  const answer = (status, receipt) => () => new Response('goods', { status, headers: receipt === undefined ? {} : { 'PAYMENT-RESPONSE': encodeB64Json({ network: 'zenon:testnet', transaction: '', ...receipt }) } });
+  assert.deepEqual(await ask(answer(200, { success: true })), [[200, 'goods'], [['finish', true]]]);
+  assert.deepEqual(await ask(answer(500, { success: true })), [[500, 'goods'], ['undelivered', ['finish', true]]]);
+  // Without a receipt, only the network knows.
+  assert.deepEqual(await ask(answer(200), { isOnNetwork: true }), [[200, 'goods'], [['finish', 'unknown']]]);
+  // The official client gets the offer of now.
+  assert.deepEqual(await ask(answer(200)), [[402, 'buy'], [['finish', 'unknown']]]);
+  assert.deepEqual(await ask(answer(402, { success: false, errorReason: 'duplicate_settlement' })), [[402, 'buy'], [['finish', false]]]);
+  assert.deepEqual(await ask(() => { throw new TypeError('fetch failed'); }), ['fetch failed', [['finish', 'unknown']]]);
 });
 
 test('a shop whose work fails after a payment leaves it for the next request', async () => {

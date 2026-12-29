@@ -686,6 +686,42 @@ test('an agent whose work fails after the payment tries again for the same one',
   assert.equal(project.node.published.length, 2);
 });
 
+test('an agent that stops after its payment goes on with the same task', options, async t => {
+  const project = await openProject(t), PORT = String(await freePort());
+  const [seller, buyer] = officialProgramsOf('PAID_AGENTS.md', [['https://agent.example', `https://127.0.0.1:${PORT}`], ['z1...', PAYEE]]);
+  project.write('seller.mjs', seller, CHECK, LISTEN);
+  project.write('buyer.mjs', buyer);
+  const open = async () => {
+    const shop = project.start('seller.mjs', { PORT, ...project.server });
+    await shop.ready('Selling');
+    return shop;
+  };
+  const start = () => project.start('buyer.mjs', { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath });
+  /** The buyer stops while the network has its payment. */
+  const stopAfterPayment = async count => {
+    project.node.hold(true);
+    const stopped = start();
+    await project.waitUntil(() => project.node.published.length === count);
+    await stopped.kill();
+  };
+  const shop = await open();
+  // The buyer comes back before the seller has the money, and once after the seller has done its work.
+  for (const [index, comesLate] of [false, true].entries()) {
+    await stopAfterPayment(index + 1);
+    project.node.hold(false);
+    if (comesLate) await sleep(3_000);
+    assert.equal((await start().output()).at(-1), 'payment-completed All about Zenon');
+    assert.equal(project.node.published.length, index + 1);
+  }
+  // This seller keeps its tasks only in memory. After its new start, the buyer hears that, and does not pay once more.
+  await stopAfterPayment(3);
+  await shop.kill();
+  project.node.hold(false);
+  await open();
+  assert.match(await start().failure(), /Task not found/);
+  assert.equal(project.node.published.length, 3);
+});
+
 test('an ordinary MCP client pays through the proxy until the limit of the day', options, async t => {
   const { Client, StdioClientTransport } = await officialMcp();
   const project = await openProject(t);

@@ -280,6 +280,8 @@ The wallet is the same one, with the same limits. The wrapper leaves more to you
   uses the payment again. It cannot know that the first request has ended.
 - The wrapper does not notice if the content of a paid reply breaks off. `onlyOwnOffers` does, and the
   next request uses the same payment again.
+- The official client pays only for the offer of now. If you have paid and got no reply, and the seller
+  [has changed the price](OFFICIAL_X402_SERVER.md#changing-prices) meanwhile, `onlyOwnOffers` first sends the payment of before.
 - The wrapper does not compare the address in the offer with the one that you asked for. A seller
   could offer something of another one and use your payment there. `onlyOwnOffers` fails then, and also
   if another site sent your request on to the shop.

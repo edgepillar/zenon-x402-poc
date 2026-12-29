@@ -73,6 +73,14 @@ test('the program of the page buys credits when it needs them, within its limits
   assert.deepEqual(await ask('g'), [[200, 'g']]);
   assert.equal(node.published.length, 6);
   await shop.stop();
+  // The same after the seller has doubled the price. The payment of before still opens its credit.
+  writeFileSync(file, JSON.stringify({ privateKey: kept().privateKey }));
+  shop = await openShop({ CREDIT_REQUESTS: '3', ZENON_AMOUNT: String(2 * PRICE) });
+  // The request of the page is the last one of this credit. Only the next one needs a new credit for the new price.
+  const [[tooDear]] = await ask('h');
+  assert.match(tooDear, /^The price is 200000, but one payment may cost at most 100000$/);
+  assert.equal(node.published.length, 6);
+  await shop.stop();
   // A seller of empty credits gets no more than one payment.
   shop = await openShop({ CREDIT_REQUESTS: '0' });
   rmSync(file);

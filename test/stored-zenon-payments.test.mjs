@@ -129,9 +129,8 @@ test('a payment for an old offer can be sent again, until its money has come bac
   keepRefund(folder, first.payload.transaction.hash, 'a'.repeat(64));
   assert.equal(await payments.paidBefore(now), null);
   assert.equal((await payments.createPaymentPayload(now)).accepted.amount, '2');
-  assert.deepEqual(readPurchases(folder).map(({ outcome, transaction, refund }) => [outcome, transaction, refund?.[0]]), [
-    ['paid', first.payload.transaction.hash, 'a'], ['open', '2'.padStart(64, '0'), undefined],
-  ]);
+  // Both can have the same millisecond, so their order says nothing.
+  assert.deepEqual(readPurchases(folder).map(({ outcome, transaction, refund }) => [outcome, transaction.at(-1), refund?.[0]]).sort(), [['open', '2', undefined], ['paid', '1', 'a']]);
 });
 
 test('the wallet lists what it has paid for', async t => {
