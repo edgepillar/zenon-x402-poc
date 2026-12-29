@@ -1,6 +1,7 @@
 import { readFileSync, writeSync } from 'node:fs';
 
 import { explainFailure } from './explain-failure.js';
+import { keepSdkQuiet } from './quiet-sdk.js';
 import {
   selectOperatorTrustedCliExecution,
 } from './zenon/operator-trusted-execution-policy-selector.js';
@@ -131,6 +132,7 @@ export async function prepareServerCli({
 
   const { buildRequirement, createResourceServer, envInt, Facilitator } =
     await loadRuntime(mode);
+  if (mode !== 'mock') await keepSdkQuiet();
   const requirement = await buildRequirement(
     mode,
     operatorTrust === undefined ? undefined : { zenonChain: operatorTrust.chainProfile },

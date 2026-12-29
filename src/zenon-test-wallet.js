@@ -4,6 +4,7 @@ import * as sdk from 'znn-typescript-sdk';
 import { COINS, showAmount, showCoins } from './amounts.js';
 import { SeparateSdkConnections, connectSdk, isWithoutAnswer } from './live-runtime.js';
 import { useAllProcessors } from './proof-of-work.js';
+import { keepSdkQuiet } from './quiet-sdk.js';
 import { assertZenonNodeReady } from './zenon-payment.js';
 
 export { showAmount, showCoins };
@@ -62,8 +63,9 @@ export class ZenonTestWallet {
     }
   }
 
-  #tryOnce(work) {
+  async #tryOnce(work) {
     const { policy, chainProfile, rpcUrl, rpcTimeoutMs } = this.#network;
+    await keepSdkQuiet();
     return connections.withOwner('test-wallet', async scope => {
       const zenon = connections.connection(sdk);
       const ask = (operation, execute, timeoutMs = rpcTimeoutMs) => (

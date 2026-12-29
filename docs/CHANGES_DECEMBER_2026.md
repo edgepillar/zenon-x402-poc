@@ -907,3 +907,7 @@ they are killed again and again: each gets its own answers, and nothing is paid 
 **An offer that is too large has a sentence.** The specification of x402 now names limits for the header with the offer, which grows with the examples of
 extensions such as Bazaar. Above the first one, some buyers cannot read an offer, and [the check for sellers](OFFICIAL_X402_SERVER.md#check-your-shop) says so. Above
 the second one, a buyer with Node.js only got `fetch failed`, and now gets the reason.
+
+**The output of a program belongs to the program.** The SDK of Zenon wrote four lines about every connection, more about each proof of work and one about each block that
+it sent. Of the ten lines that a buyer printed for two purchases, eight were from the SDK, and in an MCP server such a line breaks the protocol. Wallets and facilitators now turn these
+lines off. The warnings of the SDK stay. If you use the SDK in the same program yourself, it writes only its warnings there too.
