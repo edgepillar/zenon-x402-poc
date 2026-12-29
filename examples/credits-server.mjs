@@ -14,7 +14,7 @@ import { explainFailures } from '../src/explain-failure.js';
 import { X402Credits } from '../src/x402-credits.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { createListener, takePayment } from '../src/x402-node-http.js';
-import { acceptUsedPayments } from '../src/x402-paid-replies.js';
+import { acceptOldPrices, acceptUsedPayments } from '../src/x402-paid-replies.js';
 import { createZenonFacilitator } from '../src/zenon-facilitator.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 
@@ -32,9 +32,9 @@ const facilitator = env.FACILITATOR_PORT === undefined ? createZenonFacilitator(
   url: `http://127.0.0.1:${env.FACILITATOR_PORT}`, timeoutMs: (maxTimeoutSeconds + 30) * 1000,
 });
 const shop = new x402HTTPResourceServer(
-  // The same payment always opens the same credit, so it may come again.
-  new x402ResourceServer(acceptUsedPayments(facilitator, ({ pathname }) => pathname === '/credits'))
-    .register(network, new ExactZenonServerScheme()),
+  // The same payment always opens the same credit, so it may come again, also after a new price.
+  acceptOldPrices(new x402ResourceServer(acceptUsedPayments(facilitator, ({ pathname }) => pathname === '/credits'))
+    .register(network, new ExactZenonServerScheme()), credits),
   {
     'POST /credits': {
       accepts: {

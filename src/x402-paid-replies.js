@@ -1,6 +1,9 @@
 import { WENT_BACK } from './refunds.js';
+import { SentPayments } from './sent-payments.js';
 import { openSharedDatabase } from './shared-database.js';
 import { endAfter, isInParts, keepParts } from './shared-parts.js';
+
+export { acceptOldPrices } from './old-prices.js';
 
 const TYPE = 'application/json';
 
@@ -46,6 +49,9 @@ export class PaidReplies {
   #find;
   #keep;
 
+  /** For `acceptOldPrices`. */
+  sent;
+
   constructor(path) {
     const database = openSharedDatabase(path, `
       CREATE TABLE IF NOT EXISTS paid_replies (
@@ -54,6 +60,7 @@ export class PaidReplies {
       ) STRICT, WITHOUT ROWID;
     `);
     this.#database = database;
+    this.sent = new SentPayments(database, 'SELECT payment FROM paid_replies WHERE true');
     this.#find = database.prepare('SELECT request, status, type, body FROM paid_replies WHERE payment = ?');
     this.#keep = database.prepare(`
       INSERT INTO paid_replies (payment, request, at, status, type, body) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING

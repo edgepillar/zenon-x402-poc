@@ -170,7 +170,8 @@ before they sign a payment.
 Both commands keep a payment in `.runtime/payments` until it has an outcome. If one of
 them stops early, or says that the payment is not finished, run it again. It then sends
 the same payment, so nothing is paid twice. The file also stays if the network has a
-payment that the server refuses, or whose offer has changed. Ask the seller before you
+payment that the server refuses, or whose offer has changed. If the seller sends the money back and your
+wallet has received it, the next request pays anew. Ask the seller before you
 delete it to pay anew.
 
 Both commands pay at most 1 atomic unit, 0.00000001 ZNN. For a higher price, add your limit

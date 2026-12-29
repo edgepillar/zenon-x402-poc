@@ -39,9 +39,30 @@ export function acceptUsedPayments<Client extends Facilitator>(
   client: Client, isRepeatable?: (url: URL) => boolean,
 ): Pick<Client, 'getSupported' | 'verify' | 'settle'>;
 
+/** What `acceptOldPrices` needs of an official server from any version. */
+interface Server {
+  findMatchingRequirements(...values: never[]): object | undefined;
+  settlePayment(...values: never[]): Promise<object>;
+}
+
+/** The payments that a shop has given to its facilitator. */
+export interface SentPayments {
+  has(payment: string): boolean;
+  note(payment: string): boolean;
+  forget(payment: string): void;
+}
+
+/**
+ * Lets a server take a payment that it has sent to the network before, although its price or its description has changed since then. `store` is
+ * the `PaidReplies` or the `X402Credits` of the shop. Returns the same server. Use it together with `acceptUsedPayments`.
+ */
+export function acceptOldPrices<Official extends Server>(server: Official, store: { readonly sent: SentPayments }): Official;
+
 /** Keeps the reply to each payment in a SQLite file. */
 export class PaidReplies {
   constructor(path: string);
+  /** For `acceptOldPrices`. */
+  readonly sent: SentPayments;
   /** `payment` comes from `paymentIdOf`. If it is null, nothing is kept. `request` names the content of the request, if it has one. */
   serve(payment: string | null, handler: () => Promise<HandlerReply>, request?: string): Promise<KeptReply>;
   /** In parts for the first request, and for others until the reply is complete. After that, it is a whole one. */

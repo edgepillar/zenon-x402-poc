@@ -1,5 +1,6 @@
 import { decodePaymentSignatureHeader } from '@x402/core/http';
 
+import { OFFERED } from './offered-resources.js';
 import { sameResource, validateActiveUpfrontRequirement } from './x402-wire.js';
 
 const ADDRESS = /^z1[0-9a-z]{38}$/;
@@ -27,8 +28,6 @@ export function paymentIdOf(payment) {
  * Zenon payment afterwards.
  */
 export class ExactZenonServerScheme {
-  #resources = new WeakMap();
-
   scheme = 'exact';
   defaultAssetTransferMethod = 'default';
   paymentFlows = { default: { supported: ['upfront'], default: 'upfront' } };
@@ -36,7 +35,7 @@ export class ExactZenonServerScheme {
   schemeHooks = {
     // The buyer signs the resource too. A payment for another one is not for us.
     onBeforeSettle: async ({ paymentPayload, requirements }) => {
-      const resource = this.#resources.get(requirements);
+      const resource = OFFERED.get(requirements);
       if (resource !== undefined && sameResource(paymentPayload.resource, resource)) return undefined;
       return { abort: true, reason: 'invalid_exact_zenon_resource_mismatch' };
     },
@@ -64,6 +63,6 @@ export class ExactZenonServerScheme {
 
   /** Remembers which resource each offer of a request belongs to. */
   async enrichPaymentRequiredResponse({ requirements, resourceInfo }) {
-    for (const offer of requirements) this.#resources.set(offer, resourceInfo);
+    for (const offer of requirements) OFFERED.set(offer, resourceInfo);
   }
 }

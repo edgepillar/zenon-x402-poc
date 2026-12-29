@@ -1,6 +1,7 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 
 import { CreditRequests, signedBytes } from './credit-requests.js';
+import { SentPayments } from './sent-payments.js';
 import { inTransaction, openSharedDatabase } from './shared-database.js';
 import { endAfter, isInParts, keepParts } from './shared-parts.js';
 
@@ -55,6 +56,9 @@ export class X402Credits {
   #insertRequest;
   #finishRequest;
 
+  /** For `acceptOldPrices`. */
+  sent;
+
   constructor(path) {
     const database = openSharedDatabase(path, `
       CREATE TABLE IF NOT EXISTS credits (
@@ -67,6 +71,7 @@ export class X402Credits {
       ) STRICT, WITHOUT ROWID;
     `);
     this.#database = database;
+    this.sent = new SentPayments(database, 'SELECT id FROM credits WHERE true');
     this.#credit = database.prepare('SELECT key, granted, used FROM credits WHERE id = ?');
     this.#insertCredit = database.prepare('INSERT INTO credits (id, key, granted) VALUES (?, ?, ?) ON CONFLICT DO NOTHING');
     this.#end = database.prepare('UPDATE credits SET granted = used WHERE id = ?');

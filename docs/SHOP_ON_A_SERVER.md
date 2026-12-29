@@ -32,13 +32,14 @@ import { paymentMiddleware } from '@x402/express';
 import express from 'express';
 import { ExactZenonServerScheme, paymentIdOf } from 'zenon-x402-poc/exact/server';
 import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
-import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
+import { PaidReplies, acceptOldPrices, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
 import { zenonPaywall } from 'zenon-x402-poc/paywall';
 
 const server = new x402ResourceServer(acceptUsedPayments(createZenonFacilitator()))
   .register('zenon:testnet', new ExactZenonServerScheme());
-// The same payment gets the same reply, also after a new start of the shop.
+// The same payment gets the same reply, also after a new start of the shop or a new price.
 const replies = new PaidReplies('.runtime/replies.sqlite');
+acceptOldPrices(server, replies);
 
 const app = express();
 // Caddy says for which address a buyer has asked. Only a proxy on this computer or in its own network may do that.

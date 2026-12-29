@@ -45,7 +45,8 @@ else {
   for (const sale of sales) {
     console.log(`${timeOf(sale)}  ${showAmount(sale.amount, sale.asset)} from ${sale.payer} for ${plainText(sale.url)}`);
     console.log(`  ${EXPLORER}${sale.transaction}`);
-    if (!sale.delivered) console.log('  The buyer has not come back for the reply yet');
+    if (sale.isUncertain) console.log('  The shop has sent this payment, but has not seen it on the network. If that link shows it, the buyer has paid');
+    else if (!sale.delivered) console.log('  The buyer has not come back for the reply yet');
     else if (isUndelivered) console.log('  The shop keeps no reply for it, so its work has failed or still runs');
     if (sale.refund !== undefined) console.log(`  Went back: ${EXPLORER}${sale.refund}`);
   }

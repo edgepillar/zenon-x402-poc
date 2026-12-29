@@ -298,6 +298,18 @@ app.use(paymentMiddleware({
 }, server));
 ```
 
+**Payments for an old price.** Somebody can have paid just before you change a price, and get no reply, because the connection broke or the
+work of your shop failed. The official server compares a payment only with your offers of now, so the buyer could never come back with it. If your
+shop [keeps its replies](#settings), one more line lets it take a payment that it has sent to the network itself, for the price of then:
+
+```javascript
+acceptOldPrices(server, replies); // From 'zenon-x402-poc/paid-replies', like PaidReplies.
+```
+
+It does the same after another change of the offer, such as a new description. A payment that never reached the network has to fit your
+offers of now, so nobody can keep a cheap one for later. `createZenonFetch` sends such a payment again by itself. The
+[shop on a server](SHOP_ON_A_SERVER.md) has this line already.
+
 ### Replies in parts
 
 A text that an AI model writes comes part by part, and a large file should not fill the memory of your shop. The official
@@ -482,7 +494,8 @@ The work of your shop can fail after a payment. If your shop [keeps its replies]
 node node_modules/zenon-x402-poc/examples/sales.mjs undelivered
 ```
 
-It also lists a payment whose work still runs, and one whose buyer has not come back for the reply. The same payment is good for another
+It also lists a payment whose work still runs, one whose buyer has not come back for the reply, and one that your shop has sent
+before it stopped, without seeing it on the network. The same payment is good for another
 try, so most of them end by themselves. If one stays, give the money back.
 
 The list knows only these files. An address of your shop that keeps no replies shows here with every sale, although you have delivered.

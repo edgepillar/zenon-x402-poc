@@ -5,18 +5,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { paymentIntentDigest, sha256Hex } from './canonical.js';
 import { isWithoutAnswer } from './live-runtime.js';
 import { findPaid, isPaid, keepPurchase } from './purchases.js';
+import { readRefunds } from './refunds.js';
 import { writeToDisk } from './saved-file.js';
 import { SpendingLimits } from './spending-limits.js';
 import { ageOf, endTurn, tryTurn } from './turn-file.js';
-
-const UNDECIDED = ['settlement_pending', 'unexpected_verify_error', 'unexpected_settle_error'];
-
-/**
- * True if the same payment can still succeed after this answer. A refusal has a name, such as
- * `insufficient_funds`. Another text only tells that something broke, for example `fetch failed`
- * when a shop cannot reach its facilitator. The facilitator may still send the payment.
- */
-export const isUndecided = reason => UNDECIDED.includes(reason) || !/^[a-z][a-z0-9_]*$/.test(reason);
+import { isUndecided } from './undecided-reasons.js';
 
 // The seller has the money and gives nothing more for it, for example because its reply got lost.
 const USED = 'duplicate_settlement';
@@ -106,6 +99,26 @@ export class StoredZenonPayments {
     return stored !== null && !this.#isInUse(path);
   }
 
+  /**
+   * The payment of an earlier request for this address, if the network has it and none of the offers of now is the one that it was
+   * for. The seller has the money, so it can still deliver for it. Null if there is no such payment.
+   */
+  async paidBefore({ x402Version, resource, accepts }) {
+    for (const offer of accepts.filter(({ network }) => network.startsWith('zenon:'))) {
+      const { path, stored } = this.#find(resource, offer);
+      if (stored === null || this.#isInUse(path) || this.#isElsewhere(stored) || this.#wentBack(stored)) continue;
+      const { intentDigest, salt } = stored.payload;
+      if (accepts.some(now => intentDigest === paymentIntentDigest({ x402Version, resource }, now, salt))) return null;
+      this.#inUse.set(path, performance.now());
+      if (await this.#placeOf(stored) === 'published') return stored;
+      this.#inUse.delete(path);
+    }
+    return null;
+  }
+
+  /** The seller has sent the money back, and the wallet has received it. */
+  #wentBack({ payload: { transaction: { hash } } }) { return readRefunds(this.#folder).has(hash); }
+
   /** True while the account cannot sign, because another payment is on its way or a program has its turn. */
   isBusy() { return existsSync(join(this.#folder, 'turn')) || this.#hasPaymentOnItsWay(); }
 
@@ -140,6 +153,13 @@ export class StoredZenonPayments {
         await this.#limits?.cancelFile(path);
         rmSync(path);
       }
+      return null;
+    }
+    if (this.#wentBack(stored)) {
+      // Nobody gets anything for it any more. It stays in the list of purchases, with its refund.
+      if (!isPaid(this.#folder, stored.payload.transaction.hash)) keepPurchase(this.#folder, stored, { success: false, errorReason: USED });
+      await this.#release(path, 'published');
+      rmSync(path);
       return null;
     }
     const { intentDigest, salt } = stored.payload, isForOffer = intentDigest === paymentIntentDigest(paymentRequired, accepted, salt);

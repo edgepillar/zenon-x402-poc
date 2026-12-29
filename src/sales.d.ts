@@ -15,6 +15,8 @@ export interface Sale {
   transaction: string;
   /** The hash of the block that sent the money back, if somebody has noted one. */
   refund?: string;
+  /** Only in the list of `readUndelivered`: the facilitator has sent the payment, but has not seen it in a momentum. `at` is the time of its start then. */
+  isUncertain?: true;
 }
 
 /** What a facilitator has settled, the oldest first. `folder` is its own, `.runtime/facilitator` by default. */

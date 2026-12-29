@@ -49,6 +49,16 @@ export class SeveralAccounts {
     }
   }
 
+  async paidBefore(challenge) {
+    for (const account of this.#accounts) {
+      const payment = await account.payments.paidBefore(challenge);
+      if (payment === null) continue;
+      this.#ofPayer.set(payment.payload.transaction.address, account);
+      return payment;
+    }
+    return null;
+  }
+
   async #pay(account, paymentRequired, accepted) {
     account.waiting += 1;
     try {

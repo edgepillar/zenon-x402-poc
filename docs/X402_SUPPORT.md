@@ -92,7 +92,7 @@ Each part has a name and types for TypeScript:
 | `zenon-x402-poc/purchases` | Buyers | `readPurchases`, what a wallet has paid for |
 | `zenon-x402-poc/exact/server` | Shops | `ExactZenonServerScheme` for the official server, and `paymentIdOf` for shops that keep their replies |
 | `zenon-x402-poc/facilitator` | Shops | `createZenonFacilitator`, and the scheme for a facilitator that you already have |
-| `zenon-x402-poc/paid-replies` | Shops | `PaidReplies` and `acceptUsedPayments`, for replies that get lost |
+| `zenon-x402-poc/paid-replies` | Shops | `PaidReplies`, `acceptUsedPayments` and `acceptOldPrices`, for replies that get lost |
 | `zenon-x402-poc/credits` | Shops | `X402Credits`, many requests for one payment |
 | `zenon-x402-poc/practice` | Both | `startPracticeNetwork`, a [network for practice](PRACTICE_NETWORK.md) and for your own tests |
 | `zenon-x402-poc/paywall` | Shops | `zenonPaywall`, the page for people with a browser |

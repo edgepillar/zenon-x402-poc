@@ -465,6 +465,9 @@ In `main.go`, the route has `Accepts: oneCent("z1...")`. Start the rate before t
 	}
 ```
 
+If you change a price or a description, a buyer who has paid before that and got no reply cannot come back with this payment.
+[This list](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows it, so that you can give the money back.
+
 ## A facilitator on another computer
 
 Such a facilitator should answer only those who know [its token](OFFICIAL_X402_SERVER.md#several-servers). Save this as `token.go`:

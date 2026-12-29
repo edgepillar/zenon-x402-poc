@@ -117,4 +117,16 @@ test('a payment goes back to its buyer once', { timeout: 120_000 }, async t => {
   assert.equal(readFileSync(join(directory, 'shop', '.runtime', 'facilitator', 'refunds.jsonl'), 'utf8').trim().split('\n').length, 2);
   // The buyer cannot send a refund on as one.
   assert.match(await refund(sent.slice(link.length), { ZENON_MNEMONIC: mnemonic, ZENON_ACCOUNT_INDEX: '0' }), /^Stopped: This transaction is a refund itself/);
+
+  // The buyer never hears what became of this payment, and then the price changes. The refund frees the address.
+  const offerOf = amount => ({ ...offerFor('c'), accepts: [{ ...offer, amount, payTo: seller.address, extra: { ...offer.extra, zenonChain: { ...chainProfile } } }] });
+  const lost = await wallet.createPaymentPayload(offerOf('100'));
+  assert.equal((await facilitator.settle(lost, lost.accepted)).success, true);
+  await wallet.finish(lost);
+  await assert.rejects(wallet.createPaymentPayload(offerOf('200')), /^Error: The offer has changed since the payment in /);
+  await receive(seller);
+  assert.match(await refund(lost.payload.transaction.hash), /^Sending /);
+  assert.match(await run('buyer', 'wallet.mjs', [], own), /came back for https:\/\/shop\.example\/c\n/);
+  assert.equal((await wallet.createPaymentPayload(offerOf('200'))).accepted.amount, '200');
+  assert.match(await run('buyer', 'wallet.mjs', ['purchases'], own), /\nPaid: 0\.000003 ZNN, 0\.000002 ZNN came back\nOpen: 0\.000002 ZNN\./);
 });

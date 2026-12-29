@@ -153,6 +153,11 @@ test('a shop sees what it has sold', async t => {
   assert.equal(line, '2026-12-23 12:00:00  0.00000001 ZNN from z1qpqc8a473rn25e7fn9qs7eswkdl240d4c742ql for https://seller.example/?[2J');
   assert.deepEqual([link.endsWith(`/${'b'.repeat(64)}`), rest], [true, ['Sum: 0.00000001 ZNN from 1 payment of 1 buyer']]);
   assert.equal(show('2026-12-22')[4], '  The buyer has not come back for the reply yet');
+  // The shop has stopped before it saw the last payment on the network. Only the list of what is open has it.
+  assert.deepEqual(show('undelivered').filter(line => line.startsWith('  ')).map(line => line.trim().replace(/^https.*\/(\w)\w{63}$/, '$1')), [
+    'c', 'The buyer has not come back for the reply yet',
+    'e', 'The shop has sent this payment, but has not seen it on the network. If that link shows it, the buyer has paid',
+  ]);
   assert.deepEqual(show('2026-12-24', '.runtime/facilitator'), ['Nothing was sold on this day']);
   assert.deepEqual(show('elsewhere'), ['Nothing was sold yet']);
 });

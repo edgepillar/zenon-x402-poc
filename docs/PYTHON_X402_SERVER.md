@@ -328,6 +328,9 @@ one_cent = [
 The route then has `"accepts": one_cent`. If your server runs several processes, a buyer can get the offer from one and pay at another.
 Let all of them read the two rates from the same file then.
 
+If you change a price or a description, a buyer who has paid before that and got no reply cannot come back with this payment.
+[This list](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows it, so that you can give the money back.
+
 ## Replies in parts
 
 A text that an AI model writes comes part by part. The official middlewares keep the whole reply until it is complete, so a

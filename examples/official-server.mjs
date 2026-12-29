@@ -13,7 +13,7 @@ import { envInt, loadDotEnv } from '../src/env.js';
 import { explainFailures } from '../src/explain-failure.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { createListener, takePayment } from '../src/x402-node-http.js';
-import { PaidReplies, acceptUsedPayments } from '../src/x402-paid-replies.js';
+import { PaidReplies, acceptOldPrices, acceptUsedPayments } from '../src/x402-paid-replies.js';
 import { zenonPaywall } from '../src/x402-paywall.js';
 import { createZenonFacilitator } from '../src/zenon-facilitator.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
@@ -28,12 +28,12 @@ const maxTimeoutSeconds = envInt('ZENON_MAX_TIMEOUT_SECONDS', 60);
 const facilitator = env.FACILITATOR_PORT === undefined ? createZenonFacilitator() : new HTTPFacilitatorClient({
   url: `http://127.0.0.1:${env.FACILITATOR_PORT}`, timeoutMs: (maxTimeoutSeconds + 30) * 1000,
 });
-// If a reply is lost, the buyer sends the same payment again and gets the same reply.
+// If a reply is lost, the buyer sends the same payment again and gets the same reply, also after a new price.
 mkdirSync('.runtime', { recursive: true, mode: 0o700 });
 const replies = new PaidReplies('.runtime/replies.sqlite');
 const confirmations = envInt('ZENON_MINIMUM_MOMENTUM_CONFIRMATIONS', 1);
 const shop = new x402HTTPResourceServer(
-  new x402ResourceServer(acceptUsedPayments(facilitator)).register(network, new ExactZenonServerScheme()),
+  acceptOldPrices(new x402ResourceServer(acceptUsedPayments(facilitator)).register(network, new ExactZenonServerScheme()), replies),
   {
     'GET /paid': {
       accepts: {

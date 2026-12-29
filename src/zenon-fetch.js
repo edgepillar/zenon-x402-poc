@@ -5,7 +5,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { explainFailure, explained } from './explain-failure.js';
 import { assertOfferFor, isSentOn, refuseSentOn } from './offered-address.js';
 import { PaymentIdentifier } from './payment-identifier.js';
-import { isUndecided } from './stored-zenon-payments.js';
+import { isUndecided } from './undecided-reasons.js';
 import { discard, isWithoutShop, watchReply } from './watched-reply.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
 import { readOffer, readReceipt } from './x402-headers.js';
@@ -62,6 +62,9 @@ function requestTo(shop, request) {
  * address then uses the same payment, in case the seller has kept the reply. So it does if the seller got the money and
  * then answers with an error of its own, from 500 on.
  *
+ * If the network has a payment for this address and the seller now has another offer, this first sends that payment. A seller who has
+ * the money already can still deliver for it.
+ *
  * If something else has used the wallet meanwhile, another block has taken the place of the
  * payment, which then never costs anything. In this case this pays anew. It also does that once if the seller has
  * changed its offer meanwhile, for example with the rate of a coin. The new payment takes the place of the old one in
@@ -115,7 +118,8 @@ export function createFetchFor(wallet, limits, onPayment = () => {}) {
     assertOfferFor(unpaid.url, challenge.resource);
     const direct = requestTo(unpaid, request);
     // The next request to this address can use a payment that comes too late for this one.
-    const payment = await beforeEnd(client.createPaymentPayload(challenge).catch(error => { throw explained(error); }), signal, late => wallet.finish(late));
+    const old = earlier === undefined ? await wallet.paidBefore(challenge) : null;
+    const payment = old ?? await beforeEnd(client.createPaymentPayload(challenge).catch(error => { throw explained(error); }), signal, late => wallet.finish(late));
     onPayment(payment);
     const from = performance.now(), deadline = end ?? from + PATIENCE_MS;
 
@@ -140,6 +144,10 @@ export function createFetchFor(wallet, limits, onPayment = () => {}) {
         const isOpen = reason === 'settlement_pending' || (isUnclear && performance.now() < from + NODE_MS);
         const isPaid = settleResponse?.success === true || (settleResponse === undefined && reply.ok && await wallet.delivered(payment));
         if (isPaid) return watchReply(reply, () => wallet.reopen(payment));
+        if (old !== null && !isOpen) {
+          discard(reply);
+          return buy(request, signal, deadline, old);
+        }
         if (settleResponse === undefined && earlier === undefined && !isLate && hasChanged(reply, payment)) {
           discard(reply);
           return buy(request, signal, deadline, payment);
