@@ -220,8 +220,11 @@ jobs:
       - name: Install the tool of Cloudflare and its local runtime
         run: npm ci --ignore-scripts --no-audit --no-fund --prefix test-support/official-workers
 
+      - name: Install Bun and Deno without lifecycle scripts
+        run: npm ci --ignore-scripts --no-audit --no-fund --prefix test-support/other-runtimes
+
       # npm installs this commit from GitHub, as it does for the readers of the page.
       - name: Run the shops
         env:
           SHOP_PACKAGE: github:edgepillar/zenon-x402-poc#${{ github.event.pull_request.head.sha || github.sha }}
-        run: node --test test/shop-on-a-server.test.mjs test/official-workers.test.mjs
+        run: node --test test/shop-on-a-server.test.mjs test/official-workers.test.mjs test/turn-file.test.mjs

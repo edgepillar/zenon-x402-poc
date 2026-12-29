@@ -875,4 +875,10 @@ account had some. Now the others are asked too.
 **Programs in containers do not mistake each other.** Programs that share a wallet or a credit take turns with a small file, which has the number of its
 process. The program of a container often gets the same number after a restart. If it had been stopped in the middle of a payment, it then waited up to
 ninety seconds for itself. And if two containers had the same name, for example the one of their host, a program in one could take the turn away from a
-program in the other one that was still at work. The file now also says when the process started, and on Linux to which container its number belongs.
+program in the other one that was still at work. The file now also says when the process started, as Linux counts it, and to which container its number
+belongs. [A test with real containers](../test/turn-file.test.mjs) kills them and starts them again, with Node.js, Bun and Deno. A container to
+which you have given a name can still wait after a restart, because another one could have the same name.
+
+**A slow seller does not hold up the other purchases.** An account signs its next payment when the one before has an outcome. If a seller had the money and
+worked for a long time for its reply, the wallet could not pay anybody else for up to ninety seconds, and neither could a program that had stopped after a
+payment and started again. After twenty seconds, the wallet now asks its node whether the network has that payment, and goes on if it does.

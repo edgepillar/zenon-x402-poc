@@ -20,6 +20,8 @@ const MOMENTUMS_MS = 30_000; // Two momentums, even if one of them comes late.
 const WAIT_MS = 90_000;
 const NODE_MS = 20_000; // For a node that does not answer.
 const PAUSE_MS = 500;
+// Two momentums. If a payment has no outcome after this time, its seller may still work, although the network has it.
+const SLOW_MS = 20_000, LOOK_MS = 5_000;
 
 /** The payment in a file, or null. A program that stopped while it wrote the file has left an incomplete one. */
 function readPayment(path) {
@@ -41,8 +43,8 @@ function readPayment(path) {
  *
  * Requests at the same time get a payment each, also for the same address, because they can
  * have different contents. They take turns: each block of a Zenon account builds on the one
- * before it, so a payment waits for the outcome of the one before. Programs that share the
- * folder take turns as well.
+ * before it, so a payment waits for the outcome of the one before. If its seller works for a long time, it is enough that the
+ * network has that one. Programs that share the folder take turns as well.
  *
  * `limits` says what the wallet may spend, as `SpendingLimits` describes. Without it, the
  * wallet pays whatever a seller asks. `spending` is the file for them, which several accounts can share. `refunds` is the folder with the
@@ -59,6 +61,8 @@ export class StoredZenonPayments {
   // Payments of requests that have no answer yet, with the time at which they started.
   #inUse = new Map();
   #replaced = new Set();
+  // Payments without an outcome that the network has. The account can go on.
+  #arrived = new Set();
   // Payments that a seller has taken without delivering for them.
   #undelivered = new Set();
   // Payments with an outcome that could not be written down yet, with this outcome.
@@ -125,10 +129,21 @@ export class StoredZenonPayments {
   /** True while the account cannot sign, because another payment is on its way or a program has its turn. */
   isBusy() { return existsSync(join(this.#folder, 'turn')) || this.#hasPaymentOnItsWay(); }
 
-  #hasPaymentOnItsWay() {
-    const isOnItsWay = file => ageOf(file) < WAIT_MS && readPayment(file) !== null;
-    return existsSync(this.#folder)
-      && readdirSync(this.#folder).some(name => name.endsWith('.json') && isOnItsWay(join(this.#folder, name)));
+  #hasPaymentOnItsWay() { return this.#onTheirWay().length > 0; }
+
+  /** The payments without an outcome that the network may still get, and that are at least so old. */
+  #onTheirWay(age = 0) {
+    if (!existsSync(this.#folder)) return [];
+    return readdirSync(this.#folder).filter(name => name.endsWith('.json')).map(name => join(this.#folder, name))
+      .filter(file => ageOf(file) >= age && ageOf(file) < WAIT_MS)
+      .flatMap(file => readPayment(file) ?? []).filter(({ payload }) => !this.#arrived.has(payload.transaction.hash));
+  }
+
+  /** Without an answer of the node, nobody knows whether the network has them. */
+  async #lookAtSlowOnes() {
+    for (const payment of this.#onTheirWay(SLOW_MS)) {
+      if (await this.#client.placeOf(payment).catch(() => null) === 'published') this.#arrived.add(payment.payload.transaction.hash);
+    }
   }
 
   async createPaymentPayload(paymentRequired, accepted = paymentRequired.accepts[0]) {
@@ -213,11 +228,15 @@ export class StoredZenonPayments {
    */
   async #takeTurn(path) {
     const turn = join(this.#folder, 'turn'), isFree = () => !this.#isInUse(path) && !this.#hasPaymentOnItsWay();
-    for (;;) {
+    for (let lookedAt = -Infinity; ;) {
       await this.#writeOutcomes();
       if (tryTurn(turn, WAIT_MS)) {
         if (isFree()) return turn;
         endTurn(turn);
+      }
+      if (performance.now() - lookedAt >= LOOK_MS) {
+        await this.#lookAtSlowOnes();
+        lookedAt = performance.now();
       }
       await sleep(PAUSE_MS);
     }

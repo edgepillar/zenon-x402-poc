@@ -95,7 +95,8 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
   is paid twice.
 - **Several requests at once.** Each gets its own payment, also if two have the same address
   and different contents. Each block of a Zenon account builds on the one before it, so the
-  wallet pays for one after the other, unless it has [several accounts](#pay-at-the-same-time).
+  wallet pays for one after the other, unless it has [several accounts](#pay-at-the-same-time). A seller who works for a long time
+  after the payment holds up only the next purchase at the same address.
 - **Several programs.** They can use the same wallet. If they start in the same folder, they take
   turns and share the limits. In different folders, two of them can sign at the same moment. The
   network then takes only one of the payments, and the other program pays anew. To pay at the same
