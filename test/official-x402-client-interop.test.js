@@ -285,7 +285,7 @@ test('official client registration preserves selection and construction discipli
   const paymentRequired = challengeFor(requirement, {
     accepts: [
       { ...structuredClone(requirement), scheme: 'unsupported' },
-      { ...structuredClone(requirement), network: 'synthetic:unsupported' },
+      { ...structuredClone(requirement), network: 'other:unsupported' },
       firstCompatible,
       secondCompatible,
     ],
@@ -551,7 +551,7 @@ test('official client interoperability preserves local HTTP failure lanes', asyn
   );
   const validPayload = await httpClient.createPaymentPayload(paymentRequired);
   const unsupportedPayload = structuredClone(validPayload);
-  unsupportedPayload.accepted.network = 'synthetic:unsupported';
+  unsupportedPayload.accepted.network = 'other:unsupported';
   const unsupportedResponse = await fetch(protectedUrl, {
     headers: httpClient.encodePaymentSignatureHeader(unsupportedPayload),
   });

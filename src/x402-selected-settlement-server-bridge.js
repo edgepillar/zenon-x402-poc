@@ -114,6 +114,8 @@ export function createSelectedSettlementServerBridge(configuration) {
  * optional challenge error is omitted, matching the SDK's JSON wire encoding;
  * no source object, payment bytes, selected identity or authority is rewritten.
  * Pending reentry still uses only the original owner's bounded observer.
+ * After a pending reply, one more question without a resume in between gets the
+ * same reply again. SDK 2.35.0 asks it, and 2.23.0 does not.
  * This adds no automatic HTTP retry, durability, restart or signing capability.
  */
 export function createSelectedSettlementServerBridgeForOfficialX402Core223(configuration) {
@@ -212,6 +214,7 @@ function constructBridge(configuration, argumentCount, officialCore223) {
         const e = create(null);
         e.index = i; e.challengeJson = challengeJson; e.phase = 'CAPTURED';
         e.owner = null; e.verificationResponse = null; e.verifyTicket = null; e.settleTicket = null;
+        e.pendingAnswer = null;
         apply(push, entries, [e]); apply(mapSet, selectedEntries, [views[i], e]);
       }
     } catch { fail('capture_rejected'); }
@@ -296,6 +299,12 @@ function constructBridge(configuration, argumentCount, officialCore223) {
       }
       if (entry.phase !== 'VERIFIED' || entry.owner === null) fail('stage_rejected');
       const binding = bindingFor(payload, view, entry);
+      if (entry.pendingAnswer !== null) {
+        // Newer SDK versions ask once more at once after a pending reply. This is the same question, so it gets the
+        // same DATA: no callback, no observation and no change of the owner.
+        const answer = entry.pendingAnswer; entry.pendingAnswer = null;
+        return answer;
+      }
       entry.settleTicket = ticket;
       await undefined;
       if (!invariant()) fail('operation_rejected');
@@ -303,7 +312,9 @@ function constructBridge(configuration, argumentCount, officialCore223) {
       if (!invariant() || typeof responseJson !== 'string') fail('operation_rejected');
       const response = parse(responseJson);
       if (response.success === true) positiveResponses++;
-      return freeze(response);
+      const answer = freeze(response);
+      if (officialCore223 && entry.owner.getSnapshot().settlement.state === 'PENDING') entry.pendingAnswer = answer;
+      return answer;
     } catch { fail('settle_rejected'); }
     finally {
       if (entry !== null && entry.settleTicket === ticket) entry.settleTicket = null;
@@ -421,6 +432,7 @@ function constructBridge(configuration, argumentCount, officialCore223) {
         checkOriginal();
         const before = currentOwner();
         calls++; invoked = true;
+        entry.pendingAnswer = null; // An explicit resume is a new question, which needs its own observation.
         const returned = apply(processSettlement, undefined, [
           payload, view, undefined, context, undefined, undefined, 'before-handler',
         ]);

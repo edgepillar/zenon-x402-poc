@@ -3027,8 +3027,8 @@
     },
     {
       "path": "src/x402-selected-settlement-server-bridge.js",
-      "bytes": 40756,
-      "sha256": "63f465f3b6b946c93950c61f4bcc7d7322bd8750fb7f462f7880b1b917711605",
+      "bytes": 41527,
+      "sha256": "1ea66bfa91ebda77ee50fe4ec34981583f457875314eb6c026f3f74b3aa8214f",
       "format": "module"
     },
     {
