@@ -781,3 +781,11 @@ sends the same payment again, as before. If the facilitator of your shop runs on
 **The prepaid provider is ready for newer official servers.** Version 2.35.0 of `@x402/core` asks once more at once after a pending payment. The
 provider took that for a second try that nobody had allowed, and answered 503. It now gives the same answer again without doing anything
 for it. This repository itself still uses 2.23.0, which does not ask twice.
+
+**Python and Go with a facilitator on another computer.** A facilitator that more than one computer can reach should have a
+[token](OFFICIAL_X402_SERVER.md#several-servers). Only the page for JavaScript said how a shop sends it. The pages for
+[Python](PYTHON_X402_SERVER.md#a-facilitator-on-another-computer) and [Go](GO_X402_SERVER.md#a-facilitator-on-another-computer) now have the
+lines too.
+
+**A shop in Go in a container.** The page about servers named Go in a title, but had only the file for Python. It now has
+[one for Go](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go), and a test sells with it through Caddy.

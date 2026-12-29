@@ -165,6 +165,22 @@ services:
     restart: unless-stopped
 ```
 
+For the [shop in Go](GO_X402_SERVER.md), the facilitator and `compose.yaml` are the same. The folder also needs `go.mod`, `go.sum` and the
+files of the shop, with [`proxy.go`](GO_X402_SERVER.md#behind-a-proxy). In `main.go`, change the address of the facilitator to
+`http://facilitator:8403` and the one in the last line to `0.0.0.0:3000`. This is its `shop.Dockerfile`:
+
+```dockerfile
+FROM golang:1 AS build
+WORKDIR /build
+COPY go.mod go.sum *.go ./
+RUN CGO_ENABLED=0 go build -o /shop .
+
+FROM scratch
+COPY --from=build /shop /shop
+USER 65534
+CMD ["/shop"]
+```
+
 ## As a service of Linux
 
 This needs Node.js 24 or 26 as `/usr/bin/node`, and [Caddy](https://caddyserver.com/docs/install). Copy the folder
@@ -253,7 +269,7 @@ oldest one after every change.
 ## What the test shows
 
 The [test](../test/shop-on-a-server.test.mjs) runs all of this after every change, on a computer of GitHub and with a
-synthetic Zenon node. The shop in a container, the one in Python and the service each sell a report through Caddy. A new
+synthetic Zenon node. The shop in a container, the ones in Python and in Go and the service each sell a report through Caddy. A new
 container takes the place of the first one, and the service is killed and comes back. The buyer still gets the same
 reply. A shop that has to stop while a buyer waits for the network ends after this reply. If it crashes at this moment,
 the program of the [page for buyers](OFFICIAL_X402_CLIENT.md) gets its report from the next one. A real name and its

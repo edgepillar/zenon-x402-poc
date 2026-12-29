@@ -170,6 +170,7 @@ func main() {
 Then [buy the report](OFFICIAL_X402_CLIENT.md) from `https://127.0.0.1:8402/report`. A buyer in Go
 pays [through a proxy](OFFICIAL_X402_CLIENT.md#from-other-languages).
 
+- **On a server.** [This page](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go) runs the shop in containers.
 - **Next to USDC.** Use `Facilitators` in the place of `Facilitator`, with `WaitFor` for the one of Zenon, add the scheme for the other
   network to `Schemes`, and add its offer to `Accepts`.
 - **On a server.** The facilitator can run [in a container](SHOP_ON_A_SERVER.md#a-shop-in-python-or-go) next to the shop.
@@ -420,3 +421,34 @@ In `main.go`, the route has `Accepts: oneCent("z1...")`. Start the rate before t
 		time.Sleep(100 * time.Millisecond)
 	}
 ```
+
+## A facilitator on another computer
+
+Such a facilitator should answer only those who know [its token](OFFICIAL_X402_SERVER.md#several-servers). Save this as `token.go`:
+
+```go
+package main
+
+import (
+	"context"
+
+	x402http "github.com/x402-foundation/x402/go/v2/http"
+)
+
+type token string
+
+func (t token) GetAuthHeaders(context.Context) (x402http.AuthHeaders, error) {
+	header := map[string]string{"Authorization": "Bearer " + string(t)}
+	return x402http.AuthHeaders{Verify: header, Settle: header, Supported: header}, nil
+}
+```
+
+In `main.go`, import `os`, and give the token to the facilitator. The shop reads it from `FACILITATOR_TOKEN` in its environment:
+
+```go
+		Facilitator: WaitFor(x402http.NewHTTPFacilitatorClient(&x402http.FacilitatorConfig{
+			URL: "https://facilitator.example", Timeout: timeout, AuthProvider: token(os.Getenv("FACILITATOR_TOKEN")),
+		})),
+```
+
+If the token is wrong, the shop waits, and its log names the status 401 of the facilitator.

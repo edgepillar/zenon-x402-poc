@@ -65,6 +65,33 @@ for (const [index, [name, [certificate, key, ...command]]] of Object.entries(SHO
   await buyReport(lab, `${await startTlsProxy(t, lab.tls, Number(INNER_PORT))}/report`, PRICE);
 });
 
+for (const [index, [name, [certificate, key, ...command]]] of Object.entries(SHOPS).entries()) test(`a ${name} shop sends the token of its facilitator`, {
+  timeout: 120_000, skip: existsSync(PYTHON) ? false : 'The official Python package is not installed',
+}, async t => {
+  const lab = await createLab(t), folder = join(lab.directory, 'token'), [FACILITATOR_PORT, ...ports] = (await Promise.all([freePort(), freePort(), freePort()])).map(String);
+  lab.node.setBalance(10n * BigInt(PRICE));
+  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT, FACILITATOR_TOKEN: 'another,secret' }).ready('x402 facilitator listening');
+  mkdirSync(folder);
+  const programs = programsOf(PAGE, [['https://facilitator.example', `http://127.0.0.1:${FACILITATOR_PORT}`], ['z1...', PAYEE]], 'python');
+  const lines = programs.find(program => program.includes('class Token')), known = /^facilitator = .*$/m;
+  assert.match(programs[index + 1], known);
+  writeFileSync(join(folder, 'zenon_x402.py'), programs[0]);
+  writeFileSync(join(folder, 'shop.py'), programs[index + 1].replace(known, name === 'Flask' ? lines : lines.replace('ClientSync(', 'Client(')));
+  for (const [place, FACILITATOR_TOKEN] of ['secret', 'wrong'].entries()) {
+    const shop = spawn(PYTHON, ['-m', ...command, '--port', ports[place], certificate, lab.certPath, key, lab.server.TLS_KEY_FILE], {
+      cwd: folder, stdio: 'ignore', env: { ...process.env, FACILITATOR_TOKEN },
+    });
+    t.after(() => shop.kill());
+  }
+  await buyReport(lab, `https://127.0.0.1:${ports[0]}/report`, PRICE);
+  const ask = () => new Promise(resolve => {
+    get(`https://127.0.0.1:${ports[1]}/report`, { ca: lab.tls.cert }, reply => resolve(reply.resume().statusCode)).once('error', () => resolve(undefined));
+  });
+  let status;
+  await lab.waitUntil(async () => (status = await ask()) !== undefined);
+  assert.equal(status, 500);
+});
+
 // With its usual settings, gunicorn answers nobody else meanwhile, and it ends the request after 30 seconds.
 test('a Flask shop with gunicorn serves others while a buyer waits for the network', {
   timeout: 180_000, skip: existsSync(PYTHON) ? false : 'The official Python package is not installed',

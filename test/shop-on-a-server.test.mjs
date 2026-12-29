@@ -3,7 +3,7 @@
 // system. They only exist if SHOP_PACKAGE says what npm has to install, as the job "Shops on a server" does.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -18,7 +18,7 @@ import { PAYEE, freePort } from '../test-support/workspace.mjs';
 const PAGE = 'SHOP_ON_A_SERVER.md', PRICE = '100000', { SHOP_PACKAGE } = process.env;
 const PACKAGES = join(ROOT, 'test-support', 'official-packages', 'node_modules');
 const SOLD = /0\.001 ZNN from 1 payment of 1 buyer$/m, SALES = 'node_modules/zenon-x402-poc/examples/sales.mjs';
-const testOnServer = SHOP_PACKAGE === undefined ? () => {} : (name, work) => test(name, { timeout: 240_000 }, work);
+const testOnServer = SHOP_PACKAGE === undefined ? () => {} : (name, work, timeout = 240_000) => test(name, { timeout }, work);
 
 const parts = (language, ...values) => programsOf(PAGE, values, language);
 const [program] = parts('js', ['z1...', PAYEE]);
@@ -182,6 +182,9 @@ testOnServer('the shop of the page runs in containers', async t => {
   });
 });
 
+/** The page puts these two in the place of the shop. */
+const withFacilitator = (compose, services) => compose.replace(/^services:\n {2}shop:\n[\s\S]*?(?=^ {2}caddy:)/m, services);
+
 testOnServer('the Python shop of the page runs in containers', async t => {
   const lab = await createLab(t), folder = await makeFolder(lab, 'python');
   lab.node.setBalance(10n * BigInt(PRICE));
@@ -196,8 +199,26 @@ testOnServer('the Python shop of the page runs in containers', async t => {
   await withContainers(t, lab, folder, 'facilitator', async (docker, buy) => {
     await buy();
     assert.match(await docker('exec', 'facilitator', 'node', SALES), SOLD);
-  }, (compose, services) => compose.replace(/^services:\n {2}shop:\n[\s\S]*?(?=^ {2}caddy:)/m, services));
+  }, withFacilitator);
 });
+
+testOnServer('the shop in Go of the page runs in containers', async t => {
+  const lab = await createLab(t), folder = await makeFolder(lab, 'go');
+  lab.node.setBalance(10n * BigInt(PRICE));
+  const [forNode, , forGo] = parts('dockerfile'), page = readFileSync(join(ROOT, 'docs', PAGE), 'utf8');
+  writeFileSync(join(folder, 'Dockerfile'), forNode.replace('COPY shop.mjs ./\n', ''));
+  writeFileSync(join(folder, 'shop.Dockerfile'), forGo);
+  // What the page changes in the shop.
+  const [, facilitator, address] = /change the address of the facilitator to\s+`(\S+)` and the one in the last line to `(\S+)`\./.exec(page);
+  const [scheme, main, proxy, lastLine] = programsOf('GO_X402_SERVER.md', [['http://127.0.0.1:8403', facilitator], ['z1...', PAYEE]], 'go');
+  const files = { 'zenon.go': scheme, 'proxy.go': proxy, 'main.go': main.replace(/\tlog\.Fatal\(.*\n/, lastLine.replace('127.0.0.1:8402', address)) };
+  for (const [name, program] of Object.entries(files)) writeFileSync(join(folder, name), program);
+  for (const name of ['go.mod', 'go.sum']) copyFileSync(join(ROOT, 'test-support', 'official-go', name), join(folder, name));
+  await withContainers(t, lab, folder, 'facilitator', async (docker, buy) => {
+    await buy();
+    assert.match(await docker('exec', 'facilitator', 'node', SALES), SOLD);
+  }, withFacilitator);
+}, 480_000);
 
 testOnServer('the shop of the page runs as a service', async t => {
   const lab = await createLab(t), folder = await makeFolder(lab, 'service'), sudo = (...args) => run('sudo', args);
