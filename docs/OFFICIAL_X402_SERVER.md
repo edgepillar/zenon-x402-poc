@@ -430,6 +430,26 @@ the address, the description and extensions. nginx takes 4 or 8 KB from your ser
 buyer. If your addresses have more than 2,000 letters, raise `proxy_buffer_size` and
 `large_client_header_buffers`.
 
+## Check your shop
+
+A wrong character in the address that receives the money, a price of `0.001` or an old network: buyers then leave without a word. This
+looks at your shop as a buyer does, and says what would keep somebody from paying:
+
+```sh
+node node_modules/zenon-x402-poc/examples/check-shop.mjs https://shop.example/report
+```
+
+```text
+Price: 0.001 ZNN, paid to z1qzal...
+Buyers on the public testnet can pay here
+```
+
+It needs no wallet and no coins. At the end, it sends one payment from a new account that has nothing. Your facilitator refuses that, but it has
+to ask its Zenon node first, so both of them work. Nothing reaches the network or your list of sales. For another method than GET, write it
+behind the address. The exit status is 1 if there is a problem, so a program can watch your shop with it.
+
+The shop can be in any language. This cannot see whether your shop keeps its replies, or what it delivers.
+
 ## What you have sold
 
 This shows the sales of each day. Start it in the folder of your shop:
@@ -537,6 +557,7 @@ The [draft specification](SCHEME_EXACT_ZENON.md) lists all rules and names.
 
 ### If payments fail
 
+[The check](#check-your-shop) finds most mistakes in the settings of a shop.
 Some problems no buyer can solve: the disk of your shop is full, its Zenon node does not answer or does
 not send transactions, or the testnet was reset. The facilitator then writes a line such as this one to the error output, for each
 problem at most once in ten minutes:

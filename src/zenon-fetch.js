@@ -2,9 +2,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
-import { sha256Hex } from './canonical.js';
 import { explainFailure, explained } from './explain-failure.js';
 import { assertOfferFor, isSentOn, refuseSentOn } from './offered-address.js';
+import { PaymentIdentifier } from './payment-identifier.js';
 import { isUndecided } from './stored-zenon-payments.js';
 import { discard, isWithoutShop, watchReply } from './watched-reply.js';
 import { ExactZenonScheme } from './x402-exact-zenon-client-scheme.js';
@@ -18,20 +18,6 @@ const PAUSE_MS = 3_000;
 const PATIENCE_MS = 10 * 60_000;
 const NODE_MS = 60_000; // For a seller who does not answer, or whose node or facilitator does not.
 const NO_ANSWER = ['unexpected_settle_error', 'unexpected_verify_error'];
-
-/**
- * With this extension of x402, a shop gives the same reply again to the same payment and its
- * identifier. The identifier follows from the secret of the payment. So it is still the same
- * after a restart, and nobody else can guess it.
- */
-const PaymentIdentifier = {
-  key: 'payment-identifier',
-  async enrichPaymentPayload(payment, { extensions }) {
-    if (extensions?.[this.key] === undefined) return payment;
-    const id = `pay_${sha256Hex(`${this.key} ${payment.payload.salt}`)}`;
-    return { ...payment, extensions: { [this.key]: { info: { id } } } };
-  },
-};
 
 /**
  * Waits for a payment, but not longer than the request lives: a proof of work can take a while, and

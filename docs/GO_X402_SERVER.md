@@ -215,6 +215,9 @@ cd practice
 NODE_EXTRA_CA_CERTS=tls-cert.pem node ../examples/official-client.mjs https://127.0.0.1:8402/report 100000
 ```
 
+If your own shop does not sell, [this check](OFFICIAL_X402_SERVER.md#check-your-shop) says why. Here it is
+`node ../examples/check-shop.mjs https://127.0.0.1:8402/report`, with `NODE_EXTRA_CA_CERTS=tls-cert.pem` in front of it.
+
 ## Behind a proxy
 
 If a proxy adds TLS in front of the shop, the shop has to know

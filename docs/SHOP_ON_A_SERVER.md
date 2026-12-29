@@ -114,7 +114,9 @@ Copy the folder to the server, without `node_modules`, and start it there:
 docker compose up --detach --build
 ```
 
-The same command brings a new version of your files. `docker compose logs shop` shows
+Then [check your shop](OFFICIAL_X402_SERVER.md#check-your-shop) from your own computer, with its address in the internet.
+
+The command from above also brings a new version of your files. `docker compose logs shop` shows
 [problems](OFFICIAL_X402_SERVER.md#if-payments-fail), and this shows your sales:
 
 ```sh
