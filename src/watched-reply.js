@@ -1,5 +1,8 @@
-/** A proxy answers like this while the shop behind it does not, for example because the shop starts again. */
-export const isWithoutShop = ({ status }) => [502, 503, 504].includes(status);
+/**
+ * A proxy answers like this while the shop behind it does not, for example because the shop starts again. So it does, with
+ * the first of these, if somebody asks more often than it allows. The shop has not seen such a request.
+ */
+export const isWithoutShop = ({ status }) => [429, 502, 503, 504].includes(status);
 
 /**
  * Lets go of a reply without its content. Nobody waits for the end of this: Next.js hands out

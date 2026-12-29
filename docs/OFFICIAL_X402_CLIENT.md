@@ -64,7 +64,7 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
 - **A bad line.** If the node does not answer, the wallet asks again on a new connection, for up to
   20 seconds. If the node or the facilitator of the shop does not answer, the shop says so, and your
   program sends the same payment again for up to a minute. It does the same while the shop starts again and
-  a proxy in front of it answers with 502, 503 or 504. After that you get this reply or the 402, and the next
+  a proxy in front of it answers with 502, 503 or 504, and with 429 if you ask too often. After that you get this reply or the 402, and the next
   request goes on with the same payment.
 - **What went wrong.** The error of a broken connection only says "fetch failed". `explainFailure(error)`, from the same
   package as `createZenonFetch`, says in one sentence what it was and what helps, or gives `null`.

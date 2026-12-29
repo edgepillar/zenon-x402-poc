@@ -74,7 +74,7 @@ The tools of an MCP server can be sold [in the same way](PAID_MCP_TOOLS.md#many-
 - **Counting.** The seller charges each id once. If a reply is lost, the buyer sends the
   same request again and gets the same reply. If the seller failed, the repeated request
   runs again and costs nothing. While the seller starts again behind a proxy, which then says 502,
-  503 or 504, the buyer repeats its request for up to 15 seconds.
+  503 or 504, the buyer repeats its request for up to 15 seconds. It does the same with 429, if the proxy allows fewer requests.
 - **Broken replies.** If a reply breaks off in the middle, your program gets an error as with any `fetch`. Ask for the same
   again, with the same method, address and body. That is still the same request, so it costs nothing, even if its credit is
   used up. So it is if the seller answers with an error of its own, from 500 on. Your program forgets this when it ends.

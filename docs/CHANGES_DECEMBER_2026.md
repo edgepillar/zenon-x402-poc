@@ -854,3 +854,7 @@ program heard nothing of it. [`check-shop.mjs`](PAID_MCP_TOOLS.md#sell-it-from-y
 
 **Commands on Windows end with their own sentence.** Node.js on Windows stops with an error of its own if a program ends in the same moment as a `fetch`.
 A person there saw our sentence and then this error, and a script got another exit status than 1. The commands now wait for a tenth of a second there.
+
+**A limit for every visitor.** The guide said that a public shop should limit the requests of each visitor, but not how. It has [a whole site for
+nginx](OFFICIAL_X402_SERVER.md#many-requests) now, and a test puts it in front of a shop. If such a limit stops a paid request, `createZenonFetch` waits a
+little and sends the same payment again. Before, the program got the status 429 and had to ask again itself.

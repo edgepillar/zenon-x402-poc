@@ -87,7 +87,7 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
     offer('/other', { url: 'https://other.example/paid' }),
     offer('/other?day=2'),
     // While the shop starts again, the proxy in front of it answers.
-    offer('/paid'), take(() => undefined), take(() => [502, {}, 'Bad Gateway']), take(pending), ...silent.map(take), take(sell),
+    offer('/paid'), take(() => undefined), take(() => [502, {}, 'Bad Gateway']), take(() => [429, {}, 'Too Many Requests']), take(pending), ...silent.map(take), take(sell),
     offer('/paid'), take(() => [402, receipt({ success: false, errorReason: 'insufficient_funds' })]),
     offer('/slow', identified), ...Array(9).fill(take(pending)),
   ];
