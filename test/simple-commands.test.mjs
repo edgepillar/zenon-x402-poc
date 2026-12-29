@@ -223,12 +223,15 @@ test('the official x402 server sells for ZNN through the facilitator command', {
   assert.equal(node.connections() - connections, 1);
   node.hold(false);
   node.advance(1);
+  // A buyer waits before the next try. The same question right after such an answer comes from a server that asks twice.
+  await sleep(1_000);
   assert.deepEqual(await pay(url), pending('momentum_confirmation_threshold_pending'));
   // Now everybody can copy the block from the network. Only the buyer knows its salt.
   const { salt, ...copied } = payment.payload, present = payload => pay(url, { ...payment, payload });
   assert.deepEqual(await present(copied), refused('invalid_payload', 'malformed_payment_without_salt'));
   assert.deepEqual(await present({ ...copied, salt: '0'.repeat(64) }), refused('invalid_exact_zenon_intent_mismatch', 'intent_mismatch'));
   node.advance(2);
+  await sleep(1_000);
   // The facilitator lets the payment succeed once. The seller gives its buyer the same
   // reply as often as they ask, also after both have started again.
   const [paid, ...others] = await Promise.all([pay(url), pay(url)]);

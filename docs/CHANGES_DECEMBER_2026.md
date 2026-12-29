@@ -772,3 +772,8 @@ start both servers.
 
 **The prepaid provider without coins.** [Its page](PREPAID_PROVIDER.md#try-it-without-coins) has the lines to be both the provider and the buyer
 on a practice network, and a test follows them.
+
+**A slow network keeps a buyer only once.** If no momentum has come when the time of the offer is over, the official servers for JavaScript,
+Python and Go ask the facilitator once more. So a buyer waited for 120 seconds instead of the 60 of the offer, and a proxy such as
+nginx or gunicorn could end the request before. The facilitator now gives this second question the same answer at once. The buyer then
+sends the same payment again, as before. If the facilitator of your shop runs on its own, it needs the new version.
