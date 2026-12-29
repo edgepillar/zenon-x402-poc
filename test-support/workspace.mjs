@@ -48,21 +48,34 @@ export function readTls({ keyPath, certPath }) {
 }
 
 // The system gives higher ports to connections. One of them could take a port in the moment before a program
-// opens it. Each test process starts with other ones, because several run at the same time.
-const FIRST_PORT = 20_000, PORTS = 12_000;
-let next = (process.pid * 10) % PORTS;
+// opens it.
+const FIRST_PORT = 20_000, HUNDREDS = 120;
 
-const isFree = port => new Promise(resolve => {
-  const server = createServer().once('error', () => resolve(false));
-  server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)));
+/** Listens at a port, or gives null if another program does. */
+const listenAt = port => new Promise(resolve => {
+  const server = createServer().once('error', () => resolve(null));
+  server.listen(port, '127.0.0.1', () => resolve(server));
 });
 
-/** A port for a program that starts soon. */
-export async function freePort() {
-  for (let tries = 0; tries < PORTS; tries += 1) {
-    const port = FIRST_PORT + next;
-    next = (next + 1) % PORTS;
-    if (await isFree(port)) return port;
+/**
+ * Several test processes run at the same time. Each has a hundred ports of its own and holds the first of them until it
+ * ends. So nobody else takes a port while the program at it starts again.
+ */
+async function* ownPorts() {
+  for (let tries = 0; tries < HUNDREDS; tries += 1) {
+    const first = FIRST_PORT + 100 * ((process.pid + tries) % HUNDREDS), holder = await listenAt(first);
+    if (holder === null) continue;
+    holder.unref();
+    for (let port = first + 1; port < first + 100; port += 1) {
+      const server = await listenAt(port);
+      if (server === null) continue;
+      await new Promise(resolve => { server.close(resolve); });
+      yield port;
+    }
   }
   throw new Error('No port is free');
 }
+const ports = ownPorts();
+
+/** A port for a program that starts soon. */
+export const freePort = async () => (await ports.next()).value;
