@@ -799,3 +799,7 @@ cannot write its replies does not start. If you have such a shop, copy `replies.
 lost the reply. It did so also for a payment that it had [sent back](OFFICIAL_X402_SERVER.md#give-money-back). And a [credit](CREDITS.md) kept
 its requests after the refund. Now the command for refunds ends both. The words of the wallet do not belong on a server, so
 [the same command](SHOP_ON_A_SERVER.md#if-you-gave-money-back) finds the refund there without them.
+
+**Refunds for wallets with several accounts.** Money goes back to the account that has paid. `examples/wallet.mjs` looked only at the first one,
+and `share` received the money without a word, so [the list of purchases](OFFICIAL_X402_CLIENT.md#what-your-program-has-bought) did not
+show it. Both now note it, and with `ZENON_ACCOUNTS` the command shows every account that pays.

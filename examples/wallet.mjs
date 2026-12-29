@@ -11,7 +11,7 @@
 // unless `.env` names another one. `create` makes a new wallet and writes its words into a new
 // file for `node --env-file`. `fuse` locks QSR for the wallet, so that its payments need no proof
 // of work. `share` gives coins to the next accounts of the same wallet, here 0.05 ZNN to each of three, so that four
-// can pay at the same time. `refund` sends a payment that your shop got back to its buyer. See docs/PUBLIC_TESTNET_PAYMENT.md. If you sell for another token than ZNN, name it in
+// can pay at the same time. With `ZENON_ACCOUNTS=4`, the command without a word also shows and receives what they have. `refund` sends a payment that your shop got back to its buyer. See docs/PUBLIC_TESTNET_PAYMENT.md. If you sell for another token than ZNN, name it in
 // `ZENON_ASSET`, and the command receives that one too. `purchases` lists what the programs in this folder
 // have paid for. The first and the last of these commands need no network.
 import { existsSync, writeFileSync } from 'node:fs';
@@ -99,8 +99,9 @@ async function shareCoins(count, value) {
   if (poor.length > 0) print(`Sending ${showCoins(amount, 'ZNN')} to ${poor.length} of your own accounts. This can take a minute`);
   await first.send(amount, ...poor);
   for (const account of [first, ...others]) {
-    const { waiting } = await account.status();
-    await account.receive(...waiting.slice(0, AT_ONCE).map(({ hash }) => hash));
+    const { waiting } = await account.status(), now = waiting.slice(0, AT_ONCE);
+    noteRefunds(now);
+    await account.receive(...now.map(({ hash }) => hash));
     print(`${account.address}  ${showCoins((await account.status()).balance.ZNN, 'ZNN')}`);
   }
   print(`These ${accounts} accounts can pay at the same time, with ZENON_ACCOUNTS=${accounts} in the settings of your program`);
@@ -126,10 +127,19 @@ async function refund(transaction) {
   else print('There is no list of sales in this folder. In the folder of your shop, the same command notes the refund there. It needs no wallet for that');
 }
 
-async function showWallet(amount) {
-  const [wallet] = await openAccounts();
-  print(`Address: ${wallet.address}`);
+/** Anybody can say that a transfer is a refund. It has to come from the seller, with the whole price. */
+function noteRefunds(transfers) {
+  const purchases = transfers.some(({ refundOf }) => refundOf !== undefined) ? readPurchases(BUYER) : [];
+  for (const { hash, amount: value, asset, from, refundOf } of transfers) {
+    const purchase = purchases.find(known => known.transaction === refundOf && known.payTo === from && known.asset === asset && BigInt(known.amount) === value);
+    if (purchase === undefined) continue;
+    print(`${showAmount(value, asset)} came back for ${plainText(purchase.url)}`);
+    keepRefund(BUYER, refundOf, hash);
+  }
+}
 
+/** Receives everything that waits for an account, and returns its last status. */
+async function receiveAll(wallet) {
   let status = await wallet.status();
   for (; status.waiting.length + status.hidden.length > 0; status = await wallet.status()) {
     const { waiting, hidden } = status;
@@ -144,16 +154,19 @@ async function showWallet(amount) {
     const number = waiting.length > shown.length ? ` in ${waiting.length} transfers` : '';
     print(`Receiving ${shown.join(' and ')}${number}. This can take ${waiting.length > 10 ? 'a few minutes' : 'a minute'}`);
     const now = waiting.slice(0, AT_ONCE);
-    // Anybody can say that a transfer is a refund. It has to come from the seller, with the whole price.
-    const purchases = now.some(({ refundOf }) => refundOf !== undefined) ? readPurchases(BUYER) : [];
-    for (const { hash, amount: value, asset, from, refundOf } of now) {
-      const purchase = purchases.find(known => known.transaction === refundOf && known.payTo === from && known.asset === asset && BigInt(known.amount) === value);
-      if (purchase === undefined) continue;
-      print(`${showAmount(value, asset)} came back for ${plainText(purchase.url)}`);
-      keepRefund(BUYER, refundOf, hash);
-    }
+    noteRefunds(now);
     await wallet.receive(...now.map(({ hash }) => hash));
   }
+  return status;
+}
+
+async function showWallet(amount) {
+  loadDotEnv();
+  const accounts = Number(process.env.ZENON_ACCOUNTS || 1);
+  if (!Number.isInteger(accounts) || accounts < 1 || accounts > 50) throw new Error('ZENON_ACCOUNTS has to be a number from 1 to 50');
+  const [wallet, ...others] = await openAccounts(accounts);
+  print(`Address: ${wallet.address}`);
+  let status = await receiveAll(wallet);
   if (amount > 0n) {
     if (status.balance.QSR < amount) throw new Error(`The wallet has only ${showCoins(status.balance.QSR, 'QSR')}`);
     print(`Fusing ${showCoins(amount, 'QSR')}. This can take a minute`);
@@ -163,6 +176,11 @@ async function showWallet(amount) {
   const { balance, fused } = status;
   print(`Balance: ${Object.entries(balance).map(([coin, value]) => showCoins(value, coin)).join(' and ')}`);
   print(`Fused: ${showCoins(fused, 'QSR')}`);
+  if (others.length > 0) print('The other accounts that pay:');
+  for (const other of others) {
+    const { balance: { ZNN } } = await receiveAll(other);
+    print(`${other.address}  ${showCoins(ZNN, 'ZNN')}`);
+  }
   if (fused < BigInt(ENOUGH) * 100_000_000n) print(`With ${ENOUGH} fused QSR, one payment at a time needs no proof of work`);
 }
 

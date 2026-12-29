@@ -117,7 +117,9 @@ The [proxy](#from-other-languages) and the [wallet of an agent](AGENT_WALLET.md)
 
 - **Limits.** They hold for all accounts together.
 - **Coins.** An account without enough coins is left out. `share` fills up whoever has less than you say, so use it again
-  from time to time.
+  from time to time. With `ZENON_ACCOUNTS` in its settings, the command without `share` shows what each account has.
+- **Refunds.** They go to the account that has paid. Both commands receive them there, and
+  [the list](#what-your-program-has-bought) shows them.
 - **Lost replies.** The account that has paid for an address also answers for it. The other accounts have folders in
   `.runtime/payments`, so do not lower the number while a payment is open.
 - **Plasma.** Fused QSR belongs to one account. The others need a proof of work for each payment.
