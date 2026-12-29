@@ -80,9 +80,9 @@ export const createStarter = ({
     async failure() {
       child.stdout.resume();
       const code = await exit;
-      // Node.js on Windows can stop with an assertion of its own when a program ends right after a `fetch`.
-      if (process.platform === 'win32') assert.notEqual(code, 0);
-      else assert.equal(code, 1);
+      // Node.js on Windows stops with an assertion of its own when a program ends right after a `fetch`. Our own commands wait for that.
+      if (process.platform === 'win32' && !/(^|\/)(examples|src)\//.test(file)) assert.notEqual(code, 0);
+      else assert.equal(code, 1, errors);
       return errors;
     },
     async ready(line) {
