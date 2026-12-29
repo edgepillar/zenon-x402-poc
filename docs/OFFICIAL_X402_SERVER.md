@@ -466,7 +466,12 @@ the command from above. In the folder of your shop, the list of sales then shows
 Sum: 0.015 ZNN from 15 payments of 4 buyers, 0.001 ZNN went back
 ```
 
-The wallet of the buyer [shows it too](OFFICIAL_X402_CLIENT.md#what-your-program-has-bought) as soon as it has received the money.
+After that, the payment is good for nothing any more. A facilitator that [accepts used payments](#several-servers) refuses it, and a
+[credit](CREDITS.md) that it has bought ends. The command has to run once in the folder of your shop for that. On
+[a server](SHOP_ON_A_SERVER.md#if-you-gave-money-back), it needs no wallet. It knows the credits in `.runtime/credits.sqlite`. If yours are in
+another file, call `credits.cancel(transaction)`.
+
+The wallet of the buyer [shows the refund too](OFFICIAL_X402_CLIENT.md#what-your-program-has-bought) as soon as it has received the money.
 
 ## The facilitator
 

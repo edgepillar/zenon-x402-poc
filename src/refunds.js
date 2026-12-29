@@ -3,6 +3,9 @@ import { join } from 'node:path';
 
 import { appendLine } from './saved-file.js';
 
+/** What a facilitator says about a used payment that went back. Whoever has the money again gets nothing for it. */
+export const WENT_BACK = 'the payment went back to its buyer';
+
 const fileOf = folder => join(folder, 'refunds.jsonl');
 
 /** The refund of each payment that somebody has noted in this folder, by the hash of the payment. An incomplete line counts as none. */

@@ -37,7 +37,8 @@ export class ZenonTestWallet {
    */
   constructor({ mnemonic, accountIndex = 0, asset, policy, chainProfile, rpcUrl, rpcTimeoutMs = 15_000 }) {
     this.#coins = asset === undefined || Object.values(COINS).includes(asset) ? COINS : { ...COINS, [asset]: asset };
-    try {
+    // Without the words, it can only look, for example for a refund.
+    if (mnemonic !== null) try {
       this.#keyPair = sdk.KeyStore.fromMnemonic(mnemonic).getKeyPair(accountIndex);
     } catch { throw new Error('mnemonic_invalid'); }
     this.#network = { policy, chainProfile, rpcUrl, rpcTimeoutMs };
@@ -145,8 +146,9 @@ export class ZenonTestWallet {
   async refund(payment, onSend = () => {}) {
     const data = Buffer.from(`${REFUND}${payment}`);
     for (;;) {
-      const { height, refund, ...sale } = await this.#findRefund(payment, data);
+      const { height, balance, refund, ...sale } = await this.#findRefund(payment, data);
       if (refund !== undefined) return { ...sale, refund, isNew: false };
+      if (balance < sale.amount) throw new Error(`The account has only ${showAmount(balance, sale.asset)}. Receive the money of your shop first`);
       onSend(sale);
       const hash = await this.#publish(() => Object.assign(
         sdk.AccountBlockTemplate.send(sdk.Address.parse(sale.payer), sdk.TokenStandard.parse(sale.asset), sale.amount), { data },
@@ -158,14 +160,17 @@ export class ZenonTestWallet {
     }
   }
 
-  /** The sale, the height of the account, and the `refund` in one of its blocks if there is one. */
+  /** The hash of the refund for a payment, or null. Only the account that got a payment can send its refund, so this needs no wallet. */
+  async findRefund(payment) { return (await this.#findRefund(payment, Buffer.from(`${REFUND}${payment}`))).refund ?? null; }
+
+  /** The sale, the height and the balance of the account, and the `refund` in one of its blocks if there is one. */
   #findRefund(payment, data) {
-    const address = this.#keyPair.getAddress();
     return this.#connect(async ({ ledger }, ask) => {
       const paid = await ask('getAccountBlockByHash', () => ledger.getAccountBlockByHash(sdk.Hash.parse(payment)));
       if (paid?.confirmationDetail == null) throw new Error('The network does not have this transaction, or no momentum has it yet');
-      if (paid.blockType !== sdk.BlockTypeEnum.UserSend || paid.toAddress.toString() !== this.address || paid.amount <= 0n) {
-        throw new Error(`This transaction pays nothing to ${this.address}. If another account of the wallet sells, set ZENON_ACCOUNT_INDEX`);
+      const address = this.#keyPair?.getAddress() ?? paid.toAddress;
+      if (paid.blockType !== sdk.BlockTypeEnum.UserSend || paid.toAddress.toString() !== address.toString() || paid.amount <= 0n) {
+        throw new Error(`This transaction pays nothing to ${address}. If another account of the wallet sells, set ZENON_ACCOUNT_INDEX`);
       }
       if (paid.data.toString().startsWith(REFUND)) throw new Error('This transaction is a refund itself');
       const sale = { amount: paid.amount, asset: paid.tokenStandard.toString(), payer: paid.address.toString() };
@@ -182,9 +187,7 @@ export class ZenonTestWallet {
         if (known !== undefined) return { ...sale, height, refund: known.hash.toString() };
         if (list[0].confirmationDetail?.momentumHeight < paid.confirmationDetail.momentumHeight) break;
       }
-      const balance = balanceInfoMap[sale.asset]?.balance ?? 0n;
-      if (balance < sale.amount) throw new Error(`The account has only ${showAmount(balance, sale.asset)}. Receive the money of your shop first`);
-      return { ...sale, height };
+      return { ...sale, height, balance: balanceInfoMap[sale.asset]?.balance ?? 0n };
     });
   }
 
