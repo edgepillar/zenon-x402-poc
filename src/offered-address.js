@@ -1,6 +1,6 @@
-import { decodePaymentSignatureHeader } from '@x402/core/http';
+import { decodePaymentSignatureHeader, encodePaymentSignatureHeader } from '@x402/core/http';
 
-import { watchReply } from './watched-reply.js';
+import { discard, watchReply } from './watched-reply.js';
 import { readOffer, readReceipt } from './x402-headers.js';
 
 /**
@@ -45,15 +45,44 @@ export function refuseSentOn(address, { url }) {
  * With the `wallet` of `openZenonWallet`, it also notices when the content of a paid reply breaks
  * off, or that the seller got the money and answers with an error of its own. The next request to this address then uses
  * the same payment, in case the seller has kept the reply or tries its work again.
+ *
+ * It also sends a payment that the network has for an earlier offer of this address, because an official client can only pay for the offer
+ * of now. If the seller refuses it, the client gets that offer.
  */
 export function onlyOwnOffers(fetch, wallet) {
-  const isZenon = ({ network }) => network.startsWith('zenon:');
+  const isZenon = ({ network }) => network.startsWith('zenon:'), isPaid = (input, init) => new Headers(init?.headers ?? input.headers).has('PAYMENT-SIGNATURE');
+
+  /** What the seller gives for a payment that it has got before, or null. */
+  async function askWithOld(offer, input, init) {
+    const payment = await wallet.paidBefore(offer);
+    if (payment === null) return null;
+    let receipt;
+    try {
+      const request = new Request(input, init);
+      request.headers.set('PAYMENT-SIGNATURE', encodePaymentSignatureHeader(payment));
+      const reply = await fetch(request);
+      receipt = readReceipt(reply) ?? undefined;
+      const isTaken = receipt === undefined ? reply.ok && await wallet.delivered(payment) : receipt.success;
+      if (isTaken && reply.status >= 500) wallet.undelivered(payment);
+      if (isTaken) return watchReply(reply, () => wallet.reopen(payment));
+      discard(reply);
+      return null;
+    } finally { await wallet.finish(payment, receipt); }
+  }
+
   return async (input, init) => {
+    // An official client gives a `Request`. Its content can be read only once.
+    const again = wallet !== undefined && input instanceof Request && !isPaid(input, init) ? input.clone() : input;
     const reply = await fetch(input, init), offer = reply.status === 402 && reply.headers.has('PAYMENT-REQUIRED') ? readOffer(reply) : null;
     if (offer?.accepts.some(isZenon)) {
       const address = input instanceof Request ? input.url : input;
       if (isSentOn(address, reply)) refuseSentOn(address, reply);
       assertOfferFor(reply.url, offer.resource);
+      const old = wallet === undefined || isPaid(input, init) ? null : await askWithOld(offer, again, init);
+      if (old !== null) {
+        discard(reply);
+        return old;
+      }
     }
     if (wallet === undefined || readReceipt(reply)?.success !== true) return reply;
     const paid = new Headers(init?.headers ?? input.headers).get('PAYMENT-SIGNATURE'), payment = paid === null ? null : decodePaymentSignatureHeader(paid);

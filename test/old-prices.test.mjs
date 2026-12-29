@@ -1,7 +1,7 @@
 // A buyer has paid and got nothing, and the seller changes the price before the buyer comes back. The payment has to count for the
 // price of then, and nobody may use that to pay an old price today.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { x402HTTPResourceServer, x402ResourceServer } from '@x402/core/server';
@@ -113,7 +113,15 @@ const pay = createZenonFetch({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: { payment: 
 const reply = await pay(process.argv[2]);
 console.log('RESULT', reply.status, reply.ok ? await reply.text() : '');`;
 
-test('a buyer comes back to the shop of the page after a new price', {
+const [, OFFICIAL] = /(import \{ wrapFetchWithPayment[\s\S]*?)\nconst reply = /.exec(readFileSync(join(ROOT, 'docs', 'OFFICIAL_X402_CLIENT.md'), 'utf8'));
+const BUYERS = {
+  'the paying fetch': BUYER,
+  'the official client': `${OFFICIAL.replaceAll("'100000'", "'1000000'")}
+const reply = await fetchWithPayment(process.argv[2]);
+console.log('RESULT', reply.status, reply.ok ? await reply.text() : '');`,
+};
+
+for (const [name, buyerProgram] of Object.entries(BUYERS)) test(`a buyer with ${name} comes back to the shop of the page after a new price`, {
   timeout: 120_000, skip: existsSync(PACKAGES) ? false : 'The official packages are not installed',
 }, async t => {
   const lab = await createLab(t), packages = readdirSync(PACKAGES).filter(name => !name.startsWith('.')).map(name => join(PACKAGES, name));
@@ -125,7 +133,7 @@ test('a buyer comes back to the shop of the page after a new price', {
   assert(program.includes(work));
   const broken = program.replace(work, `    ...existsSync('broken') ? { status: 500, body: 'away' } : { body: JSON.stringify({ report: '...' }) },`);
   writeFileSync(join(project, 'shop.mjs'), `import { existsSync } from 'node:fs';\n${broken}`);
-  writeFileSync(join(project, 'buyer.mjs'), BUYER);
+  writeFileSync(join(project, 'buyer.mjs'), buyerProgram);
   const open = async PRICE => {
     const shop = lab.start(join(project, 'shop.mjs'), [], { PORT, PRICE }, project);
     await shop.ready('Selling');

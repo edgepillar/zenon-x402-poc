@@ -14,7 +14,8 @@ export function refuseSentOn(address: string | URL, reply: { url: string }): nev
 
 /**
  * A `fetch` that fails if the reply offers something of another address for ZNN. With the wallet, the
- * next request uses the same payment again if the content of a paid reply breaks off.
+ * next request uses the same payment again if the content of a paid reply breaks off. A payment that the network has for an earlier
+ * offer of this address goes to the seller first.
  */
 export function onlyOwnOffers(fetch: typeof globalThis.fetch, wallet?: ZenonWallet): typeof globalThis.fetch;
 

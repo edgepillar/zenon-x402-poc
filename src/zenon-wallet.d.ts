@@ -23,6 +23,11 @@ export interface ZenonWalletOptions {
 /** Keeps each payment until it has an outcome, and pays for one request after the other. */
 export interface ZenonWallet {
   createPaymentPayload(paymentRequired: PaymentRequired, accepted?: PaymentRequirements): Promise<PaymentPayload>;
+  /**
+   * The payment of an earlier request for the address in this offer, if the network has it and it was for another offer than the ones of now. The
+   * seller can still deliver for it. Call `finish` after its request. Null if there is none.
+   */
+  paidBefore(paymentRequired: PaymentRequired): Promise<PaymentPayload | null>;
   /** The file of a payment that has no outcome yet, or null. */
   unfinished(payment: PaymentPayload): string | null;
   /** Another block of the account has taken the place of the payment, so it never costs anything. */
