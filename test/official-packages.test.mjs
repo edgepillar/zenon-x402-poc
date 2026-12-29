@@ -769,7 +769,15 @@ test('an ordinary MCP client pays through the proxy until the limit of the day',
   for (const { exit } of orphans) assert.equal(await Promise.race([exit, sleep(20_000, 'still running', { ref: false })]), 0);
 });
 
+// Other modules of this repository use these. No page names them.
+const INTERNAL = ['createCreditFetchFor', 'createFetchFor', 'findPaid', 'isPaid', 'isSentOn', 'keepPurchase', 'refuseSentOn'];
+
 test('TypeScript programs can use the same modules', options, async t => {
+  const { exports } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')), program = readFileSync(TYPES, 'utf8');
+  for (const { types, default: file } of Object.values(exports).filter(({ types }) => types !== undefined)) {
+    const names = Object.keys(await import(pathToFileURL(join(ROOT, file)))).filter(name => !INTERNAL.includes(name));
+    assert.deepEqual(names.filter(name => !new RegExp(`\\b${name}\\b`).test(program)), [], `${types} has more than the program for TypeScript uses`);
+  }
   const project = createOfficialProject(createWorkspace(t).directory);
   copyFileSync(TYPES, join(project, 'types.ts'));
   writeFileSync(join(project, 'package.json'), '{ "type": "module" }');

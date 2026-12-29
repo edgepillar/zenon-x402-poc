@@ -2,19 +2,21 @@
 // official packages. test/official-packages.test.mjs only checks the types. Nothing runs.
 import { generateKeyPairSync } from 'node:crypto';
 import { createServer } from 'node:http';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { x402Facilitator } from '@x402/core/facilitator';
 import {
   HTTPFacilitatorClient, x402HTTPResourceServer, x402ResourceServer, type FacilitatorClient,
 } from '@x402/core/server';
 import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
-import { assertOfferFor, isOfferFor, onlyOwnOffers } from 'zenon-x402-poc/offers';
+import { x402MCPClient } from '@x402/mcp';
+import { assertOfferFor, isOfferFor, leaveUnanswered, onceMoreAfterFailure, onlyOwnOffers } from 'zenon-x402-poc/offers';
 import { readPurchases, type Purchase } from 'zenon-x402-poc/purchases';
-import { readSales, type Sale } from 'zenon-x402-poc/sales';
+import { readSales, readUndelivered, type Sale } from 'zenon-x402-poc/sales';
 import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey } from 'zenon-x402-poc/credits';
 import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
 import { ExactZenonServerScheme, paymentIdOf } from 'zenon-x402-poc/exact/server';
 import { createListener, takePayment } from 'zenon-x402-poc/node-http';
-import { PaidReplies, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
+import { PaidReplies, acceptOldPrices, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
 import { zenonPaywall } from 'zenon-x402-poc/paywall';
 import { startPracticeNetwork, type PracticePayment } from 'zenon-x402-poc/practice';
 import { createZenonCreditFetch } from 'zenon-x402-poc/credit-fetch';
@@ -32,6 +34,18 @@ const wallet: ZenonWallet = openZenonWallet({ limits: { [ZNN]: {} }, environment
 const client = new x402Client().register(network, new ExactZenonScheme(wallet));
 const payToo: typeof fetch = wrapFetchWithPayment(onlyOwnOffers(fetch, wallet), client);
 if (isOfferFor('https://seller.example/report?day=1', { url: 'https://seller.example/report' })) assertOfferFor('https://a.example', { url: 'https://b.example' });
+// An agent that buys the tools of an MCP server.
+const agent = new x402MCPClient(leaveUnanswered(new Client({ name: 'agent', version: '1.0.0' }), wallet), client, { autoPayment: true });
+agent.onAfterPayment(onceMoreAfterFailure(wallet));
+// A client of somebody's own, which tells the wallet about each request.
+const offer: Parameters<ZenonWallet['createPaymentPayload']>[0] = await (await fetch('https://seller.example/offer')).json();
+const payment = await wallet.paidBefore(offer) ?? await wallet.createPaymentPayload(offer);
+wallet.goesOn(payment);
+if (wallet.isEarlier(payment) && !wallet.isReplaced(payment)) wallet.undelivered(payment);
+await wallet.finish(payment, { success: false, errorReason: 'settlement_pending', transaction: '', network });
+if (wallet.unfinished(payment) === null && await wallet.delivered(payment)) wallet.reopen(payment);
+wallet.close();
+const owed: Purchase[] = readPurchases().filter(({ isOwed, refund }) => isOwed === true && refund === undefined);
 const refused: Purchase[] = readPurchases('payments').filter(({ outcome, reason }) => outcome === 'refused' && reason !== undefined);
 // @ts-expect-error A wallet without limits would pay any price.
 openZenonWallet({});
@@ -48,6 +62,8 @@ const shop = new x402HTTPResourceServer(server, {
 });
 shop.registerPaywallProvider(zenonPaywall);
 const replies = new PaidReplies('replies.sqlite'), credits = new X402Credits('credits.sqlite');
+const patient: x402ResourceServer = acceptOldPrices(acceptOldPrices(server, replies), credits);
+const waiting: Sale[] = (await readUndelivered({ replies: 'replies.sqlite' })).filter(({ isUncertain }) => isUncertain !== true);
 createServer(createListener('https://seller.example', async (request, url) => {
   const { settlement, reply: refusal } = await takePayment(shop, request, url);
   if (refusal) return refusal;
