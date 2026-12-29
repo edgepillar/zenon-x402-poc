@@ -900,3 +900,6 @@ through the same program waited for more than a minute until the wallet took the
 of the lost one. A seller who keeps the replies answered with 409, because this payment belongs to the first question, and only the next try paid. `createZenonFetch` now
 pays for its own question in the same call. A call still costs one new payment at most. A new test also lets four programs with one wallet ask at the same two addresses while
 they are killed again and again: each gets its own answers, and nothing is paid twice.
+
+**The draft for x402 names the new general method.** x402 got a method for every network in which the buyer sends the transfer itself and then proves it. The
+[draft for Zenon](SCHEME_EXACT_ZENON.md#open-questions) now says why it uses a block that the facilitator sends, and what Zenon would need for the other method.

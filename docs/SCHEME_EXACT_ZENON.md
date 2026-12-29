@@ -389,6 +389,16 @@ questions.
   client then pays nothing if the handler fails. On Zenon the account of the client would be
   locked until the handler is done, and the risk moves to the seller, because another block of
   the client can invalidate the payment meanwhile. Atto uses this flow and names the risk.
+- **A second method.** Since 16 December 2026, x402 has
+  [`transaction-proof`](https://github.com/x402-foundation/x402/blob/main/specs/schemes/exact/scheme_exact_transaction_proof.md) for every
+  network: the client sends the transfer itself and then proves it. That family is for payers who cannot sign a payment without sending it. A
+  Zenon account can, so this draft stays with a block that the facilitator sends. It checks the offer, the funds and the Plasma before any money
+  moves, so a refused payment costs nothing, and it needs no record of a payment after its outcome. A wallet app that only sends could use the
+  other method. Zenon would need a short binding for it: the `commitment` mode with its 32 bytes in `data`, the hash of the block as
+  `transactionId`, and a momentum that contains the block as finality. Nobody has built that.
+- **The content of a request.** A payment names the resource, but not the method or the body. `transaction-proof` has an optional hash of
+  the request in the offer, `extra.requestHash`, for the same gap. The intent digest covers all of `extra`, so such a field would bind a payment on Zenon
+  too, without another rule for the block. A client then also knows what an open payment was for.
 - **Validity window.** A maximum age of the acknowledged momentum could give payments
   an expiry that the facilitator enforces. Atto does this with the time in its block.
 - **Fields without a use.** Every field of an x402 payment should be necessary. A final version
