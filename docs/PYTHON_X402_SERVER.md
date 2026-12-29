@@ -410,6 +410,31 @@ Both numbers matter. A buyer waits for the network, usually ten seconds and some
 Without `--threads`, nobody else gets an answer meanwhile. Without `--timeout`, gunicorn ends the shop after 30 seconds, and
 the buyer has paid for nothing. uvicorn, which runs FastAPI, needs neither.
 
+## A facilitator on another computer
+
+Such a facilitator should answer only those who know [its token](OFFICIAL_X402_SERVER.md#several-servers). These lines take the place
+of the one with `facilitator` in `shop.py`. The shop reads the token from `FACILITATOR_TOKEN` in its environment:
+
+```python
+import os
+
+from x402.http import AuthHeaders
+
+
+class Token:
+    def get_auth_headers(self):
+        header = {"Authorization": f"Bearer {os.environ['FACILITATOR_TOKEN']}"}
+        return AuthHeaders(verify=header, settle=header, supported=header)
+
+
+facilitator = HTTPFacilitatorClientSync(
+    FacilitatorConfig(url="https://facilitator.example", timeout=90, auth_provider=Token())
+)
+```
+
+With FastAPI, it is `HTTPFacilitatorClient` here too. If the token is wrong, the shop answers with the status 500, and its log
+names the status 401 of the facilitator.
+
 ## Behind a proxy
 
 If a proxy adds TLS in front of the shop, the shop has to know

@@ -119,6 +119,35 @@ test('a shop with the official Go package sells for ZNN', {
   await buyReport(lab, `https://127.0.0.1:${PORT}/report?words=-7`, PRICE);
 });
 
+test('a shop in Go sends the token of its facilitator', {
+  timeout: 300_000, skip: go(FOLDER, 'mod', 'download').status === 0 ? false : 'The official Go package is not there',
+}, async t => {
+  const lab = await createLab(t), [PORT, FACILITATOR_PORT] = (await Promise.all([freePort(), freePort()])).map(String), folder = join(lab.directory, 'token');
+  lab.node.setBalance(10n * BigInt(PRICE));
+  mkdirSync(folder);
+  const programs = programsOf(PAGE, [['https://facilitator.example', `http://127.0.0.1:${FACILITATOR_PORT}`], ['127.0.0.1:8402', `127.0.0.1:${PORT}`], ['z1...', PAYEE]], 'go');
+  const [token, given] = ['type token string', 'AuthProvider: token('].map(text => programs.find(program => program.includes(text))), known = /^\t\tFacilitator: .*\n/m;
+  assert.match(programs[1], known);
+  const main = programs[1].replace(known, given).replace('import (\n', 'import (\n\t"os"\n');
+  for (const [name, program] of Object.entries({ 'zenon.go': programs[0], 'main.go': main, 'token.go': token })) writeFileSync(join(folder, name), program);
+  startModule(folder);
+  copyFileSync(lab.certPath, join(folder, 'tls-cert.pem'));
+  copyFileSync(lab.server.TLS_KEY_FILE, join(folder, 'tls-key.pem'));
+  const { status, stderr } = go(folder, 'build', '-o', 'shop', '.');
+  assert.equal(status, 0, stderr);
+  await lab.start('src/facilitator-cli.js', [], { FACILITATOR_PORT, FACILITATOR_TOKEN: 'another,secret' }).ready('x402 facilitator listening');
+  const start = FACILITATOR_TOKEN => {
+    const shop = spawn('./shop', { cwd: folder, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, FACILITATOR_TOKEN } });
+    t.after(() => shop.kill());
+    return shop;
+  };
+  const refused = start('wrong'), [line] = await once(createInterface(refused.stderr), 'line');
+  assert.match(line, /Waiting for the facilitator: .*401.*unauthorized/);
+  refused.kill();
+  start('secret').stderr.resume();
+  await buyReport(lab, `https://127.0.0.1:${PORT}/report`, PRICE);
+});
+
 test('a shop in Go follows a rate, and no buyer gets more than they have paid for', {
   timeout: 300_000, skip: go(FOLDER, 'mod', 'download').status === 0 ? false : 'The official Go package is not there',
 }, async t => {

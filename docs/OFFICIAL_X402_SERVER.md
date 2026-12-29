@@ -550,7 +550,8 @@ seconds longer than the `maxTimeoutSeconds` of your offers.
 
 Everybody who can reach it can use it. For servers on other computers, start it with a long random text in
 `FACILITATOR_TOKEN`, for example from `openssl rand -hex 32`. Each request then needs the header `Authorization: Bearer <token>`,
-which the official client sends with `createAuthHeaders`, as in [the shop for Cloudflare](#on-cloudflare-workers). Put a proxy
+which the official client sends with `createAuthHeaders`, as in [the shop for Cloudflare](#on-cloudflare-workers). Shops in
+[Python](PYTHON_X402_SERVER.md#a-facilitator-on-another-computer) and [Go](GO_X402_SERVER.md#a-facilitator-on-another-computer) send it too. Put a proxy
 with TLS in front of it, so that nobody can read the token on its way:
 
 ```sh

@@ -420,3 +420,34 @@ In `main.go`, the route has `Accepts: oneCent("z1...")`. Start the rate before t
 		time.Sleep(100 * time.Millisecond)
 	}
 ```
+
+## A facilitator on another computer
+
+Such a facilitator should answer only those who know [its token](OFFICIAL_X402_SERVER.md#several-servers). Save this as `token.go`:
+
+```go
+package main
+
+import (
+	"context"
+
+	x402http "github.com/x402-foundation/x402/go/v2/http"
+)
+
+type token string
+
+func (t token) GetAuthHeaders(context.Context) (x402http.AuthHeaders, error) {
+	header := map[string]string{"Authorization": "Bearer " + string(t)}
+	return x402http.AuthHeaders{Verify: header, Settle: header, Supported: header}, nil
+}
+```
+
+In `main.go`, import `os`, and give the token to the facilitator. The shop reads it from `FACILITATOR_TOKEN` in its environment:
+
+```go
+		Facilitator: WaitFor(x402http.NewHTTPFacilitatorClient(&x402http.FacilitatorConfig{
+			URL: "https://facilitator.example", Timeout: timeout, AuthProvider: token(os.Getenv("FACILITATOR_TOKEN")),
+		})),
+```
+
+If the token is wrong, the shop waits, and its log names the status 401 of the facilitator.
