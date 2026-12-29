@@ -867,3 +867,7 @@ arrives or the money comes back.
 too, whichever account had paid. Before, only the first account noticed it. A request that ends does not wait until the wallet has looked for an earlier
 payment. If two copies of a shop get the same payment at the same moment, the refusal in one of them does not remove what the other one has noted for
 [`acceptOldPrices`](OFFICIAL_X402_SERVER.md#changing-prices). And the check for sellers finds the tool of an MCP server that gives its list in pages.
+
+**Another account pays if the first one has no coins.** In a wallet with several accounts, one of them can still have a payment for an address that is good
+for nothing any more, for example after a reset of the public testnet. If this account had no coins for a new payment, the call failed, although another
+account had some. Now the others are asked too.

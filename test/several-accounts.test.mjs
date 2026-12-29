@@ -11,6 +11,7 @@ import { COINS } from '../src/amounts.js';
 import { startPracticeNetwork } from '../src/practice-network.js';
 import { readPurchases } from '../src/purchases.js';
 import { keepRefund } from '../src/refunds.js';
+import { SeveralAccounts } from '../src/several-accounts.js';
 import { createZenonFacilitator } from '../src/zenon-facilitator.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
@@ -83,6 +84,23 @@ test('a payment without an outcome is used again after a restart, whichever acco
   assert.deepEqual([last.reopenLast('https://shop.example/nothing'), last.reopenLast('https://shop.example/b')], [undefined, payments[1]]);
   assert.deepEqual(await last.createPaymentPayload(offerFor('b')), payments[1]);
   assert.equal(node.published.length, 3);
+});
+
+test('another account pays if the one with an old payment for the address has no coins for a new one', async () => {
+  // Each account has a payment that is good for nothing any more, for example after a reset of the network. Only the last account has coins again.
+  const asked = [], accountOf = (index, { isWaiting = false, isRich = false }) => ({
+    isWaiting: () => isWaiting, isBusy: () => false,
+    async createPaymentPayload() {
+      asked.push(index);
+      if (!isRich) throw Object.assign(new Error('Too few coins'), { code: 'insufficient_payer_balance' });
+      return { payload: { transaction: { address: addressOf(index) } } };
+    },
+  });
+  const walletOf = (...accounts) => new SeveralAccounts(accounts.map((account, index) => accountOf(index, account)));
+  assert.equal(payerOf(await walletOf({}, { isWaiting: true }, { isRich: true }).createPaymentPayload(offerFor())), addressOf(2));
+  assert.deepEqual(asked.splice(0), [1, 0, 2]);
+  await assert.rejects(walletOf({}, { isWaiting: true }, {}).createPaymentPayload(offerFor()), { code: 'insufficient_payer_balance' });
+  assert.deepEqual(asked, [1, 0, 2]);
 });
 
 test('the next payment takes the place of a refused one', options, async t => {

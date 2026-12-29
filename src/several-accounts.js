@@ -36,10 +36,10 @@ export class SeveralAccounts {
   }
 
   async createPaymentPayload(paymentRequired, accepted = paymentRequired.accepts[0]) {
-    const known = this.#accounts.find(({ payments }) => payments.isWaiting(paymentRequired.resource, accepted));
-    if (known !== undefined) return this.#pay(known, paymentRequired, accepted);
-    for (const left = new Set(this.#accounts); ;) {
-      const account = this.#next([...left]);
+    // This one may turn out to be good for nothing any more. Then any account can sign the new payment.
+    let account = this.#accounts.find(({ payments }) => payments.isWaiting(paymentRequired.resource, accepted));
+    for (const left = new Set(this.#accounts); ; account = undefined) {
+      account ??= this.#next([...left]);
       left.delete(account);
       try { return await this.#pay(account, paymentRequired, accepted); } catch (error) {
         if (error.code !== 'insufficient_payer_balance') throw error;
