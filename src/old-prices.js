@@ -32,19 +32,17 @@ export function acceptOldPrices(server, { sent }) {
 
   server.settlePayment = async (payment, ...more) => {
     if (!isZenon(payment)) return settle(payment, ...more);
-    const hash = hashOf(payment), isNew = sent.note(hash);
-    let reason = '';
-    try {
-      const receipt = await settle(payment, ...more);
-      if (!receipt.success) reason = receipt.errorReason ?? '';
-      return receipt;
-    } catch (error) {
-      reason = error.errorReason ?? '';
+    const hash = hashOf(payment);
+    // Without a name, nobody knows whether the facilitator has sent the payment. A used one has reached the network.
+    const end = (reason = '') => (isUndecided(reason) || reason === 'duplicate_settlement' ? sent.keep(hash) : sent.drop(hash));
+    sent.begin(hash);
+    let receipt;
+    try { receipt = await settle(payment, ...more); } catch (error) {
+      end(error.errorReason);
       throw error;
-    } finally {
-      // Without a name, nobody knows whether the facilitator has sent it. A used payment has reached the network.
-      if (isNew && !isUndecided(reason) && reason !== 'duplicate_settlement') sent.forget(hash);
     }
+    end(receipt.success ? undefined : receipt.errorReason);
+    return receipt;
   };
   return server;
 }

@@ -118,7 +118,7 @@ export function createFetchFor(wallet, limits, onPayment = () => {}) {
     assertOfferFor(unpaid.url, challenge.resource);
     const direct = requestTo(unpaid, request);
     // The next request to this address can use a payment that comes too late for this one.
-    const old = earlier === undefined ? await wallet.paidBefore(challenge) : null;
+    const old = earlier === undefined ? await beforeEnd(wallet.paidBefore(challenge), signal, late => late && wallet.finish(late)) : null;
     const payment = old ?? await beforeEnd(client.createPaymentPayload(challenge).catch(error => { throw explained(error); }), signal, late => wallet.finish(late));
     onPayment(payment);
     const from = performance.now(), deadline = end ?? from + PATIENCE_MS;
