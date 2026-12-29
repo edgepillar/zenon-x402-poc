@@ -6,18 +6,15 @@ import { removeFile } from './saved-file.js';
 
 const CREATE_MS = 5_000; // Creating a small file never takes that long.
 const PAUSE_MS = 500, BEAT_MS = 5_000, SILENT_MS = 60_000;
-const SAME_MS = 1_000;
 
-/**
- * When this process started, on the clock that nobody can set. All threads of the process have the same. Bun and Deno begin to count
- * with each process, so it is about 0 there.
- */
-const START = Number(process.hrtime.bigint() / 1_000_000n) - Math.round(process.uptime() * 1_000);
+// Only Linux has containers and these files, and it may not let a program read them.
+const ask = read => { try { return read(); } catch { return '-'; } };
+
+/** When this process started, as Linux counts it. All threads of the process have the same. The second value of the file can have spaces. */
+const START = ask(() => readFileSync('/proc/self/stat', 'utf8').split(') ').at(-1).split(' ')[19]);
 
 /** A container has its own numbers for its processes, and Linux has a name for each such set of numbers. */
-const NUMBERS = (() => {
-  try { return readlinkSync('/proc/self/ns/pid'); } catch { return '-'; }
-})();
+const NUMBERS = ask(() => readlinkSync('/proc/self/ns/pid'));
 const OWNER = `${process.pid} ${hostname()} ${START} ${NUMBERS}`;
 
 /**
@@ -43,7 +40,7 @@ function isAbandoned(path) {
   // Two containers can have the same name, for example the one of their host.
   if (host !== hostname() || numbers !== NUMBERS) return false;
   // The program of a container has often the same number after a restart.
-  if (Number(pid) === process.pid && start !== undefined) return Math.abs(Number(start) - START) > SAME_MS;
+  if (Number(pid) === process.pid && start !== undefined) return start !== START;
   try { process.kill(Number(pid), 0); } catch (error) { return error.code === 'ESRCH'; }
   return false;
 }

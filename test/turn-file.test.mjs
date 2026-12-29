@@ -90,7 +90,7 @@ test('of many programs, only one has the turn, also when some of them crash', { 
 test('a program that starts again in its container does not wait for itself', async t => {
   const { directory } = createWorkspace(t), turn = join(directory, 'turn'), own = `${process.pid} ${hostname()}`, numbers = numbersOf();
   // The container has the same name after a restart, and its program the same number.
-  writeFileSync(turn, `${own} -5000 ${numbers}`);
+  writeFileSync(turn, `${own} 1 ${numbers}`);
   assert.equal(tryTurn(turn), true);
   // The turn of this program is its own one, also for another thread of it.
   assert.equal(tryTurn(turn), false);
@@ -110,10 +110,10 @@ test('two containers with the same name do not take the turn from each other', t
   const { directory } = createWorkspace(t), turn = join(directory, 'turn'), ended = spawnSync(process.execPath, ['--version']).pid;
   // Neither of them can see the processes of the other one. The same number says nothing there, and a missing one neither.
   for (const pid of [process.pid, ended]) {
-    writeFileSync(turn, `${pid} ${hostname()} -5000 pid:[1]`);
+    writeFileSync(turn, `${pid} ${hostname()} 1 pid:[1]`);
     assert.equal(tryTurn(turn), false);
   }
-  writeFileSync(turn, `${ended} ${hostname()} -5000 ${numbersOf()}`);
+  writeFileSync(turn, `${ended} ${hostname()} 1 ${numbersOf()}`);
   assert.equal(tryTurn(turn), true);
 });
 
