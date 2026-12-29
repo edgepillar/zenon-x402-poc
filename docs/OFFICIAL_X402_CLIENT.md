@@ -106,7 +106,7 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
   [credits](CREDITS.md), one payment buys many requests.
 - **Next.js.** The build of Next.js has to [leave this repository
   out](OFFICIAL_X402_SERVER.md#with-nextjs). It has no wallet, so call `createZenonFetch` only
-  inside of a route.
+  inside of a route. Keep what it returns for the next request: `pay ??= createZenonFetch({ limits })`.
 - **AI agents.** They can buy with [a wallet of their own](AGENT_WALLET.md), and pay for [the tools
   of an MCP server](PAID_MCP_TOOLS.md) in the same way.
 

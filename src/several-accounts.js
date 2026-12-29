@@ -73,6 +73,8 @@ export class SeveralAccounts {
 
   goesOn(payment) { this.#of(payment).goesOn(payment); }
 
+  close() { for (const { payments } of this.#accounts) payments.close(); }
+
   isReplaced(payment) { return this.#of(payment).isReplaced(payment); }
 
   unfinished(payment) { return this.#of(payment).unfinished(payment); }

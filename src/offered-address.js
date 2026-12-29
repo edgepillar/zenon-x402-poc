@@ -50,7 +50,14 @@ export function refuseSentOn(address, { url }) {
  * of now. If the seller refuses it, the client gets that offer.
  */
 export function onlyOwnOffers(fetch, wallet) {
-  const isZenon = ({ network }) => network.startsWith('zenon:'), isPaid = (input, init) => new Headers(init?.headers ?? input.headers).has('PAYMENT-SIGNATURE');
+  const isZenon = ({ network }) => network.startsWith('zenon:'), headerOf = (input, init) => new Headers(init?.headers ?? input.headers).get('PAYMENT-SIGNATURE');
+  const isPaid = (input, init) => headerOf(input, init) !== null;
+
+  /** The payment in Zenon that a request has, or null. */
+  function paymentIn(input, init) {
+    const payment = isPaid(input, init) ? decodePaymentSignatureHeader(headerOf(input, init)) : null;
+    return payment !== null && isZenon(payment.accepted) ? payment : null;
+  }
 
   /** What the seller gives for a payment that it has got before, or null. */
   async function askWithOld(offer, input, init) {
@@ -73,7 +80,13 @@ export function onlyOwnOffers(fetch, wallet) {
   return async (input, init) => {
     // An official client gives a `Request`. Its content can be read only once.
     const again = wallet !== undefined && input instanceof Request && !isPaid(input, init) ? input.clone() : input;
-    const reply = await fetch(input, init), offer = reply.status === 402 && reply.headers.has('PAYMENT-REQUIRED') ? readOffer(reply) : null;
+    const reply = await fetch(input, init).catch(async error => {
+      // The request with this payment has ended. The next one can use the payment at once.
+      const payment = wallet === undefined ? null : paymentIn(input, init);
+      if (payment !== null) await wallet.finish(payment);
+      throw error;
+    });
+    const offer = reply.status === 402 && reply.headers.has('PAYMENT-REQUIRED') ? readOffer(reply) : null;
     if (offer?.accepts.some(isZenon)) {
       const address = input instanceof Request ? input.url : input;
       if (isSentOn(address, reply)) refuseSentOn(address, reply);
@@ -85,8 +98,8 @@ export function onlyOwnOffers(fetch, wallet) {
       }
     }
     if (wallet === undefined || readReceipt(reply)?.success !== true) return reply;
-    const paid = new Headers(init?.headers ?? input.headers).get('PAYMENT-SIGNATURE'), payment = paid === null ? null : decodePaymentSignatureHeader(paid);
-    if (payment === null || !isZenon(payment.accepted)) return reply;
+    const payment = paymentIn(input, init);
+    if (payment === null) return reply;
     if (reply.status >= 500) wallet.undelivered(payment);
     return watchReply(reply, () => wallet.reopen(payment));
   };

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -62,6 +63,8 @@ export class StoredZenonPayments {
   #turn = Promise.resolve();
   // Payments of requests that have no answer yet, with the time at which they started.
   #inUse = new Map();
+  // Another wallet of the same program, for example one for each request to a server, does not use its payments.
+  #name = randomUUID();
   #replaced = new Set();
   // Payments without an outcome that the network has. The account can go on.
   #arrived = new Set();
@@ -100,23 +103,26 @@ export class StoredZenonPayments {
     return own !== undefined && own.genesisMomentumHash !== accepted.extra.zenonChain.genesisMomentumHash;
   }
 
-  /** A request of this program, or of another one that shares the folder, still runs with the payment in this file. */
-  #isInUse(path) { return performance.now() < (this.#inUse.get(path)?.until ?? -Infinity) || isTaken(`${path}.use`, SILENT_MS); }
+  /** A request of this wallet, or of another one with the same folder, still runs with the payment in this file. */
+  #isInUse(path) { return performance.now() < (this.#inUse.get(path)?.until ?? -Infinity) || isTaken(`${path}.use`, SILENT_MS, this.#name); }
 
-  /** Marks the payment in this file as in use. Returns false if another program was faster. */
+  /** Marks the payment in this file as in use. Returns false if another wallet was faster. */
   #use(path, ms = WAIT_MS) {
     const mark = `${path}.use`;
-    try { if (!keepTurn(mark, SILENT_MS)) return false; } catch { /* The disk is full. The payment is still good. */ }
+    try { if (!keepTurn(mark, SILENT_MS, this.#name)) return false; } catch { /* The disk is full. The payment is still good. */ }
     this.#inUse.get(path)?.end();
-    this.#inUse.set(path, { until: performance.now() + ms, end: showLife(mark, ms) });
+    this.#inUse.set(path, { until: performance.now() + ms, end: showLife(mark, ms, this.#name) });
     return true;
   }
 
   #letGo(path) {
     this.#inUse.get(path)?.end();
     this.#inUse.delete(path);
-    endTurn(`${path}.use`);
+    endTurn(`${path}.use`, this.#name);
   }
+
+  /** This program does not use the wallet any more. Another one with the same folder can go on with its open payments at once. */
+  close() { for (const path of [...this.#inUse.keys()]) this.#letGo(path); }
 
   /**
    * The request with this payment goes on, for example with another try after `finish`. Without this, the wallet takes it for
@@ -314,9 +320,11 @@ export class StoredZenonPayments {
    * next request uses the same payment.
    */
   async finish(payment, receipt) {
-    const { path } = this.#find(payment.resource, payment.accepted), isUndelivered = this.#undelivered.delete(payment.payload.transaction.hash);
+    const { path, stored } = this.#find(payment.resource, payment.accepted), { hash } = payment.payload.transaction, isUndelivered = this.#undelivered.delete(hash);
+    // A late reply to an earlier payment. Another request uses the one of now.
+    if (stored !== null && stored.payload.transaction.hash !== hash) return;
     try {
-      if (this.unfinished(payment) === null) return;
+      if (stored === null) return;
       let place = null;
       if (receipt?.success !== true && receipt?.errorReason !== USED) {
         if (receipt?.errorReason === undefined) return;

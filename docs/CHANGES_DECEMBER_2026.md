@@ -887,3 +887,7 @@ payment and started again. After twenty seconds, the wallet now asks its node wh
 another one with the same wallet asked for something else at the same address, as the sessions of an agent do with a service for AI, the second one took
 the payment of the first for one that nobody needs any more. The seller then answered one of them with 409. A payment now has a file next to it as long as a
 request uses it, and the other program waits and pays for itself. If the first program ends in the middle, the next one goes on with its payment at once.
+
+**Each wallet of a program has its own payments.** The same happened inside of one program if it opened a wallet for each request that it got, as a route of
+Next.js can do. Each wallet now uses only its own payments, and leaves them to the next one with `close()`, or when the program ends. With the official client
+and `onlyOwnOffers`, a paid request that gets no reply at all leaves its payment to the next one at once. Before, the same program waited for up to ninety seconds.
