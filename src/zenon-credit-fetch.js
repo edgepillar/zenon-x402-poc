@@ -5,11 +5,24 @@ import { CreditRequests } from './credit-requests.js';
 import { saveFile } from './saved-file.js';
 import { inTurn } from './turn-file.js';
 import { creditKey } from './x402-credits.js';
-import { createFetchFor } from './zenon-fetch.js';
+import { createFetchFor, readReceipt } from './zenon-fetch.js';
 import { openZenonWallet } from './zenon-wallet.js';
 
 // As `X402Credits` names a credit: the hash of the payment.
 const CREDIT = /^[0-9a-f]{64}$/;
+
+/** True if the seller has lost its credits. Only its own short words count: a seller can also say 401 for a reason that has nothing to do with them. */
+async function isUnknown(reply) {
+  if (reply.status !== 401) return false;
+  try {
+    let text = '';
+    for await (const part of reply.clone().body.pipeThrough(new TextDecoderStream())) {
+      text += part;
+      if (text.length > 100) return false;
+    }
+    return JSON.parse(text).error === 'unknown_credit';
+  } catch { return false; }
+}
 
 /**
  * A `fetch` for a seller of credits. It buys a credit with one payment, uses it for many
@@ -22,6 +35,9 @@ const CREDIT = /^[0-9a-f]{64}$/;
  *
  * If the content of a reply breaks off or the seller fails, the next request for the same costs nothing, also if its
  * credit is used up.
+ *
+ * If the seller does not know a credit any more that has worked before, this shows the payment once more. A seller who still knows
+ * that opens the same credit again. If it does not, this fails with the code `credit_lost`, and the next request buys a new one.
  */
 export function createZenonCreditFetch({ credits, file, ...options }) {
   return createCreditFetchFor(openZenonWallet(options), { credits, file, limits: options.limits });
@@ -49,7 +65,13 @@ export function createCreditFetchFor(wallet, { credits, file, limits }) {
     const earlier = known === undefined ? undefined : wallet.reopenLast(url.href);
     used = undefined;
     const reply = await pay(url, { method: 'POST' });
-    if (!reply.ok) throw new Error(`The seller of the credits answered ${reply.status} ${await reply.text()}`);
+    if (!reply.ok) {
+      const answer = `The seller of the credits answered ${reply.status} ${readReceipt(reply)?.errorMessage ?? await reply.text()}`;
+      // While the wallet keeps the payment, the seller can still take it.
+      if (earlier === undefined || used !== earlier.payload.transaction.hash || wallet.unfinished(earlier) !== null) throw new Error(answer);
+      save({});
+      throw Object.assign(new Error(`${answer}. It gives nothing for the last payment any more. The next request buys a new credit`), { code: 'credit_lost' });
+    }
     const { credit, requests, left = requests } = await reply.json().catch(() => null) ?? {};
     // Only a credit that works goes into the file.
     if (!CREDIT.test(credit) || !(requests > 0)) {
@@ -61,12 +83,13 @@ export function createCreditFetchFor(wallet, { credits, file, limits }) {
     return open({ privateKey, credit }, used !== undefined && used === earlier?.payload.transaction.hash ? left : requests);
   }
 
-  /** The credit in the file, or a new one if that is `used` up. */
-  const next = used => inTurn(`${file}.turn`, async () => {
+  /** The credit in the file, or a new one if that is `used` up. If the seller has lost it, its payment opens it again. */
+  const next = (used, isLost) => inTurn(`${file}.turn`, async () => {
     const kept = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
     if (!CREDIT.test(kept.credit)) return buy(kept.privateKey);
     // Nobody knows how many requests an earlier start or another program has left.
-    return kept.credit === used ? buy() : open(kept, Infinity, true);
+    if (kept.credit !== used) return open(kept, Infinity, true);
+    return buy(isLost ? kept.privateKey : undefined);
   });
 
   let current;
@@ -74,6 +97,7 @@ export function createCreditFetchFor(wallet, { credits, file, limits }) {
     const repeated = await requests.repeat(url, init);
     if (repeated !== null) return repeated;
     for (;;) {
+      let isLost = false;
       const purchase = current ??= next();
       const credit = await purchase.catch(error => {
         if (current === purchase) current = undefined;
@@ -82,15 +106,16 @@ export function createCreditFetchFor(wallet, { credits, file, limits }) {
       if (credit.left > 0) {
         credit.left -= 1;
         const reply = await requests.send(credit, url, init);
+        isLost = credit.works && await isUnknown(reply);
         // If a new credit does not work, another purchase would not help.
-        if (reply.status !== 402 || !credit.works) {
+        if (!isLost && (reply.status !== 402 || !credit.works)) {
           credit.works ||= ![401, 402].includes(reply.status);
           return reply;
         }
         credit.left = 0;
       }
       // Requests at the same time share the next credit.
-      if (current === purchase) current = next(credit.credit);
+      if (current === purchase) current = next(credit.credit, isLost);
     }
   };
 }

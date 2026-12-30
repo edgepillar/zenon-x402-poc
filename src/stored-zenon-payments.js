@@ -329,8 +329,8 @@ export class StoredZenonPayments {
    * The request with this payment has ended, with the receipt of the server if there is one.
    * The file goes if the payment succeeded, or if the server refused it and the network does
    * not have it. It also goes if another block of the account has taken its place, or if the
-   * server says that the payment was used. Then the resource can be paid again. Otherwise the
-   * next request uses the same payment.
+   * server says that the payment was used, or refuses one that it had confirmed before. Then the resource can be paid again.
+   * Otherwise the next request uses the same payment.
    */
   async finish(payment, receipt) {
     const { path, stored } = this.#find(payment.resource, payment.accepted), { hash } = payment.payload.transaction, isUndelivered = this.#undelivered.delete(hash);
@@ -349,7 +349,9 @@ export class StoredZenonPayments {
           if (place !== 'open' || performance.now() > deadline) break;
           await sleep(PAUSE_MS);
         }
-        if (place === 'published' || (place === 'open' && canSucceed)) return;
+        // The seller had confirmed it, and gives nothing for it any more, for example because it has lost its files. So it is a used one.
+        if (place === 'published' && !canSucceed && isPaid(this.#folder, hash)) receipt = { ...receipt, errorReason: USED };
+        else if (place === 'published' || (place === 'open' && canSucceed)) return;
         if (place === 'replaced') this.#replaced.add(payment.payload.transaction.hash);
       }
       this.#unwritten.set(path, { place, receipt });

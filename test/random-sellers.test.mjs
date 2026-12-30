@@ -88,6 +88,8 @@ function createCreditSeller(dice, chain) {
     if (new Request(input, init).url.startsWith(CREDITS)) return sell(input, init);
     if (roll() < 0.05) throw new TypeError('fetch failed');
     const body = roll() < 0.8 ? 'goods' : new ReadableStream({ pull(controller) { controller.error(new TypeError('terminated')); } });
+    // It can also say that it has never heard of the credit, whether that is true or not.
+    if (roll() < 0.15) return new Response('{"error":"unknown_credit"}', { status: 401 });
     return new Response(body, { status: pick([200, 200, 200, 402, 402, 401, 409, 410, 500, 503, 429]) });
   };
 }

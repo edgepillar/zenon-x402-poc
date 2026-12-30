@@ -111,12 +111,12 @@ test('programs that share a file also share its credit', { timeout: 120_000 }, a
 test('a dishonest seller of credits gets one payment, and a bad credit is not kept', { timeout: 60_000 }, async t => {
   const { settle, node, directory, settings } = await openShop(t), { fetch } = globalThis, name = 'a'.repeat(64);
   const file = join(directory, 'credit.json'), kept = () => JSON.parse(readFileSync(file, 'utf8')).credit;
-  let sold, lies = false, price = '1';
+  let sold, lies = false, price = '1', report = [null, { status: 402 }];
   t.mock.method(globalThis, 'fetch', async (input, init) => {
     const request = new Request(input, init), payment = request.headers.get('PAYMENT-SIGNATURE');
     if (!request.url.startsWith('https://shop.example/')) return fetch(input, init);
     const reply = async () => {
-      if (request.url.endsWith('/report')) return new Response(null, { status: 402 });
+      if (request.url.endsWith('/report')) return new Response(...report);
       if (lies && payment !== null) return new Response('nothing', { headers: { 'PAYMENT-RESPONSE': encodeB64Json({ success: true, network: offerFor().accepts[0].network, transaction: '' }) } });
       if (payment !== null) {
         const receipt = await settle(decodeB64Json(payment));
@@ -161,6 +161,12 @@ test('a dishonest seller of credits gets one payment, and a bad credit is not ke
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), credit: 'bad' }));
   sold = `{"credit":"${name}","requests":100}`;
   assert.deepEqual([await ask(start()), kept(), node.published.length], [402, name, 4]);
+  // It says again and again that it does not know the credit. That is good for a look at the old payment, and not for a new one. With other
+  // words, 401 has nothing to do with the credit.
+  for (report of ['{"error":"unknown_credit"}', '{"error":"unknown_credit","more":"' + 'x'.repeat(100) + '"}', '{"error":"no_access"}', 'null', null].map(text => [text, { status: 401 }])) {
+    pay = start();
+    assert.deepEqual([await ask(pay), await ask(pay), kept(), node.published.length], [401, 401, name, 4], report[0]);
+  }
 });
 
 test('a lost reply needs no new credit, also if it was the last one of its credit', { timeout: 60_000 }, async t => {
