@@ -19,15 +19,14 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFi
 import { connect } from 'node:net';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { inspect } from 'node:util';
 
-import { explainFailure } from '../src/explain-failure.js';
 import { startLocalHttps } from '../src/local-https.js';
 import { readPurchases } from '../src/purchases.js';
 import { ZenonTestWallet, showCoins } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 import { ROOT, createProject, createStarter, programsOf } from '../test-support/command-lab.mjs';
+import { reasonOf } from '../test-support/reason.mjs';
 import { freePort } from '../test-support/workspace.mjs';
 import { LISTEN, SHOW, SHOW_PARTS, axiosBuyer, honoAndFastify, mcpClient } from '../test-support/programs.mjs';
 
@@ -107,15 +106,6 @@ async function askForBlock(hash) {
     });
     return await Promise.race([answer, sleep(15_000, null, { ref: false }).then(() => { throw new Error('The node does not answer'); })]);
   } finally { socket.close(); }
-}
-
-/** The line that says why a program has stopped. The other lines can name folders of this computer. */
-function reasonOf(error) {
-  // The first line of a comparison does not say what came.
-  const compared = error.generatedMessage ? `Got ${inspect(error.actual)} in place of ${inspect(error.expected)}`.replaceAll('\n', ' ').slice(0, 300) : error.message;
-  const text = explainFailure(error) ?? compared;
-  const [, reason] = /^(?:\w*Error|[\w ]*[Ss]topped)(?: \[\w+\])?: (.+)$/m.exec(text) ?? [null, text.split('\n', 1)[0]];
-  return (explainFailure({ message: reason }) ?? reason).replaceAll(process.cwd(), '.');
 }
 
 /** The names of an error and of its causes. Several of them can have the same sentence. */
