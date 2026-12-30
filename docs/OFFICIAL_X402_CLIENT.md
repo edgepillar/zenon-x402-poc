@@ -45,7 +45,8 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
   it to the network. Programs that start in the same folder share the limits, and what one without a
   limit for 24 hours spends counts for the others. The wallet remembers what it has spent in
   `.runtime/payments` below this folder. Without these files, for example in a new container without a
-  volume, the limits start again.
+  volume, the limits start again. The 24 hours are those of the clock of your computer. If somebody corrects a slow clock, what was
+  paid before that can count for less than a day.
 - **Too few coins.** The call then fails with the code `insufficient_payer_balance`, before the
   wallet signs anything.
 - **Several offers.** If a shop also takes other coins, such as USDC, the wallet chooses the

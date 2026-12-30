@@ -274,6 +274,31 @@ test('a payment from before the clock was corrected holds nobody up', async t =>
   assert.equal(wallet.signed, 2);
 });
 
+test('a payment counts for a day and not longer, also if the clock was fast', async t => {
+  const folder = createFolder(t), wallet = createWallet(), { asset } = offer('1'), payments = new StoredZenonPayments(wallet, { folder, limits: { [asset]: { day: '2' } } });
+  t.after(() => payments.close());
+  const DAY = 86_400_000, begin = Date.now(), clock = t.mock.method(Date, 'now', () => begin);
+  let count = 0;
+  const pay = async (days, isAnswered = true) => {
+    clock.mock.mockImplementation(() => begin + days * DAY);
+    const payment = await payments.createPaymentPayload({ ...challengeOf(offer('1')), resource: { url: `${url}/${count += 1}` } });
+    if (isAnswered) await payments.finish(payment, { success: true });
+  }, isTooMuch = { code: 'spending_limit' };
+  // The clock is thirty days fast for one payment. It counts for a day after the correction.
+  await pay(30);
+  await pay(0);
+  await assert.rejects(pay(0.5), isTooMuch);
+  await pay(1.1);
+  await pay(1.2);
+  await assert.rejects(pay(2), isTooMuch);
+  // One without an outcome counts for as long as it has none.
+  await pay(2.3, false);
+  await pay(2.3);
+  await assert.rejects(pay(3), isTooMuch);
+  await pay(9);
+  await assert.rejects(pay(9), isTooMuch);
+});
+
 test('a program that stopped while it wrote a payment can buy again', async t => {
   const folder = createFolder(t), wallet = createWallet(), { asset } = offer('1');
   const open = () => new StoredZenonPayments(wallet, { folder, limits: { [asset]: { day: '2' } } });
