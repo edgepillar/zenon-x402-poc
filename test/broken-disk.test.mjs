@@ -63,9 +63,16 @@ test('no purchase costs more than one payment while the disks break, and all end
   for (const path of files) utimesSync(path, longAgo, longAgo);
   for (const number of new Set([...numbers.filter(one => !done.has(one)), ...open])) assert.equal(await ask(number, 120_000), DONE, String(number));
   assert.equal(node.published.length, numbers.length);
-  assert.deepEqual(readPurchases(folder).map(({ url, outcome, isOwed }) => [Number(url.split('=')[1]), outcome, isOwed]).sort(([a], [b]) => a - b), numbers.map(number => [number, 'paid', undefined]));
-  // A mark of a program that has ended can stay. It holds nobody up, and the next request for its address removes it.
-  assert.deepEqual(readdirSync(folder).filter(name => !name.endsWith('.use')).sort(), ['purchases.jsonl', 'spending.sqlite']);
-  const shopFiles = join(directory, '.runtime');
-  assert.deepEqual(await readUndelivered({ folder: join(shopFiles, 'facilitator'), replies: join(shopFiles, 'replies.sqlite') }), []);
+  const purchases = readPurchases(folder), transactions = node.published.map(({ hash }) => hash);
+  assert.deepEqual(purchases.filter(({ outcome }) => outcome !== 'refused').map(({ url, outcome, isOwed }) => [Number(url.split('=')[1]), outcome, isOwed]).sort(([a], [b]) => a - b), numbers.map(number => [number, 'paid', undefined]));
+  assert.deepEqual(purchases.filter(({ outcome }) => outcome === 'paid').map(({ transaction }) => transaction).sort(), transactions.toSorted());
+  assert.deepEqual(readdirSync(folder).filter(name => name.endsWith('.json')), []);
+  // The shop may have noted a payment that it never sent, and the buyer has signed another one in its place. The network knows nothing of the first.
+  const shopFiles = join(directory, '.runtime'), undelivered = await readUndelivered({ folder: join(shopFiles, 'facilitator'), replies: join(shopFiles, 'replies.sqlite') });
+  assert.deepEqual(undelivered.filter(({ transaction, isUncertain }) => !isUncertain || transactions.includes(transaction)), []);
+
+  // Marks of programs that could not take them away may be left. They must not hold up the next purchase.
+  const from = performance.now();
+  assert.deepEqual([await ask(numbers.length, 120_000), node.published.length], [DONE, numbers.length + 1]);
+  assert(performance.now() - from < 30_000, readdirSync(folder).join());
 });
