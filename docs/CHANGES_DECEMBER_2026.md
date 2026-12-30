@@ -950,3 +950,7 @@ somebody corrected it, the payment counted for thirty-one days, and the wallet r
 **Buyers go on if a shop has lost its files.** A buyer whose reply got lost shows its payment again. If the shop had lost its files meanwhile, it refused that payment, and the buyer showed it
 again with each request, for ever. It now hears that once, and the request after that pays anew. With [credits](CREDITS.md#how-it-works), each request got 401. The buyer now shows its payment once more, and a seller
 who still knows that opens the credit again for nothing. [The page for a shop on a server](SHOP_ON_A_SERVER.md#what-to-keep) was wrong about two of the files, and says now what is lost with each of them.
+
+**Purchases while the disks break.** [A test](../test/broken-disk.test.mjs) lets the disks of a shop and of a buyer fail at random: they are full, the system opens no more files, or a write ends in the
+middle. In long games, buyers saw more than 800 failed requests. No purchase cost more than one payment, and the shop never ended. When the disks worked again, each purchase ended, after 75 seconds at most. If a program may not open any more files, our commands and the
+facilitator say that now. Before, they showed `EMFILE` with a path, or `journal_read_failed`.

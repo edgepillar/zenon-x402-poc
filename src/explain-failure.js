@@ -25,6 +25,7 @@ function silentNode({ cause }) {
 const BEHIND = 'The Zenon node has not received the newest momentum yet, which usually takes a few seconds. If this stays, it is behind the network';
 const DISK = 'The disk is full';
 const JOURNAL = 'The facilitator cannot write its files. The disk may be full';
+const FILES = 'This program may not open any more files. Each connection counts too. A start with a higher limit helps, for example after ulimit -n 4096';
 const WALLET = 'ZENON_MNEMONIC has to contain the words of a test wallet';
 const CERTIFICATE = 'This computer does not trust the certificate of that address. '
   + 'For a certificate of your own, start the command with NODE_EXTRA_CA_CERTS=tls-cert.pem';
@@ -91,8 +92,10 @@ const SENTENCES = new Map([...UNREACHABLE, ...byCode([
   ['The network is busy, and its price for Plasma has just risen. Try again in a minute', ['insufficient_plasma']],
   // The words are messages of SQLite.
   [DISK, ['ENOSPC', 'database or disk is full']],
+  [FILES, ['EMFILE', 'ENFILE']],
   [noAccess, ['EACCES', 'EPERM', 'EROFS', 'unable to open database file', 'attempt to write a readonly database']],
-  [JOURNAL, ['journal_write_failed', 'journal_marker_write_failed', 'journal_directory_sync_failed', 'journal_directory_unavailable']],
+  [JOURNAL, ['journal_write_failed', 'journal_marker_write_failed', 'journal_marker_sync_failed', 'journal_directory_sync_failed', 'journal_directory_unavailable']],
+  ['The facilitator cannot read its files. It may not open any more of them, or they belong to another user', ['journal_read_failed', 'journal_marker_read_failed']],
   [WALLET, ['mnemonic_not_configured', 'mnemonic_invalid']],
   ['The wallet does not have enough coins. docs/PUBLIC_TESTNET_PAYMENT.md shows how to get some for free', [
     'insufficient_payer_balance',

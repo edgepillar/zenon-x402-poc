@@ -56,7 +56,7 @@ test('the seller hears of a problem that no buyer can solve, and the payment sta
   }
   for (const [errorReason, state] of [
     ['journal_write_failed', 'MOMENTUM_INCLUDED'], ['node_connection_unavailable'], ['live_rpc_read_timeout'],
-    ['operator_trusted_chain_observation_invalid'], ['some_new_problem'],
+    ['operator_trusted_chain_observation_invalid'], ['some_new_problem'], ['journal_marker_read_failed'],
     // These are not for the seller.
     ['insufficient_payer_balance'], ['malformed_nonce'], ['momentum_inclusion_timeout', 'SUBMISSION_ACKNOWLEDGED'],
   ]) {
@@ -66,7 +66,7 @@ test('the seller hears of a problem that no buyer can solve, and the payment sta
   }
   assert.deepEqual(problems.map(text => text.replace(/^A payment failed: /, '').split('. ')[0]), [
     'The disk is full', 'The facilitator cannot write its files', 'The Zenon node did not answer as expected',
-    'The node is on another network than the one that this version knows', 'some_new_problem',
+    'The node is on another network than the one that this version knows', 'some_new_problem', 'The facilitator cannot read its files',
   ]);
 });
 
