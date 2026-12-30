@@ -52,6 +52,7 @@ test('a usual problem gets a sentence, also deep inside of other errors', () => 
   assert.equal(explainFailure(Object.assign(new Error('The price is 2'), { code: 'spending_limit' })), 'The price is 2');
   assert.match(explainFailure(Object.assign(new Error('attempt to write a readonly database'), { code: 'ERR_SQLITE_ERROR' })), /^This user may not read or write a file of this program\. /);
   assert.equal(explainFailure({ code: 'EACCES', syscall: 'listen', port: 80 }), 'This user may not use the port 80. Choose one above 1023');
+  assert.match(explainFailure({ code: 'EMFILE', syscall: 'open', path: 'folder/turn' }), /^This program may not open any more files\. (?!.*turn).*$/);
   // A shop chooses the address in its offer. It must not write anything else into the terminal.
   let foreign;
   try { assertOfferFor('https://shop.example/', { url: 'https://other.example/\x1b[2J' }); } catch (error) { foreign = error; }
