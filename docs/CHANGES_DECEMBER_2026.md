@@ -921,3 +921,8 @@ Windows does not remove such a file. `close()` closes it too now. Whoever uses t
 
 **Settings for Claude Desktop and Cursor.** The page for [agents](AGENT_WALLET.md#connect-it-to-the-agent) had a command for Claude Code only, and left the whole paths to the reader. One line
 prints the settings for programs with a settings file now, with the path of Node.js, which such programs often do not find.
+
+**Nobody gets the price of before with a trick.** [`acceptOldPrices`](OFFICIAL_X402_SERVER.md#changing-prices) lets a shop take a payment for an earlier price if it has given that payment to
+its facilitator before. A random buyer in our tests found a way around that. It held back a payment for the low price, and after the price had risen, it showed this payment at two addresses
+at once. While the shop tried it at the wrong one, the right one took it for a payment that was on its way. A copy of the payment for another thing, and a facilitator that was away, opened
+the same door. A shop now notes a payment only for its own address and with all that it says, until the facilitator has checked it. This was possible from 29 to 30 December.

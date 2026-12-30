@@ -4,15 +4,17 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { x402HTTPResourceServer, x402ResourceServer } from '@x402/core/server';
 import { DatabaseSync } from 'node:sqlite';
 
+import { OFFERED } from '../src/offered-resources.js';
 import { ExactZenonServerScheme, paymentIdOf } from '../src/x402-exact-zenon-server-scheme.js';
 import { PaidReplies, acceptOldPrices, acceptUsedPayments } from '../src/x402-paid-replies.js';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { createZenonFacilitator } from '../src/zenon-facilitator.js';
 import { ROOT, asset, createLab, createProject, mnemonic, network, programsOf } from '../test-support/command-lab.mjs';
-import { openShop } from '../test-support/in-process-shop.mjs';
+import { accepted, openShop } from '../test-support/in-process-shop.mjs';
 import { startTlsProxy } from '../test-support/tls-proxy.mjs';
 import { PAYEE, createWorkspace, freePort } from '../test-support/workspace.mjs';
 
@@ -107,28 +109,89 @@ test('nobody can keep a cheap payment for a time with higher prices', { timeout:
   database.close();
 });
 
+/** An official server in small. The facilitator answers each payment when the test says so. */
+function openSmallShop(t) {
+  const { directory } = createWorkspace(t), replies = new PaidReplies(join(directory, 'replies.sqlite')), asked = [];
+  t.after(() => replies.close());
+  const server = acceptOldPrices({
+    findMatchingRequirements: (offers, payment) => offers.find(offer => isDeepStrictEqual(offer, payment.accepted)),
+    settlePayment: payment => new Promise((resolve, reject) => { asked.push({ payment, resolve, reject }); }),
+  }, replies);
+  /** What an address asks for now. */
+  const offerAt = (url, amount) => {
+    const offer = { ...accepted, amount };
+    OFFERED.set(offer, { url });
+    return offer;
+  };
+  const show = (payment, offer) => {
+    const found = server.findMatchingRequirements([offer], payment);
+    return found === undefined ? undefined : { settled: server.settlePayment(payment, found).catch(error => error) };
+  };
+  return { asked, offerAt, show };
+}
+
+test('a cheap payment of before stays worthless while the shop looks at it somewhere else', async t => {
+  const [cheap, other] = ['https://shop.example/cheap', 'https://shop.example/other'], hash = 'a'.repeat(64), refused = { success: false, errorReason: 'invalid_exact_zenon_intent_mismatch' };
+  // Signed for the other thing when that cost 1. The network has never got it, and now that thing costs 3.
+  const old = { x402Version: 2, resource: { url: other }, accepted: { ...accepted, amount: '1' }, payload: { salt: 'b'.repeat(64), transaction: { hash } } };
+  // The same payment, dressed up as one for the cheap thing. The facilitator sees that only when it checks it.
+  const dressed = { ...structuredClone(old), resource: { url: cheap } };
+  for (const [name, shown] of [['the same payment', old], ['a copy for the cheap thing', dressed]]) {
+    const { asked, offerAt, show } = openSmallShop(t), dear = offerAt(other, '3');
+    const trial = show(shown, offerAt(cheap, '1'));
+    assert.notEqual(trial, undefined);
+    assert.equal(show(old, dear), undefined, name);
+    asked[0].resolve(refused);
+    await trial.settled;
+    assert.equal(show(old, dear), undefined, name);
+  }
+  // The facilitator is away, so nobody knows what became of the copy. That says nothing about the real one.
+  const { asked, offerAt, show } = openSmallShop(t), trial = show(dressed, offerAt(cheap, '1'));
+  asked[0].reject(new Error('fetch failed'));
+  await trial.settled;
+  assert.equal(show(old, offerAt(other, '3')), undefined);
+});
+
+test('a payment for the price of then is good while and after the shop tries it, also if nobody knows the outcome', async t => {
+  const url = 'https://shop.example/other', payment = { x402Version: 2, resource: { url }, accepted: { ...accepted, amount: '1' }, payload: { salt: 'b'.repeat(64), transaction: { hash: 'a'.repeat(64) } } };
+  const { asked, offerAt, show } = openSmallShop(t), first = show(payment, offerAt(url, '1')), dear = offerAt(url, '3');
+  // The price rises while the facilitator still works.
+  assert.notEqual(show(payment, dear), undefined);
+  asked[0].reject(new Error('fetch failed'));
+  await first.settled;
+  const second = show(payment, dear);
+  assert.equal(asked.at(-1).payment.accepted.amount, '1');
+  asked.at(-1).resolve({ success: true });
+  await second.settled;
+  assert.notEqual(show(payment, dear), undefined);
+  // The address stays the same.
+  assert.equal(show(payment, offerAt('https://shop.example/dear', '3')), undefined);
+});
+
 test('a shop knows a payment that one of its copies has refused while another one took it', async t => {
-  const { directory } = createWorkspace(t), replies = new PaidReplies(join(directory, 'replies.sqlite')), answers = [];
+  const { directory } = createWorkspace(t), replies = new PaidReplies(join(directory, 'replies.sqlite')), answers = [], resource = { url: 'https://shop.example/report' };
   t.after(() => replies.close());
   const copy = () => acceptOldPrices({ findMatchingRequirements() {}, settlePayment: () => new Promise(resolve => { answers.push(resolve); }) }, replies);
-  const good = { success: true }, refused = { success: false, errorReason: 'invalid_exact_zenon_chain_state' };
+  const paymentOf = name => ({ x402Version: 2, resource, accepted, payload: { salt: name.repeat(64), transaction: { hash: name.repeat(64) } } });
+  const [now, dear] = ['1', '3'].map(amount => ({ ...accepted, amount }));
+  for (const offer of [now, dear]) OFFERED.set(offer, resource);
+  const good = { success: true }, refused = { success: false, errorReason: 'invalid_exact_zenon_chain_state' }, isKnown = payment => copy().findMatchingRequirements([dear], payment) !== undefined;
   // The first copy heard from the network that the payment is there already, before or after the second one got the money.
   for (const [index, order] of [[1, 0], [0, 1]].entries()) {
-    const hash = String(index).repeat(64), payment = { accepted: { network }, payload: { transaction: { hash } } };
-    const settled = [copy(), copy()].map(server => server.settlePayment(payment));
-    assert.equal(replies.sent.has(hash), true);
+    const payment = paymentOf(String(index)), settled = [copy(), copy()].map(server => server.settlePayment(payment, now));
+    assert.equal(isKnown(payment), true);
     for (const place of order) {
       answers.splice(place, 1, answers[place](place === 0 ? refused : good));
       await settled[place];
     }
-    assert.equal(replies.sent.has(hash), true, `${order}`);
+    assert.equal(isKnown(payment), true, `${order}`);
     answers.length = 0;
   }
   // Both refuse it.
-  const hash = 'f'.repeat(64), settled = [copy(), copy()].map(server => server.settlePayment({ accepted: { network }, payload: { transaction: { hash } } }));
+  const payment = paymentOf('f'), settled = [copy(), copy()].map(server => server.settlePayment(payment, now));
   for (const answer of answers) answer(refused);
   await Promise.all(settled);
-  assert.equal(replies.sent.has(hash), false);
+  assert.equal(isKnown(payment), false);
 });
 
 const BUYER = `

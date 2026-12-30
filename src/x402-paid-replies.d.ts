@@ -45,12 +45,12 @@ interface Server {
   settlePayment(...values: never[]): Promise<object>;
 }
 
-/** The payments that a shop has given to its facilitator. */
+/** The payments that a shop has given to its facilitator, by the hash of the transaction, or by all that a payment says before the facilitator has checked it. */
 export interface SentPayments {
-  has(payment: string): boolean;
-  begin(payment: string): void;
-  keep(payment: string): void;
-  drop(payment: string): void;
+  has(hash: string, exact: string | null): boolean;
+  begin(exact: string): void;
+  keep(name: string, exact: string): void;
+  drop(exact: string): void;
 }
 
 /**
