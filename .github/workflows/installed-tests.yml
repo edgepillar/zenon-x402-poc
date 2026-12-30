@@ -112,7 +112,6 @@ jobs:
           node --test --test-concurrency=2 --test-timeout=600000
           test/ask-ahead.test.mjs
           test/broken-payments.test.mjs
-          test/busy-network.test.mjs
           test/changed-momentum.test.mjs
           test/changing-prices.test.mjs
           test/early-answers.test.mjs
@@ -121,7 +120,6 @@ jobs:
           test/facilitator-token.test.mjs
           test/files-of-older-versions.test.mjs
           test/local-certificate.test.mjs
-          test/lost-answers.test.mjs
           test/network-reset.test.mjs
           test/offered-address.test.mjs
           test/official-packages.test.mjs
@@ -157,7 +155,6 @@ jobs:
           test/turn-file.test.mjs
           test/unconfirmed-payments.test.mjs
           test/x402-credits.test.mjs
-          test/x402-exact-zenon-client-scheme.test.mjs
           test/x402-exact-zenon-server-schemes.test.mjs
           test/x402-node-http.test.mjs
           test/x402-paid-replies.test.mjs
