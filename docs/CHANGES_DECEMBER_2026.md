@@ -966,3 +966,7 @@ they said `file is not a database`, or `Unexpected token`.
 the price can also depend on the method and on the content, as in our own example with a translation. Somebody could pay for one letter, and if that work failed, use the same payment for a text of any length. With
 `acceptOldPrices`, a payment is now good for the price of then only with the same method, and never for a request with content. **If you have copied `replies.py` or `replies.go` from our pages, copy them again.** They had the same
 gap. In Python, a route now calls `replies.serve(request, ...)`, and it no longer gives the header.
+
+**Sell a service that exists already.** [A proxy](SELL_A_SERVICE.md) stands in front of a service in any language and takes ZNN for it. The service does not change, and hears who has paid. Only what has a price can be
+reached. Nobody pays while the service is away, and after a failure the same payment is good for another try. Addresses that the proxy and the service could read in two ways are refused, and so are headers with which
+a buyer could turn a cheap request into another one.

@@ -1,0 +1,186 @@
+// A program in front of a service that knows nothing about payments. Nobody gets anything of it for nothing or for the price of another thing.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { request } from 'node:https';
+import { join } from 'node:path';
+import { text } from 'node:stream/consumers';
+import test from 'node:test';
+
+import { COINS } from '../src/amounts.js';
+import { startPracticeNetwork } from '../src/practice-network.js';
+import { readUndelivered } from '../src/sales.js';
+import { isClearPath, readRoutes } from '../src/sold-service.js';
+import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
+import { openZenonWallet } from '../src/zenon-wallet.js';
+import { asset, createLab, mnemonic } from '../test-support/command-lab.mjs';
+import { freePort } from '../test-support/workspace.mjs';
+
+const { ZNN } = COINS, options = { timeout: 120_000 };
+
+test('what somebody sells is one line for each thing', () => {
+  assert.deepEqual(readRoutes(['GET /reports/*=0.001', 'GET /reports/big=1 A big report', 'POST /words=0.00000001'], ZNN), [
+    { method: 'GET', path: '/reports/big', amount: '100000000', description: 'A big report' },
+    { method: 'POST', path: '/words', amount: '1' },
+    { method: 'GET', path: '/reports/*', amount: '100000' },
+  ]);
+  // Nobody here knows the decimals of another token.
+  assert.equal(readRoutes(['GET /a=25'], 'zts1another')[0].amount, '25');
+  for (const text of ['/report=1', 'GET report=1', 'GET /report', 'GET /report=0', 'GET /report=-1', 'GET /report=1.000000001', 'GET /a/*/b=1', 'GET /a%2Fb=1', 'GET /:id=1', 'get /a=1', '']) {
+    assert.throws(() => readRoutes([text], ZNN), { code: 'route_invalid' }, text);
+  }
+  assert.throws(() => readRoutes(['GET /a=1.5'], 'zts1another'), { code: 'route_invalid' });
+  assert.throws(() => readRoutes(['GET /a=1', 'GET /a=2'], ZNN), { message: 'GET /a has two prices' });
+  assert.throws(() => readRoutes([], ZNN), { code: 'route_invalid' });
+});
+
+test('a path that two programs could read in two ways is refused', () => {
+  for (const path of ['/', '/report', '/report/', '/a/b.json', '/a%20b', '/%C3%BC/x', "/a(b)'c", '/a:b@c,d+e=f']) assert.equal(isClearPath(path), true, path);
+  for (const path of ['//a', '/a//b', '/a%2fb', '/a%2Fb', '/a%5Cb', '/a\\b', '/%2e%2e/b', '/a%252fb', '/a;b=1', '/a%3Bb', '/a%00', '/a%0Ab', '/a%3Fb', '/a%23b', '/%41', '/a%', '/a%zz', '', 'a']) assert.equal(isClearPath(path), false, path);
+});
+
+/** A service with an own idea of each address, as many have. It notes everything that it is asked. */
+async function openService(t) {
+  const asked = [], answers = new Map();
+  const server = createServer(async (incoming, response) => {
+    const { method, url, headers } = incoming, body = (await incoming.toArray()).join('');
+    asked.push({ method, url, headers, body });
+    const answer = answers.get(url) ?? (() => response.writeHead(200, { 'Content-Type': 'text/plain', 'X-Secret': 'of the service' }).end(`${method} ${url} ${body} ${asked.length}`));
+    answer(response);
+  });
+  const open = port => new Promise(resolve => { server.listen(port, '127.0.0.1', () => resolve(server.address().port)); });
+  const port = await open(0), close = () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+  t.after(close);
+  return { asked, answers, port, close, open: () => open(port) };
+}
+
+/** With `isTimed`, the network has the time of today, which the list of what a shop has not delivered needs. */
+async function openShop(t, sold, env = {}, isTimed = false) {
+  const lab = await createLab(t), practice = isTimed ? await startPracticeNetwork({ momentumSeconds: 0.5 }) : undefined, service = await openService(t), PORT = String(await freePort()), origin = `https://127.0.0.1:${PORT}`, ca = readFileSync(lab.certPath);
+  lab.node.setBalance(1_000_000_000n);
+  t.after(() => practice?.stop());
+  const lines = [], program = lab.start('examples/selling-proxy.mjs', [`http://127.0.0.1:${service.port}/inner/`, ...sold], { PORT, ...lab.server, ...practice?.settings, ...env });
+  for await (const line of program.lines) if (lines.push(line) === sold.length) break;
+  const wallet = openZenonWallet({ limits: { [asset]: {} }, environment: { ...lab.settings, ZENON_MNEMONIC: mnemonic, ...practice?.settings }, folder: join(lab.directory, 'buyer') });
+  /** A request as it stands, because `fetch` would repair the path. */
+  const send = (path, { method = 'GET', headers, body, onPart = () => {} } = {}) => new Promise((resolve, reject) => {
+    request({ host: '127.0.0.1', port: PORT, path, method, headers, ca, agent: false }, async reply => {
+      reply.setEncoding('utf8').on('data', onPart);
+      const content = await text(reply), read = name => (reply.headers[name] === undefined ? undefined : decodeB64Json(reply.headers[name]));
+      resolve({ status: reply.statusCode, headers: reply.headers, body: content, offer: read('payment-required'), receipt: read('payment-response') });
+    }).once('error', reject).end(body);
+  });
+  /** Pays for an address and returns the reply and how to send the same payment again. */
+  const buy = async (path, more = {}) => {
+    const { offer } = await send(path, { ...more, onPart: undefined }), payment = await wallet.createPaymentPayload(offer), again = (extra = {}) => send(extra.path ?? path, {
+      ...more, ...extra, headers: { ...more.headers, ...extra.headers, 'PAYMENT-SIGNATURE': encodeB64Json(payment) },
+    });
+    const reply = await again();
+    await wallet.finish(payment, reply.receipt);
+    return { reply, again, payment, price: payment.accepted.amount };
+  };
+  const paid = () => (practice === undefined ? lab.node.published : practice.payments()).length;
+  return { ...lab, ...service, origin, lines, send, buy, paid, undelivered: () => readUndelivered({ folder: join(lab.directory, '.runtime', 'facilitator'), replies: join(lab.directory, '.runtime', 'replies.sqlite') }) };
+}
+
+test('a service sells without a change, and sees who has paid', options, async t => {
+  const shop = await openShop(t, ['GET /report=0.001 The report of today', 'POST /words=0.002'], { SERVICE_AUTHORIZATION: 'Bearer of-the-shop' }), { asked } = shop;
+  assert.deepEqual(shop.lines, [`Selling GET ${shop.origin}/report for 0.001 ZNN`, `Selling POST ${shop.origin}/words for 0.002 ZNN`].sort((a, b) => b.length - a.length));
+  const { status, offer } = await shop.send('/report?day=1');
+  assert.deepEqual([status, offer.resource.url, offer.resource.description, offer.accepts[0].amount], [402, `${shop.origin}/report?day=1`, 'The report of today', '100000']);
+  assert.equal(asked.length, 0);
+
+  // A buyer cannot say who has paid, and not change what the service does.
+  const tricks = { 'X-Paid-By': 'somebody', 'X-Paid-With': 'nothing', 'X-HTTP-Method-Override': 'DELETE', 'X-Original-URL': '/admin', 'X-Forwarded-For': '1.2.3.4', Cookie: 'a=b', Accept: 'text/plain' };
+  const { reply, again, payment } = await shop.buy('/report?day=1', { headers: tricks });
+  assert.deepEqual([reply.status, reply.body, reply.headers['content-type'], reply.headers['x-secret'], reply.receipt.success], [200, 'GET /inner/report?day=1  1', 'text/plain', undefined, true]);
+  const { transaction: { hash, address } } = payment.payload, [{ headers }] = asked;
+  assert.deepEqual([headers['x-paid-by'], headers['x-paid-with'], headers.authorization, headers.accept], [address, hash, 'Bearer of-the-shop', 'text/plain']);
+  for (const name of ['x-http-method-override', 'x-original-url', 'x-forwarded-for', 'cookie', 'payment-signature']) assert.equal(headers[name], undefined, name);
+  // The same payment gets the same reply, and the service works once.
+  assert.deepEqual([(await again()).body, asked.length], [reply.body, 1]);
+
+  // The content belongs to the payment.
+  const words = await shop.buy('/words', { method: 'POST', body: 'one two', headers: { 'Content-Type': 'text/plain' } });
+  assert.deepEqual([words.reply.status, words.reply.body, words.price], [200, 'POST /inner/words one two 2', '200000']);
+  assert.equal((await words.again({ body: 'three' })).status, 409);
+  assert.equal(asked.length, 2);
+  assert.equal(shop.paid(), 2);
+  // A person sees what it costs.
+  assert.match((await shop.send('/report', { headers: { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0' } })).body, /<h1>The report of today<\/h1>[^]*0\.001 ZNN/);
+});
+
+test('nobody gets anything for nothing or for another price', options, async t => {
+  const shop = await openShop(t, ['GET /reports/*=0.001', 'GET /reports/big=1']), { asked } = shop;
+  const statusOf = async (path, more) => (await shop.send(path, more)).status;
+  for (const path of ['/', '/admin', '/reportsx', '/inner/report', '/reports/../admin', '/reports/%2e%2e/admin']) assert.equal(await statusOf(path), 404, path);
+  for (const path of ['//reports/big', '/reports//big', '/reports%2Fbig', '/reports/..%2fadmin', '/reports/big;x', '/reports/big%3Bx', '/reports/%62ig', '/reports/a%252fb']) assert.equal(await statusOf(path), 400, path);
+  for (const method of ['POST', 'HEAD', 'PUT', 'DELETE', 'OPTIONS']) assert.equal(await statusOf('/reports/big', { method }), 404, method);
+  // Many services read these as the same address, so they have the same price.
+  for (const path of ['/reports/big', '/reports/BIG', '/reports/big/', '/reports/x;/../big']) assert.equal((await shop.send(path)).offer.accepts[0].amount, '100000000', path);
+  assert.equal(asked.length, 0);
+  // A payment is only for its own address.
+  const { again, reply } = await shop.buy('/reports/small');
+  assert.equal(reply.status, 200);
+  for (const path of ['/reports/other', '/reports/big', '/reports/small?more=1']) assert.equal((await again({ path })).status, 402, path);
+  assert.deepEqual([asked.length, shop.paid()], [1, 1]);
+});
+
+test('a failure of the service costs no second payment, and the seller sees it', options, async t => {
+  const shop = await openShop(t, ['GET /*=0.001'], {}, true), { asked, answers } = shop;
+  // Nobody pays while the service is away, and not even an offer goes out.
+  await shop.close();
+  assert.deepEqual([(await shop.send('/a')).status, (await shop.send('/a')).body], [503, '{"error":"service_away"}']);
+  await shop.open();
+  const failures = { '/inner/broken': [500, response => response.writeHead(500).end('no')], '/inner/unknown': [404, response => response.writeHead(404, { 'Content-Type': 'text/plain' }).end('unknown')],
+    '/inner/moved': [502, response => response.writeHead(302, { Location: '/admin' }).end()], '/inner/gone': [502, response => response.destroy()],
+    '/inner/half': [502, response => { response.writeHead(200, { 'Content-Length': '100' }); response.write('half'); setTimeout(() => response.destroy(), 50); }] };
+  let count = 0;
+  for (const [path, [status, answer]] of Object.entries(failures)) {
+    answers.set(path, answer);
+    const { reply, again } = await shop.buy(path.slice('/inner'.length));
+    assert.deepEqual([reply.status, reply.receipt.success], [status, true]);
+    assert.equal((await shop.undelivered()).length, 1);
+    // The service is repaired, and the same payment gets what it was for.
+    answers.delete(path);
+    assert.equal((await again()).status, 200);
+    assert.deepEqual([(await shop.undelivered()).length, shop.paid()], [0, count += 1], path);
+  }
+  assert.equal(asked.length, 2 * count);
+});
+
+test('a payment whose work failed is no way to another method or another content', options, async t => {
+  const shop = await openShop(t, ['GET /text=0.001', 'POST /text=1']), { answers, asked } = shop;
+  answers.set('/inner/text', response => response.writeHead(500).end());
+  const cheap = await shop.buy('/text');
+  assert.equal(cheap.reply.status, 500);
+  answers.clear();
+  assert.equal((await cheap.again({ method: 'POST', body: 'a long text' })).status, 402);
+  assert.equal((await cheap.again({ method: 'POST' })).status, 402);
+  assert.deepEqual([(await cheap.again()).status, asked.length], [200, 2]);
+  // The same method costs the same with each content. But what is kept for one is no answer to another one.
+  const dear = await shop.buy('/text', { method: 'POST', body: 'one' });
+  assert.deepEqual([dear.reply.status, (await dear.again({ body: 'two' })).status, (await dear.again()).body], [200, 409, dear.reply.body]);
+});
+
+test('a reply in parts reaches the buyer part by part, and too much content is refused before the payment', options, async t => {
+  const shop = await openShop(t, ['GET /story=0.001', 'POST /words=0.001'], { MAX_BODY_BYTES: '10' });
+  let end;
+  shop.answers.set('/inner/story', response => {
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.write('data: one\n\n');
+    end = () => response.end('data: two\n\n');
+  });
+  const parts = [], { reply, again } = await shop.buy('/story', { onPart: part => {
+    parts.push(part);
+    // The service writes the second part only after the buyer has the first one.
+    if (parts.length === 1) end();
+  } });
+  assert.deepEqual([reply.status, reply.headers['content-type'], parts], [200, 'text/event-stream', ['data: one\n\n', 'data: two\n\n']]);
+  assert.equal((await again({ onPart: undefined })).body, 'data: one\n\ndata: two\n\n');
+  assert.equal(shop.asked.length, 1);
+
+  const { reply: refused, again: later } = await shop.buy('/words', { method: 'POST', body: '12345678901' });
+  assert.deepEqual([refused.status, refused.body, shop.paid()], [413, '{"error":"content_too_large"}', 1]);
+  assert.equal((await later({ body: '1234567890' })).status, 200);
+});
