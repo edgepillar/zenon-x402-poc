@@ -19,6 +19,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFi
 import { connect } from 'node:net';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { inspect } from 'node:util';
 
 import { explainFailure } from '../src/explain-failure.js';
 import { startLocalHttps } from '../src/local-https.js';
@@ -110,7 +111,9 @@ async function askForBlock(hash) {
 
 /** The line that says why a program has stopped. The other lines can name folders of this computer. */
 function reasonOf(error) {
-  const text = explainFailure(error) ?? error.message;
+  // The first line of a comparison does not say what came.
+  const compared = error.generatedMessage ? `Got ${inspect(error.actual)} in place of ${inspect(error.expected)}`.replaceAll('\n', ' ').slice(0, 300) : error.message;
+  const text = explainFailure(error) ?? compared;
   const [, reason] = /^(?:\w*Error|[\w ]*[Ss]topped)(?: \[\w+\])?: (.+)$/m.exec(text) ?? [null, text.split('\n', 1)[0]];
   return (explainFailure({ message: reason }) ?? reason).replaceAll(process.cwd(), '.');
 }
