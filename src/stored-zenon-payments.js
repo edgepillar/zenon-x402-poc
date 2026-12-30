@@ -123,8 +123,11 @@ export class StoredZenonPayments {
     endTurn(`${path}.use`, this.#name);
   }
 
-  /** This program does not use the wallet any more. Another one with the same folder can go on with its open payments at once. */
-  close() { for (const path of [...this.#inUse.keys()]) this.#letGo(path); }
+  /** This program does not use the wallet any more. Another one with the same folder can go on with its open payments at once. Its files are closed. */
+  close() {
+    for (const path of [...this.#inUse.keys()]) this.#letGo(path);
+    this.#limits?.close();
+  }
 
   /**
    * The request with this payment goes on, for example with another try after `finish`. Without this, the wallet takes it for

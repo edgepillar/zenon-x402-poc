@@ -33,7 +33,7 @@ export interface ZenonWallet {
    * for ended after `finish`, or after ninety seconds, and the next request for the address uses the payment.
    */
   goesOn(payment: PaymentPayload): void;
-  /** This program does not use the wallet any more. Another one with the same folder can go on with its open payments at once. */
+  /** This program does not use the wallet any more. Another one with the same folder can go on with its open payments at once. Its files are closed. */
   close(): void;
   /** The file of a payment that has no outcome yet, or null. */
   unfinished(payment: PaymentPayload): string | null;
