@@ -51,7 +51,7 @@ test('the program of the page buys credits when it needs them, within its limits
   assert.deepEqual(await ask('a', 'b', 'c', 'd'), ['a', 'b', 'c', 'd'].map(about => [200, about]));
   assert.deepEqual(node.published.map(({ toAddress, amount }) => [toAddress, amount]), Array(3).fill([PAYEE, PRICE]));
   const [[refusal]] = await ask('e');
-  assert.match(refusal, /The price is 100000, and 300000 of the 300000 for 24 hours/);
+  assert.match(refusal, /The price is 0\.001 ZNN, and 0\.003 ZNN of the 0\.003 ZNN for 24 hours/);
   await shop.stop();
 
   // The key of the refused purchase is good for the next one.
@@ -78,7 +78,7 @@ test('the program of the page buys credits when it needs them, within its limits
   shop = await openShop({ CREDIT_REQUESTS: '3', ZENON_AMOUNT: String(2 * PRICE) });
   // The request of the page is the last one of this credit. Only the next one needs a new credit for the new price.
   const [[tooDear]] = await ask('h');
-  assert.match(tooDear, /^The price is 200000, but one payment may cost at most 100000$/);
+  assert.match(tooDear, /^The price is 0\.002 ZNN, but one payment may cost at most 0\.001 ZNN$/);
   assert.equal(node.published.length, 6);
   await shop.stop();
   // A seller of empty credits gets no more than one payment.

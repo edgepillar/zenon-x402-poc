@@ -1,17 +1,58 @@
 # Zenon x402 Prototype
 
-This research project explores how Zenon can settle HTTP payments using
-[x402](https://www.x402.org/) v2's `exact` scheme. The buyer authorizes a Zenon
-`UserSend` block. The facilitator checks its binding to the selected resource
-and payment terms before settlement.
+[x402](https://www.x402.org/) lets a program pay for a web page or an API call. The server answers
+`402 Payment Required` with its price, and the program pays and asks again. It needs no account at the
+shop, no card and no API key, so this suits AI agents. This project brings x402 to Zenon, a network
+without transaction fees. It works with the official x402 packages for JavaScript, Python and Go.
 
-The prepaid API-credit candidate extends that design to one Zenon funding
-operation, one grant, and many metered API requests. The provider accounts for
-service units locally and ties recovery to the original payment and request.
+It is a research prototype. Everything here works only on the testnet, and nobody has audited it.
+
+## See it in one minute
+
+This shows a whole purchase on your own computer, without coins. You need Node.js 24 or 26, npm and Git:
+
+```sh
+git clone https://github.com/edgepillar/zenon-x402-poc.git
+cd zenon-x402-poc
+npm ci --ignore-scripts
+node examples/try-it.mjs
+```
+
+```text
+A program asks for https://127.0.0.1:56403/report
+  The shop answers 402 Payment Required: 0.001 ZNN, please
+
+It asks again with a fetch that can pay
+  It has signed a transfer, and the network has it: 9a1d64c1...
+  The shop answers 200 after 1.1 seconds: {"report":"All about Zenon"}
+
+Another report costs 1 ZNN. The program may pay 0.01 ZNN at most
+  The price is 1 ZNN, but one payment may cost at most 0.01 ZNN
+
+The shop has earned 0.001 ZNN. Nobody paid a fee, and nothing has left this computer.
+```
+
+Only the network is a small copy. The [program](examples/try-it.mjs) has the official x402 server, a wallet that signs
+real blocks and the check of the payment. npm also lists known problems of the packages. [Here](SECURITY.md#what-npm-audit-reports) is what
+they mean for this project.
+
+## In your own program
+
+A program that buys needs one function, and says how much it may spend:
+
+```js
+import { createZenonFetch } from 'zenon-x402-poc/fetch';
+
+const ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx';
+// In the smallest units: 0.001 ZNN for one payment and 0.01 ZNN for a day.
+const pay = createZenonFetch({ limits: { [ZNN]: { payment: '100000', day: '1000000' } } });
+const reply = await pay('https://seller.example/report');
+```
+
+A server that sells names a price for a route of Express, Hono, Fastify or Next.js. The pages for [buyers](docs/OFFICIAL_X402_CLIENT.md) and
+[sellers](docs/OFFICIAL_X402_SERVER.md) have the complete programs.
 
 ## What you can do with it
-
-Everything here works only on the testnet.
 
 | You want to | Read |
 | --- | --- |
@@ -27,27 +68,13 @@ Everything here works only on the testnet.
 | know which parts of x402 work | [The list](docs/X402_SUPPORT.md) of what is tested and what is missing |
 | understand the payment | [The draft](docs/SCHEME_EXACT_ZENON.md) in the layout of the x402 specifications |
 
-## Try the mock demo
-
-Use Node.js 24 or 26 and npm.
-
-```sh
-git clone https://github.com/edgepillar/zenon-x402-poc.git
-cd zenon-x402-poc
-npm run demo
-```
-
-The mock demo shows the HTTP 402 challenge, a mock settlement, and the protected
-response in one process. It uses a local fetch adapter and requires no package
-installation, wallet, listener, or network connection.
-
-For a whole purchase, with signed blocks, a shop with HTTPS and a wallet with limits, use the
-[practice network](docs/PRACTICE_NETWORK.md). It needs no coins either.
-
-For the separate prepaid credit example, use `npm run --silent demo:service-credit`.
-It demonstrates three unique requests and exact replay against a mock grant.
-
 ## Develop and test
+
+### Demos without packages
+
+`npm run demo` shows the HTTP 402 challenge, a mock settlement and the protected response in one process. It uses a local fetch
+adapter and requires no package installation, wallet, listener or network connection. `npm run --silent demo:service-credit` does
+the same for the separate prepaid credit example: three unique requests and exact replay against a mock grant.
 
 ### Offline checks
 
@@ -119,7 +146,7 @@ or a real key.
 ### Capacity checks and runtime dependencies
 
 Use `npm ci --ignore-scripts` when working on code that needs the locked runtime
-dependencies. The mock quick start can run directly from the checkout.
+dependencies. The mock demo can run directly from the checkout.
 
 Use a stable Node.js 24 release on a supported platform to inspect the selection
 with `npm run test:plan`. Use Node.js 24.19.0 with `npm test` to run the same 108
@@ -128,6 +155,10 @@ dependency contract, and selected components. Native SDK, SQLite, HTTPS, and
 payment behavior have their own acceptance lane.
 
 ## Product status
+
+The buyer authorizes a Zenon `UserSend` block. The facilitator checks its binding to the selected resource and payment terms before
+settlement. The prepaid API-credit candidate extends that design to one Zenon funding operation, one grant, and many metered API
+requests. The provider accounts for service units locally and ties recovery to the original payment and request.
 
 All G0–G5 product acceptance gates remain open. The Linux acceptance target is
 one funding operation, one grant, 100 distinct metered API requests, exact replay,

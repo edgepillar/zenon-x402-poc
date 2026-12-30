@@ -56,7 +56,7 @@ test('a buyer takes the new price if it has changed meanwhile, within the limits
   // The next change is above the limit of the wallet.
   price = 5;
   const { ask: again, amounts: paid } = await openTradingFloor(t, payment => (payment && price === 5 ? (price = 11) : price));
-  assert.match(await again(), /^The price is 11, but one payment may cost at most 10$|has no limit for a token that the shop takes, or the price is higher/);
+  assert.match(await again(), /^The price is 0\.00000011 ZNN, but one payment may cost at most 0\.0000001 ZNN$|has no limit for a token that the shop takes, or the price is higher/);
   assert.deepEqual(paid(), []);
 });
 

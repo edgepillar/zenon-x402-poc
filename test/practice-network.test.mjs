@@ -32,6 +32,15 @@ function openProject(t, packages) {
   return { project, folder: join(project, 'practice'), start: (name, args = [], env = {}, cwd = project) => starter(`${PACKAGE}/examples/${name}`, args, env, cwd) };
 }
 
+// Deno takes its certificates only from the settings, before a program starts.
+test('one command shows a whole purchase, as the first page says', { timeout: 60_000, skip: isDeno ? 'Not with Deno' : false }, async t => {
+  const { start } = openProject(t), lines = await start('try-it.mjs').output(), page = readFileSync(join(ROOT, 'README.md'), 'utf8');
+  // Each run has another port, another payment and another time.
+  const alike = text => text.replace(/127\.0\.0\.1:\d+/, 'ADDRESS').replace(/[0-9a-f]{64}|[0-9a-f]{8}\.{3}/, 'HASH').replace(/after \d+\.\d seconds/, 'after a moment');
+  const [, shown] = /node examples\/try-it\.mjs\n```\n\n```text\n([\s\S]*?)\n```/.exec(page);
+  assert.deepEqual(lines.slice(0, shown.split('\n').length).map(alike), shown.split('\n').map(alike));
+});
+
 test('a shop and a buyer practice in a folder, and the network goes on after a new start', { timeout: 120_000 }, async t => {
   const { folder, start } = openProject(t), [PRACTICE_NETWORK_PORT, PORT] = (await Promise.all([freePort(), freePort()])).map(String);
   assert.match(await start('practice-network.mjs').failure(), /^Usage: /);

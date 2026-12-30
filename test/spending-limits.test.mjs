@@ -5,10 +5,11 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 
+import { showAmount } from '../src/amounts.js';
 import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
 import { removeFolder } from '../test-support/workspace.mjs';
 
-const HOUR = 3_600_000, ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx', QSR = 'zts1qsrxxxxxxxxxxxxxmrhjll';
+const HOUR = 3_600_000, ZNN = 'zts1znnxxxxxxxxxxxxx9z4ulx', QSR = 'zts1qsrxxxxxxxxxxxxxmrhjll', OTHER = 'zts1another';
 
 /** A wallet that signs nothing. Each resource costs what its address says. */
 function openWallet(t, given) {
@@ -35,12 +36,16 @@ function openWallet(t, given) {
   };
 }
 const refusal = message => ({ code: 'spending_limit', message });
-const spent = (price, sum, day) => refusal(`The price is ${price}, and ${sum} of the ${day} for 24 hours are already spent or reserved`);
+/** Nobody knows the decimals of another token than the two coins, so its amounts stay as they are. */
+function spent(price, sum, day, asset = ZNN) {
+  const show = value => ([ZNN, QSR].includes(asset) ? showAmount(value, asset) : value);
+  return refusal(`The price is ${show(price)}, and ${show(sum)} of the ${show(day)} for 24 hours are already spent or reserved`);
+}
 
 test('each payment and each token has its limit', async t => {
   const { client, pay } = openWallet(t, { [ZNN]: { payment: '10' }, [QSR]: {} });
   await pay('a', '10');
-  await assert.rejects(pay('b', '11'), refusal('The price is 11, but one payment may cost at most 10'));
+  await assert.rejects(pay('b', '11'), refusal('The price is 0.00000011 ZNN, but one payment may cost at most 0.0000001 ZNN'));
   await assert.rejects(pay('b', '1', 'zts1other'), refusal('This wallet has no limit for the token zts1other, so it does not pay with it'));
   for (const amount of ['-5', '0', '', '0x10', ' 5']) {
     await assert.rejects(pay('b', amount), refusal(`The price ${amount} is not an amount that somebody can pay`));
@@ -58,7 +63,7 @@ test('a limit for the day also counts what was spent without one', async t => {
   await assert.rejects(open(limits).createPaymentPayload({ resource: { url: 'https://shop.example/b' } }, { asset: ZNN, amount: '5' }), spent(5, 6, 10));
   restart(limits);
   await assert.rejects(pay('b', '5'), spent(5, 6, 10));
-  await assert.rejects(pay('r', '1', QSR), spent(1, 7, 7));
+  await assert.rejects(pay('r', '1', QSR), spent(1, 7, 7, QSR));
   await pay('b', '4');
   t.mock.timers.tick(24 * HOUR);
   await pay('c', '6');
@@ -112,7 +117,7 @@ test('a payment counts for one more day after somebody has deleted its file', as
 });
 
 test('a token with 18 decimals has a limit too, and earlier payments still count', async t => {
-  const { folder, pay, restart } = openWallet(t, { [ZNN]: { day: '10' }, [QSR]: { day: `20${'0'.repeat(18)}` } }), price = `15${'0'.repeat(18)}`;
+  const { folder, pay, restart } = openWallet(t, { [ZNN]: { day: '10' }, [OTHER]: { day: `20${'0'.repeat(18)}` } }), price = `15${'0'.repeat(18)}`;
   mkdirSync(folder);
   // An earlier version has left this. Its amounts ended at about nine such tokens.
   const database = new DatabaseSync(join(folder, 'spending.sqlite'));
@@ -121,10 +126,10 @@ test('a token with 18 decimals has a limit too, and earlier payments still count
     INSERT INTO payments (asset, amount, until) VALUES ('${ZNN}', 6, ${Date.now() + HOUR});
   `);
   database.close();
-  await pay('a', price, QSR);
-  await assert.rejects(pay('b', price, QSR), spent(price, price, `20${'0'.repeat(18)}`));
+  await pay('a', price, OTHER);
+  await assert.rejects(pay('b', price, OTHER), spent(price, price, `20${'0'.repeat(18)}`, OTHER));
   restart();
-  await assert.rejects(pay('b', price, QSR), spent(price, price, `20${'0'.repeat(18)}`));
+  await assert.rejects(pay('b', price, OTHER), spent(price, price, `20${'0'.repeat(18)}`, OTHER));
   await assert.rejects(pay('c', '5'), spent(5, 6, 10));
   await pay('c', '4');
 });

@@ -93,5 +93,5 @@ test('programs in any language pay through the proxy', { timeout: 120_000 }, asy
   assert.equal(readFileSync(file, 'utf8').trim(), address);
   const refused = await ask(address + shop);
   assert.equal(refused.statusCode, 502);
-  assert.match((await json(refused)).error, /^The price is 1, and 2 of the 2 for 24 hours are already spent or reserved/);
+  assert.match((await json(refused)).error, /^The price is 0\.00000001 ZNN, and 0\.00000002 ZNN of the 0\.00000002 ZNN for 24 hours are already spent or reserved/);
 });
