@@ -918,3 +918,8 @@ is 1 ZNN, but one payment may cost at most 0.01 ZNN" in the place of the smalles
 
 **A closed wallet lets go of its files.** `close()` left the payments of a wallet to the next one, but the file with its limits stayed open until the program ended, and
 Windows does not remove such a file. `close()` closes it too now. Whoever uses the wallet again opens it again, also in the middle of a payment.
+
+**Nobody gets the price of before with a trick.** [`acceptOldPrices`](OFFICIAL_X402_SERVER.md#changing-prices) lets a shop take a payment for an earlier price if it has given that payment to
+its facilitator before. A random buyer in our tests found a way around that. It held back a payment for the low price, and after the price had risen, it showed this payment at two addresses
+at once. While the shop tried it at the wrong one, the right one took it for a payment that was on its way. A copy of the payment for another thing, and a facilitator that was away, opened
+the same door. A shop now notes a payment only for its own address and with all that it says, until the facilitator has checked it. This was possible from 29 to 30 December.

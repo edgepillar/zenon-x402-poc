@@ -20,12 +20,12 @@ import { openShop } from '../test-support/in-process-shop.mjs';
 import { createDice } from '../test-support/strange.mjs';
 import { PAYEE } from '../test-support/workspace.mjs';
 
-const { TRIAL_STEPS = '200' } = process.env, STEPS = Number(TRIAL_STEPS), ORIGIN = 'https://shop.example';
+const { TRIAL_STEPS = '200', TRIAL_SEED = randomInt(2 ** 31) } = process.env, STEPS = Number(TRIAL_STEPS), ORIGIN = 'https://shop.example';
 // Only the last one keeps its replies, so only there a used payment is good again.
 const PRICES = { '/cheap': '1', '/other': '1', '/dear': '3', '/kept': '2' }, PATHS = Object.keys(PRICES);
 
 test('no buyer gets more than they have paid for', { timeout: 600_000 }, async t => {
-  const { node, settings, directory } = await openShop(t), seed = randomInt(2 ** 31), { roll, pick } = createDice(seed), story = [];
+  const { node, settings, directory } = await openShop(t), seed = Number(TRIAL_SEED), { roll, pick } = createDice(seed), story = [];
   t.mock.method(console, 'error', () => {});
   node.setBalance(1_000_000n);
   mkdirSync(join(directory, 'shop'));
