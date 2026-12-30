@@ -62,4 +62,5 @@ console.log('Next: docs/PUBLIC_TESTNET_PAYMENT.md does the same on the public te
 
 server.close();
 await practice.stop();
-rmSync(folder, { recursive: true });
+// Windows keeps the files that a program has open. They stay in its folder for temporary files then.
+try { rmSync(folder, { recursive: true }); } catch { /* They are small. */ }
