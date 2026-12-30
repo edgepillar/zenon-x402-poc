@@ -176,7 +176,7 @@ test('one payment buys many requests with the lines of the page', { timeout: 60_
   await start('practice-network.mjs', ['practice'], { PRACTICE_NETWORK_PORT }).ready('A network for practice runs');
   await start(seller, [], { PORT }, folder).ready('Selling ');
   const buy = values => start(buyer, values, { NODE_EXTRA_CA_CERTS: 'tls-cert.pem' }, folder);
-  assert.match(await buy(args.slice(0, 2)).failure(), /at most 1\. The third value of this command is the limit for one payment/);
+  assert.match(await buy(args.slice(0, 2)).failure(), /at most 0\.00000001 ZNN\. The third value of this command is the limit for one payment/);
   for (let index = 0; index < 2; index += 1) assert.match((await buy(args).output()).at(-1), /^200 \{"about":"zenon"/);
   assert.deepEqual(readPurchases(join(folder, '.runtime', 'payments')).map(({ outcome }) => outcome), ['paid']);
 });
