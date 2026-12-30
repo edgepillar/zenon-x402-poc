@@ -282,10 +282,11 @@ func paymentIn(header string) (payment *types.PaymentPayload, id string, err err
 	return
 }
 
-// PriceOf is the price of a route with KeepReplies in the same folder. A payment that has bought here before is good for the price of then.
+// PriceOf is the price of a route with KeepReplies in the same folder. A payment for a GET that has bought here before is good for the price of
+// then. It does not say for which method it was, and the same address can cost more with another one.
 func PriceOf(folder string, price x402.Price) x402http.DynamicPriceFunc {
 	return func(ctx context.Context, request x402http.HTTPRequestContext) (x402.Price, error) {
-		if payment, id, err := paymentIn(request.Adapter.GetHeader("PAYMENT-SIGNATURE")); err == nil && hash.MatchString(id) {
+		if payment, id, err := paymentIn(request.Adapter.GetHeader("PAYMENT-SIGNATURE")); err == nil && hash.MatchString(id) && request.Method == http.MethodGet {
 			if _, err := os.Stat(filepath.Join(folder, id+".paid")); err == nil {
 				return x402.AssetAmount{Amount: payment.Accepted.Amount, Asset: payment.Accepted.Asset}, nil
 			}
@@ -330,9 +331,11 @@ func KeepReplies(folder string, work func(*http.Request) ([]byte, error)) http.H
 			return
 		}
 		file := filepath.Join(folder, id)
-		if err = keep(folder, file+".paid", nil); err != nil {
-			fail(w, "reply_not_kept", err)
-			return
+		if r.Method == http.MethodGet {
+			if err = keep(folder, file+".paid", nil); err != nil {
+				fail(w, "reply_not_kept", err)
+				return
+			}
 		}
 		reply, err := os.ReadFile(file)
 		if os.IsNotExist(err) {
@@ -502,7 +505,8 @@ the same payment fits none of your offers any more. If your shop [keeps its repl
 Price: PriceOf("replies", x402.AssetAmount{Amount: "200000", Asset: "zts1znnxxxxxxxxxxxxx9z4ulx"}),
 ```
 
-A payment that has bought here before then counts for the price of then. Everybody else pays the price of now. If the shop stopped while a payment was on
+A payment that has bought here before then counts for the price of then, if the request is a `GET`: a payment says only for which address it was, and with
+another method, the same address can cost more. The price must not depend on a header. Everybody else pays the price of now. If the shop stopped while a payment was on
 its way, it does not know it. [This list](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows such a payment, so that you can give the money back.
 
 ## A facilitator on another computer

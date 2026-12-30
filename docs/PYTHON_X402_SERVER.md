@@ -205,6 +205,11 @@ import sqlite3
 from x402.http import decode_payment_signature_header
 
 
+def is_plain(method, header):
+    """Whether the price can depend only on the address. A payment does not say for which method or content it was."""
+    return method == "GET" and header("Content-Length") in (None, "", "0") and header("Transfer-Encoding") is None
+
+
 class PaidReplies:
     def __init__(self, path):
         self.path = path
@@ -219,14 +224,15 @@ class PaidReplies:
         finally:
             database.close()
 
-    def serve(self, header, make):
-        """What `make` returns for the payment in the header PAYMENT-SIGNATURE, or what it returned before."""
-        payment = decode_payment_signature_header(header)
+    def serve(self, request, make):
+        """What `make` returns for the payment of this request, or what it returned before."""
+        payment = decode_payment_signature_header(request.headers["PAYMENT-SIGNATURE"])
         if not payment.accepted.network.startswith("zenon:"):
             # Nobody can use a payment in another coin twice, so there is nothing to repeat.
             return make()
         payment = payment.payload["transaction"]["hash"]
-        self.query("INSERT OR IGNORE INTO paid VALUES (?)", (payment,))
+        if is_plain(request.method, request.headers.get):
+            self.query("INSERT OR IGNORE INTO paid VALUES (?)", (payment,))
         find = "SELECT reply FROM replies WHERE payment = ?", (payment,)
         kept = self.query(*find)
         if kept is None:
@@ -236,7 +242,7 @@ class PaidReplies:
         return json.loads(kept[0])
 
     def price(self, price):
-        """The price of a route with `serve`. A payment that has bought here before is good for the price of then."""
+        """The price of a route with `serve`. A payment for a GET that has bought here before is good for the price of then."""
 
         def price_of(context):
             try:
@@ -244,7 +250,7 @@ class PaidReplies:
                 known = self.query("SELECT 1 FROM paid WHERE payment = ?", (payment.payload["transaction"]["hash"],))
             except Exception:
                 known = None  # Without a payment, or with something else in its place.
-            if known:
+            if known and is_plain(context.method, context.adapter.get_header):
                 return {"amount": payment.accepted.amount, "asset": payment.accepted.asset}
             return price(context) if callable(price) else price
 
@@ -263,7 +269,7 @@ replies = PaidReplies("replies.sqlite")
 
 @app.get("/report")
 def report():
-    return replies.serve(request.headers["PAYMENT-SIGNATURE"], lambda: {"report": "..."})
+    return replies.serve(request, lambda: {"report": "..."})
 ```
 
 With FastAPI, import `Request` from `fastapi`, and let the route begin with `def report(request: Request):`. Then start the
@@ -353,7 +359,8 @@ give the price, also if that is a function:
 "price": replies.price({"amount": "200000", "asset": "zts1znnxxxxxxxxxxxxx9z4ulx"}),
 ```
 
-A payment that has bought here before then counts for the price of then. Everybody else pays the price of now. If the shop stopped while a payment was on
+A payment that has bought here before then counts for the price of then, if the request is a `GET` without content: a payment says only for which address
+it was, and with another method or another content, the same address can cost more. The price must not depend on a header. Everybody else pays the price of now. If the shop stopped while a payment was on
 its way, it does not know it. [This list](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows such a payment, so that you can give the money back.
 
 ## Replies in parts

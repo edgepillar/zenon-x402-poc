@@ -14,7 +14,7 @@ import { pathToFileURL } from 'node:url';
 
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
-import { PRICES, USDC_HEADER, cheatShopAt } from '../test-support/cheating-buyers.mjs';
+import { PRICES, USDC_HEADER, ZNN_HEADER, cheatShopAt } from '../test-support/cheating-buyers.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { ROOT, createLab, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
@@ -101,12 +101,40 @@ test('a shop with the official Go package sells for ZNN', {
   writeFileSync(join(folder, 'usdc_test.go'), `package main
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
 	"testing"
+
+	x402 "github.com/x402-foundation/x402/go/v2"
+	x402http "github.com/x402-foundation/x402/go/v2/http"
 )
+
+type asked struct{ x402http.HTTPAdapter }
+
+func (asked) GetHeader(name string) string {
+	if name == "PAYMENT-SIGNATURE" {
+		return "${ZNN_HEADER}"
+	}
+	return ""
+}
+
+// The work fails, so nothing is kept. The price of now is 500, and the one of then was 1. Only a GET can come back for that.
+func TestMethods(t *testing.T) {
+	for _, one := range [][3]string{{"GET", "GET", "1"}, {"GET", "POST", "500"}, {"POST", "GET", "500"}, {"POST", "POST", "500"}} {
+		folder := t.TempDir()
+		request, reply := httptest.NewRequest(one[0], "/report", nil), httptest.NewRecorder()
+		request.Header.Set("PAYMENT-SIGNATURE", "${ZNN_HEADER}")
+		KeepReplies(folder, func(*http.Request) ([]byte, error) { return nil, errors.New("away") })(reply, request)
+		price, err := PriceOf(folder, x402.AssetAmount{Amount: "500"})(context.Background(), x402http.HTTPRequestContext{Adapter: asked{}, Method: one[1]})
+		if amount := price.(x402.AssetAmount).Amount; reply.Code != 500 || err != nil || amount != one[2] {
+			t.Fatal(one, reply.Code, err, amount)
+		}
+	}
+}
 
 func TestUSDC(t *testing.T) {
 	folder, works := t.TempDir(), 0
@@ -125,7 +153,7 @@ func TestUSDC(t *testing.T) {
 	}
 }
 `);
-  const usdc = go(folder, 'test', '-run', 'TestUSDC', '.');
+  const usdc = go(folder, 'test', '-run', 'TestUSDC|TestMethods', '.');
   assert.equal(usdc.status, 0, usdc.stdout + usdc.stderr);
   // Where it cannot keep them, the shop would take money for nothing. So it does not start.
   writeFileSync(join(folder, 'replies'), 'a file');

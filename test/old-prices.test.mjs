@@ -105,8 +105,55 @@ test('nobody can keep a cheap payment for a time with higher prices', { timeout:
   prices['/cheap'] = '1';
   assert.deepEqual(await routes.ask('/cheap', early), [200, '/cheap 1']);
   const database = new DatabaseSync(routes.file, { readOnly: true });
-  assert.deepEqual(database.prepare('SELECT payment FROM sent_payments').all().map(({ payment }) => payment), [early.payload.transaction.hash]);
+  assert.deepEqual(database.prepare('SELECT payment FROM sent_payments').all().map(({ payment }) => payment), [`GET ${early.payload.transaction.hash}`]);
   database.close();
+});
+
+test('a payment for a cheap request is no way to an expensive one at the same address', { timeout: 120_000 }, async t => {
+  const { settings, folder, wallet, node } = await openShop(t, { day: '100000' }), replies = new PaidReplies(join(folder, '..', 'replies.sqlite')), url = `${ORIGIN}/text`;
+  t.after(() => replies.close());
+  node.setBalance(100_000n);
+  const official = new x402ResourceServer(acceptUsedPayments(createZenonFacilitator({ environment: settings, folder }))).register(network, new ExactZenonServerScheme());
+  const factor = { GET: 1, POST: 10, PUT: 10 }, http = new x402HTTPResourceServer(acceptOldPrices(official, replies), Object.fromEntries(Object.keys(factor).map(method => [`${method} /text`, {
+    // As in the example of our page: the price depends on the content.
+    accepts: { scheme: 'exact', network, payTo: PAYEE, maxTimeoutSeconds: 60, price: ({ adapter }) => ({ amount: String(factor[method] * (adapter.getBody().length || 1)), asset }) },
+  }])));
+  await http.initialize();
+  let works = false;
+  /** The status, and what the shop has worked for. Without a payment, the offer. `length` is the header, which a request does not need. */
+  const ask = async (method, body = '', payment = undefined, length = String(body.length)) => {
+    const headers = { 'payment-signature': payment && encodeB64Json(payment), 'content-length': length }, adapter = {
+      getHeader: name => headers[name.toLowerCase()], getMethod: () => method, getPath: () => '/text', getUrl: () => url, getAcceptHeader: () => '', getUserAgent: () => '', getBody: () => body,
+    };
+    const result = await http.processHTTPRequest({ adapter, method, path: '/text', paymentHeader: headers['payment-signature'] });
+    if (result.type === 'payment-error') return payment === undefined ? decodeB64Json(result.response.headers['PAYMENT-REQUIRED']) : [result.response.status];
+    const { status, body: goods } = await replies.serve(paymentIdOf(payment), async () => (works ? { body: `${method} ${body}` } : { status: 500, body: 'away' }));
+    return [status, String(goods)];
+  };
+  const buy = async (method, body) => {
+    const payment = await wallet.createPaymentPayload(await ask(method, body));
+    works = false;
+    assert.deepEqual(await ask(method, body, payment), [500, 'away']);
+    // Somebody who cheats has no wallet that stops them.
+    await wallet.finish(payment, { success: true });
+    works = true;
+    return payment;
+  };
+  // The work for the cheap request has failed, so nothing is kept for its payment, and it is good for another try.
+  const long = 'x'.repeat(500), read = await buy('GET');
+  for (const [method, body, length] of [['POST'], ['PUT'], ['POST', long], ['GET', long], ['POST', '', undefined], ['get', long]]) assert.deepEqual(await ask(method, body, read, length), [402], `${method} ${body?.length}`);
+  assert.deepEqual(await ask('GET', '', read), [200, 'GET ']);
+  const short = await buy('POST', 'ab');
+  for (const [method, body, length] of [['POST', long], ['POST', long, undefined], ['PUT', long], ['GET', long]]) assert.deepEqual(await ask(method, body, short, length), [402], `${method} ${body.length}`);
+  assert.deepEqual(await ask('POST', 'ab', short), [200, 'POST ab']);
+  assert.deepEqual(node.published.map(({ amount }) => amount), ['1', '20']);
+
+  // A request without content, such as one that buys credits, is good for the price of then with any method.
+  const plain = await buy('POST');
+  Object.assign(factor, { POST: 30, PUT: 50 });
+  assert.deepEqual(await ask('POST', long, plain), [402]);
+  assert.deepEqual(await ask('PUT', '', plain), [402]);
+  assert.deepEqual(await ask('POST', '', plain), [200, 'POST ']);
 });
 
 /** An official server in small. The facilitator answers each payment when the test says so. */

@@ -961,3 +961,8 @@ showed a warning of Node.js in place of a reason. It now shows the exit status o
 **One broken file does not hide the other sales.** If the file of one payment was broken, [the list of sales](OFFICIAL_X402_SERVER.md#what-you-have-sold) and the one of what is not delivered ended with an error of JSON, and showed
 nothing at all. They now show all others and name the payment that they cannot read. If a database is broken, or the file of a [credit](CREDITS.md#how-it-works), our commands say which file it is and what to do. Before,
 they said `file is not a database`, or `Unexpected token`.
+
+**A cheap request does not pay for an expensive one at the same address.** Since 29 December, shops can take [a payment for the price of then](OFFICIAL_X402_SERVER.md#changing-prices). A payment names only the address, but
+the price can also depend on the method and on the content, as in our own example with a translation. Somebody could pay for one letter, and if that work failed, use the same payment for a text of any length. With
+`acceptOldPrices`, a payment is now good for the price of then only with the same method, and never for a request with content. **If you have copied `replies.py` or `replies.go` from our pages, copy them again.** They had the same
+gap. In Python, a route now calls `replies.serve(request, ...)`, and it no longer gives the header.

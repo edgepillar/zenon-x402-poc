@@ -122,6 +122,13 @@ export async function cheatShop({ node, ask, prices, offers, dice, seed, steps, 
   return { signed: cheats.payments.length, delivered: delivered.length, bought: new Set(delivered.map(({ hash }) => hash)).size };
 }
 
+/** The header of a payment in ZNN for the address of a report. Nobody has signed it, so it is only for parts of a shop that come after the check. */
+export const ZNN_HEADER = encodeB64Json({
+  x402Version: 2, resource: { url: 'https://shop.example/report' },
+  accepted: { scheme: 'exact', network: 'zenon:testnet', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx', amount: '1', payTo: 'z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f', maxTimeoutSeconds: 60, extra: {} },
+  payload: { transaction: { hash: 'a'.repeat(64) } },
+});
+
 /** The header of a payment in USDC, as the official client makes it. Its signature is not real, so only a shop that has checked it before takes it. */
 export const USDC_HEADER = encodeB64Json({
   x402Version: 2, resource: { url: 'https://shop.example/report' },
