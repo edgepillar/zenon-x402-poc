@@ -3,7 +3,7 @@ import * as sdk from 'znn-typescript-sdk';
 
 import { COINS, showAmount, showCoins } from './amounts.js';
 import { SeparateSdkConnections, connectSdk, isWithoutAnswer } from './live-runtime.js';
-import { useAllProcessors } from './proof-of-work.js';
+import { prepareProofOfWork, useAllProcessors } from './proof-of-work.js';
 import { keepSdkQuiet } from './quiet-sdk.js';
 import { assertZenonNodeReady } from './zenon-payment.js';
 
@@ -52,15 +52,46 @@ export class ZenonTestWallet {
 
   /**
    * Opens one connection for `work(zenon, ask)`. A question without an answer fails after
-   * `rpcTimeoutMs`. `work` then starts again on a new connection: three times, or until `deadline`.
+   * `rpcTimeoutMs`. `work` then starts again on a new connection: three times, or until `deadline`. With `shared`,
+   * it takes the connection of `#share`.
    */
-  async #connect(work, deadline = 0) {
+  async #connect(work, deadline = 0, shared) {
     for (let tries = 1; ; tries += 1) {
-      try { return await this.#tryOnce(work); } catch (error) {
+      try { return await (shared?.(work) ?? this.#tryOnce(work)); } catch (error) {
         if (!isWithoutAnswer(error) || (tries >= TRIES && performance.now() > deadline)) throw error;
       }
       await sleep(PAUSE_MS);
     }
+  }
+
+  /**
+   * Keeps one connection for all questions of `work(shared)`. A new one costs more questions than a block, and with a node far away each
+   * of them takes a while. If the connection ends, the next question opens another one.
+   */
+  async #share(work) {
+    let current = null;
+    const open = () => {
+      const isOpen = Promise.withResolvers(), isDone = Promise.withResolvers();
+      const ended = this.#tryOnce((...connection) => {
+        isOpen.resolve(connection);
+        return isDone.promise;
+      }).catch(isOpen.reject);
+      return { connection: isOpen.promise, close: () => { isDone.resolve(); return ended; } };
+    };
+    const close = async () => {
+      const last = current;
+      current = null;
+      await last?.close();
+    };
+    try {
+      return await work(async ask => {
+        current ??= open();
+        try { return await ask(...await current.connection); } catch (error) {
+          if (isWithoutAnswer(error)) await close();
+          throw error;
+        }
+      });
+    } finally { await close(); }
   }
 
   async #tryOnce(work) {
@@ -124,19 +155,24 @@ export class ZenonTestWallet {
    * Receives transfers, by their hashes. Each needs a block of its own, which builds on the one
    * before it. The network takes them all at once, so only the last one waits for its momentum.
    */
-  async receive(...transfers) {
-    let last = null;
-    for (const transfer of transfers) last = await this.#publish(() => sdk.AccountBlockTemplate.receive(sdk.Hash.parse(transfer)));
-    if (last !== null) await this.#untilIncluded(last);
+  receive(...transfers) {
+    return this.#publishAll(transfers.map(transfer => () => sdk.AccountBlockTemplate.receive(sdk.Hash.parse(transfer))));
   }
 
   /** Sends ZNN to other accounts, with a block for each. They have to receive it. */
-  async send(amount, ...addresses) {
-    let last = null;
-    for (const address of addresses) {
-      last = await this.#publish(() => sdk.AccountBlockTemplate.send(sdk.Address.parse(address), sdk.TokenStandard.parse(COINS.ZNN), amount));
-    }
-    if (last !== null) await this.#untilIncluded(last);
+  send(amount, ...addresses) {
+    return this.#publishAll(addresses.map(address => () => (
+      sdk.AccountBlockTemplate.send(sdk.Address.parse(address), sdk.TokenStandard.parse(COINS.ZNN), amount)
+    )));
+  }
+
+  async #publishAll(blocks) {
+    if (blocks.length === 0) return;
+    await this.#share(async shared => {
+      let last;
+      for (const [index, create] of blocks.entries()) last = await this.#publish(create, { shared, isFollowed: index < blocks.length - 1 });
+      await this.#untilIncluded(last, shared);
+    });
   }
 
   /**
@@ -154,7 +190,7 @@ export class ZenonTestWallet {
       onSend(sale);
       const hash = await this.#publish(() => Object.assign(
         sdk.AccountBlockTemplate.send(sdk.Address.parse(sale.payer), sdk.TokenStandard.parse(sale.asset), sale.amount), { data },
-      ), height + 1);
+      ), { height: height + 1 });
       // Something else has used the account meanwhile. It may have been the same refund.
       if (hash === null) continue;
       await this.#untilIncluded(hash);
@@ -204,23 +240,24 @@ export class ZenonTestWallet {
   }
 
   /** Asks again and again on one connection, until the answer is yes. */
-  #until(isTrue, message) {
+  #until(isTrue, message, shared) {
     const deadline = performance.now() + INCLUDE_MS;
     return this.#connect(async (zenon, ask) => {
       while (!await isTrue(zenon, ask)) {
         if (performance.now() > deadline) throw new Error(message);
         await sleep(PAUSE_MS);
       }
-    }, deadline);
+    }, deadline, shared);
   }
 
   /**
    * Sends a block, usually after a proof of work, and returns its hash. If the block has to be at one `height` of the
-   * account and another one is there already, this sends nothing and returns null.
+   * account and another one is there already, this sends nothing and returns null. If the block `isFollowed` by another one, the
+   * work for that begins while the node takes this one.
    */
-  async #publish(create, height) {
+  async #publish(create, options = {}) {
     for (let tries = 1; ; tries += 1) {
-      try { return await this.#publishOnce(create, height); } catch (error) {
+      try { return await this.#publishOnce(create, options); } catch (error) {
         // The node has said no, so a new block for the same transfer is safe. A momentum had come while the wallet prepared
         // this one: it named the momentum before, for which the Plasma of the last block was still in use.
         if (!NO_PLASMA.test(error.message) || tries === TRIES) throw error;
@@ -229,9 +266,10 @@ export class ZenonTestWallet {
     }
   }
 
-  async #publishOnce(create, height) {
-    const block = await this.#connect((zenon, ask) => ask('prepareBlock', () => zenon.prepareBlock(create(zenon), this.#keyPair), PREPARE_MS));
+  async #publishOnce(create, { height, shared, isFollowed }) {
+    const block = await this.#connect((zenon, ask) => ask('prepareBlock', () => zenon.prepareBlock(create(zenon), this.#keyPair), PREPARE_MS), 0, shared);
     if (height !== undefined && block.height !== height) return null;
+    if (isFollowed) prepareProofOfWork({ address: this.address, hash: block.hash.toString(), difficulty: block.difficulty }, 0);
     let isSent = false;
     // The proof of work can take minutes. The node may have closed the connection meanwhile.
     await this.#connect(async ({ ledger }, ask) => {
@@ -242,13 +280,13 @@ export class ZenonTestWallet {
       }
       isSent = true;
       await ask('publishRawTransaction', () => ledger.publishRawTransaction(block));
-    });
+    }, 0, shared);
     return block.hash;
   }
 
-  #untilIncluded(hash) {
+  #untilIncluded(hash, shared) {
     return this.#until(async ({ ledger }, ask) => (
       (await ask('getAccountBlockByHash', () => ledger.getAccountBlockByHash(hash)))?.confirmationDetail != null
-    ), 'no momentum has included the block yet');
+    ), 'no momentum has included the block yet', shared);
   }
 }

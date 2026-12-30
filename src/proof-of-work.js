@@ -61,13 +61,13 @@ export async function findProofOfWork(hash, difficulty) { return workFor(hash, d
 
 /**
  * Prepares the proof of work of the block after this one, for a program that pays again. If
- * something else uses the account first, this was in vain.
+ * something else uses the account first, this was in vain. It begins after `pauseMs`.
  */
-export function prepareProofOfWork({ address, hash, difficulty }) {
+export function prepareProofOfWork({ address, hash, difficulty }, pauseMs = PAUSE_MS) {
   // Without a thread of its own, this work would slow the program down.
   if (!(difficulty > 0) || !hasThreads()) return;
   const place = Hash.digest(Buffer.concat([Address.parse(address).getBytes(), Buffer.from(hash, 'hex')])).toString();
-  setTimeout(() => { workFor(place, difficulty, false).catch(() => {}); }, PAUSE_MS).unref();
+  setTimeout(() => { workFor(place, difficulty, false).catch(() => {}); }, pauseMs).unref();
 }
 
 /**
