@@ -160,6 +160,9 @@ If a shop [gives money back](OFFICIAL_X402_SERVER.md#give-money-back), `examples
 folder of your program, it also says for which purchase, and the list has a line `Came back`. It believes that only if the money comes from
 the seller and is the whole price.
 
+A shop closes such a payment before the money leaves. If your program asks for the thing again after that, it gets 402 with
+`the payment went back to its buyer` once, and no new payment leaves. The request after that pays anew, also if the money has not arrived yet.
+
 The lines are in `.runtime/payments/purchases.jsonl`. Each has the complete payment, including its
 [secret salt](SCHEME_EXACT_ZENON.md#intent-digest-and-salt). The network shows only a hash of the
 offer, so this line is what proves which purchase a transaction paid for. It also shows every

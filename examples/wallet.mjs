@@ -95,6 +95,8 @@ async function shareCoins(count, value) {
   const amount = whole === undefined ? 0n : BigInt(whole + part.padEnd(8, '0'));
   if (!/^\d{1,2}$/.test(count) || accounts < 2 || accounts > 50 || amount === 0n) throw new Error(USAGE);
   const [first, ...others] = await openAccounts(accounts), poor = [];
+  // The same command may have stopped a moment ago.
+  await first.untilIncluded();
   for (const account of others) {
     const { balance, waiting } = await account.status(), coming = waiting.filter(({ coin }) => coin === 'ZNN').reduce((sum, transfer) => sum + transfer.amount, 0n);
     if (balance.ZNN + coming < amount) poor.push(account.address);

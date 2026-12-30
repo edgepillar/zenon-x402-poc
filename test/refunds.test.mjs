@@ -3,23 +3,26 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import * as sdk from 'znn-typescript-sdk';
 
 import { COINS } from '../src/amounts.js';
 import { startPracticeNetwork } from '../src/practice-network.js';
+import { readPurchases } from '../src/purchases.js';
+import { closePayment } from '../src/refunds.js';
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
 import { X402Credits, authorizeCreditRequest, creditKey } from '../src/x402-credits.js';
 import { acceptUsedPayments } from '../src/x402-paid-replies.js';
 import { createZenonFacilitator } from '../src/zenon-facilitator.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
-import { ROOT } from '../test-support/command-lab.mjs';
+import { ROOT, createLab, createProject, mnemonic as words } from '../test-support/command-lab.mjs';
 import { offerFor } from '../test-support/in-process-shop.mjs';
-import { createWorkspace } from '../test-support/workspace.mjs';
+import { createWorkspace, freePort } from '../test-support/workspace.mjs';
 
 const { ZNN } = COINS;
 
@@ -163,4 +166,32 @@ The credit of this payment had 3 requests left. They are not good any more
   assert.equal((await facilitator.settle(last, last.accepted)).success, true);
   await receive(seller);
   assert.match(await whenItSends(last.payload.transaction.hash, () => network.stop()), /Nobody can use this payment any more, but its money may not be back\. Start this again\. It sends the money only once\n$/);
+});
+
+test('a buyer hears that the shop has closed the payment, and pays again only for another question', { timeout: 60_000 }, async t => {
+  const lab = await createLab(t), { directory, node } = lab, PORT = String(await freePort()), folder = join(directory, 'buyer'), broken = join(directory, 'broken');
+  const project = createProject(directory, [join(ROOT, 'node_modules', '@x402')]), [buyer, shop] = ['buyer.mjs', 'shop.mjs'].map(name => join(project, name)), source = `${pathToFileURL(ROOT).href}src/`;
+  writeFileSync(buyer, `
+    import { createZenonFetch, readReceipt } from '${source}zenon-fetch.js';
+    const reply = await createZenonFetch({ limits: { '${ZNN}': { day: '1000' } }, folder: process.argv[3] })(process.argv[2]);
+    console.log('RESULT', reply.status, readReceipt(reply)?.errorMessage);
+  `);
+  // The work of this shop fails while the file is there.
+  const example = readFileSync(join(ROOT, 'examples', 'official-server.mjs'), 'utf8').replaceAll("'../src/", `'${source}`), work = 'const document = () => (';
+  assert(example.includes(work));
+  writeFileSync(shop, example.replace(work, `${work}existsSync(${JSON.stringify(broken)}) ? { status: 500, body: 'away' } : `).replace(/^/, "import { existsSync } from 'node:fs';\n"));
+  writeFileSync(broken, '');
+  node.setBalance(1_000n);
+  await lab.start(shop, [], { PORT, ...lab.server }).ready('Selling ');
+  const ask = async () => {
+    const output = await lab.start(buyer, [`https://127.0.0.1:${PORT}/paid`, folder], { ZENON_MNEMONIC: words, NODE_EXTRA_CA_CERTS: lab.certPath }).output();
+    return [output.find(line => line.startsWith('RESULT')), node.published.length];
+  };
+  assert.deepEqual(await ask(), ['RESULT 500 undefined', 1]);
+  // The shop would work again now, but it wants to give the money back.
+  rmSync(broken);
+  closePayment(join(directory, '.runtime', 'facilitator'), node.published[0].hash);
+  assert.deepEqual(await ask(), ['RESULT 402 the payment went back to its buyer', 1]);
+  assert.deepEqual(readPurchases(folder).map(({ outcome, isOwed }) => [outcome, isOwed]), [['paid', true]]);
+  assert.deepEqual(await ask(), ['RESULT 200 undefined', 2]);
 });
