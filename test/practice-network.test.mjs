@@ -138,6 +138,43 @@ test('a new seller gets to the first sale with the lines of the page', official,
   assert.match(await buy().failure(), /^Stopped: The offer is for http:.*, not for https:.*\. The shop does not know that a proxy in front of it adds HTTPS\. With Express, app\.set/m);
 });
 
+const python = ['python3', 'python'].find(name => spawnSync(name, ['--version']).status === 0);
+
+test('a service in another language sells with the lines of the page, without a change', {
+  timeout: 120_000, skip: python === undefined ? 'There is no Python' : false,
+}, async t => {
+  const { project, folder, start } = openProject(t), page = readFileSync(join(ROOT, 'docs', 'SELL_A_SERVICE.md'), 'utf8');
+  const [PRACTICE_NETWORK_PORT, PRACTICE_HTTPS_PORT, PORT, plain, own] = (await Promise.all(Array.from({ length: 5 }, freePort))).map(String);
+  const [service] = programsOf('SELL_A_SERVICE.md', [['5000', own]], 'python');
+  writeFileSync(join(project, 'service.py'), service);
+  const child = spawn(python, ['service.py'], { cwd: project, stdio: 'ignore' });
+  t.after(() => child.kill('SIGKILL'));
+  // Each word of a command, and the ones between quotation marks as one.
+  const commands = [...page.matchAll(/^((?:[A-Z_]+=\S+ )*)node (?:\.\.\/)?node_modules\/zenon-x402-poc\/examples\/(\S+) (.*)$/gm)].map(([, env, name, args]) => ({
+    name, env: Object.fromEntries(env.trim().split(' ').filter(Boolean).map(pair => pair.split('='))),
+    args: [...args.matchAll(/"([^"]+)"|(\S+)/g)].map(([, quoted, word]) => (quoted ?? word).replace(':5000', `:${own}`).replace('8402', PORT)),
+  }));
+  assert.deepEqual(commands.map(({ name }) => name), ['practice-network.mjs', 'selling-proxy.mjs', 'official-client.mjs', 'settings.mjs', 'selling-proxy.mjs']);
+  const [network, proxy, buyer, , behindAnother] = commands, sell = ({ args }, env) => start('selling-proxy.mjs', args, env, folder);
+  await start(network.name, [...network.args, plain], { PRACTICE_NETWORK_PORT, PRACTICE_HTTPS_PORT }).ready('A network for practice runs');
+  await sell(proxy, { PORT }).ready('Selling GET ');
+  const buy = async address => (await start(buyer.name, [address ?? buyer.args[0], buyer.args[1]], buyer.env, folder).output()).find(line => line.startsWith('Resource: '));
+  const [, payer] = /^Address: (z1\w+)$/m.exec((await start('wallet.mjs', [], {}, folder).output()).join('\n'));
+  assert.equal(await buy(), `Resource: The report for ${payer}`);
+  const trust = { NODE_EXTRA_CA_CERTS: 'tls-cert.pem' }, [price] = await start('check-shop.mjs', [buyer.args[0]], trust, folder).output();
+  assert.match(price, /^Price: 0\.001 ZNN, paid to z1\w{38}$/);
+  assert.match((await start('sales.mjs', [], {}, folder).output()).at(-1), /^Sum: 0\.001 ZNN from 1 payment of 1 buyer$/);
+
+  // Behind a proxy that adds HTTPS, which is the network here. The program does not listen with HTTPS then.
+  const origin = `https://127.0.0.1:${PRACTICE_HTTPS_PORT}`, env = { ...behindAnother.env, PORT: plain, SHOP_ORIGIN: origin, TLS_CERT_FILE: '', TLS_KEY_FILE: '' };
+  assert.deepEqual(Object.keys(behindAnother.env), ['SHOP_ORIGIN', 'PORT']);
+  await sell(behindAnother, env).ready(`Selling GET ${origin}/report for 0.001 ZNN`);
+  assert.equal(await buy(`${origin}/report`), `Resource: The report for ${payer}`);
+  // Without the address that buyers use, it says what is missing.
+  assert.match(await sell(behindAnother, { ...env, SHOP_ORIGIN: '' }).failure(), /^Stopped: SHOP_ORIGIN has to be the address that buyers use, for example https:\/\/shop\.example$/m);
+  assert.match(await sell({ args: ['5000'] }, env).failure(), /^Stopped: Usage: /m);
+});
+
 /** The last part of a page, for people without coins. */
 const stepsWithoutCoins = page => readFileSync(join(ROOT, 'docs', page), 'utf8').split('## Try it without coins\n')[1].split('\n## ')[0];
 
