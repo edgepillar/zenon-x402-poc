@@ -926,3 +926,6 @@ prints the settings for programs with a settings file now, with the path of Node
 its facilitator before. A random buyer in our tests found a way around that. It held back a payment for the low price, and after the price had risen, it showed this payment at two addresses
 at once. While the shop tried it at the wrong one, the right one took it for a payment that was on its way. A copy of the payment for another thing, and a facilitator that was away, opened
 the same door. A shop now notes a payment only for its own address and with all that it says, until the facilitator has checked it. This was possible from 29 to 30 December.
+
+**The page for people says what x402 is.** Somebody who opened a paid address in a browser read that programs can pay "with x402", and nothing more about it. The word leads to
+[the first page](../README.md) now, unless the shop takes only coins of other networks.

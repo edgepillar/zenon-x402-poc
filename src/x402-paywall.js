@@ -1,6 +1,8 @@
 import { showAmount } from './amounts.js';
 
 const NETWORK = 'zenon:testnet';
+// Somebody who has never heard of x402 finds a purchase in one minute there.
+const ABOUT = '<a href="https://github.com/edgepillar/zenon-x402-poc#readme" rel="noreferrer">x402</a>';
 const GUIDES = 'https://github.com/edgepillar/zenon-x402-poc/blob/main/docs/';
 const STYLE = `
   :root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
@@ -37,7 +39,7 @@ function pageOf({ resource, accepts }, { appName } = {}) {
 <main>
 ${appName ? `<p>${escaped(appName)}</p>\n` : ''}<h1>${title}</h1>
 ${cost}
-<p>A browser cannot pay by itself. Programs and AI agents can, with x402. Give them this address:</p>
+<p>A browser cannot pay by itself. Programs and AI agents can, with ${own.length === 0 ? 'x402' : ABOUT}. Give them this address:</p>
 <code>${escaped(resource.url)}</code>
 ${own.length === 0 ? '' : GUIDE_LINKS}
 </main>

@@ -10,7 +10,7 @@ const has = (page, ...texts) => { for (const text of texts) assert.equal(page.in
 
 test('the page for a browser says what the address costs and who can pay', () => {
   const page = zenonPaywall.generateHtml({ resource, accepts: [offer] }, { appName: 'My shop' });
-  has(page, '<title>The report of today</title>', '<p>My shop</p>', '0.001 ZNN', 'https://shop.example/report?day=1&#38;unit=c');
+  has(page, '<title>The report of today</title>', '<p>My shop</p>', '0.001 ZNN', 'https://shop.example/report?day=1&#38;unit=c', '#readme" rel="noreferrer">x402</a>');
   assert.equal(page.includes('other networks'), false);
   // Without a description, the path has to be enough.
   has(zenonPaywall.generateHtml({ resource: { url: resource.url }, accepts: [offer] }), '<h1>/report</h1>');
@@ -34,6 +34,6 @@ test('the page also fits into the builder of @x402/paywall', () => {
 
 test('an address that costs only other coins makes no promise about ZNN', () => {
   const page = zenonPaywall.generateHtml({ resource, accepts: [usdc] });
-  has(page, 'This costs coins of another network');
+  has(page, 'This costs coins of another network', 'can, with x402. Give');
   assert.doesNotMatch(page, /ZNN|github/);
 });
