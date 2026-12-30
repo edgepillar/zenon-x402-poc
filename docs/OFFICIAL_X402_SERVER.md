@@ -310,6 +310,8 @@ A payment says only for which address it was, not for which method or content, a
 with the same method, and never for a request with content, such as the translation above. The price must not depend on a header. For all other payments that got
 nothing, [give the money back](#give-money-back).
 
+The buyer gets what the address gives today. If you sell something larger for a higher price, give it an address of its own.
+
 It does the same after another change of the offer, such as a new description. A payment that never reached the network has to fit your
 offers of now, so nobody can keep a cheap one for later. `createZenonFetch` sends such a payment again by itself. The
 [shop on a server](SHOP_ON_A_SERVER.md) has this line already.

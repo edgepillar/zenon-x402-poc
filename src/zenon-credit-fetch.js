@@ -2,6 +2,7 @@ import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 
 import { CreditRequests } from './credit-requests.js';
+import { plainText } from './plain-text.js';
 import { saveFile } from './saved-file.js';
 import { inTurn } from './turn-file.js';
 import { creditKey } from './x402-credits.js';
@@ -66,7 +67,7 @@ export function createCreditFetchFor(wallet, { credits, file, limits }) {
     used = undefined;
     const reply = await pay(url, { method: 'POST' });
     if (!reply.ok) {
-      const answer = `The seller of the credits answered ${reply.status} ${readReceipt(reply)?.errorMessage ?? await reply.text()}`;
+      const answer = `The seller of the credits answered ${reply.status} ${plainText(readReceipt(reply)?.errorMessage ?? await reply.text()).slice(0, 300)}`;
       // While the wallet keeps the payment, the seller can still take it.
       if (earlier === undefined || used !== earlier.payload.transaction.hash || wallet.unfinished(earlier) !== null) throw new Error(answer);
       save({});

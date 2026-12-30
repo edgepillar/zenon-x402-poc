@@ -105,7 +105,8 @@ Other programs can sign their requests with `createCreditFetch({ privateKey, cre
 - Check the key with `X402Credits.isKey` before you ask for the payment.
 - Wrap the facilitator client in [`acceptUsedPayments`](../src/x402-paid-replies.js), but
   only for the address of the credits. Then a buyer whose purchase got no reply can send
-  the same payment again. With `acceptOldPrices(server, credits)`, that also works after you have changed the price.
+  the same payment again. With `acceptOldPrices(server, credits)`, that also works after you have changed the price. Such a payment gets a
+  credit of today. So if you sell more requests for more money, use another address, such as `/large-credits`.
 - If you [give the money back](OFFICIAL_X402_SERVER.md#give-money-back), the credit has to end before. The command for that does it, or
   `credits.cancel(transaction)`.
 - To [check your shop](OFFICIAL_X402_SERVER.md#check-your-shop), name a key too, for example 43 times the letter `A`. Nobody gets a credit for that:

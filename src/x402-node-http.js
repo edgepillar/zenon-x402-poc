@@ -1,5 +1,6 @@
 import { pipeline } from 'node:stream/promises';
 
+import { plainText } from './plain-text.js';
 import { isInParts } from './shared-parts.js';
 
 /**
@@ -28,7 +29,8 @@ export function createListener(origin, answer) {
     // A client can also send a complete address or "*". Only a path stays below our origin.
     if (!request.url.startsWith('/')) return send(response, { status: 400, body: { error: 'invalid_request' } });
     try { return await send(response, await answer(request, new URL(origin + request.url))); } catch (error) {
-      console.error(`The request failed: ${error?.message ?? error}`);
+      // A buyer can have caused it with a strange request, and it can say what was in there.
+      console.error(`The request failed: ${plainText(error?.message ?? error)}`);
       // Of a stream, the first part is on its way already.
       return response.headersSent ? response.destroy() : send(response, { status: 500, body: { error: 'internal_error' } });
     }

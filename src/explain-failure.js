@@ -1,6 +1,7 @@
 import { globalAgent } from 'node:https';
+import { inspect } from 'node:util';
 
-import { plainText } from './plain-text.js';
+import { plainLines, plainText } from './plain-text.js';
 import { PUBLIC_TESTNET_EPOCHS } from './zenon/operator-trusted-testnet-profile.js';
 
 export const SETTINGS = 'The network settings are missing or do not match. The command examples/settings.mjs writes those of the public testnet into a file';
@@ -164,7 +165,7 @@ export function explainFailures(platform = process.platform) {
     if (isEnding) return;
     isEnding = true;
     const sentence = explainFailure(error);
-    console.error(sentence === null ? error : `Stopped: ${sentence}`);
+    console.error(sentence === null ? plainLines(inspect(error)) : `Stopped: ${sentence}`);
     // Node.js on Windows stops with an error of its own, and with another exit status, if a program ends in the same moment as a `fetch`.
     if (platform === 'win32') setTimeout(() => process.exit(1), 100);
     else process.exit(1);

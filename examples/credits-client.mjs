@@ -8,6 +8,7 @@ import { mkdirSync } from 'node:fs';
 
 import { loadDotEnv } from '../src/env.js';
 import { explainFailure } from '../src/explain-failure.js';
+import { plainLines } from '../src/plain-text.js';
 import { createZenonCreditFetch } from '../src/zenon-credit-fetch.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 
@@ -20,7 +21,7 @@ try {
     limits: { [await resolveZenonAsset(process.env.ZENON_ASSET || 'ZNN')]: { payment: limit, day: process.env.ZENON_DAILY_LIMIT || undefined } },
   });
   const reply = await ask(address);
-  console.log(reply.status, await reply.text());
+  console.log(reply.status, plainLines(await reply.text()));
 } catch (error) {
   // Nothing is paid after a refusal of the limit, and the same command would only meet it again.
   const next = {
