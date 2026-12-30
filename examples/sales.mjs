@@ -45,7 +45,8 @@ else {
   for (const sale of sales) {
     console.log(`${timeOf(sale)}  ${showAmount(sale.amount, sale.asset)} from ${sale.payer} for ${plainText(sale.url)}`);
     console.log(`  ${EXPLORER}${sale.transaction}`);
-    if (sale.isUncertain) console.log('  The shop has sent this payment, but has not seen it on the network. If that link shows it, the buyer has paid');
+    if (sale.isClosed) console.log('  Nobody can use this payment any more, but no refund is noted. Start examples/wallet.mjs refund with it again');
+    else if (sale.isUncertain) console.log('  The shop has sent this payment, but has not seen it on the network. If that link shows it, the buyer has paid');
     else if (!sale.delivered) console.log('  The buyer has not come back for the reply yet');
     else if (isUndelivered) console.log('  The shop keeps no reply for it, so its work has failed or still runs');
     if (sale.refund !== undefined) console.log(`  Went back: ${EXPLORER}${sale.refund}`);
@@ -56,4 +57,4 @@ const isKept = replies !== undefined || ['replies.sqlite', 'credits.sqlite'].som
 if (isUndelivered && !isKept) console.log('This folder has no kept replies, so only a payment whose buyer has not come back can show here');
 if (isUndelivered && sales.length === 0) console.log('No payment without a reply was found');
 else console.log(sales.length === 0 ? `Nothing was sold ${when}` : `Sum: ${sum(sales)}`);
-if (isUndelivered && sales.length > 0) console.log('The same payment is good for another try. To give the money back instead, use examples/wallet.mjs refund <transaction>');
+if (isUndelivered && sales.some(({ isClosed }) => !isClosed)) console.log('The same payment is good for another try. To give the money back instead, use examples/wallet.mjs refund <transaction>');

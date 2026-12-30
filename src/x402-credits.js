@@ -97,7 +97,7 @@ export class X402Credits {
   has(transaction) { return Boolean(this.#credit.get(transaction)?.key); }
 
   /**
-   * Ends the credit of a payment that went back to its buyer, also if the payment has not opened one yet. Returns how many
+   * Ends the credit of a payment that goes back to its buyer, also if the payment has not opened one yet. Returns how many
    * requests were left. A request that was served before still gets its reply again.
    */
   cancel(transaction) {

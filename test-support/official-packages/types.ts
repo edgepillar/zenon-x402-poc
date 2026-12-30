@@ -63,7 +63,7 @@ const shop = new x402HTTPResourceServer(server, {
 shop.registerPaywallProvider(zenonPaywall);
 const replies = new PaidReplies('replies.sqlite'), credits = new X402Credits('credits.sqlite');
 const patient: x402ResourceServer = acceptOldPrices(acceptOldPrices(server, replies), credits);
-const waiting: Sale[] = (await readUndelivered({ replies: 'replies.sqlite' })).filter(({ isUncertain }) => isUncertain !== true);
+const waiting: Sale[] = (await readUndelivered({ replies: 'replies.sqlite' })).filter(({ isUncertain, isClosed }) => isUncertain !== true && isClosed !== true);
 createServer(createListener('https://seller.example', async (request, url) => {
   const { settlement, reply: refusal } = await takePayment(shop, request, url);
   if (refusal) return refusal;

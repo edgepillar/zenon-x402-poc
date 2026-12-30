@@ -798,7 +798,7 @@ cannot write its replies does not start. If you have such a shop, copy `replies.
 **After a refund, a payment is good for nothing any more.** A shop that keeps its replies accepts a used payment again, for buyers who have
 lost the reply. It did so also for a payment that it had [sent back](OFFICIAL_X402_SERVER.md#give-money-back). And a [credit](CREDITS.md) kept
 its requests after the refund. Now the command for refunds ends both. The words of the wallet do not belong on a server, so
-[the same command](SHOP_ON_A_SERVER.md#if-you-gave-money-back) finds the refund there without them.
+[the same command](SHOP_ON_A_SERVER.md#if-you-give-money-back) finds the refund there without them.
 
 **Refunds for wallets with several accounts.** Money goes back to the account that has paid. `examples/wallet.mjs` looked only at the first one,
 and `share` received the money without a word, so [the list of purchases](OFFICIAL_X402_CLIENT.md#what-your-program-has-bought) did not
@@ -929,3 +929,8 @@ the same door. A shop now notes a payment only for its own address and with all 
 
 **The page for people says what x402 is.** Somebody who opened a paid address in a browser read that programs can pay "with x402", and nothing more about it. The word leads to
 [the first page](../README.md) now, unless the shop takes only coins of other networks.
+
+**A payment that goes back is closed before the money goes.** [The command for a refund](OFFICIAL_X402_SERVER.md#give-money-back) sent the money first, waited for the network, and only then told
+the shop. In a test with 10 seconds for this wait, the buyer got 162 more answers for the credit whose money was on its way. The payment and its credit are now good for nothing before
+the money goes, and the buyer gets none. A command that is stopped in between is started again: the money still goes only once, and until then the list of what the shop has not delivered shows the
+payment. On [a server without the wallet](SHOP_ON_A_SERVER.md#if-you-give-money-back), the command comes first now.

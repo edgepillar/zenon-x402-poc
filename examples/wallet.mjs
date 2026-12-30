@@ -20,7 +20,7 @@ import { loadDotEnv } from '../src/env.js';
 import { explainFailure } from '../src/explain-failure.js';
 import { plainText } from '../src/plain-text.js';
 import { readPurchases } from '../src/purchases.js';
-import { keepRefund } from '../src/refunds.js';
+import { closePayment, keepRefund } from '../src/refunds.js';
 import { X402Credits } from '../src/x402-credits.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 import { ZenonTestWallet, showAmount, showCoins } from '../src/zenon-test-wallet.js';
@@ -115,19 +115,31 @@ async function shareCoins(count, value) {
 async function refund(transaction) {
   if (!/^[0-9a-f]{64}$/.test(transaction)) throw new Error(USAGE);
   loadDotEnv();
-  // The words of the wallet do not belong on the server of a shop. Without them, this only looks for the refund and notes it.
-  const canSend = Boolean(process.env.ZENON_MNEMONIC), [shop] = await openAccounts(1, canSend);
-  const { refund: hash, isNew } = canSend ? await shop.refund(transaction, ({ amount, asset, payer }) => {
-    print(`Sending ${showAmount(amount, asset)} back to ${payer}. This can take a minute`);
-  }) : { refund: await shop.findRefund(transaction), isNew: false };
-  if (hash === null) throw new Error('This payment did not go back yet, and there is no wallet here. Send it back where you have the wallet of the shop, then start this again');
-  if (!isNew) print('This payment went back already. Nothing was sent');
-  print(`${EXPLORER}${hash}`);
-  if (existsSync(CREDITS)) {
+  // The payment is good for nothing any more before the money goes. Otherwise its buyer could have both.
+  let isClosed = false;
+  const close = () => {
+    isClosed = existsSync(SHOP) || existsSync(CREDITS);
+    if (existsSync(SHOP)) closePayment(SHOP, transaction);
+    if (!existsSync(CREDITS)) return;
     const credits = new X402Credits(CREDITS), left = credits.cancel(transaction);
     credits.close();
     if (left > 0) print(`The credit of this payment had ${left} requests left. They are not good any more`);
+  };
+  // The words of the wallet do not belong on the server of a shop. Without them, this closes the payment, and notes the refund when it is there.
+  const canSend = Boolean(process.env.ZENON_MNEMONIC), [shop] = await openAccounts(1, canSend);
+  const { refund: hash, isNew } = canSend ? await shop.refund(transaction, ({ amount, asset, payer }) => {
+    close();
+    print(`Sending ${showAmount(amount, asset)} back to ${payer}. This can take a minute`);
+  }).catch(error => {
+    if (isClosed) print('Nobody can use this payment any more, but its money may not be back. Start this again. It sends the money only once');
+    throw error;
+  }) : { refund: await shop.findRefund(transaction), isNew: false };
+  if (!isNew) close();
+  if (hash === null) {
+    throw new Error(`This payment did not go back yet, and there is no wallet here.${isClosed ? ' Nobody can use it any more.' : ''} Send it back where you have the wallet of the shop, then start this again`);
   }
+  if (!isNew) print('This payment went back already. Nothing was sent');
+  print(`${EXPLORER}${hash}`);
   if (existsSync(SHOP)) keepRefund(SHOP, transaction, hash);
   else print('There is no list of sales in this folder. In the folder of your shop, the same command notes the refund there. It needs no wallet for that');
 }

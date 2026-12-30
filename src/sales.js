@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-import { readRefunds } from './refunds.js';
+import { readClosed, readRefunds } from './refunds.js';
 
 const PATIENCE_MS = 10_000;
 /** The clocks of a shop and of the network differ a little. */
@@ -14,7 +14,7 @@ const subfolders = (folder, name) => (
 /** Every payment that a facilitator has sent, the oldest first. One that it has not seen in a momentum is `isUncertain`. */
 function readSent(folder = resolve('.runtime', 'facilitator')) {
   if (!existsSync(folder)) return [];
-  const refunds = readRefunds(folder), paths = subfolders(folder, /^[0-9a-f]{2}$/).flatMap(part => subfolders(part, /^[0-9a-f]{64}$/))
+  const refunds = readRefunds(folder), closed = readClosed(folder), paths = subfolders(folder, /^[0-9a-f]{2}$/).flatMap(part => subfolders(part, /^[0-9a-f]{64}$/))
     .map(path => join(path, 'settlement-journal.json')).filter(existsSync);
   const toSale = ({ momentumEvidence: evidence, resourceIdentity, signedAccountBlock, ...record }) => ({
     at: evidence == null ? record.createdAt : new Date(evidence.confirmationDetail.momentumTimestamp * 1_000).toISOString(),
@@ -26,7 +26,7 @@ function readSent(folder = resolve('.runtime', 'facilitator')) {
     payTo: signedAccountBlock.toAddress,
     payer: record.payer,
     transaction: record.transactionHash,
-    ...(refunds.has(record.transactionHash) ? { refund: refunds.get(record.transactionHash) } : {}),
+    ...(refunds.has(record.transactionHash) ? { refund: refunds.get(record.transactionHash) } : closed.has(record.transactionHash) ? { isClosed: true } : {}),
     ...(evidence == null ? { isUncertain: true } : {}),
   });
   // One file after the other, because a journal is much larger than its line in this list.
@@ -38,7 +38,8 @@ function readSent(folder = resolve('.runtime', 'facilitator')) {
  * The payments that a facilitator has seen in a momentum, the oldest first. `folder` is the one
  * of the facilitator, with a journal for each payment as `PaymentJournals` keeps it.
  *
- * The buyer of a payment that is not `delivered` has not come back for the reply yet. One with a `refund` went back.
+ * The buyer of a payment that is not `delivered` has not come back for the reply yet. One with a `refund` went back. One that
+ * `isClosed` is good for nothing any more, because somebody has begun to send it back, but no refund is noted yet.
  */
 export const readSales = folder => readSent(folder).filter(({ isUncertain }) => isUncertain !== true);
 
@@ -59,7 +60,7 @@ async function openReplies(path) {
 /**
  * The sales for which the buyer has got nothing yet, as far as the files of the shop say: nobody has come back for the reply, or
  * the shop keeps its replies and has none for this payment. Its work has failed then, or still runs. A sale that went back is
- * not one of them.
+ * not one of them, but one that `isClosed` always is, because its buyer waits for the money.
  *
  * A shop may have begun to keep its replies later. Nobody knows what became of the sales before that, so they are left out:
  * the ones that are older than the files and than the first kept reply.
@@ -74,12 +75,12 @@ export async function readUndelivered({
   folder, replies = resolve('.runtime', 'replies.sqlite'), credits = resolve('.runtime', 'credits.sqlite'),
 } = {}) {
   const sales = readSent(folder), files = [replies, credits].filter(existsSync), records = [];
-  if (files.length === 0) return sales.filter(({ delivered, refund }) => !delivered && refund === undefined);
+  if (files.length === 0) return sales.filter(({ delivered, refund, isClosed }) => isClosed || (!delivered && refund === undefined));
   try {
     if (files.includes(replies)) records.push(await openReplies(replies));
     if (files.includes(credits)) records.push(new (await import('./x402-credits.js')).X402Credits(credits));
     const isKept = ({ transaction }) => records.some(record => record.has(transaction)), timeOf = ({ at }) => Date.parse(at);
     const begin = Math.min(...files.map(file => statSync(file).birthtimeMs - CLOCK_MS), ...sales.filter(isKept).slice(0, 1).map(timeOf));
-    return sales.filter(sale => sale.refund === undefined && (!sale.delivered || (timeOf(sale) >= begin && !isKept(sale))));
+    return sales.filter(sale => sale.isClosed || (sale.refund === undefined && (!sale.delivered || (timeOf(sale) >= begin && !isKept(sale)))));
   } finally { for (const record of records) record.close(); }
 }

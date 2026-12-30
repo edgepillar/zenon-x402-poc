@@ -104,7 +104,7 @@ export class ExactZenonFacilitatorScheme {
   scheme = 'exact';
   caipFamily = 'zenon:*';
 
-  /** `wentBack(transaction)` tells whether the shop has sent a payment back. */
+  /** `wentBack(transaction)` tells whether the shop has sent a payment back, or is about to. */
   constructor({ facilitator, chainProfile, onProblem = message => console.error(message), wentBack = () => false }) {
     this.#facilitator = facilitator;
     this.#wentBack = wentBack;

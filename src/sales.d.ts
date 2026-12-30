@@ -15,6 +15,8 @@ export interface Sale {
   transaction: string;
   /** The hash of the block that sent the money back, if somebody has noted one. */
   refund?: string;
+  /** Somebody has begun to send the money back, so the payment is good for nothing any more. No refund is noted yet. */
+  isClosed?: true;
   /** Only in the list of `readUndelivered`: the facilitator has sent the payment, but has not seen it in a momentum. `at` is the time of its start then. */
   isUncertain?: true;
 }
@@ -23,7 +25,8 @@ export interface Sale {
 export function readSales(folder?: string): Sale[];
 
 /**
- * The sales for which the buyer has got nothing yet, as far as the files of the shop say. `replies` is the file or the folder in which
+ * The sales for which the buyer has got nothing yet, as far as the files of the shop say, and those that are closed for a refund
+ * that nobody has noted yet. `replies` is the file or the folder in which
  * a shop in JavaScript, Python or Go keeps its replies, `.runtime/replies.sqlite` by default, and `credits` the file of `X402Credits`,
  * `.runtime/credits.sqlite` by default. If neither of them exists, only a payment whose buyer has not come back shows. Sales from
  * before the shop kept its replies are left out, because nobody knows what became of them.

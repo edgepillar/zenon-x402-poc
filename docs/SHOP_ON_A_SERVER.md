@@ -263,12 +263,17 @@ start it:
 cd /srv/shop && sudo -u shop node node_modules/zenon-x402-poc/examples/sales.mjs
 ```
 
-## If you gave money back
+## If you give money back
 
-Send the money back [with your wallet](OFFICIAL_X402_SERVER.md#give-money-back) on your own computer. The shop does not know that yet, and the
-words of the wallet do not belong on the server. The same command without them finds the refund on the network and notes it. The payment
-is then good for nothing any more, and the rest of its credit ends. In a container of `shop`, or of `facilitator` if the shop is in Python
-or Go:
+The words of your wallet do not belong on the server, so this takes three steps:
+
+1. Start the command from below on the server. The payment is good for nothing any more then, and the rest of its credit ends. The command
+   says that there is no wallet here.
+2. Send the money back [with your wallet](OFFICIAL_X402_SERVER.md#give-money-back) on your own computer.
+3. Start the command on the server again. It finds the refund on the network and notes it for the list of sales.
+
+If you begin with the second step, the buyer can still use the payment until you have done the third. In a container of `shop`, or of
+`facilitator` if the shop is in Python or Go:
 
 ```sh
 docker compose exec shop node node_modules/zenon-x402-poc/examples/wallet.mjs refund 0283ee71...
