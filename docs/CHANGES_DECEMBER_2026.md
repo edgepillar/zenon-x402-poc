@@ -943,3 +943,6 @@ question, and no transfer is lost or sent twice.
 **`share` gives the coins only once.** [This command](OFFICIAL_X402_CLIENT.md#pay-at-the-same-time) gives other accounts of a wallet the coins that they lack. If somebody stopped it and started it again at once, the
 network did not show the first transfers yet, and each account got the coins twice. They stay in the wallet, but the first account had less than expected. The command now waits until the network
 has everything that the account has sent.
+
+**A fast clock does not lock a wallet.** The [limit for 24 hours](OFFICIAL_X402_CLIENT.md#in-your-own-program) counts a payment until a day after it. If the clock of the computer was thirty days fast at that moment and
+somebody corrected it, the payment counted for thirty-one days, and the wallet refused to pay although it had spent nothing for weeks. It now counts for one day after the correction at most.
