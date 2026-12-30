@@ -915,3 +915,6 @@ lines off. The warnings of the SDK stay. If you use the SDK in the same program 
 **The first page starts with a purchase.** It began with the words of the acceptance runs, and its demo showed made-up data. It now says what x402 is, and
 [one command](../README.md#see-it-in-one-minute) shows a whole purchase in a few seconds, without coins and with real signatures. A limit of a wallet also speaks of coins now: "The price
 is 1 ZNN, but one payment may cost at most 0.01 ZNN" in the place of the smallest units.
+
+**A closed wallet lets go of its files.** `close()` left the payments of a wallet to the next one, but the file with its limits stayed open until the program ended, and
+Windows does not remove such a file. `close()` closes it too now. Whoever uses the wallet again opens it again, also in the middle of a payment.

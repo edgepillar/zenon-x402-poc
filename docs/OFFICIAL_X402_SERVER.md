@@ -10,7 +10,7 @@ This works only on the testnet.
 [A practice network](PRACTICE_NETWORK.md) is the quickest way. It needs no coins, and it runs in your own tests too.
 With coins of the public testnet, it goes like this:
 
-1. Follow steps 1 to 3 of [the first payment](PUBLIC_TESTNET_PAYMENT.md). They
+1. Follow steps 1 to 3 of [the first payment](PUBLIC_TESTNET_PAYMENT.md#step-by-step). They
    install the dependencies, make a certificate and fill `.env`.
 
 2. Start the example server.

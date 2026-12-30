@@ -7,7 +7,7 @@ can come. This works only on the testnet.
 
 ## Try it
 
-1. Follow steps 1 to 3 of [the first payment](PUBLIC_TESTNET_PAYMENT.md). They install the
+1. Follow steps 1 to 3 of [the first payment](PUBLIC_TESTNET_PAYMENT.md#step-by-step). They install the
    dependencies, make a certificate and fill `.env`.
 
 2. Start the example seller. It sells 100 requests to `/report`.

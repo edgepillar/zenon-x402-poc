@@ -134,6 +134,31 @@ test('a token with 18 decimals has a limit too, and earlier payments still count
   await pay('c', '4');
 });
 
+test('a closed wallet leaves its files, and opens them again if somebody uses it', async t => {
+  const { client, folder, pay, open } = openWallet(t, { [ZNN]: { day: '10' } }), limits = { [ZNN]: { day: '10' } }, wallet = open(limits);
+  const buy = async amount => {
+    const payment = await wallet.createPaymentPayload({ resource: { url: `https://shop.example/${amount}` } }, { asset: ZNN, amount });
+    await wallet.finish(payment, { success: true });
+  };
+  await buy('3');
+  wallet.close();
+  // SQLite removes these two when nobody has the database open any more.
+  assert.deepEqual(readdirSync(folder).filter(name => /-(wal|shm)$/.test(name)), []);
+  await buy('4');
+  await assert.rejects(pay('b', '5'), spent(5, 7, 10));
+  wallet.close();
+  wallet.close();
+
+  // Somebody closes it while it signs. The payment and its place in the limit are safe.
+  const { createPaymentPayload } = client;
+  client.createPaymentPayload = async (...offer) => {
+    wallet.close();
+    return createPaymentPayload(...offer);
+  };
+  await buy('2');
+  await assert.rejects(pay('b', '2'), spent(2, 9, 10));
+});
+
 test('programs that pay at the same time share the limit', async t => {
   const { open } = openWallet(t, { [ZNN]: { day: '3' } });
   const attempts = Array.from({ length: 8 }, (_, index) => (
