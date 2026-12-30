@@ -36,6 +36,30 @@ Only the network is a small copy. The [program](examples/try-it.mjs) has the off
 real blocks and the check of the payment. npm also lists known problems of the packages. [Here](SECURITY.md#what-npm-audit-reports) is what
 they mean for this project.
 
+## How a payment works
+
+```mermaid
+sequenceDiagram
+    participant P as Program with a wallet
+    participant S as Shop
+    participant F as Facilitator
+    participant Z as Zenon
+    P->>S: GET /report
+    S-->>P: 402 with the price
+    Note over P: Checks its limits and signs a transfer
+    P->>S: GET /report with the signed transfer
+    S->>F: Settle this payment
+    Note over F: Checks the offer, the signature and the funds
+    F->>Z: Sends the transfer
+    Z-->>F: A momentum contains it, after about ten seconds
+    F-->>S: Paid
+    S-->>P: 200 with the report and a receipt
+```
+
+The words of the wallet never leave the program that buys. The signature is for this one shop, address and price, so
+nobody can change it or use it for something else. The facilitator needs no wallet and holds no money: the transfer
+goes from the buyer to the seller. It can be a part of the shop, as in the command above, or a program of its own.
+
 ## In your own program
 
 A program that buys needs one function, and says how much it may spend:
