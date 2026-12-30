@@ -42,8 +42,9 @@ node examples/wallet.mjs
 It also receives the coins that wait for the wallet. If you sell for another token of the network, put its
 address into `ZENON_ASSET`, and the command receives that one as well. On Zenon, a transfer counts only after
 its recipient has received it. Run it after the faucet has sent more coins, or to collect
-what a shop has earned. Each transfer needs a proof of work, so a hundred sales take a few
-minutes. The largest ones come first. Anyone can send worthless tokens to your address, and a node
+what a shop has earned. Each transfer needs a block with a proof of work. That is about one and a half
+seconds on a laptop, so a hundred sales take three minutes and a thousand less than half an hour. With
+[credits](CREDITS.md), one payment buys many requests, and is only one transfer. You can stop the command and start it again. The largest ones come first. Anyone can send worthless tokens to your address, and a node
 shows only 500 waiting transfers. If they hide your coins, the command receives them out of the way.
 
 This makes another wallet, for example for an AI agent. It writes the words into a new file for

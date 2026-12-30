@@ -934,3 +934,8 @@ the same door. A shop now notes a payment only for its own address and with all 
 the shop. In a test with 10 seconds for this wait, the buyer got 162 more answers for the credit whose money was on its way. The payment and its credit are now good for nothing before
 the money goes, and the buyer gets none. A command that is stopped in between is started again: the money still goes only once, and until then the list of what the shop has not delivered shows the
 payment. On [a server without the wallet](SHOP_ON_A_SERVER.md#if-you-give-money-back), the command comes first now.
+
+**A shop gets its money almost three times as fast.** On Zenon, [a wallet has to receive each transfer](PUBLIC_TESTNET_PAYMENT.md#your-test-wallet) with a block of its own. For each of them, our wallet
+opened two connections and asked the node who it is and whether it is up to date. All blocks share one connection now, and the proof of work for the next block begins while the node takes the
+last one. With a node as far away as the public one, 40 sales took 159 seconds before and 59 now. If the connection ends, the wallet goes on with another one. A test ends it at every single
+question, and no transfer is lost or sent twice.
