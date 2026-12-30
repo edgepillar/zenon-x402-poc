@@ -290,11 +290,16 @@ cd /srv/shop && sudo -u shop node node_modules/zenon-x402-poc/examples/wallet.mj
 The folder `.runtime`, which is the volume `payments` in containers, has everything that the shop remembers. A shop in Python or Go has its
 replies in the volume `replies`.
 
-- **Used payments.** Without them, the facilitator refuses a payment that is already on the network. So nobody gets
-  anything for free, but the list of your sales starts again.
-- **Replies.** Without them, a buyer who has lost the reply cannot get it again.
-- **[Credits](CREDITS.md).** Without them, your buyers lose the requests that they have paid for. If you sell credits,
-  keep copies of this folder. Stop the shop before you copy it, because a copy of an open database can be broken.
+- **Used payments**, in `facilitator`. Without them, the facilitator refuses a payment that is already on the network. So nobody gets
+  anything for free, but the list of your sales starts again. A buyer who comes back for a lost reply or a lost credit gets nothing.
+- **Replies**, in `replies.sqlite`. If only they are lost, the shop does not know any more that it has delivered. Each old payment is
+  then good for one more reply, and the work for it is done again.
+- **[Credits](CREDITS.md)**, in `credits.sqlite`. If only they are lost, each old payment opens its credit again, with all of its requests, also
+  if they were used up. The buyers of this repository do that by themselves. If the used payments are lost too, your buyers lose what they have paid for.
+
+So do not remove one of them alone. To begin with nothing, remove the whole folder. If you sell credits, keep copies of it. Stop the
+shop before you copy it, because a copy of an open database can be broken. A shop with an old copy has forgotten what was bought and used after it.
+[A test](../test/lost-files.test.mjs) loses each of them.
 
 If the public testnet was reset, [the settings have to change](PUBLIC_TESTNET_PAYMENT.md#when-the-network-was-reset).
 Until then the shop runs, but no payment succeeds.

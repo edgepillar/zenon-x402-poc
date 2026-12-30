@@ -946,3 +946,7 @@ has everything that the account has sent.
 
 **A fast clock does not lock a wallet.** The [limit for 24 hours](OFFICIAL_X402_CLIENT.md#in-your-own-program) counts a payment until a day after it. If the clock of the computer was thirty days fast at that moment and
 somebody corrected it, the payment counted for thirty-one days, and the wallet refused to pay although it had spent nothing for weeks. It now counts for one day after the correction at most.
+
+**Buyers go on if a shop has lost its files.** A buyer whose reply got lost shows its payment again. If the shop had lost its files meanwhile, it refused that payment, and the buyer showed it
+again with each request, for ever. It now hears that once, and the request after that pays anew. With [credits](CREDITS.md#how-it-works), each request got 401. The buyer now shows its payment once more, and a seller
+who still knows that opens the credit again for nothing. [The page for a shop on a server](SHOP_ON_A_SERVER.md#what-to-keep) was wrong about two of the files, and says now what is lost with each of them.
