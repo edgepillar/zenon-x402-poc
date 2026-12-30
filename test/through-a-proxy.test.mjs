@@ -18,7 +18,10 @@ async function startProxy(t) {
   proxy.on('connect', ({ url }, socket, head) => {
     asked.push(url);
     const target = connect(Number(url.split(':')[1]), '127.0.0.1', () => {
-      own.add(target.localPort);
+      const { localPort } = target;
+      own.add(localPort);
+      // The system can give the same number to somebody else after that.
+      target.once('close', () => own.delete(localPort));
       socket.write('HTTP/1.1 200 OK\r\n\r\n');
       target.write(head);
       pipe(socket, target);
