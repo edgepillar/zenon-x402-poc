@@ -78,8 +78,15 @@ await server.connect(new StdioServerTransport());
    claude mcp add --scope user zenon-wallet -- node --env-file="$PWD/network.env" --env-file="$PWD/wallet.env" "$PWD/agent-wallet.mjs"
    ```
 
-   Other programs that speak MCP take the same command in their settings. Write the whole paths there in
-   the place of `$PWD`, because these programs start their tools in a folder of their own.
+   Claude Desktop, Cursor and others have a settings file with `mcpServers`. This prints the lines for it, with the whole paths. Such a
+   program starts its tools in a folder of its own, and often does not find Node.js by itself:
+
+   ```sh
+   node -p 'JSON.stringify({ mcpServers: { "zenon-wallet": { command: process.execPath, args: [...["network.env", "wallet.env"].map(file => "--env-file=" + path.resolve(file)), path.resolve("agent-wallet.mjs")] } } }, null, 2)'
+   ```
+
+   In Claude Desktop, "Edit Config" under Settings, Developer shows this file. If it has `mcpServers` already, add only the part
+   `"zenon-wallet"`. Then quit the program and start it again. After a new version of Node.js, print the lines once more.
 
 Now ask the agent for something that costs money, for example "What does
 https://seller.example/report say?" The [page for sellers](OFFICIAL_X402_SERVER.md) shows how to make
@@ -143,7 +150,7 @@ program, so the limit for an attacker is what the wallet contains.
 - **Your own network.** The tool reaches every https address that this computer reaches, also in
   your own network. Do not run it where that matters.
 - **Prices above the limit.** The agent gets the reason, for example that one payment may cost at
-  most 100000, and nothing is paid.
+  most 0.001 ZNN, and nothing is paid.
 - **Time.** A payment takes ten seconds or more. If the agent gives up earlier, its next request to
   the same address uses the same payment.
 - **A closed network.** An agent often runs where only a proxy leads to the internet. Add `NODE_USE_ENV_PROXY=1` and

@@ -918,3 +918,6 @@ is 1 ZNN, but one payment may cost at most 0.01 ZNN" in the place of the smalles
 
 **A closed wallet lets go of its files.** `close()` left the payments of a wallet to the next one, but the file with its limits stayed open until the program ended, and
 Windows does not remove such a file. `close()` closes it too now. Whoever uses the wallet again opens it again, also in the middle of a payment.
+
+**Settings for Claude Desktop and Cursor.** The page for [agents](AGENT_WALLET.md#connect-it-to-the-agent) had a command for Claude Code only, and left the whole paths to the reader. One line
+prints the settings for programs with a settings file now, with the path of Node.js, which such programs often do not find.
