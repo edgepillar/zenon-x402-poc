@@ -67,8 +67,7 @@ test('one command pays in every way', {
   // The record has every payment on the network. The seller has also received the one from before.
   const recorded = new Set(ways.flatMap(({ transactions = [] }) => transactions.map(({ hash }) => hash)));
   const sales = node.published.filter(({ toAddress }) => toAddress === seller);
-  // The last one is a refund.
-  const refund = ways.at(-1).transactions.at(-1).hash;
+  const refund = ways.find(({ way }) => way === 'The seller gives a payment back').transactions.at(-1).hash;
   assert.deepEqual([...recorded].filter(hash => hash !== refund).sort(), sales.map(({ hash }) => hash).sort());
   assert.deepEqual(node.published.filter(({ hash }) => hash === refund).map(({ address, toAddress }) => [address, toAddress]), [[seller, payer]]);
 });

@@ -166,12 +166,12 @@ test('a service in another language sells with the lines of the page, without a 
   assert.match((await start('sales.mjs', [], {}, folder).output()).at(-1), /^Sum: 0\.001 ZNN from 1 payment of 1 buyer$/);
 
   // Behind a proxy that adds HTTPS, which is the network here. The program does not listen with HTTPS then.
-  const origin = `https://127.0.0.1:${PRACTICE_HTTPS_PORT}`, env = { ...behindAnother.env, PORT: plain, SHOP_ORIGIN: origin, TLS_CERT_FILE: '', TLS_KEY_FILE: '' };
+  const origin = `https://127.0.0.1:${PRACTICE_HTTPS_PORT}`, env = { ...behindAnother.env, PORT: plain, SHOP_ORIGIN: origin };
   assert.deepEqual(Object.keys(behindAnother.env), ['SHOP_ORIGIN', 'PORT']);
   await sell(behindAnother, env).ready(`Selling GET ${origin}/report for 0.001 ZNN`);
   assert.equal(await buy(`${origin}/report`), `Resource: The report for ${payer}`);
   // Without the address that buyers use, it says what is missing.
-  assert.match(await sell(behindAnother, { ...env, SHOP_ORIGIN: '' }).failure(), /^Stopped: SHOP_ORIGIN has to be the address that buyers use, for example https:\/\/shop\.example$/m);
+  assert.match(await sell(behindAnother, { ...env, SHOP_ORIGIN: '', TLS_CERT_FILE: '' }).failure(), /^Stopped: SHOP_ORIGIN has to be the address that buyers use, for example https:\/\/shop\.example$/m);
   assert.match(await sell({ args: ['5000'] }, env).failure(), /^Stopped: Usage: /m);
 });
 
