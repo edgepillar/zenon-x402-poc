@@ -939,3 +939,7 @@ payment. On [a server without the wallet](SHOP_ON_A_SERVER.md#if-you-give-money-
 opened two connections and asked the node who it is and whether it is up to date. All blocks share one connection now, and the proof of work for the next block begins while the node takes the
 last one. With a node as far away as the public one, 40 sales took 159 seconds before and 59 now. If the connection ends, the wallet goes on with another one. A test ends it at every single
 question, and no transfer is lost or sent twice.
+
+**`share` gives the coins only once.** [This command](OFFICIAL_X402_CLIENT.md#pay-at-the-same-time) gives other accounts of a wallet the coins that they lack. If somebody stopped it and started it again at once, the
+network did not show the first transfers yet, and each account got the coins twice. They stay in the wallet, but the first account had less than expected. The command now waits until the network
+has everything that the account has sent.

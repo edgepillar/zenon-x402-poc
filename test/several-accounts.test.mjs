@@ -1,9 +1,11 @@
 // A wallet whose accounts pay at the same time, with one set of limits.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import * as sdk from 'znn-typescript-sdk';
 
@@ -13,6 +15,7 @@ import { readPurchases } from '../src/purchases.js';
 import { keepRefund } from '../src/refunds.js';
 import { SeveralAccounts } from '../src/several-accounts.js';
 import { createZenonFacilitator } from '../src/zenon-facilitator.js';
+import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { ROOT, asset, mnemonic } from '../test-support/command-lab.mjs';
@@ -137,6 +140,22 @@ test('a command shares the coins, and an account without any is left out', { tim
   for (const args of [[], ['3'], ['1', '1'], ['51', '1'], ['3', '0'], ['3', '0.000000001'], ['3', '-1'], ['3', '1', '1']]) {
     assert.match((await share(...args)).stderr, /^Stopped: Usage: /, args.join(' '));
   }
+  // Somebody stops the command after its first transfer, and starts it again before the network has that one. Everybody still gets the coins once.
+  const slow = await startPracticeNetwork({ momentumSeconds: 3 });
+  t.after(() => slow.stop());
+  const { policy, chainProfile: chain } = selectOperatorTrustedExecutionPolicy(slow.settings), start = () => spawn(
+    process.execPath, ['--no-warnings', join(ROOT, 'examples', 'wallet.mjs'), 'share', '3', '0.01'], { cwd: directory, env: { PATH: process.env.PATH, ...slow.settings }, stdio: 'ignore' },
+  );
+  const accountOf = accountIndex => new ZenonTestWallet({ mnemonic: slow.settings.ZENON_MNEMONIC, accountIndex, policy, chainProfile: chain, rpcUrl: slow.settings.ZENON_RPC_URL });
+  const stopped = start(), end = once(stopped, 'exit');
+  // An account without a block has no newest one.
+  await accountOf(1).untilIncluded();
+  while ((await accountOf(0).status()).balance.ZNN === 100_000_000_000n) await sleep(20, undefined, { signal: t.signal });
+  stopped.kill('SIGKILL');
+  await end;
+  assert.deepEqual(await once(start(), 'exit'), [0, null]);
+  assert.deepEqual(await Promise.all([1, 2].map(async index => (await accountOf(index).status()).balance.ZNN)), [1_000_000n, 1_000_000n]);
+
   assert.match((await share('3', '600')).stderr, new RegExp(`^Stopped: ${own[0]} has only 1000 ZNN and needs 1200 ZNN`));
   const lines = ({ stdout, stderr }) => {
     assert.equal(stderr, '');

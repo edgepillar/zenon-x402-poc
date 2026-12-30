@@ -239,6 +239,17 @@ export class ZenonTestWallet {
     ), 'the network has not fused the QSR yet');
   }
 
+  /**
+   * Waits until a momentum has everything that this account has sent. Before that, its recipients do not see it, so somebody who
+   * looks only at them would send it again.
+   */
+  untilIncluded() {
+    const address = this.#keyPair.getAddress();
+    return this.#until(async ({ ledger }, ask) => (
+      (await ask('getUnconfirmedBlocksByAddress', () => ledger.getUnconfirmedBlocksByAddress(address, 0, 1))).list.length === 0
+    ), 'no momentum has included the last block yet');
+  }
+
   /** Asks again and again on one connection, until the answer is yes. */
   #until(isTrue, message, shared) {
     const deadline = performance.now() + INCLUDE_MS;
