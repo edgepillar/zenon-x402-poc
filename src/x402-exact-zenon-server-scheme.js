@@ -1,6 +1,6 @@
 import { decodePaymentSignatureHeader } from '@x402/core/http';
 
-import { OFFERED } from './offered-resources.js';
+import { ASKED, OFFERED } from './offered-resources.js';
 import { sameResource, validateActiveUpfrontRequirement } from './x402-wire.js';
 
 const ADDRESS = /^z1[0-9a-z]{38}$/;
@@ -17,6 +17,16 @@ export function paymentIdOf(payment) {
   const { hash } = payload.transaction;
   if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error('This payment has no hash');
   return hash;
+}
+
+/** Without a length, only these methods are known to come without content. */
+const EMPTY = ['GET', 'HEAD', 'DELETE', 'OPTIONS'];
+
+function askedBy(request) {
+  if (request?.adapter === undefined) return {};
+  const { adapter } = request, method = String(request.method ?? adapter.getMethod()).toUpperCase(), length = adapter.getHeader('content-length');
+  // Some adapters say null for a header that is not there.
+  return { method, hasContent: adapter.getHeader('transfer-encoding') != null || (length == null ? !EMPTY.includes(method) : Number(length) !== 0) };
 }
 
 /**
@@ -61,8 +71,12 @@ export class ExactZenonServerScheme {
     return offer;
   }
 
-  /** Remembers which resource each offer of a request belongs to. */
-  async enrichPaymentRequiredResponse({ requirements, resourceInfo }) {
-    for (const offer of requirements) OFFERED.set(offer, resourceInfo);
+  /** Remembers which resource each offer of a request belongs to, and how the request asks for it. */
+  async enrichPaymentRequiredResponse({ requirements, resourceInfo, transportContext }) {
+    const asked = askedBy(transportContext?.request);
+    for (const offer of requirements) {
+      OFFERED.set(offer, resourceInfo);
+      ASKED.set(offer, asked);
+    }
   }
 }

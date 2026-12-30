@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 
 import { assertOwnPage } from '../test-support/browser.mjs';
 import { UNUSUAL_TEXT, buyReport } from '../test-support/buy-report.mjs';
-import { PRICES, USDC_HEADER, cheatShopAt } from '../test-support/cheating-buyers.mjs';
+import { PRICES, USDC_HEADER, ZNN_HEADER, cheatShopAt } from '../test-support/cheating-buyers.mjs';
 import { assertNothingIsFree } from '../test-support/free-address.mjs';
 import { ROOT, createLab, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
@@ -97,11 +97,35 @@ test('kept replies in Python leave a payment in USDC alone', { skip: existsSync(
   writeFileSync(join(directory, 'replies.py'), programsOf(PAGE, [], 'python').find(program => program.includes('class PaidReplies')));
   // The shop next to USDC gets such a header only after the facilitator for USDC has checked it. Each work makes something else.
   const { stdout, stderr } = spawnSync(PYTHON, ['-c', `
-import itertools, sys
+import itertools, sys, types
 from replies import PaidReplies
 replies, work = PaidReplies("replies.sqlite"), itertools.count()
-print([replies.serve(sys.argv[1], lambda: next(work)) for _ in range(2)], replies.query("SELECT count(*) FROM replies"))`, USDC_HEADER], { cwd: directory, encoding: 'utf8' });
+request = types.SimpleNamespace(method="GET", headers={"PAYMENT-SIGNATURE": sys.argv[1]})
+print([replies.serve(request, lambda: next(work)) for _ in range(2)], replies.query("SELECT count(*) FROM replies"))`, USDC_HEADER], { cwd: directory, encoding: 'utf8' });
   assert.equal(stdout, '[0, 1] (0,)\n', stderr);
+});
+
+test('a payment for a cheap request is no way to an expensive one at the same address in Python', { skip: existsSync(PYTHON) ? false : 'The official Python package is not installed' }, async t => {
+  const { directory } = await createLab(t);
+  writeFileSync(join(directory, 'replies.py'), programsOf(PAGE, [], 'python').find(program => program.includes('class PaidReplies')));
+  // The work fails for each payment, so nothing is kept. Then the price of now is 500, and the one of then was 1.
+  const { stdout, stderr } = spawnSync(PYTHON, ['-c', `
+import sys, types
+from replies import PaidReplies
+
+def price_after(first, then, **headers):
+    replies = PaidReplies(f"{first}-{then}-{len(headers)}.sqlite")
+    paid = {"PAYMENT-SIGNATURE": sys.argv[1]}
+    try:
+        replies.serve(types.SimpleNamespace(method=first, headers=paid), lambda: 1 / 0)
+    except ZeroDivisionError:
+        pass
+    adapter = types.SimpleNamespace(get_header={name.replace("_", "-"): value for name, value in headers.items()}.get)
+    return replies.price({"amount": "500"})(types.SimpleNamespace(method=then, adapter=adapter, payment_header=sys.argv[1]))["amount"]
+
+print(price_after("GET", "GET"), price_after("GET", "POST"), price_after("POST", "GET"), price_after("POST", "POST"),
+      price_after("GET", "GET", Content_Length="3"), price_after("GET", "GET", Content_Length="0", Accept="a"), price_after("GET", "GET", Transfer_Encoding="chunked", a="", b=""))`, ZNN_HEADER], { cwd: directory, encoding: 'utf8' });
+  assert.equal(stdout, '1 500 500 500 500 1 500\n', stderr);
 });
 
 // With its usual settings, gunicorn answers nobody else meanwhile, and it ends the request after 30 seconds.
@@ -271,7 +295,7 @@ for (const [index, [name, [certificate, key, ...command]]] of Object.entries(SHO
   const goodsOf = path => `{"report": "${path}", "id": (__import__("time").sleep(0.1), __import__("uuid").uuid4().hex)[1]}`, handlers = paths.map(([path]) => `
 @app.get("${path}")
 def ${path.slice(1)}(${keepsReplies && name === 'FastAPI' ? 'request: Request' : ''}):
-    return ${keepsReplies ? `replies.serve(request.headers["PAYMENT-SIGNATURE"], lambda: ${goodsOf(path)})` : goodsOf(path)}
+    return ${keepsReplies ? `replies.serve(request, lambda: ${goodsOf(path)})` : goodsOf(path)}
 `);
   const [keeping, start] = ['class PaidReplies', 'replies = PaidReplies('].map(text => programs.find(program => program.includes(text)));
   writeFileSync(join(folder, 'replies.py'), keeping);

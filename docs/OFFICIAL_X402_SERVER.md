@@ -306,6 +306,10 @@ shop [keeps its replies](#settings), one more line lets it take a payment that i
 acceptOldPrices(server, replies); // From 'zenon-x402-poc/paid-replies', like PaidReplies.
 ```
 
+A payment says only for which address it was, not for which method or content, and both can change the price. So it is good for the price of then only
+with the same method, and never for a request with content, such as the translation above. The price must not depend on a header. For all other payments that got
+nothing, [give the money back](#give-money-back).
+
 It does the same after another change of the offer, such as a new description. A payment that never reached the network has to fit your
 offers of now, so nobody can keep a cheap one for later. `createZenonFetch` sends such a payment again by itself. The
 [shop on a server](SHOP_ON_A_SERVER.md) has this line already.
