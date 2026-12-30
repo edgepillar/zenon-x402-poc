@@ -46,6 +46,10 @@ function noAccess({ path, port, syscall }) {
     + 'Then make this user its owner again';
 }
 
+/** Only an error at the start names the file. */
+const brokenFile = ({ path }) => `The file ${path ?? 'of a database'} is broken, for example after a power failure. Put a copy of it back. Without a copy, move it `
+  + 'away. The program then begins a new one and has forgotten what was in it';
+
 const byCode = list => new Map(list.flatMap(([sentence, codes]) => codes.map(code => [code, sentence])));
 const say = (sentence, error) => (typeof sentence === 'string' ? sentence : sentence(error));
 
@@ -93,6 +97,10 @@ const SENTENCES = new Map([...UNREACHABLE, ...byCode([
   // The words are messages of SQLite.
   [DISK, ['ENOSPC', 'database or disk is full']],
   [FILES, ['EMFILE', 'ENFILE']],
+  [brokenFile, ['file is not a database', 'database disk image is malformed']],
+  ['What the facilitator has kept for this payment is broken, so it cannot say whether the payment was used. Other payments work', [
+    'journal_corrupt', 'journal_marker_corrupt', 'journal_state_missing', 'journal_unsafe_file',
+  ]],
   [noAccess, ['EACCES', 'EPERM', 'EROFS', 'unable to open database file', 'attempt to write a readonly database']],
   [JOURNAL, ['journal_write_failed', 'journal_marker_write_failed', 'journal_marker_sync_failed', 'journal_directory_sync_failed', 'journal_directory_unavailable']],
   ['The facilitator cannot read its files. It may not open any more of them, or they belong to another user', ['journal_read_failed', 'journal_marker_read_failed']],

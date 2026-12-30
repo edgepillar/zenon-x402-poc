@@ -301,6 +301,9 @@ So do not remove one of them alone. To begin with nothing, remove the whole fold
 shop before you copy it, because a copy of an open database can be broken. A shop with an old copy has forgotten what was bought and used after it.
 [A test](../test/lost-files.test.mjs) loses each of them.
 
+A file can also be broken, for example after a power failure. The shop does not start with a broken database, and says which file it is. With a
+broken file in `facilitator`, only its own payment is good for nothing any more. The list of sales names it and shows all others.
+
 If the public testnet was reset, [the settings have to change](PUBLIC_TESTNET_PAYMENT.md#when-the-network-was-reset).
 Until then the shop runs, but no payment succeeds.
 

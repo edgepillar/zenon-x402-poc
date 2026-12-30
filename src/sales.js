@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { readClosed, readRefunds } from './refunds.js';
 
@@ -11,8 +11,11 @@ const subfolders = (folder, name) => (
   readdirSync(folder, { withFileTypes: true }).filter(entry => entry.isDirectory() && name.test(entry.name)).map(entry => join(folder, entry.name))
 );
 
+/** One broken file must not hide all other sales. */
+const warnOf = ({ path, transaction }) => process.emitWarning(`The file ${path} is broken, so the list does not show the payment ${transaction}`);
+
 /** Every payment that a facilitator has sent, the oldest first. One that it has not seen in a momentum is `isUncertain`. */
-function readSent(folder = resolve('.runtime', 'facilitator')) {
+function readSent(folder = resolve('.runtime', 'facilitator'), onBroken = warnOf) {
   if (!existsSync(folder)) return [];
   const refunds = readRefunds(folder), closed = readClosed(folder), paths = subfolders(folder, /^[0-9a-f]{2}$/).flatMap(part => subfolders(part, /^[0-9a-f]{64}$/))
     .map(path => join(path, 'settlement-journal.json')).filter(existsSync);
@@ -30,7 +33,14 @@ function readSent(folder = resolve('.runtime', 'facilitator')) {
     ...(evidence == null ? { isUncertain: true } : {}),
   });
   // One file after the other, because a journal is much larger than its line in this list.
-  return paths.flatMap(path => Object.values(JSON.parse(readFileSync(path, 'utf8')).records).map(toSale))
+  return paths.flatMap(path => {
+    const text = readFileSync(path, 'utf8');
+    try { return Object.values(JSON.parse(text).records).map(toSale); } catch {
+      // Each payment has a folder with its name.
+      onBroken({ path, transaction: basename(dirname(path)) });
+      return [];
+    }
+  })
     .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
 
@@ -40,15 +50,23 @@ function readSent(folder = resolve('.runtime', 'facilitator')) {
  *
  * The buyer of a payment that is not `delivered` has not come back for the reply yet. One with a `refund` went back. One that
  * `isClosed` is good for nothing any more, because somebody has begun to send it back, but no refund is noted yet.
+ *
+ * `onBroken` gets the `path` and the `transaction` of each payment whose file is broken. By default, that is a warning.
  */
-export const readSales = folder => readSent(folder).filter(({ isUncertain }) => isUncertain !== true);
+export const readSales = (folder, onBroken) => readSent(folder, onBroken).filter(({ isUncertain }) => isUncertain !== true);
 
 /** Finds out whether a shop keeps a reply: in the SQLite file of `PaidReplies` or of our guide for Python, or in the folder of the one for Go. */
 async function openReplies(path) {
   if (statSync(path).isDirectory()) return { has: transaction => existsSync(join(path, transaction)), close() {} };
   const { DatabaseSync } = await import('node:sqlite'), database = new DatabaseSync(path, { readOnly: true, timeout: PATIENCE_MS });
-  const hasTable = database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?");
-  const table = ['paid_replies', 'replies'].find(name => hasTable.get(name) !== undefined);
+  let table;
+  try {
+    const hasTable = database.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?");
+    table = ['paid_replies', 'replies'].find(name => hasTable.get(name) !== undefined);
+  } catch (error) {
+    database.close();
+    throw Object.assign(error, { path });
+  }
   if (table === undefined) {
     database.close();
     throw Object.assign(new Error(`${path} keeps no replies`), { code: 'no_replies', path });
@@ -69,12 +87,12 @@ async function openReplies(path) {
  * network may have it or not.
  *
  * `replies` is the file or the folder with the replies, and `credits` the file of `X402Credits`. If neither of them exists,
- * only a payment whose buyer has not come back shows here.
+ * only a payment whose buyer has not come back shows here. `onBroken` is that of `readSales`.
  */
 export async function readUndelivered({
-  folder, replies = resolve('.runtime', 'replies.sqlite'), credits = resolve('.runtime', 'credits.sqlite'),
+  folder, replies = resolve('.runtime', 'replies.sqlite'), credits = resolve('.runtime', 'credits.sqlite'), onBroken,
 } = {}) {
-  const sales = readSent(folder), files = [replies, credits].filter(existsSync), records = [];
+  const sales = readSent(folder, onBroken), files = [replies, credits].filter(existsSync), records = [];
   if (files.length === 0) return sales.filter(({ delivered, refund, isClosed }) => isClosed || (!delivered && refund === undefined));
   try {
     if (files.includes(replies)) records.push(await openReplies(replies));

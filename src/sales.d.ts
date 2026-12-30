@@ -21,8 +21,14 @@ export interface Sale {
   isUncertain?: true;
 }
 
-/** What a facilitator has settled, the oldest first. `folder` is its own, `.runtime/facilitator` by default. */
-export function readSales(folder?: string): Sale[];
+/** A payment that no list can show, because its file is broken. */
+export interface BrokenSale { path: string; transaction: string }
+
+/**
+ * What a facilitator has settled, the oldest first. `folder` is its own, `.runtime/facilitator` by default. `onBroken` hears of each payment
+ * whose file is broken. Without it, Node.js shows a warning.
+ */
+export function readSales(folder?: string, onBroken?: (sale: BrokenSale) => void): Sale[];
 
 /**
  * The sales for which the buyer has got nothing yet, as far as the files of the shop say, and those that are closed for a refund
@@ -31,4 +37,6 @@ export function readSales(folder?: string): Sale[];
  * `.runtime/credits.sqlite` by default. If neither of them exists, only a payment whose buyer has not come back shows. Sales from
  * before the shop kept its replies are left out, because nobody knows what became of them.
  */
-export function readUndelivered(files?: { folder?: string; replies?: string; credits?: string }): Promise<Sale[]>;
+export function readUndelivered(files?: {
+  folder?: string; replies?: string; credits?: string; onBroken?: (sale: BrokenSale) => void;
+}): Promise<Sale[]>;

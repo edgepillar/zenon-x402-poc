@@ -1,5 +1,6 @@
-// A shop loses its files, all or some of them. Our pages say what its buyers still get then, and what they do not.
+// A shop loses its files, all or some of them, or they are broken. Our pages say what its buyers still get then, and what they do not.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:https';
@@ -8,6 +9,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { readPurchases } from '../src/purchases.js';
+import { readSales } from '../src/sales.js';
 import { authorizeCreditRequest, creditKey } from '../src/x402-credits.js';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
@@ -37,7 +39,7 @@ async function openShop(t, script) {
     }
     await start();
   };
-  return { ...lab, lose, origin: `https://127.0.0.1:${PORT}`, buyer: { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath } };
+  return { ...lab, lose, files, stop: () => shop.kill(), open: start, origin: `https://127.0.0.1:${PORT}`, buyer: { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath } };
 }
 
 /** Pays once for an address. Returns the hash, and a function that shows the same payment again. */
@@ -122,4 +124,59 @@ test('a buyer who has lost the reply hears once that the seller has forgotten th
   assert.deepEqual(await ask('yes'), ['RESULT 402', 1]);
   assert.deepEqual(readPurchases(folder).map(({ outcome, isOwed }) => [outcome, isOwed]), [['paid', true]]);
   assert.deepEqual(await ask(), ['RESULT 200', 2]);
+});
+
+test('one broken file does not hide the other sales, and people read what is broken and what helps', options, async t => {
+  const shop = await openShop(t, 'examples/official-server.mjs'), first = await payOnce(shop, `${shop.origin}/paid`, 'GET');
+  await first.show();
+  const { stdout: before } = spawnSync(process.execPath, [join(ROOT, 'examples', 'sales.mjs')], { cwd: shop.directory, encoding: 'utf8' });
+  assert.match(before, /\nSum: 0\.00000001 ZNN from 1 payment of 1 buyer\n$/);
+  await shop.stop();
+  const folder = join(shop.files, 'facilitator', first.hash.slice(0, 2), first.hash), path = join(folder, 'settlement-journal.json'), copy = join(shop.directory, 'other');
+  // Another sale of this shop, which has a copy of the first one with another name.
+  const other = 'b'.repeat(64);
+  cpSync(folder, copy, { recursive: true });
+  cpSync(copy, join(shop.files, 'facilitator', 'bb', other), { recursive: true });
+  writeFileSync(path, readFileSync(path, 'utf8').slice(0, 500));
+  const list = (...args) => spawnSync(process.execPath, ['--no-warnings', join(ROOT, 'examples', 'sales.mjs'), ...args], { cwd: shop.directory, encoding: 'utf8' });
+  for (const args of [[], ['undelivered']]) {
+    const { status, stdout } = list(...args);
+    assert.equal(status, 0);
+    assert.match(stdout, new RegExp(`The file \\S+settlement-journal\\.json is broken, so this list does not have its payment\\. .*\\n  https://\\S+/${first.hash}\\n`));
+  }
+  assert.match(list().stdout, /\nSum: 0\.00000001 ZNN from 1 payment of 1 buyer\n$/);
+  const broken = [];
+  assert.deepEqual([readSales(join(shop.files, 'facilitator'), sale => { broken.push(sale.transaction); }).length, broken], [1, [first.hash]]);
+
+  // The payment itself is good for nothing any more, and the shop hears why. Others work.
+  await shop.open();
+  assert.equal(await first.show(), '402 journal_corrupt');
+  await shop.stop();
+  // A broken database stops the shop with a sentence, and so does the list that needs it.
+  writeFileSync(join(shop.files, 'replies.sqlite'), 'x'.repeat(5_000));
+  for (const end of ['-wal', '-shm']) rmSync(join(shop.files, `replies.sqlite${end}`), { force: true });
+  const sentence = /^Stopped: The file \S*replies\.sqlite is broken, for example after a power failure\. Put a copy of it back\. Without a copy, move it away\. [^\n]+\n$/;
+  const { status, stderr } = list('undelivered');
+  assert.equal(status, 1);
+  assert.match(stderr, sentence);
+  await assert.rejects(shop.open(), ({ message }) => /Stopped: The file \S*replies\.sqlite is broken/.test(message));
+});
+
+test('a buyer with a broken file spends nothing, and reads what to do', options, async t => {
+  const shop = await openShop(t, 'examples/credits-server.mjs'), home = join(shop.directory, 'home'), file = join(home, '.runtime', 'credit.json');
+  mkdirSync(home);
+  const start = about => shop.start('examples/credits-client.mjs', [`${shop.origin}/credits`, `${shop.origin}/report?about=${about}`], shop.buyer, home);
+  assert.match((await start('a').output()).at(-1), /^200 /);
+  const good = readFileSync(file, 'utf8');
+  for (const text of ['', good.slice(0, 60), 'null', JSON.stringify({ ...JSON.parse(good), privateKey: 'x' })]) {
+    writeFileSync(file, text);
+    assert.match(await start('b').failure(), /^Stopped: The file \.runtime\/credit\.json is broken, so nobody can use its credit any more\. Delete it to buy a new one\.$/m, text);
+  }
+  assert.equal(shop.node.published.length, 1);
+  // The wallet does not know any more what it has spent, so it does not pay.
+  rmSync(file);
+  writeFileSync(join(home, '.runtime', 'payments', 'spending.sqlite'), 'x'.repeat(5_000));
+  for (const end of ['-wal', '-shm']) rmSync(join(home, '.runtime', 'payments', `spending.sqlite${end}`), { force: true });
+  assert.match(await start('c').failure(), /Stopped: The file \S*spending\.sqlite is broken, .* Without a copy, move it away\./);
+  assert.equal(shop.node.published.length, 1);
 });
