@@ -21,7 +21,7 @@ worked on the network before, [three days earlier](evidence/public-testnet-2026-
 | Shops with Next.js | [Yes](OFFICIAL_X402_SERVER.md#with-nextjs) | Test |
 | Shops in Python with Flask or FastAPI | [Yes](PYTHON_X402_SERVER.md) | Test, paid ([Flask](evidence/public-testnet-2026-12-26.json#L845), [FastAPI](evidence/public-testnet-2026-12-26.json#L902)) |
 | Shops in Go | [Yes](GO_X402_SERVER.md) | Test, [paid](evidence/public-testnet-2026-12-26.json#L959) |
-| Shops in any other language | [Through a proxy](SELL_A_SERVICE.md) in front of a service, which does not change | Test with Python |
+| Shops in any other language | [Through a proxy](SELL_A_SERVICE.md) in front of a service, which does not change | Test with Python, [tried once](SELL_A_SERVICE.md) with PHP, Java, Ruby, C# and Rust |
 | Buyers with `fetch` | [Yes](OFFICIAL_X402_CLIENT.md) | Test, paid ([ours](evidence/public-testnet-2026-12-26.json#L277), [official](evidence/public-testnet-2026-12-26.json#L334)) |
 | Buyers with axios | Yes, for [shops that you trust](OFFICIAL_X402_CLIENT.md#with-the-official-x402-client) | Test, [paid](evidence/public-testnet-2026-12-26.json#L391) |
 | Buyers in other languages | [Through a local proxy](OFFICIAL_X402_CLIENT.md#from-other-languages), also [from containers](OFFICIAL_X402_CLIENT.md#from-another-container) | Test with Python, [paid](evidence/public-testnet-2026-12-26.json#L788) |
