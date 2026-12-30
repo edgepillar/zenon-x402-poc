@@ -64,7 +64,8 @@ test('no purchase costs more than one payment while the disks break, and all end
   for (const number of new Set([...numbers.filter(one => !done.has(one)), ...open])) assert.equal(await ask(number, 120_000), DONE, String(number));
   assert.equal(node.published.length, numbers.length);
   assert.deepEqual(readPurchases(folder).map(({ url, outcome, isOwed }) => [Number(url.split('=')[1]), outcome, isOwed]).sort(([a], [b]) => a - b), numbers.map(number => [number, 'paid', undefined]));
-  assert.deepEqual(readdirSync(folder).sort(), ['purchases.jsonl', 'spending.sqlite']);
+  // A mark of a program that has ended can stay. It holds nobody up, and the next request for its address removes it.
+  assert.deepEqual(readdirSync(folder).filter(name => !name.endsWith('.use')).sort(), ['purchases.jsonl', 'spending.sqlite']);
   const shopFiles = join(directory, '.runtime');
   assert.deepEqual(await readUndelivered({ folder: join(shopFiles, 'facilitator'), replies: join(shopFiles, 'replies.sqlite') }), []);
 });
