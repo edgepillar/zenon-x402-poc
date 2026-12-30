@@ -8,6 +8,9 @@ the buyer. This works only on the testnet.
 buyer  ──  402, payment  ──▶  selling proxy  ──  only after a payment  ──▶  your service
 ```
 
+A test sells the service in Python below after every change. On 30 December 2026, small services in PHP 8.3, Java 17, Ruby 3.2, C# with .NET 11 and Rust
+1.100 sold a `GET` and a `POST` through it as well, on a synthetic network.
+
 If your shop is a new program in JavaScript, Python or Go, the pages for [JavaScript](OFFICIAL_X402_SERVER.md),
 [Python](PYTHON_X402_SERVER.md) and [Go](GO_X402_SERVER.md) show how it takes payments itself.
 
