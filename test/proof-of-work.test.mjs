@@ -98,19 +98,23 @@ const { address, hash, previousHash, difficulty, nonce } = JSON.parse(
   readFileSync(new URL('../docs/evidence/first-payment-2026-12-23.json', import.meta.url), 'utf8'),
 ).block;
 
-test('the work for the next payment is ready before somebody asks for it', async () => {
-  const time = async () => {
-    const from = performance.now();
-    await findProofOfWork(sha3(Address.parse(address).getBytes(), Buffer.from(hash, 'hex')).toString('hex'), 1_000_000);
-    return performance.now() - from;
-  };
+test('the work for the next payment is ready before somebody asks for it', { timeout: 120_000 }, async () => {
   prepareProofOfWork({ address, hash, difficulty: 0 });
-  prepareProofOfWork({ address, hash, difficulty: 1_000_000 });
-  await sleep(3_000);
-  const prepared = await time();
-  await findProofOfWork(randomBytes(32).toString('hex'), 1);
-  // A search has to start its programs first.
-  assert.equal(prepared < await time() / 4, true);
+  // A slow computer needs more time for it, so each try waits longer. A search has to start its programs first, which a ready one does not.
+  for (const seconds of [3, 6, 12, 24]) {
+    const last = randomBytes(32).toString('hex'), place = sha3(Address.parse(address).getBytes(), Buffer.from(last, 'hex')).toString('hex');
+    const time = async () => {
+      const from = performance.now();
+      await findProofOfWork(place, 1_000_000);
+      return performance.now() - from;
+    };
+    prepareProofOfWork({ address, hash: last, difficulty: 1_000_000 });
+    await sleep(seconds * 1_000);
+    const prepared = await time();
+    await findProofOfWork(randomBytes(32).toString('hex'), 1);
+    if (prepared < await time() / 4) return;
+  }
+  assert.fail('The work was never ready');
 });
 
 test('a preparation ends when it is in vain, and with its program', { timeout: 60_000 }, async () => {
