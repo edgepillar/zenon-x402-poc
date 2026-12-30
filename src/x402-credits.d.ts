@@ -41,7 +41,7 @@ export class X402Credits {
   open(credit: { transaction: string; key: string; requests: number }): CreditState;
   /** Whether a payment has opened its credit. */
   has(transaction: string): boolean;
-  /** Ends the credit of a payment that went back to its buyer. Returns how many requests were left. */
+  /** Ends the credit of a payment that goes back to its buyer. Do it before the money goes. Returns how many requests were left. */
   cancel(transaction: string): number;
   serve(
     request: { authorization: string | undefined; method: string; url: string; body?: string | Uint8Array },

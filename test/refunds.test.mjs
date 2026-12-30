@@ -1,7 +1,8 @@
 // A shop sends a payment back with the command of the page for sellers. The lists of the shop and of the buyer show it.
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -97,16 +98,21 @@ test('a payment goes back to its buyer once', { timeout: 120_000 }, async t => {
   // The other payment is still there, and each has its own refund. Three commands at once make only one.
   // This shop runs on a server without its wallet, which is at home.
   const noWords = { ZENON_MNEMONIC: '' };
-  assert.match(await refund(another, noWords), /^Stopped: This payment did not go back yet, and there is no wallet here\./);
+  // The command there comes first. It ends the credit, whose last three requests nobody has used, before the money goes.
+  assert.equal(await refund(another, noWords), `Stopped: This payment did not go back yet, and there is no wallet here. Nobody can use it any more. Send it back where you have the wallet of the shop, then start this again
+The credit of this payment had 3 requests left. They are not good any more
+`);
+  assert.deepEqual([await isGood(another), await use('three'), await use('one'), credits.open(request).left], [false, 402, 200, 0]);
+  const waits = `  ${link}${another}\n  Nobody can use this payment any more, but no refund is noted. Start examples/wallet.mjs refund with it again\n`;
+  assert.deepEqual([await run('shop', 'sales.mjs', ['undelivered']), await run('shop', 'sales.mjs', [day])].map(list => list.includes(waits)), [true, true]);
   mkdirSync(join(directory, 'home'));
   const outputs = await Promise.all(Array.from({ length: 3 }, () => run('home', 'wallet.mjs', ['refund', another])));
   assert.equal(outputs.some(output => /^Sending .*\nhttps:/.test(output)), true, outputs.join('\n'));
-  assert.deepEqual([await isGood(another), credits.open(request).left], [true, 3]);
-  // The server finds the refund on the network. It ends the credit, whose last three requests nobody has used.
+  // The server finds the refund on the network.
   const noted = await refund(another, noWords);
-  assert.match(noted, /^This payment went back already\. Nothing was sent\nhttps:.*\nThe credit of this payment had 3 requests left\. They are not good any more\n$/);
-  assert.equal(await refund(another, noWords), noted.split('\n').slice(0, 2).join('\n') + '\n');
-  assert.deepEqual([await isGood(another), await use('three'), await use('one'), credits.open(request).left], [false, 402, 200, 0]);
+  assert.match(noted, /^This payment went back already\. Nothing was sent\nhttps:.*\n$/);
+  assert.equal(await refund(another, noWords), noted);
+  assert.equal((await run('shop', 'sales.mjs', ['undelivered'])).includes(another), false);
   // A payment can also go back before it has opened its credit. Then it never opens one.
   assert.deepEqual([credits.cancel(payment), credits.open({ ...request, transaction: payment }).left], [0, 0]);
   await receive(buyer);
@@ -114,7 +120,8 @@ test('a payment goes back to its buyer once', { timeout: 120_000 }, async t => {
   // On another computer, the same command says where the list would be. In the shop, it notes the refund once.
   assert.match(await run('buyer', 'wallet.mjs', ['refund', another]), /^This payment went back already\. Nothing was sent\nhttps:.*\nThere is no list of sales in this folder\./);
   assert.match(await run('shop', 'sales.mjs'), /, 0\.000002 ZNN went back\n$/);
-  assert.equal(readFileSync(join(directory, 'shop', '.runtime', 'facilitator', 'refunds.jsonl'), 'utf8').trim().split('\n').length, 2);
+  const notes = readFileSync(join(directory, 'shop', '.runtime', 'facilitator', 'refunds.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(notes.map(({ payment: one, refund: back }) => [one, back !== undefined]), [payment, another].flatMap(one => [[one, false], [one, true]]));
   // The buyer cannot send a refund on as one.
   assert.match(await refund(sent.slice(link.length), { ZENON_MNEMONIC: mnemonic, ZENON_ACCOUNT_INDEX: '0' }), /^Stopped: This transaction is a refund itself/);
 
@@ -125,8 +132,35 @@ test('a payment goes back to its buyer once', { timeout: 120_000 }, async t => {
   await wallet.finish(lost);
   await assert.rejects(wallet.createPaymentPayload(offerOf('200')), /^Error: The offer has changed since the payment in /);
   await receive(seller);
-  assert.match(await refund(lost.payload.transaction.hash), /^Sending /);
+  // Somebody pulls the plug as soon as the command wants to send. The payment is good for nothing any more then, and the list says so.
+  const { hash } = lost.payload.transaction, before = (await seller.status()).balance.ZNN;
+  const whenItSends = async (transaction, happens) => {
+    const command = spawn(process.execPath, ['--no-warnings', join(ROOT, 'examples', 'wallet.mjs'), 'refund', transaction], {
+      cwd: join(directory, 'shop'), env: { PATH, ...settings, ZENON_ACCOUNT_INDEX: '1' }, stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    const ended = once(command, 'close'), [sends] = await once(command.stdout, 'data');
+    assert.match(String(sends), /^Sending /);
+    let output = '';
+    command.stdout.on('data', part => { output += part; });
+    await happens(command);
+    await ended;
+    return output;
+  };
+  await whenItSends(hash, command => command.kill('SIGKILL'));
+  payments.set(hash, lost);
+  assert.equal(await isGood(hash), false);
+  assert.match(await run('shop', 'sales.mjs', ['undelivered']), new RegExp(`${hash}\n  Nobody can use this payment any more, but no refund is noted`));
+  // The same command ends it, whether the network has the refund already or not.
+  assert.match(await refund(hash), /^(Sending|This payment went back already)/);
+  assert.equal((await seller.status()).balance.ZNN, before - 100n);
+  assert.equal((await run('shop', 'sales.mjs', ['undelivered'])).includes(hash), false);
   assert.match(await run('buyer', 'wallet.mjs', [], own), /came back for https:\/\/shop\.example\/c\n/);
-  assert.equal((await wallet.createPaymentPayload(offerOf('200'))).accepted.amount, '200');
+  const last = await wallet.createPaymentPayload(offerOf('200'));
+  assert.equal(last.accepted.amount, '200');
   assert.match(await run('buyer', 'wallet.mjs', ['purchases'], own), /\nPaid: 0\.000003 ZNN, 0\.000002 ZNN came back\nOpen: 0\.000002 ZNN\./);
+
+  // The network is gone when the command wants to send. It says that the payment is closed, and what to do.
+  assert.equal((await facilitator.settle(last, last.accepted)).success, true);
+  await receive(seller);
+  assert.match(await whenItSends(last.payload.transaction.hash, () => network.stop()), /Nobody can use this payment any more, but its money may not be back\. Start this again\. It sends the money only once\n$/);
 });

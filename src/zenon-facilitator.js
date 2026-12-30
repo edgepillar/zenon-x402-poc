@@ -4,7 +4,7 @@ import { x402Facilitator } from '@x402/core/facilitator';
 
 import { PaymentJournals } from './payment-journals.js';
 import { keepSdkQuiet } from './quiet-sdk.js';
-import { readRefunds } from './refunds.js';
+import { readClosed } from './refunds.js';
 import { ExactZenonFacilitatorScheme } from './x402-exact-zenon-facilitator-scheme.js';
 import { ExactZenonFacilitator } from './zenon-payment.js';
 import { readNetwork } from './network-settings.js';
@@ -27,7 +27,7 @@ export function createZenonFacilitatorScheme({
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const directory = realpathSync(folder);
   return new ExactZenonFacilitatorScheme({
-    chainProfile, onProblem, wentBack: transaction => readRefunds(directory).has(transaction),
+    chainProfile, onProblem, wentBack: transaction => readClosed(directory).has(transaction),
     facilitator: new ExactZenonFacilitator({
       operatorTrustedChainPolicy: policy, rpcUrl, environment, separateConnections: true, asksAhead: true,
       journal: new PaymentJournals({ directory, allowedRoot: directory }),

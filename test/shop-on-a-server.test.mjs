@@ -179,8 +179,11 @@ testOnServer('the shop of the page runs in containers', async t => {
     await docker('up', '--detach', '--force-recreate', 'shop');
     assert.match(await docker('exec', 'shop', 'node', SALES), SOLD);
     const [{ hash }] = lab.node.published, [, , , ...refund] = parts('sh', ['0283ee71...', hash]).find(text => text.startsWith('docker compose exec shop') && text.includes(' refund ')).trim().split(' ');
-    await assert.rejects(docker('exec', 'shop', ...refund.slice(1)), /Stopped: This payment did not go back yet, and there is no wallet here\./);
     await lab.waitUntil(() => repeat().then(() => true, () => false));
+    // The command for a refund has no wallet here. It closes the payment before somebody sends the money.
+    await assert.rejects(docker('exec', 'shop', ...refund.slice(1)), /Stopped: This payment did not go back yet, and there is no wallet here\. Nobody can use it any more\./);
+    await assert.rejects(repeat());
+    assert.match(await docker('exec', 'shop', 'node', SALES, 'undelivered'), /Nobody can use this payment any more, but no refund is noted/);
   });
 });
 
@@ -273,14 +276,16 @@ testOnServer('the shop of the page runs as a service', async t => {
     const repeat = await buyReport(buyer, `https://${name}/report`, PRICE, { keepsReplies: true });
     await repeat();
     assert.match(await run('sh', ['-ec', command('sudo -u shop node node_modules/zenon-x402-poc/examples/sales.mjs')]), SOLD);
-    // There is no wallet on this server. The user of the shop can ask the network for a refund, with the settings of the shop.
-    const [{ hash }] = lab.node.published, refund = command('cd /srv/shop && sudo -u shop node node_modules/zenon-x402-poc/examples/wallet.mjs refund').replace('0283ee71...', hash);
-    await assert.rejects(run('sh', ['-ec', refund]), /Stopped: This payment did not go back yet, and there is no wallet here\./);
 
     // It comes back after a crash.
     await sudo('systemctl', 'kill', '--signal', 'KILL', 'shop');
     await assert.rejects(repeat());
     await lab.waitUntil(() => repeat().then(() => true, () => false));
+
+    // There is no wallet on this server. The user of the shop can close a payment before it goes back, with the settings of the shop.
+    const [{ hash }] = lab.node.published, refund = command('cd /srv/shop && sudo -u shop node node_modules/zenon-x402-poc/examples/wallet.mjs refund').replace('0283ee71...', hash);
+    await assert.rejects(run('sh', ['-ec', refund]), /Stopped: This payment did not go back yet, and there is no wallet here\. Nobody can use it any more\./);
+    await assert.rejects(repeat());
   });
 });
 
