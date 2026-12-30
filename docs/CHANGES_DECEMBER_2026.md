@@ -957,3 +957,7 @@ facilitator say that now. Before, they showed `EMFILE` with a path, or `journal_
 
 **The trial of all ways says why one of them failed.** On 30 December, [one of them](PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) failed once in our checks on Windows. The buyer had paid, and its program ended without its answer. The trial
 showed a warning of Node.js in place of a reason. It now shows the exit status of such a program and its last line. The cause is not known: 1,440 more purchases on Windows and 48 more trials there all worked.
+
+**One broken file does not hide the other sales.** If the file of one payment was broken, [the list of sales](OFFICIAL_X402_SERVER.md#what-you-have-sold) and the one of what is not delivered ended with an error of JSON, and showed
+nothing at all. They now show all others and name the payment that they cannot read. If a database is broken, or the file of a [credit](CREDITS.md#how-it-works), our commands say which file it is and what to do. Before,
+they said `file is not a database`, or `Unexpected token`.

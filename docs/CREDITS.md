@@ -87,6 +87,8 @@ The tools of an MCP server can be sold [in the same way](PAID_MCP_TOOLS.md#many-
 - **A forgetful seller.** If the seller has lost its credits and answers 401 with `unknown_credit`, the buyer shows the last payment once
   more. A seller who still knows it opens the credit again, and nothing new is paid. Otherwise your program gets an error with the code
   `credit_lost` once, and its next request buys a new credit.
+- **A broken file.** Without its key, nobody can use a credit. If the `file` is broken, your program gets an error with the code
+  `credit_file_broken`, and pays nothing before you have deleted the file.
 - **Several programs.** Programs with the same `file` share its credit. If it is used up, one of them buys the next one,
   and the others wait for it.
 - **The end.** A used-up credit gets 402 with `no_requests_left`. The buyer then buys a new

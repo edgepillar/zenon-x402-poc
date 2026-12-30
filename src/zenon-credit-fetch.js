@@ -83,9 +83,22 @@ export function createCreditFetchFor(wallet, { credits, file, limits }) {
     return open({ privateKey, credit }, used !== undefined && used === earlier?.payload.transaction.hash ? left : requests);
   }
 
+  /** The key and the credit in the file. Without the key, nobody can use the credit. */
+  function readKept() {
+    if (!existsSync(file)) return {};
+    const text = readFileSync(file, 'utf8');
+    try {
+      const { privateKey, credit } = JSON.parse(text);
+      if (privateKey !== undefined) createPrivateKey(privateKey);
+      return { privateKey, credit };
+    } catch (error) {
+      throw Object.assign(new Error(`The file ${file} is broken, so nobody can use its credit any more. Delete it to buy a new one`, { cause: error }), { code: 'credit_file_broken' });
+    }
+  }
+
   /** The credit in the file, or a new one if that is `used` up. If the seller has lost it, its payment opens it again. */
   const next = (used, isLost) => inTurn(`${file}.turn`, async () => {
-    const kept = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+    const kept = readKept();
     if (!CREDIT.test(kept.credit)) return buy(kept.privateKey);
     // Nobody knows how many requests an earlier start or another program has left.
     if (kept.credit !== used) return open(kept, Infinity, true);

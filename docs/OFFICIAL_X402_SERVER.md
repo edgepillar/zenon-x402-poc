@@ -533,7 +533,7 @@ It also lists a payment whose work still runs, one whose buyer has not come back
 before it stopped, without seeing it on the network. The same payment is good for another
 try, so most of them end by themselves. If one stays, give the money back.
 
-The list knows only these files. An address of your shop that keeps no replies shows here with every sale, although you have delivered.
+A sale whose file is broken is not in the list. Its transaction stands below. The list knows only these files. An address of your shop that keeps no replies shows here with every sale, although you have delivered.
 Sales from before your shop kept anything are left out. If the replies are elsewhere, name the folder of the facilitator and then the
 file: `undelivered .runtime/facilitator other/replies.sqlite`. That also works for a shop in
 [Python](PYTHON_X402_SERVER.md#keep-your-replies) or [Go](GO_X402_SERVER.md#keep-your-replies). A program gets the list from

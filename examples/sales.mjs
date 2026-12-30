@@ -12,10 +12,12 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { explainFailures } from '../src/explain-failure.js';
 import { plainText } from '../src/plain-text.js';
 import { readSales, readUndelivered } from '../src/sales.js';
 import { showAmount } from '../src/zenon-test-wallet.js';
 
+explainFailures();
 const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/';
 const args = process.argv.slice(2), isUndelivered = args[0] === 'undelivered';
 const day = /^\d{4}-\d\d-\d\d$/.test(args[0]) ? args.shift() : undefined;
@@ -38,7 +40,7 @@ function sum(sales) {
   return `${total(sales)} from ${count(sales.length, 'payment')} of ${count(buyers, 'buyer')}${back.length === 0 ? '' : `, ${total(back)} went back`}`;
 }
 
-const all = isUndelivered ? await readUndelivered({ folder, replies }) : readSales(folder);
+const broken = [], onBroken = sale => { broken.push(sale); }, all = isUndelivered ? await readUndelivered({ folder, replies, onBroken }) : readSales(folder, onBroken);
 const sales = day === undefined ? all : all.filter(sale => timeOf(sale).startsWith(day));
 if (day === undefined && !isUndelivered) for (const [date, list] of Map.groupBy(sales, sale => timeOf(sale).slice(0, 10))) console.log(`${date}  ${sum(list)}`);
 else {
@@ -51,6 +53,9 @@ else {
     else if (isUndelivered) console.log('  The shop keeps no reply for it, so its work has failed or still runs');
     if (sale.refund !== undefined) console.log(`  Went back: ${EXPLORER}${sale.refund}`);
   }
+}
+for (const { path, transaction } of broken) {
+  console.log(`The file ${path} is broken, so this list does not have its payment. The network shows it, if your shop has sent it:\n  ${EXPLORER}${transaction}`);
 }
 const when = day === undefined ? 'yet' : 'on this day';
 const isKept = replies !== undefined || ['replies.sqlite', 'credits.sqlite'].some(name => existsSync(join('.runtime', name)));
