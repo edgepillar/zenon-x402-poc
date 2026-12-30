@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
+import { COINS, showAmount } from './amounts.js';
+
 const DAY_MS = 86_400_000;
 const OPEN = Number.MAX_SAFE_INTEGER;
 
@@ -61,7 +63,9 @@ export class SpendingLimits {
     if (!this.#limits.has(asset)) refuse(`This wallet has no limit for the token ${asset}, so it does not pay with it`);
     if (!/^[1-9]\d*$/.test(amount)) refuse(`The price ${amount} is not an amount that somebody can pay`);
     const { payment, day } = this.#limits.get(asset), price = BigInt(amount);
-    if (payment !== undefined && price > BigInt(payment)) refuse(`The price is ${amount}, but one payment may cost at most ${payment}`);
+    // Nobody knows the decimals of another token, so its amounts stay in the smallest units.
+    const show = value => (Object.values(COINS).includes(asset) ? showAmount(value, asset) : String(value));
+    if (payment !== undefined && price > BigInt(payment)) refuse(`The price is ${show(amount)}, but one payment may cost at most ${show(payment)}`);
     const { inTransaction } = await import('./shared-database.js'), database = await this.#open(), now = Date.now();
     for (const { id, file } of database.prepare('SELECT id, file FROM reservations WHERE until = ?').all(OPEN)) {
       // Somebody has deleted it. It may still have been paid.
@@ -73,7 +77,7 @@ export class SpendingLimits {
         const spent = database.prepare('SELECT amount FROM reservations WHERE asset = ?').all(asset)
           .reduce((sum, { amount }) => sum + BigInt(amount), 0n);
         if (spent + price > BigInt(day)) {
-          refuse(`The price is ${amount}, and ${spent} of the ${day} for 24 hours are already spent or reserved`);
+          refuse(`The price is ${show(amount)}, and ${show(spent)} of the ${show(day)} for 24 hours are already spent or reserved`);
         }
       }
       const { lastInsertRowid } = database.prepare('INSERT INTO reservations (asset, amount, until) VALUES (?, ?, ?)')

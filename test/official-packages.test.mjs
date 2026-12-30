@@ -639,7 +639,7 @@ test('an agent with a wallet buys from a shop', options, async t => {
 
   // The wallet allows ten of these purchases a day. The agent learns why the next one fails.
   for (let index = 0; index < 8; index += 1) assert.match((await call('fetch_and_pay', { url }))[0], /^Status 200\nPaid /);
-  const limit = ['The price is 100000, and 1000000 of the 1000000 for 24 hours are already spent or reserved', true];
+  const limit = ['The price is 0.001 ZNN, and 0.01 ZNN of the 0.01 ZNN for 24 hours are already spent or reserved', true];
   assert.deepEqual(await call('fetch_and_pay', { url }), limit);
   // An agent in another folder has the same wallet with the same limits.
   const elsewhere = await openAgent(project.directory);
@@ -756,7 +756,7 @@ test('an ordinary MCP client pays through the proxy until the limit of the day',
   const replies = await Promise.all(['one', 'two'].map(call));
   assert.deepEqual(replies.map(([report]) => report), ['All about one', 'All about two']);
   assert.deepEqual(replies.map(([, receipt]) => receipt).sort(), project.node.published.map(({ hash }) => `Paid with ${hash}`).sort());
-  await assert.rejects(call('three'), /The price is 100000, and 200000 of the 200000 for 24 hours are already spent or reserved/);
+  await assert.rejects(call('three'), /The price is 0\.001 ZNN, and 0\.002 ZNN of the 0\.002 ZNN for 24 hours are already spent or reserved/);
   assert.equal(project.node.published.length, 2);
   assert.equal(existsSync(join(project.directory, '.runtime')), false);
   // Nothing but the protocol comes through the pipe.

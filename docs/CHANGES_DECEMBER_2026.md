@@ -911,3 +911,7 @@ the second one, a buyer with Node.js only got `fetch failed`, and now gets the r
 **The output of a program belongs to the program.** The SDK of Zenon wrote four lines about every connection, more about each proof of work and one about each block that
 it sent. Of the ten lines that a buyer printed for two purchases, eight were from the SDK, and in an MCP server such a line breaks the protocol. Wallets and facilitators now turn these
 lines off. The warnings of the SDK stay. If you use the SDK in the same program yourself, it writes only its warnings there too.
+
+**The first page starts with a purchase.** It began with the words of the acceptance runs, and its demo showed made-up data. It now says what x402 is, and
+[one command](../README.md#see-it-in-one-minute) shows a whole purchase in a few seconds, without coins and with real signatures. A limit of a wallet also speaks of coins now: "The price
+is 1 ZNN, but one payment may cost at most 0.01 ZNN" in the place of the smallest units.

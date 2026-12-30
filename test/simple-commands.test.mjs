@@ -290,7 +290,7 @@ test('one payment buys many requests, also when its first reply is lost', { time
   assert.deepEqual(purchasesOf(node, join(directory, '.runtime', 'payments')), [['paid', node.published[0].hash]]);
 
   // The credit is used up. The next request buys another one, but only within the limits.
-  assert.match(await ask('three', { ZENON_DAILY_LIMIT: '0' }).failure(), /Stopped: The price is 1, and 1 of the 0 for 24 hours.*, and ZENON_DAILY_LIMIT the one for 24 hours\.$/m);
+  assert.match(await ask('three', { ZENON_DAILY_LIMIT: '0' }).failure(), /Stopped: The price is 0\.00000001 ZNN, and 0\.00000001 ZNN of the 0 ZNN for 24 hours.*, and ZENON_DAILY_LIMIT the one for 24 hours\.$/m);
   await about('three');
   assert.equal(node.published.length, 2);
   await shop.stop();

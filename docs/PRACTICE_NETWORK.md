@@ -4,6 +4,8 @@ A practice network is a Zenon network that exists only on your computer. Its wal
 a payment takes one or two seconds. You need no faucet and no connection, and nothing of it reaches another network.
 It also runs in [your own tests](#in-your-own-tests).
 
+To see a whole purchase first, in one command and one terminal, use [the one on the first page](../README.md#see-it-in-one-minute).
+
 ## Buy something
 
 Start the network in your project. The first line installs this package, if you do not have it yet:
