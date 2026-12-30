@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { x402Facilitator } from '@x402/core/facilitator';
 
 import { PaymentJournals } from './payment-journals.js';
+import { keepSdkQuiet } from './quiet-sdk.js';
 import { readRefunds } from './refunds.js';
 import { ExactZenonFacilitatorScheme } from './x402-exact-zenon-facilitator-scheme.js';
 import { ExactZenonFacilitator } from './zenon-payment.js';
@@ -21,6 +22,8 @@ export function createZenonFacilitatorScheme({
 } = {}) {
   const { chainProfile, policy, rpcUrl, warning } = readNetwork(environment);
   process.emitWarning(warning.replace(/^Warning: /, ''));
+  // It is done long before the first payment.
+  keepSdkQuiet();
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const directory = realpathSync(folder);
   return new ExactZenonFacilitatorScheme({

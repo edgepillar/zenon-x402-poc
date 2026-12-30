@@ -1,6 +1,7 @@
 import { join, resolve } from 'node:path';
 
 import { prepareProofOfWork, useAllProcessors } from './proof-of-work.js';
+import { keepSdkQuiet } from './quiet-sdk.js';
 import { SeveralAccounts, folderOf } from './several-accounts.js';
 import { StoredZenonPayments } from './stored-zenon-payments.js';
 import { ExactZenonClient } from './zenon-payment.js';
@@ -28,6 +29,8 @@ export function openZenonWallet({
   const { policy, rpcUrl, warning } = readNetwork(environment);
   process.emitWarning(warning.replace(/^Warning: /, ''));
   useAllProcessors();
+  // It is done long before the first connection.
+  keepSdkQuiet();
   const open = (index, own) => new StoredZenonPayments(new ExactZenonClient({
     operatorTrustedChainPolicy: policy, rpcUrl, environment, accountIndex: index,
     checksBalance: true, asksAhead: true, separateConnections: true,
