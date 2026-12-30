@@ -2,7 +2,7 @@
 // packages. The others install this repository from GitHub, start containers and add a service to the
 // system. They only exist if SHOP_PACKAGE says what npm has to install, as the job "Shops on a server" does.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { join } from 'node:path';
@@ -255,6 +255,33 @@ testOnServer('the shop in Go of the page runs in containers', async t => {
   }, withFacilitator);
 }, 600_000);
 
+/** The service in Python of the page for people who have one already, with the report that a buyer of these tests expects. `host` is where it listens. */
+const serviceOf = (host, port = '5000') => programsOf('SELL_A_SERVICE.md', [['("127.0.0.1", 5000)', `("${host}", ${port})`]], 'python')[0]
+  .replace(/self\.wfile\.write\(.*\)/, `self.wfile.write(('{"report": "...", "id": "' + __import__("uuid").uuid4().hex + '", "payer": "' + self.headers["X-Paid-By"] + '"}').encode())`);
+/** What `examples/settings.mjs .env z1...` adds to the settings. */
+const SELLER = { ZENON_PAY_TO: PAYEE, TLS_CERT_FILE: 'tls-cert.pem', TLS_KEY_FILE: 'tls-key.pem' };
+
+testOnServer('a service that knows nothing about payments sells in containers', async t => {
+  const lab = await createLab(t), folder = await makeFolder(lab, 'existing');
+  lab.node.setBalance(10n * BigInt(PRICE));
+  writeFileSync(join(folder, 'Dockerfile'), parts('dockerfile')[0].replace('COPY shop.mjs ./\n', ''));
+  writeFileSync(join(folder, '.env'), envFile({ ...lab.settings, ...SELLER }));
+  writeFileSync(join(folder, 'service.py'), serviceOf('0.0.0.0'));
+  await withContainers(t, lab, folder, 'shop', async (docker, buy) => {
+    const repeat = await buy({ keepsReplies: true });
+    await repeat();
+    assert.match(await docker('exec', 'shop', 'node', SALES), SOLD);
+    // Nobody pays while the service is away. After that, the same payment still gets the same report.
+    await docker('stop', '--timeout', '1', 'service');
+    await assert.rejects(repeat());
+    await docker('start', 'service');
+    await lab.waitUntil(() => repeat().then(() => true, () => false));
+  }, compose => {
+    const [, https] = /"(\d+):443"/.exec(compose), [services] = programsOf('SELL_A_SERVICE.md', [['https://shop.example', `https://localhost:${https}`]], 'yaml');
+    return withFacilitator(compose, services);
+  });
+});
+
 testOnServer('the shop of the page runs as a service', async t => {
   const lab = await createLab(t), folder = await makeFolder(lab, 'service'), sudo = (...args) => run('sudo', args);
   lab.node.setBalance(10n * BigInt(PRICE));
@@ -286,6 +313,20 @@ testOnServer('the shop of the page runs as a service', async t => {
     const [{ hash }] = lab.node.published, refund = command('cd /srv/shop && sudo -u shop node node_modules/zenon-x402-poc/examples/wallet.mjs refund').replace('0283ee71...', hash);
     await assert.rejects(run('sh', ['-ec', refund]), /Stopped: This payment did not go back yet, and there is no wallet here\. Nobody can use it any more\./);
     await assert.rejects(repeat());
+
+    // Another page sells a service that exists already. It changes two lines, and the settings have an address for the money.
+    const port = String(await freePort()), [lines] = programsOf('SELL_A_SERVICE.md', [['https://shop.example', `https://${name}`], ['127.0.0.1:5000', `127.0.0.1:${port}`]], 'ini');
+    writeFileSync(join(lab.directory, 'service.py'), serviceOf('127.0.0.1', port));
+    const service = spawn('python3', [join(lab.directory, 'service.py')], { stdio: 'ignore' });
+    t.after(() => service.kill());
+    writeFileSync(join(lab.directory, 'shop.service'), parts('ini')[0].replace(/^ExecStart=.*\n/m, () => lines));
+    writeFileSync(join(lab.directory, 'more.env'), envFile(SELLER));
+    await sudo('cp', join(lab.directory, 'shop.service'), '/etc/systemd/system/shop.service');
+    await sudo('sh', '-c', `cat ${join(lab.directory, 'more.env')} >> /srv/shop/.env`);
+    await sudo('systemctl', 'daemon-reload');
+    await sudo('systemctl', 'restart', 'shop');
+    const again = await buyReport(buyer, `https://${name}/report`, PRICE, { keepsReplies: true });
+    await again();
   });
 });
 

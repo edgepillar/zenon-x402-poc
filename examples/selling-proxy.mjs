@@ -6,8 +6,8 @@
 // The first value is the address of the service. Each of the others is something to sell, with its price in ZNN and, if you like, a
 // description. Nothing else of the service can be reached through this program. The settings are those of `npm run server`.
 //
-// `SHOP_ORIGIN` is the address that buyers use, for example https://shop.example, with a proxy in front that adds HTTPS. With
-// `TLS_CERT_FILE` and `TLS_KEY_FILE`, this program does that itself. See docs/SELL_A_SERVICE.md.
+// `SHOP_ORIGIN` is the address that buyers use, for example https://shop.example, with a proxy in front that adds HTTPS. Without it,
+// this program sells on this computer only, with the certificate in `TLS_CERT_FILE` and `TLS_KEY_FILE`. See docs/SELL_A_SERVICE.md.
 import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
@@ -27,7 +27,7 @@ import { resolveZenonAsset } from '../src/zenon-payment.js';
 
 explainFailures();
 loadDotEnv();
-const { env } = process, network = 'zenon:testnet', port = envInt('PORT', 8402), host = env.HOST || '127.0.0.1', isSecure = Boolean(env.TLS_CERT_FILE);
+const { env } = process, network = 'zenon:testnet', port = envInt('PORT', 8402), host = env.HOST || '127.0.0.1', isSecure = !env.SHOP_ORIGIN && Boolean(env.TLS_CERT_FILE);
 const [address, ...sold] = process.argv.slice(2), refuse = message => { throw Object.assign(new Error(message), { code: 'route_invalid' }); };
 if (!URL.canParse(address) || !/^https?:$/.test(new URL(address).protocol)) refuse('Usage: node examples/selling-proxy.mjs <address of your service> "GET /report=0.001" ...');
 const service = new URL(address), asset = await resolveZenonAsset(env.ZENON_ASSET || 'ZNN'), routes = readRoutes(sold, asset);

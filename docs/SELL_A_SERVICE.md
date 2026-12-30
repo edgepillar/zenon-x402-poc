@@ -123,13 +123,54 @@ SHOP_ORIGIN=https://shop.example PORT=3000 node node_modules/zenon-x402-poc/exam
 ```
 
 The page for [a shop on a server](SHOP_ON_A_SERVER.md) shows the rest: Caddy, containers and a service of Linux. This program takes the place of
-`shop.mjs` there. In a container, it also needs `HOST=0.0.0.0`. Without another proxy, `TLS_CERT_FILE` and `TLS_KEY_FILE` name a certificate, and the
-program listens with HTTPS itself.
+`shop.mjs` there, and this is what changes.
+
+### In containers
+
+The `Dockerfile` is the one of that page, without the line about `shop.mjs`. In `compose.yaml`, these two take the place of `shop`:
+
+```yaml
+services:
+  service:
+    image: python:3.13-slim
+    command: python /service.py
+    volumes:
+      - ./service.py:/service.py:ro
+    restart: unless-stopped
+  shop:
+    build: .
+    command: >-
+      node node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://service:5000
+      "GET /report=0.001 The report of today"
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 3000
+      SHOP_ORIGIN: https://shop.example
+    volumes:
+      - payments:/shop/.runtime
+    restart: unless-stopped
+    stop_grace_period: 90s
+```
+
+The first one is your service. Only the other containers can reach it, because it has no port of the server. It has to listen for them, so `127.0.0.1` in the program above
+becomes `0.0.0.0`.
+
+### As a service of Linux
+
+In `shop.service`, the line with `ExecStart` starts this program, and one more line gives it the address:
+
+```ini
+Environment=PORT=3000 SHOP_ORIGIN=https://shop.example
+ExecStart=/usr/bin/node node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://127.0.0.1:5000 "GET /report=0.001 The report of today"
+```
+
+### Settings
 
 | Setting | Meaning |
 | --- | --- |
 | `PORT`, `HOST` | Where it listens: `8402` and `127.0.0.1` by default |
-| `SHOP_ORIGIN` | The address that buyers use, without a path |
+| `SHOP_ORIGIN` | The address that buyers use, without a path. The proxy in front of this program has the certificate for it. Without this setting, the program uses `TLS_CERT_FILE` and `TLS_KEY_FILE` and sells on this computer only |
 | `SERVICE_AUTHORIZATION` | The header `Authorization` for your service |
 | `MAX_BODY_BYTES` | The largest content of a request, `10000000` by default. A larger one gets 413 before anybody pays |
 | `ZENON_MAX_TIMEOUT_SECONDS` | How long a buyer waits for the network at most, `60` by default |

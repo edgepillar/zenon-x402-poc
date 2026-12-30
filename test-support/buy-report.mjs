@@ -37,8 +37,8 @@ export async function buyReport({ directory, node, settings, tls, waitUntil }, u
   let unpaid;
   await waitUntil(async () => {
     unpaid = await ask(url).catch(() => undefined);
-    // A proxy says 502 as long as its shop does not answer.
-    return ![undefined, 502].includes(unpaid?.statusCode);
+    // A proxy says 502 as long as its shop does not answer, and ours in front of a service 503 as long as that does not.
+    return ![undefined, 502, 503].includes(unpaid?.statusCode);
   });
   const offer = client.getPaymentRequiredResponse(headerOf(unpaid)), before = node.published.length;
   const { answers, problems } = await checkShop(url, {

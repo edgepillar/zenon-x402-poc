@@ -970,3 +970,6 @@ gap. In Python, a route now calls `replies.serve(request, ...)`, and it no longe
 **Sell a service that exists already.** [A proxy](SELL_A_SERVICE.md) stands in front of a service in any language and takes ZNN for it. The service does not change, and hears who has paid. Only what has a price can be
 reached. Nobody pays while the service is away, and after a failure the same payment is good for another try. Addresses that the proxy and the service could read in two ways are refused, and so are headers with which
 a buyer could turn a cheap request into another one.
+
+**The selling proxy on a server.** [Its page](SELL_A_SERVICE.md#in-containers) now has the lines for containers and for a service of Linux, and tests run both. While I wrote them, I found a mistake: the command for the settings
+also writes the names of a certificate, and the program then wanted it behind another proxy too. With `SHOP_ORIGIN`, it now leaves HTTPS to that proxy. The trial of all ways sells through it as number 20.

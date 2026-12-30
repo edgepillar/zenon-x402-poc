@@ -186,7 +186,8 @@ every payment has an outcome.
 One more command pays in every way that this repository offers, with the wallet from above. It
 buys from shops with Express, Hono, Fastify, Flask, FastAPI and Go, also as an AI agent. It pays
 for MCP tools, also on a server, for the work of another agent, for credits, for a reply in parts and for
-a prepaid grant with 100 requests. Two accounts pay at the same time, and the seller gives one payment back. The programs are the ones of the pages, as they stand there.
+a prepaid grant with 100 requests. Two accounts pay at the same time, and the seller gives one payment back. A service in Python that knows nothing about payments sells through
+[a proxy](SELL_A_SERVICE.md). The programs are the ones of the pages, as they stand there.
 
 ```sh
 npm ci --ignore-scripts --prefix test-support/official-packages
