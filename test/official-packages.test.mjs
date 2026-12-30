@@ -602,6 +602,11 @@ test('an agent with a wallet buys from a shop', options, async t => {
   project.write('shop.mjs', officialProgramsOf('SHOP_ON_A_SERVER.md', [["'z1...'", `'${PAYEE}'`]])[0]);
   await project.start('shop.mjs', { PORT }).ready('Selling');
   project.write('agent-wallet.mjs', program);
+  project.write('wallet.env', `ZENON_MNEMONIC=${mnemonic}`);
+  // The page prints the settings for programs such as Claude Desktop.
+  const [, line] = /^ *node -p '(.*mcpServers.*)'$/m.exec(readFileSync(join(ROOT, 'docs', 'AGENT_WALLET.md'), 'utf8'));
+  const { mcpServers: { 'zenon-wallet': settings } } = JSON.parse(spawnSync(process.execPath, ['-p', line], { cwd: project.folder, encoding: 'utf8' }).stdout);
+  assert.deepEqual(Object.keys(settings), ['command', 'args']);
   const disturbances = [];
   /** An agent that works in this folder. It chooses where its tools start. */
   async function openAgent(cwd) {
@@ -609,8 +614,7 @@ test('an agent with a wallet buys from a shop', options, async t => {
     client.onerror = error => { disturbances.push(error.message); };
     t.after(() => client.close());
     await client.connect(new StdioClientTransport({
-      command: process.execPath, args: [`--env-file=${join(project.folder, 'network.env')}`, join(project.folder, 'agent-wallet.mjs')], cwd,
-      env: { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath }, stderr: 'ignore',
+      ...settings, cwd, env: { NODE_EXTRA_CA_CERTS: project.certPath }, stderr: 'ignore',
     }));
     return async (name, input, options) => {
       const { content: [{ text }], isError = false } = await client.callTool({ name, arguments: input }, undefined, options);
