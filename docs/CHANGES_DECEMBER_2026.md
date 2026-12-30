@@ -954,3 +954,6 @@ who still knows that opens the credit again for nothing. [The page for a shop on
 **Purchases while the disks break.** [A test](../test/broken-disk.test.mjs) lets the disks of a shop and of a buyer fail at random: they are full, the system opens no more files, or a write ends in the
 middle. In long games, buyers saw more than 800 failed requests. No purchase cost more than one payment, and the shop never ended. When the disks worked again, each purchase ended, after 75 seconds at most. If a program may not open any more files, our commands and the
 facilitator say that now. Before, they showed `EMFILE` with a path, or `journal_read_failed`.
+
+**The trial of all ways says why one of them failed.** On 30 December, [one of them](PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) failed once in our checks on Windows. The buyer had paid, and its program ended without its answer. The trial
+showed a warning of Node.js in place of a reason. It now shows the exit status of such a program and its last line. The cause is not known: 1,440 more purchases on Windows and 48 more trials there all worked.
