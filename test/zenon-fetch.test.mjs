@@ -84,6 +84,8 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
   const steps = [
     () => [200, {}, 'free'],
     () => [402, {}, 'not x402'],
+    // Somebody only wants to know whether it is there.
+    offer('/paid'),
     offer('/other', { url: 'https://other.example/paid' }),
     offer('/other?day=2'),
     // While the shop starts again, the proxy in front of it answers.
@@ -99,11 +101,11 @@ test('a paying fetch buys once, whatever happens to the replies', { timeout: 120
     return (await buyer.output()).filter(line => line.startsWith('RESULT ')).map(line => JSON.parse(line.slice(7)));
   }
   assert.deepEqual(await buy([
-    ['/free'], ['/strange'], ['/other'], ['/other?day=1'],
+    ['/free'], ['/strange'], ['/paid', { method: 'HEAD' }], ['/other'], ['/other?day=1'],
     // The offer may leave out the query.
     ['/paid?day=1', { method: 'POST', body: 'a question' }], ['/paid'], ['/slow', { abort: 8000 }],
   ]), [
-    [200, 'free'], [402, 'not x402'], ['Error', `The offer is for https://other.example/paid, not for ${origin}/other`, 'offer_for_other_address'],
+    [200, 'free'], [402, 'not x402'], [402, ''], ['Error', `The offer is for https://other.example/paid, not for ${origin}/other`, 'offer_for_other_address'],
     ['Error', `The offer is for ${origin}/other?day=2, not for ${origin}/other?day=1`, 'offer_for_other_address'],
     [200, 'goods'], [402, ''], ['TimeoutError'],
   ]);

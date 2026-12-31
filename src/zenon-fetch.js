@@ -62,6 +62,8 @@ function requestTo(shop, request) {
  * address then uses the same payment, in case the seller has kept the reply. So it does if the seller got the money and
  * then answers with an error of its own, from 500 on.
  *
+ * It never pays for a `HEAD`, and returns the 402 instead.
+ *
  * An earlier request may have asked for something else at this address. If the seller has worked for that one already and answers with
  * 409, this pays for its own request.
  *
@@ -110,6 +112,8 @@ export function createFetchFor(wallet, limits, onPayment = () => {}) {
   async function buy(request, signal, end, earlier) {
     const unpaid = await fetch(request.clone(), { signal });
     if (unpaid.status !== 402 || !unpaid.headers.has('PAYMENT-REQUIRED')) return unpaid;
+    // A reply to this method has no content, so the buyer would pay and get nothing. The offer is in the headers.
+    if (request.method === 'HEAD') return unpaid;
     let challenge;
     try { challenge = readOffer(unpaid); } catch (error) {
       discard(unpaid);

@@ -54,6 +54,8 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
 - **Another address.** If the offer is for another address than the one you asked for, the call
   fails with the code `offer_for_other_address`. Only the query may be missing. The shop may be [behind a
   proxy](OFFICIAL_X402_SERVER.md#behind-a-proxy) and not know its own address.
+- **Only a look.** A `HEAD` gets no content, so nobody pays for it. `createZenonFetch` returns the 402, with the offer in its headers, and
+  [`onlyOwnOffers`](#with-the-official-x402-client) fails with the code `no_content`.
 - **Redirects.** If another site sends your request on to a shop, only the shop gets the payment.
   The first site could use it there itself. A request with a content, such as a `POST`, then fails and
   names the address to ask for.
