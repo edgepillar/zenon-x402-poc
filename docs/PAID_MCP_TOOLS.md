@@ -474,8 +474,10 @@ import { PaidReplies, acceptOldPrices, acceptUsedPayments, forgetOldReplies } fr
 const SHOP = 'https://shop.example', ADDRESS = `${SHOP}/mcp`, PAY_TO = 'z1...';
 // The price of each tool, in atomic units: 100000 is 0.001 ZNN. A tool for 0 is free, and nobody sees a tool that is not here.
 const PRICES = { report: 100_000 };
-// What one payment for many calls costs. They are good for all of these tools.
+// What one payment for many calls of the cheapest tool costs. One that is ten times as expensive uses ten of these calls.
 const CREDIT = { calls: 100, amount: 5_000_000 };
+const cheapest = Math.min(...Object.values(PRICES).filter(Boolean)), callsFor = name => Math.ceil((PRICES[name] ?? 0) / cheapest);
+if (Object.keys(PRICES).some(name => callsFor(name) > CREDIT.calls)) throw new Error('One of the tools costs more than a whole credit');
 
 // The address of your server, or the command that starts it.
 const [command, ...args] = process.argv.slice(2);
@@ -580,11 +582,12 @@ app.post('/credits', (request, response) => {
   response.json(credits.open({ transaction: transaction.hash, payer: transaction.address, key: request.query.key, requests }));
 });
 app.post('/mcp', express.text({ type: 'application/json' }), async (request, response) => {
-  const { body } = request, authorization = request.get('Authorization');
-  // While your server is away, a call costs nothing of a credit.
-  const isCreditCall = authorization?.startsWith('Credits ') && JSON.parse(body).method === 'tools/call' && await connect().then(() => true, () => false);
+  const { body } = request, authorization = request.get('Authorization'), { method, params } = JSON.parse(body);
+  // A free tool costs nothing of a credit, and while your server is away, no call does.
+  const cost = method === 'tools/call' ? callsFor(params?.name) : 0;
+  const isCreditCall = authorization?.startsWith('Credits ') && cost > 0 && await connect().then(() => true, () => false);
   const { status, type, body: reply } = isCreditCall
-    ? await credits.serve({ authorization, method: 'POST', url: ADDRESS, body }, () => answer(request, true))
+    ? await credits.serve({ authorization, method: 'POST', url: ADDRESS, body, cost }, () => answer(request, true))
     : await answer(request, false);
   response.status(status).type(type).send(reply);
 });
@@ -611,8 +614,8 @@ in Python that it started by its command, and `@modelcontextprotocol/server-ever
 
 - **Your server** must not be open to the internet, or people ask it without paying. It never sees a payment, because that contains a secret.
 - **Only tools.** Resources, prompts, reports about the progress and questions back to the agent do not go through.
-- **What a credit is good for.** Each call with a credit costs one of its calls, whatever the tool costs by itself. That also goes for a tool that is free or that answers with an error, but not for a call
-  while your server is away.
+- **What a credit is good for.** A call of the cheapest tool uses one call of a credit, and a tool with ten times its price uses ten. That also goes for one that answers with an error, but not for a free
+  tool, and not while your server is away.
 - **Your server is away.** Then nobody can pay. This program asks it before each call, and connects again after a new start. If your server ends during a call, the agent has paid and gets the error. Its next call uses the same payment.
 
 ## What the test shows
