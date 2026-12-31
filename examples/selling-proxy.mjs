@@ -1,7 +1,7 @@
 // Sells a service that knows nothing about payments, in any language. Buyers ask this program, and it asks the service
 // for those who have paid.
 //
-//   node examples/selling-proxy.mjs http://127.0.0.1:5000 "GET /report=0.001 The report of today" "POST /words=0.002"
+//   node examples/selling-proxy.mjs http://127.0.0.1:5001 "GET /report=0.001 The report of today" "POST /words=0.002"
 //
 // The first value is the address of the service. Each of the others is something to sell, with its price in ZNN and, if you like, a
 // description. Nothing else of the service can be reached through this program. The settings are those of `npm run server`.

@@ -30,7 +30,7 @@ class Service(BaseHTTPRequestHandler):
         self.wfile.write(f"The report for {self.headers['X-Paid-By']}\n".encode())
 
 
-ThreadingHTTPServer(("127.0.0.1", 5000), Service).serve_forever()
+ThreadingHTTPServer(("127.0.0.1", 5001), Service).serve_forever()
 ```
 
 ```sh
@@ -49,7 +49,7 @@ In a third one, this sells the report for 0.001 ZNN:
 
 ```sh
 cd practice
-node ../node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://127.0.0.1:5000 "GET /report=0.001 The report of today"
+node ../node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://127.0.0.1:5001 "GET /report=0.001 The report of today"
 ```
 
 And this buys it in a fourth one. The number is the most that it may pay, in atomic units:
@@ -99,7 +99,8 @@ The buyer gets the status, the content and the `Content-Type` of the answer. An 
 
 ## If something goes wrong
 
-- **Your service is away.** Then this program answers 503, and nobody can pay.
+- **Your service is away.** Then this program answers 503, and nobody can pay. It notices only whether some program listens at that port. On a Mac, for
+  example, AirPlay listens at 5000 and 7000, so do not use these for your service.
 - **A lost reply.** The program keeps each answer in `.runtime/replies.sqlite`. The same payment gets the same one again, and your service works once.
 - **An error of your service.** The buyer has paid and gets the error. The program does not keep it, so the same payment is good for another try. After a status from
   500 on, the buyers of this repository do that by themselves. After one from 400 on, they show it to their user, and another request pays again. So sell only addresses that
@@ -119,7 +120,7 @@ A payment contains a secret, so buyers need an address with `https://`. A proxy 
 your buyers use:
 
 ```sh
-SHOP_ORIGIN=https://shop.example PORT=3000 node node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://127.0.0.1:5000 "GET /report=0.001"
+SHOP_ORIGIN=https://shop.example PORT=3000 node node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://127.0.0.1:5001 "GET /report=0.001"
 ```
 
 The page for [a shop on a server](SHOP_ON_A_SERVER.md) shows the rest: Caddy, containers and a service of Linux. This program takes the place of
@@ -140,7 +141,7 @@ services:
   shop:
     build: .
     command: >-
-      node node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://service:5000
+      node node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://service:5001
       "GET /report=0.001 The report of today"
     env_file: .env
     environment:
@@ -162,7 +163,7 @@ In `shop.service`, the line with `ExecStart` starts this program, and one more l
 
 ```ini
 Environment=PORT=3000 SHOP_ORIGIN=https://shop.example
-ExecStart=/usr/bin/node node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://127.0.0.1:5000 "GET /report=0.001 The report of today"
+ExecStart=/usr/bin/node node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://127.0.0.1:5001 "GET /report=0.001 The report of today"
 ```
 
 ### Settings

@@ -979,3 +979,6 @@ client for [credits](CREDITS.md), the goods that the example clients print, the 
 
 **Nobody pays for a `HEAD`.** Since one of its last versions, the official server sells a `HEAD` like a `GET`. A program that only wants to know whether something is there paid for it, and got no content. The
 [buyers of this repository](OFFICIAL_X402_CLIENT.md#in-your-own-program) do not pay for that any more. The [selling proxy](SELL_A_SERVICE.md) keeps the whole content for such a payment of somebody else, so it is good for a `GET` later.
+
+**Another port for the service in the example.** The page for [a service that exists already](SELL_A_SERVICE.md) used the port 5000. On a Mac, AirPlay listens there. When I followed the page and stopped the service, a buyer paid, and
+AirPlay answered 403. The example has the port 5001 now.

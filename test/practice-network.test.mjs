@@ -146,7 +146,7 @@ test('a service in another language sells with the lines of the page, without a 
 }, async t => {
   const { project, folder, start } = openProject(t), page = readFileSync(join(ROOT, 'docs', 'SELL_A_SERVICE.md'), 'utf8');
   const [PRACTICE_NETWORK_PORT, PRACTICE_HTTPS_PORT, PORT, plain, own] = (await Promise.all(Array.from({ length: 5 }, freePort))).map(String);
-  const [service] = programsOf('SELL_A_SERVICE.md', [['5000', own]], 'python');
+  const [service] = programsOf('SELL_A_SERVICE.md', [['5001', own]], 'python');
   writeFileSync(join(project, 'service.py'), service);
   const child = spawn(python, ['service.py'], { cwd: project, stdio: 'ignore' });
   t.after(() => child.kill('SIGKILL'));
@@ -155,7 +155,7 @@ test('a service in another language sells with the lines of the page, without a 
   // Each word of a command, and the ones between quotation marks as one.
   const commands = [...page.matchAll(/^((?:[A-Z_]+=\S+ )*)node (?:\.\.\/)?node_modules\/zenon-x402-poc\/examples\/(\S+) (.*)$/gm)].map(([, env, name, args]) => ({
     name, env: Object.fromEntries(env.trim().split(' ').filter(Boolean).map(pair => pair.split('='))),
-    args: [...args.matchAll(/"([^"]+)"|(\S+)/g)].map(([, quoted, word]) => (quoted ?? word).replace(':5000', `:${own}`).replace('8402', PORT)),
+    args: [...args.matchAll(/"([^"]+)"|(\S+)/g)].map(([, quoted, word]) => (quoted ?? word).replace(':5001', `:${own}`).replace('8402', PORT)),
   }));
   assert.deepEqual(commands.map(({ name }) => name), ['practice-network.mjs', 'selling-proxy.mjs', 'official-client.mjs', 'settings.mjs', 'selling-proxy.mjs']);
   const [network, proxy, buyer, , behindAnother] = commands, sell = ({ args }, env) => start('selling-proxy.mjs', args, env, folder);
@@ -175,7 +175,7 @@ test('a service in another language sells with the lines of the page, without a 
   assert.equal(await buy(`${origin}/report`), `Resource: The report for ${payer}`);
   // Without the address that buyers use, it says what is missing.
   assert.match(await sell(behindAnother, { ...env, SHOP_ORIGIN: '', TLS_CERT_FILE: '' }).failure(), /^Stopped: SHOP_ORIGIN has to be the address that buyers use, for example https:\/\/shop\.example$/m);
-  assert.match(await sell({ args: ['5000'] }, env).failure(), /^Stopped: Usage: /m);
+  assert.match(await sell({ args: ['5001'] }, env).failure(), /^Stopped: Usage: /m);
 });
 
 /** The last part of a page, for people without coins. */
