@@ -85,11 +85,12 @@ async function play(t, buyerOf, hasPrices) {
     const programs = Array.from({ length: pick([1, 1, 2]) }, start), startsAgain = roll() < 0.3;
     const costOfAll = new Map();
     // After a mistake, the other questions end too.
-    let number = 0, changes = 0, isOver = false;
+    let number = 0, changes = 0, refusals = 0, isOver = false;
     async function ask(url) {
-      let program = pick(programs), known = changes;
+      let program = pick(programs);
       for (let tries = 0; !isOver; tries += 1) {
         assert(tries < 200, `${where}: no answer to ${url}`);
+        const before = changes;
         let status, text;
         try {
           const reply = await program(url);
@@ -97,9 +98,10 @@ async function play(t, buyerOf, hasPrices) {
           text = await reply.text();
         } catch (error) { text = error.message; }
         if (status === 200) return assert.equal(text, `answer to ${url}`, where);
-        // If the shop changes its mind after it has the money, the buyer does not pay once more for the same request. The next one does.
-        if ([401, 402].includes(status) && changes > known) {
-          known = changes;
+        if (hasPrices && [401, 402].includes(status)) {
+          // The shop can change its mind while this request runs. Or a request buys a credit, and only then hears that this address has a price by now. It does
+          // not pay twice, so the next one has to.
+          if (changes === before) refusals += 1;
           continue;
         }
         // The shop is honest, so a buyer never hears that a credit is no good.
@@ -133,6 +135,8 @@ async function play(t, buyerOf, hasPrices) {
     counts.payments += opened.size;
     assert.equal(chain.sold(), opened.size + single.size, `${where}: a payment has bought nothing`);
     if (hasPrices) counts.single += single.size;
+    // Each credit was bought by one request, so it can keep only that one from paying.
+    assert(refusals <= opened.size, `${where}: ${refusals} requests without an answer after ${opened.size} credits`);
     // Nobody pays twice for a question. What was paid for by itself needs no credit.
     assert.equal(new Set(single.values()).size, single.size, `${where}: two payments for one question`);
     const charged = [...costOfAll].filter(([url]) => ![...single.values()].includes(url)).reduce((sum, [, cost]) => sum + cost, 0);
