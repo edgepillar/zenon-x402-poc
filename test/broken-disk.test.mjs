@@ -27,6 +27,9 @@ test('no purchase costs more than one payment while the disks break, and all end
   const lab = await createLab(t), { directory, node } = lab, PORT = String(await freePort()), home = join(directory, 'home'), folder = join(home, '.runtime', 'payments');
   const project = createProject(directory, [join(ROOT, 'node_modules', '@x402')]), [shop, buyer] = ['shop.mjs', 'buyer.mjs'].map(name => join(project, name)), rate = join(directory, 'rate');
   node.setBalance(1_000_000n);
+  // The time of this network usually goes on when somebody asks for a payment. A shop with a broken disk does not ask, and on the real network it goes on anyway.
+  const clock = setInterval(() => node.advance(1), 1_000);
+  t.after(() => clearInterval(clock));
   writeFileSync(shop, `${BREAK}await import('${SOURCE}examples/official-server.mjs');`);
   writeFileSync(buyer, BUYER);
   writeFileSync(rate, '0');
