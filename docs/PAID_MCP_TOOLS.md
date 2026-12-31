@@ -56,6 +56,8 @@ await server.connect(new StdioServerTransport());
 [The facilitator](OFFICIAL_X402_SERVER.md#the-facilitator) inside of this program checks the
 payments and sends them to the network.
 
+Do not give a paid tool an `outputSchema`. The official client compares each reply with it, also the offer, and then refuses to pay.
+
 ## Buy it as an agent
 
 Save this as `agent.mjs` next to the other file. It starts the server and calls the tool.
@@ -423,9 +425,164 @@ An agent of your own needs only the part with `StreamableHTTPClientTransport`.
 - **Your server.** Keep `.runtime` as [the page about servers](SHOP_ON_A_SERVER.md#what-to-keep) says. Without it, your
   buyers lose the calls that they have paid for.
 
+## Sell the tools of a server that exists already
+
+You have an MCP server and want ZNN for its tools. It can be in any language, and you do not have to change it. This one in Python stands for yours. It needs
+`pip install mcp`:
+
+```python
+from mcp.server import MCPServer
+
+server = MCPServer('reports')
+
+
+@server.tool()
+def report(about: str) -> str:
+    """Writes a report."""
+    return f'All about {about}'
+
+
+server.run(transport='streamable-http', port=8000)
+```
+
+The next program stands in front of it: it shows the tools that have a price, takes the payment for a call, and then asks your server. It needs one more package:
+
+```sh
+npm install express
+```
+
+Save this as `tool-shop.mjs`. Write your own address into `ADDRESS`, the one that receives the money into `payTo`, and your tools with their prices into `PRICES`:
+
+```js
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { createPaymentWrapper, x402ResourceServer } from '@x402/mcp';
+import express from 'express';
+import { ExactZenonServerScheme, paymentIdOf } from 'zenon-x402-poc/exact/server';
+import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
+import { PaidReplies, acceptOldPrices, acceptUsedPayments, forgetOldReplies } from 'zenon-x402-poc/paid-replies';
+
+const ADDRESS = 'https://shop.example/mcp';
+// The price of each tool, in atomic units: 100000 is 0.001 ZNN. A tool for 0 is free, and nobody sees a tool that is not here.
+const PRICES = { report: 100_000 };
+
+// The address of your server, or the command that starts it.
+const [command, ...args] = process.argv.slice(2);
+const isFarAway = /^https?:/.test(command), WAIT = { timeout: 120_000 };
+async function open() {
+  const client = new Client({ name: 'tool-shop', version: '1.0.0' });
+  await client.connect(isFarAway ? new StreamableHTTPClientTransport(new URL(command)) : new StdioClientTransport({ command, args }));
+  return client;
+}
+let connection = open();
+/** The connection to your server. If that has ended or started again meanwhile, this opens another one. */
+async function connect() {
+  const known = connection, client = await known.catch(() => null);
+  try {
+    await client.ping(WAIT);
+    return client;
+  } catch (error) {
+    // It is there and busy.
+    if (error.code === ErrorCode.RequestTimeout) throw error;
+    if (connection === known) {
+      connection = open();
+      client?.close();
+    }
+    return connection;
+  }
+}
+const call = async (name, input) => (await connect()).callTool({ name, arguments: input }, undefined, WAIT);
+
+const payments = new x402ResourceServer(acceptUsedPayments(createZenonFacilitator()))
+  .register('zenon:testnet', new ExactZenonServerScheme());
+await payments.initialize();
+// The same payment gets the same reply, in case the first one gets lost, also after a new price.
+const replies = new PaidReplies('.runtime/replies.sqlite');
+acceptOldPrices(payments, replies);
+forgetOldReplies(30 * 24, { replies });
+
+const tools = new Map();
+for (const [name, amount] of Object.entries(PRICES)) {
+  if (amount === 0) {
+    tools.set(name, input => call(name, input));
+    continue;
+  }
+  const accepts = await payments.buildPaymentRequirements({
+    scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60,
+    price: { amount: String(amount), asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
+  });
+  // A payment is good for this tool of this server only.
+  const paid = createPaymentWrapper(payments, { accepts, resource: { url: `${ADDRESS}/${name}` } });
+  tools.set(name, paid(async (input, { meta }) => {
+    const { status, body } = await replies.serve(paymentIdOf(meta['x402/payment']), async () => {
+      const result = await call(name, input);
+      // The shop does not keep the reply of a tool that has failed, so the same payment is good for another try.
+      return { status: result.isError ? 500 : 200, body: JSON.stringify(result) };
+    }, JSON.stringify(input));
+    return [200, 500].includes(status) ? JSON.parse(body) : { content: [{ type: 'text', text: body.toString() }], isError: true };
+  }));
+}
+
+function createServer() {
+  const server = new Server({ name: 'tool-shop', version: '1.0.0' }, { capabilities: { tools: {} } });
+  server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => {
+    const { tools: all, ...page } = await (await connect()).listTools(params);
+    // A client compares each reply with the schema of the output. An offer never fits, so it would refuse to pay.
+    const priced = all.filter(({ name }) => PRICES[name] > 0).map(({ outputSchema, ...tool }) => ({
+      ...tool, description: `${tool.description ?? ''} Costs ${PRICES[tool.name] / 1e8} ZNN.`.trim(),
+    }));
+    return { ...page, tools: [...priced, ...all.filter(({ name }) => PRICES[name] === 0)] };
+  });
+  server.setRequestHandler(CallToolRequestSchema, async ({ params: { name, arguments: input = {} } }, extra) => {
+    if (!tools.has(name)) throw new McpError(ErrorCode.InvalidParams, `There is no tool ${name}`);
+    // Nobody pays while your server is away.
+    await connect().catch(error => {
+      console.error(error);
+      throw new Error('The server of this tool is away. Nothing was paid');
+    });
+    return tools.get(name)(input, extra);
+  });
+  return server;
+}
+
+const app = express();
+// Every request stands alone, so this program can stop and start again at any time.
+app.post('/mcp', express.json(), async (request, response) => {
+  const server = createServer(), transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  response.once('close', () => server.close());
+  await server.connect(transport);
+  await transport.handleRequest(request, response, request.body);
+});
+app.all('/mcp', (request, response) => response.sendStatus(405));
+app.listen(3000, '127.0.0.1', () => console.log('Selling'));
+```
+
+Behind it stands the address of your server, or the command that starts it:
+
+```sh
+node --env-file=network.env tool-shop.mjs http://127.0.0.1:8000/mcp
+```
+
+```sh
+node --env-file=network.env tool-shop.mjs python3 server.py
+```
+
+It needs HTTPS in front of it, like [the shop above](#sell-it-from-your-server), and agents buy there in the same way.
+
+On 31 December 2026, it sold the tools of five servers on a synthetic network, without a change of any of them: two with the official Python package, in the versions 2.4 and 1.30, one with `fastmcp` 4.2, one
+in Python that it started by its command, and `@modelcontextprotocol/server-everything`, which somebody else has written.
+
+- **Your server** must not be open to the internet, or people ask it without paying. It never sees a payment, because that contains a secret.
+- **Only tools.** Resources, prompts, reports about the progress and questions back to the agent do not go through.
+- **Your server is away.** Then nobody can pay. This program asks it before each call, and connects again after a new start. If your server ends during a call, the agent has paid and gets the error. Its next call uses the same payment.
+
 ## What the test shows
 
-The [test](../test/official-packages.test.mjs) runs the six programs as they stand, on a
+The [test](../test/official-packages.test.mjs) runs the seven programs in JavaScript as they stand, on a
 synthetic node. An ordinary MCP client buys through the proxy, and a call above the limit of
 the day is refused. It uses the versions 2.35.0 and 2.23.0 of the official packages. A real
 payment is not part of it. [Another page](X402_SUPPORT.md) lists the payments on the public testnet.

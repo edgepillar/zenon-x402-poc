@@ -1011,3 +1011,7 @@ the least possible. On the way, buyers sometimes only read "fetch failed". A con
 
 **An agent that comes back at the wrong moment.** A [buying agent](PAID_AGENTS.md) that starts again after its payment shows the same payment once more. If the seller finished the work just then, the agent stopped with an error, and got the report only
 at its next start. It now takes the report at once.
+
+**Sell the tools of an MCP server that exists already.** Until now, a paid tool had to be written anew in JavaScript. [One program](PAID_MCP_TOOLS.md#sell-the-tools-of-a-server-that-exists-already) now stands in front of a server in any language, and
+sold the tools of four servers in Python and one of somebody else without a change. A tool with a schema for its output could not be sold before: the official client took the offer for a broken reply. The libraries for Python add
+such a schema by themselves.
