@@ -652,8 +652,10 @@ test('the wallet of an agent can be locked into its folder', { ...options, skip:
   // This shop asks for a credit. The agent only knows the address of the report, and the second one needs no payment.
   const other = String(await freePort());
   await project.start('node_modules/zenon-x402-poc/examples/credits-server.mjs', { ...project.server, PORT: other }).ready('Selling ');
-  for (const about of ['one', 'two']) assert.match(await call('fetch_and_pay', { url: `https://127.0.0.1:${other}/report?about=${about}` }), new RegExp(`^Status 200\n\n\\{"about":"${about}"`));
-  assert.equal(project.node.published.length, 2);
+  const ask = about => call('fetch_and_pay', { url: `https://127.0.0.1:${other}/report?about=${about}` }), first = await ask('one'), { published } = project.node;
+  assert.equal(first.startsWith(`Status 200\nPaid for many requests at once with the transaction ${published[1].hash}\n\n{"about":"one"`), true, first);
+  assert.match(await ask('two'), /^Status 200\n\n\{"about":"two"/);
+  assert.equal(published.length, 2);
 });
 
 test('a buyer gets each part of a reply at once', options, async t => {

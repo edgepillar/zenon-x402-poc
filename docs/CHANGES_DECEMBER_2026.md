@@ -1029,3 +1029,6 @@ shops gave what they sell today. They now remember what each price has bought.
 
 **An expensive tool uses more of a credit.** In the [program in front of an MCP server](PAID_MCP_TOOLS.md#sell-the-tools-of-a-server-that-exists-already), each tool used one call of a credit. So somebody with a credit got the most expensive tool for the
 price of the cheapest one. Now a tool uses as many calls as its price says, and a free one uses none.
+
+**The wallet of an agent says when it buys a credit.** The [tool of this wallet](AGENT_WALLET.md) named the transaction of each payment for a single request. If it bought a [credit](CREDITS.md) for many, it said nothing, and only the list of purchases showed the payment. Now
+it names that transaction too.
