@@ -8,7 +8,7 @@
 // there. Remove the folder to begin anew. With the port of your shop behind it, the command also adds the
 // HTTPS that a payment needs. `PRACTICE_MOMENTUM_SECONDS=10` makes the network as slow as the real one.
 // See docs/PRACTICE_NETWORK.md.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { envInt } from '../src/env.js';
@@ -46,12 +46,13 @@ function save() {
 
 if (isNew) {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const settings = { ...network.settings, ZENON_AMOUNT: '100000', TLS_CERT_FILE: 'tls-cert.pem', TLS_KEY_FILE: 'tls-key.pem' };
+  const settings = { ...network.settings, ZENON_AMOUNT: '100000', TLS_CERT_FILE: 'tls-cert.pem', TLS_KEY_FILE: 'tls-key.pem', NODE_EXTRA_CA_CERTS: 'tls-cert.pem' };
   const lines = Object.entries(settings).map(([name, value]) => `${name}="${value}"\n`);
   writeFileSync(file('.env'), `# A network for practice, only on this computer. Its coins exist nowhere else.\n${lines.join('')}`, { mode: 0o600, flag: 'wx' });
   writeFileSync(file('tls-key.pem'), network.tls.key, { mode: 0o600 });
   writeFileSync(file('tls-cert.pem'), network.tls.cert);
-}
+// A folder from 2026 does not have this line yet.
+} else if (existsSync(file('.env')) && !readFileSync(file('.env'), 'utf8').includes('NODE_EXTRA_CA_CERTS')) appendFileSync(file('.env'), 'NODE_EXTRA_CA_CERTS="tls-cert.pem"\n');
 save();
 const tls = { cert: readFileSync(file('tls-cert.pem')), key: readFileSync(file('tls-key.pem')) };
 const front = shopPort === undefined ? null : await startLocalHttps(tls, Number(shopPort), envInt('PRACTICE_HTTPS_PORT', 8443));

@@ -33,7 +33,7 @@ node ../examples/credits-server.mjs
 ```
 
 ```sh
-NODE_EXTRA_CA_CERTS=tls-cert.pem node ../examples/credits-client.mjs https://127.0.0.1:8402/credits "https://127.0.0.1:8402/report?about=zenon" 100000
+node ../examples/credits-client.mjs https://127.0.0.1:8402/credits "https://127.0.0.1:8402/report?about=zenon" 100000
 ```
 
 If you have a service already, the [selling proxy](SELL_A_SERVICE.md#one-payment-for-many-requests) sells credits for it, and you write no program.

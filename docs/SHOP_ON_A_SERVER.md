@@ -314,7 +314,7 @@ Until then the shop runs, but no payment succeeds.
 ## A new version of this package
 
 `npm install` alone keeps the version from GitHub that you have. This brings the newest one, in the folder on your own computer.
-[The notes](CHANGES_DECEMBER_2026.md) say what has changed:
+[The notes](CHANGES_JANUARY_2027.md) say what has changed:
 
 ```sh
 npm update --allow-git=root zenon-x402-poc

@@ -92,7 +92,7 @@ And this buys the report in a third one. The number is the most that it may pay:
 
 ```sh
 cd practice
-NODE_EXTRA_CA_CERTS=tls-cert.pem node ../node_modules/zenon-x402-poc/examples/official-client.mjs https://127.0.0.1:8443/report 100000
+node ../node_modules/zenon-x402-poc/examples/official-client.mjs https://127.0.0.1:8443/report 100000
 ```
 
 ### Next to USDC
