@@ -1035,3 +1035,6 @@ it names that transaction too.
 
 **A shop says what it sells.** Whoever only knew the address of a shop got 404 there, and could not find out what it sells. The [selling proxy](SELL_A_SERVICE.md#what-you-sell) now makes a list of its goods and prices, in words at `/llms.txt` and for programs at
 `/openapi.json`. An independent program has checked that this is valid OpenAPI 3.1.
+
+**Killed tool shops lose no call.** A new test kills the [program in front of an MCP server](PAID_MCP_TOOLS.md#sell-the-tools-of-a-server-that-exists-already), that server and the proxy of a buyer at any moment. In a long game with 180 kills, all 440 calls got their
+answers, and 112 payments bought them, where 111 were the least possible. Once, a buyer with a credit read that a payment is needed, because the server came back between two questions of the shop. Now the buyer hears that the server is away.
