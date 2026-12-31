@@ -359,6 +359,12 @@ bind its reply to both.
   refuse an offer for another address or tool than the one it asked for. Otherwise a server
   could pass on the offer of another one and use the payment there. An offer may leave out the
   query of an address.
+- **Another request at the same address.** A payment names the resource and the offer, but not the method,
+  the body or a header of the request. The price can depend on all of them. While a server compares each payment
+  with its offers for the current request, a cheap payment buys nothing expensive. A server that also takes a
+  payment for an offer that it does not make any more, for example after a new price, MUST make sure that it was for the
+  same method, and MUST NOT do so if anything else than the resource can change the price. Otherwise a client pays for a cheap request
+  whose handler fails, and then uses the same payment for an expensive one at the same address.
 - **Copied payments.** Everybody can read the block on the network, and the offer is
   public. Without a secret, a stranger could rebuild the payment and collect the goods
   while the client still waits for the momentum. The salt is this secret. It also hides
