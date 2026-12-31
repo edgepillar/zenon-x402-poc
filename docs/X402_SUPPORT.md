@@ -30,6 +30,7 @@ worked on the network before, [three days earlier](evidence/public-testnet-2026-
 | Paid tasks between agents over A2A | [Yes](PAID_AGENTS.md) | Test, [paid](evidence/public-testnet-2026-12-26.json#L676) |
 | Replies that come in parts, such as the text of an AI model | [Yes](OFFICIAL_X402_SERVER.md#replies-in-parts) | Test |
 | Prices that depend on the request or follow a rate | Yes, in [JavaScript](OFFICIAL_X402_SERVER.md#changing-prices), [Python](PYTHON_X402_SERVER.md#changing-prices) and [Go](GO_X402_SERVER.md#changing-prices) | Test |
+| Many requests for one payment | Not a part of x402. [Credits](CREDITS.md) work for [services](SELL_A_SERVICE.md#one-payment-for-many-requests) and [buyers](CREDITS.md#for-any-shop) in any language | Test, paid ([in JavaScript](evidence/public-testnet-2026-12-26.json#L731)) |
 | Payments of one wallet at the same time | [Yes](OFFICIAL_X402_CLIENT.md#pay-at-the-same-time), with several accounts | Test |
 | Payments for an earlier price | [Yes](OFFICIAL_X402_SERVER.md#changing-prices), if the shop has sent them to the network before | Test |
 | A check of a shop or an MCP tool | Not a part of x402. [One command](OFFICIAL_X402_SERVER.md#check-your-shop) needs no coins | Test |

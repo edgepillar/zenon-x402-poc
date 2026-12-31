@@ -996,3 +996,6 @@ new one any more if a shop has gone back to a price for each request.
 
 **Two commands understand credits.** For an address that needs a [credit](CREDITS.md), `check-shop.mjs` said that the shop does not ask for a payment, as if that were a fault. It now looks at the place where the shop sells them.
 `official-client.mjs` names this place and the command that buys there.
+
+**The trial with coins has one more way.** Way 21 of `scripts/try-public-testnet.mjs` lets a program in Python get three reports for one payment, from a service in Python that knows nothing about payments. So far, it has run on a
+synthetic network only.

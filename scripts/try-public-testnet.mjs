@@ -417,16 +417,31 @@ try {
     assert.deepEqual([notice, same], ['This payment went back already. Nothing was sent', link]);
     return [transaction, link.slice(EXPLORER.length)];
   }, undefined, [[buyer, seller], [seller, buyer]]);
-  await attempt('A service that knows nothing about payments sells through a proxy', 'SELL_A_SERVICE.md', async () => {
-    const python = ['python3', 'python'].find(name => spawnSync(name, ['--version']).status === 0);
-    if (python === undefined) return 'Python is not installed';
+  const python3 = ['python3', 'python'].find(name => spawnSync(name, ['--version']).status === 0);
+  /** Sells the service of the page, which knows nothing about payments, and returns the address of the shop. */
+  const startService = async (...sold) => {
     const port = await freePort(), PORT = String(await freePort()), [service] = programsOf('SELL_A_SERVICE.md', [['5001', String(port)]], 'python');
     write('service.py', service);
-    await untilOpen(port, launch(python, ['service.py']));
-    await start('examples/selling-proxy.mjs', [`http://127.0.0.1:${port}`, 'GET /report=0.001 The report of today'], { PORT, ...TLS, ZENON_PAY_TO: seller.address }).ready('Selling ');
-    write('buyer.mjs', programsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/', `https://127.0.0.1:${PORT}/`]])[0], SHOW);
+    await untilOpen(port, launch(python3, ['service.py']));
+    await start('examples/selling-proxy.mjs', [`http://127.0.0.1:${port}`, ...sold], { PORT, ...TLS, ZENON_PAY_TO: seller.address }).ready('Selling ');
+    return `https://127.0.0.1:${PORT}/`;
+  };
+  await attempt('A service that knows nothing about payments sells through a proxy', 'SELL_A_SERVICE.md', async () => {
+    if (python3 === undefined) return 'Python is not installed';
+    write('buyer.mjs', programsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/', await startService('GET /report=0.001 The report of today')]])[0], SHOW);
     // The service has seen who has paid.
     assert.equal((await start(inProject('buyer.mjs'), [], WALLET).output()).find(line => line.startsWith('200 ')), `200 The report for ${buyer.address}`);
+  });
+  await attempt('A Python program gets three reports of such a service for one payment', 'SELL_A_SERVICE.md', async () => {
+    if (python3 === undefined) return 'Python is not installed';
+    const [program] = programsOf('OFFICIAL_X402_CLIENT.md', [['https://seller.example/', await startService('3 requests=0.001', 'GET /report=credit')]], 'python');
+    await start('examples/paying-proxy.mjs', [PRICE, PRICE], { ...WALLET, PAYING_PROXY_PORT: String(await freePort()) }).ready('Paying at ');
+    for (let left = 3; left > 0; left -= 1) {
+      const child = spawn(python3, ['-c', program], { cwd: project, stdio: ['ignore', 'pipe', 'inherit'] });
+      ends.push(() => child.kill('SIGKILL'));
+      assert.equal(Buffer.concat(await child.stdout.toArray()).toString().trim(), `The report for ${buyer.address}`);
+    }
+    assert.equal(readPurchases(inProject('.runtime/payments')).length, 1);
   });
 } catch (error) {
   record.stopped = { at: new Date().toISOString(), error: reasonOf(error), ...codesOf(error) };
