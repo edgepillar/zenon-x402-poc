@@ -20,7 +20,7 @@ import { X402Credits, authorizeCreditRequest, creditKey } from '../src/x402-cred
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
-import { asset, createLab, mnemonic } from '../test-support/command-lab.mjs';
+import { asset, createLab, isBun, isDeno, mnemonic } from '../test-support/command-lab.mjs';
 import { PAYEE, freePort } from '../test-support/workspace.mjs';
 
 const { ZNN } = COINS, options = { timeout: 120_000 };
@@ -170,7 +170,8 @@ test('a failure of the service costs no second payment, and the seller sees it',
     assert.equal((await again()).status, 200);
     assert.deepEqual([(await shop.undelivered()).length, shop.paid()], [0, count += 1], path);
   }
-  assert.equal(asked.length, 2 * count);
+  // Bun and Deno ask once more by themselves if a connection ends without an answer.
+  assert.equal(asked.length - (isBun || isDeno ? 1 : 0), 2 * count);
 });
 
 test('a payment whose work failed is no way to another method or another content', options, async t => {
