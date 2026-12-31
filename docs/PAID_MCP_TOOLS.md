@@ -445,30 +445,35 @@ def report(about: str) -> str:
 server.run(transport='streamable-http', port=8000)
 ```
 
-The next program stands in front of it: it shows the tools that have a price, takes the payment for a call, and then asks your server. It needs one more package:
+The next program stands in front of it: it shows the tools that have a price, takes the payment for a call, and then asks your server. It also sells [many calls for one payment](#many-calls-for-one-payment). It needs two more packages:
 
 ```sh
-npm install express
+npm install express @x402/express@2.35.0
 ```
 
-Save this as `tool-shop.mjs`. Write your own address into `ADDRESS`, the one that receives the money into `payTo`, and your tools with their prices into `PRICES`:
+Save this as `tool-shop.mjs`. Write your own address into `SHOP`, the one that receives the money into `PAY_TO`, and your tools with their prices into `PRICES`:
 
 ```js
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { decodePaymentSignatureHeader } from '@x402/core/http';
+import { paymentMiddleware } from '@x402/express';
 import { createPaymentWrapper, x402ResourceServer } from '@x402/mcp';
 import express from 'express';
+import { X402Credits } from 'zenon-x402-poc/credits';
 import { ExactZenonServerScheme, paymentIdOf } from 'zenon-x402-poc/exact/server';
 import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
 import { PaidReplies, acceptOldPrices, acceptUsedPayments, forgetOldReplies } from 'zenon-x402-poc/paid-replies';
 
-const ADDRESS = 'https://shop.example/mcp';
+const SHOP = 'https://shop.example', ADDRESS = `${SHOP}/mcp`, PAY_TO = 'z1...';
 // The price of each tool, in atomic units: 100000 is 0.001 ZNN. A tool for 0 is free, and nobody sees a tool that is not here.
 const PRICES = { report: 100_000 };
+// What one payment for many calls costs. They are good for all of these tools.
+const CREDIT = { calls: 100, amount: 5_000_000 };
 
 // The address of your server, or the command that starts it.
 const [command, ...args] = process.argv.slice(2);
@@ -501,9 +506,13 @@ const payments = new x402ResourceServer(acceptUsedPayments(createZenonFacilitato
   .register('zenon:testnet', new ExactZenonServerScheme());
 await payments.initialize();
 // The same payment gets the same reply, in case the first one gets lost, also after a new price.
-const replies = new PaidReplies('.runtime/replies.sqlite');
+const replies = new PaidReplies('.runtime/replies.sqlite'), credits = new X402Credits('.runtime/credits.sqlite');
 acceptOldPrices(payments, replies);
-forgetOldReplies(30 * 24, { replies });
+forgetOldReplies(30 * 24, { replies, credits });
+const priceOf = amount => ({
+  scheme: 'exact', network: 'zenon:testnet', payTo: PAY_TO, maxTimeoutSeconds: 60,
+  price: { amount: String(amount), asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
+});
 
 const tools = new Map();
 for (const [name, amount] of Object.entries(PRICES)) {
@@ -511,10 +520,7 @@ for (const [name, amount] of Object.entries(PRICES)) {
     tools.set(name, input => call(name, input));
     continue;
   }
-  const accepts = await payments.buildPaymentRequirements({
-    scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60,
-    price: { amount: String(amount), asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
-  });
+  const accepts = await payments.buildPaymentRequirements(priceOf(amount));
   // A payment is good for this tool of this server only.
   const paid = createPaymentWrapper(payments, { accepts, resource: { url: `${ADDRESS}/${name}` } });
   tools.set(name, paid(async (input, { meta }) => {
@@ -527,7 +533,8 @@ for (const [name, amount] of Object.entries(PRICES)) {
   }));
 }
 
-function createServer() {
+/** `isPaid` is true only for the one call that a credit has paid for. */
+function createServer(isPaid) {
   const server = new Server({ name: 'tool-shop', version: '1.0.0' }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, async ({ params }) => {
     const { tools: all, ...page } = await (await connect()).listTools(params);
@@ -544,18 +551,38 @@ function createServer() {
       console.error(error);
       throw new Error('The server of this tool is away. Nothing was paid');
     });
-    return tools.get(name)(input, extra);
+    return isPaid ? call(name, input) : tools.get(name)(input, extra);
   });
   return server;
 }
 
-const app = express();
-// Every request stands alone, so this program can stop and start again at any time.
-app.post('/mcp', express.json(), async (request, response) => {
-  const server = createServer(), transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
-  response.once('close', () => server.close());
+/** The reply to one message. Every message stands alone, so this program can stop and start again at any time. */
+async function answer({ headers, body }, isPaid) {
+  const server = createServer(isPaid), transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
-  await transport.handleRequest(request, response, request.body);
+  const reply = await transport.handleRequest(new Request(ADDRESS, { method: 'POST', headers }), { parsedBody: JSON.parse(body) });
+  const text = await reply.text();
+  await server.close();
+  return { status: reply.status, type: reply.headers.get('Content-Type') ?? 'text/plain', body: text };
+}
+
+const app = express();
+// Only a proxy on this computer or in its own network may say for which address a buyer has asked.
+app.set('trust proxy', ['loopback', 'uniquelocal']);
+app.post('/credits', (request, response, next) => (X402Credits.isKey(request.query.key) ? next() : response.sendStatus(400)));
+app.use(paymentMiddleware({ 'POST /credits': { accepts: priceOf(CREDIT.amount), description: `${CREDIT.calls} calls` } }, payments));
+app.post('/credits', (request, response) => {
+  const { payload: { transaction } } = decodePaymentSignatureHeader(request.get('PAYMENT-SIGNATURE'));
+  response.json(credits.open({ transaction: transaction.hash, payer: transaction.address, key: request.query.key, requests: CREDIT.calls }));
+});
+app.post('/mcp', express.text({ type: 'application/json' }), async (request, response) => {
+  const { body } = request, authorization = request.get('Authorization');
+  // While your server is away, a call costs nothing of a credit.
+  const isCreditCall = authorization?.startsWith('Credits ') && JSON.parse(body).method === 'tools/call' && await connect().then(() => true, () => false);
+  const { status, type, body: reply } = isCreditCall
+    ? await credits.serve({ authorization, method: 'POST', url: ADDRESS, body }, () => answer(request, true))
+    : await answer(request, false);
+  response.status(status).type(type).send(reply);
 });
 app.all('/mcp', (request, response) => response.sendStatus(405));
 app.listen(3000, '127.0.0.1', () => console.log('Selling'));
@@ -571,13 +598,17 @@ node --env-file=network.env tool-shop.mjs http://127.0.0.1:8000/mcp
 node --env-file=network.env tool-shop.mjs python3 server.py
 ```
 
-It needs HTTPS in front of it, like [the shop above](#sell-it-from-your-server), and agents buy there in the same way.
+It needs HTTPS in front of it, like [the shop above](#sell-it-from-your-server). Agents that pay for each call buy there with [`agent.mjs`](#buy-it-as-an-agent) or
+[`paying-proxy.mjs`](#let-any-mcp-client-pay) and `https://shop.example/mcp`. With [`credit-proxy.mjs`](#many-calls-for-one-payment) and `https://shop.example`, one payment buys 100 calls, and only the first
+one waits for the network. The limit for one payment in that program has to allow this price: `payment: '5000000', day: '10000000'`.
 
 On 31 December 2026, it sold the tools of five servers on a synthetic network, without a change of any of them: two with the official Python package, in the versions 2.4 and 1.30, one with `fastmcp` 4.2, one
-in Python that it started by its command, and `@modelcontextprotocol/server-everything`, which somebody else has written.
+in Python that it started by its command, and `@modelcontextprotocol/server-everything`, which somebody else has written. With a credit, a call after the first one took 0.02 seconds.
 
 - **Your server** must not be open to the internet, or people ask it without paying. It never sees a payment, because that contains a secret.
 - **Only tools.** Resources, prompts, reports about the progress and questions back to the agent do not go through.
+- **What a credit is good for.** Each call with a credit costs one of its calls, whatever the tool costs by itself. That also goes for a tool that is free or that answers with an error, but not for a call
+  while your server is away.
 - **Your server is away.** Then nobody can pay. This program asks it before each call, and connects again after a new start. If your server ends during a call, the agent has paid and gets the error. Its next call uses the same payment.
 
 ## What the test shows
