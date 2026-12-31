@@ -36,6 +36,8 @@ node ../examples/credits-server.mjs
 NODE_EXTRA_CA_CERTS=tls-cert.pem node ../examples/credits-client.mjs https://127.0.0.1:8402/credits "https://127.0.0.1:8402/report?about=zenon" 100000
 ```
 
+If you have a service already, the [selling proxy](SELL_A_SERVICE.md#one-payment-for-many-requests) sells credits for it, and you write no program.
+
 `.runtime/credit.json` contains the private key of the credit. Whoever has it can use the
 remaining requests, but it cannot touch the wallet.
 
@@ -103,6 +105,8 @@ Other programs can sign their requests with `createCreditFetch({ privateKey, cre
 [example](../examples/credits-server.mjs) shows the complete code. Five things matter:
 
 - Check the key with `X402Credits.isKey` before you ask for the payment.
+- To learn who asks, give `credits.open` the address of the buyer as `payer`. The handler of `credits.serve` then gets
+  `{ transaction, payer }`, the payment for this credit and who has made it.
 - Wrap the facilitator client in [`acceptUsedPayments`](../src/x402-paid-replies.js), but
   only for the address of the credits. Then a buyer whose purchase got no reply can send
   the same payment again. With `acceptOldPrices(server, credits)`, that also works after you have changed the price. Such a payment gets a

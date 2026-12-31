@@ -33,24 +33,28 @@ export function createCreditFetch(credit: { privateKey: KeyObject; credit: strin
 export function creditKey(privateKey: KeyObject): string;
 
 /** Credits: one payment for many signed requests, in a SQLite file. */
+/** The payment that has bought a credit. `payer` is missing if `open` did not have it. */
+export interface CreditOwner { transaction: string; payer?: string }
+
 export class X402Credits {
   constructor(path: string);
   /** For `acceptOldPrices`. */
   readonly sent: SentPayments;
   static isKey(key: unknown): key is string;
-  open(credit: { transaction: string; key: string; requests: number }): CreditState;
+  /** With `payer`, the `handler` of `serve` learns who has paid. */
+  open(credit: { transaction: string; key: string; requests: number; payer?: string }): CreditState;
   /** Whether a payment has opened its credit. */
   has(transaction: string): boolean;
   /** Ends the credit of a payment that goes back to its buyer. Do it before the money goes. Returns how many requests were left. */
   cancel(transaction: string): number;
   serve(
     request: { authorization: string | undefined; method: string; url: string; body?: string | Uint8Array },
-    handler: () => Promise<HandlerReply>,
+    handler: (credit: CreditOwner) => Promise<HandlerReply>,
   ): Promise<KeptReply>;
   /** In parts for the first request, and for the same one until the reply is complete. After that, it is a whole one. */
   serve(
     request: { authorization: string | undefined; method: string; url: string; body?: string | Uint8Array },
-    handler: () => Promise<HandlerParts>,
+    handler: (credit: CreditOwner) => Promise<HandlerParts>,
   ): Promise<KeptReply | KeptParts>;
   /** Forgets the replies of used-up credits to requests before this time in milliseconds. */
   forgetReplies(before: number): number;

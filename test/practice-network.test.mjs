@@ -155,18 +155,26 @@ test('a service in another language sells with the lines of the page, without a 
   // Each word of a command, and the ones between quotation marks as one.
   const commands = [...page.matchAll(/^((?:[A-Z_]+=\S+ )*)node (?:\.\.\/)?node_modules\/zenon-x402-poc\/examples\/(\S+) (.*)$/gm)].map(([, env, name, args]) => ({
     name, env: Object.fromEntries(env.trim().split(' ').filter(Boolean).map(pair => pair.split('='))),
-    args: [...args.matchAll(/"([^"]+)"|(\S+)/g)].map(([, quoted, word]) => (quoted ?? word).replace(':5001', `:${own}`).replace('8402', PORT)),
+    args: [...args.matchAll(/"([^"]+)"|(\S+)/g)].map(([, quoted, word]) => (quoted ?? word).replace(':5001', `:${own}`).replaceAll('8402', PORT)),
   }));
-  assert.deepEqual(commands.map(({ name }) => name), ['practice-network.mjs', 'selling-proxy.mjs', 'official-client.mjs', 'settings.mjs', 'selling-proxy.mjs']);
-  const [network, proxy, buyer, , behindAnother] = commands, sell = ({ args }, env) => start('selling-proxy.mjs', args, env, folder);
+  assert.deepEqual(commands.map(({ name }) => name), ['practice-network.mjs', 'selling-proxy.mjs', 'official-client.mjs', 'selling-proxy.mjs', 'credits-client.mjs', 'settings.mjs', 'selling-proxy.mjs']);
+  const [network, proxy, buyer, credits, creditBuyer, , behindAnother] = commands, sell = ({ args }, env) => start('selling-proxy.mjs', args, env, folder);
   await start(network.name, [...network.args, plain], { PRACTICE_NETWORK_PORT, PRACTICE_HTTPS_PORT }).ready('A network for practice runs');
-  await sell(proxy, { PORT }).ready('Selling GET ');
+  const shop = sell(proxy, { PORT });
+  await shop.ready('Selling GET ');
   const buy = async address => (await start(buyer.name, [address ?? buyer.args[0], buyer.args[1]], buyer.env, folder).output()).find(line => line.startsWith('Resource: '));
   const [, payer] = /^Address: (z1\w+)$/m.exec((await start('wallet.mjs', [], {}, folder).output()).join('\n'));
   assert.equal(await buy(), `Resource: The report for ${payer}`);
   const trust = { NODE_EXTRA_CA_CERTS: 'tls-cert.pem' }, [price] = await start('check-shop.mjs', [buyer.args[0]], trust, folder).output();
   assert.match(price, /^Price: 0\.001 ZNN, paid to z1\w{38}$/);
   assert.match((await start('sales.mjs', [], {}, folder).output()).at(-1), /^Sum: 0\.001 ZNN from 1 payment of 1 buyer$/);
+
+  // The same address for a credit. The second report needs no payment.
+  await shop.stop();
+  await sell(credits, { PORT }).ready('Selling 100 requests at POST ');
+  for (const _ of [1, 2]) assert.equal((await start(creditBuyer.name, creditBuyer.args, creditBuyer.env, folder).output())[0], `200 The report for ${payer}`);
+  assert.match((await start('sales.mjs', [], {}, folder).output()).at(-1), /^Sum: 0\.051 ZNN from 2 payments of 1 buyer$/);
+  assert.deepEqual(await start('sales.mjs', ['undelivered'], {}, folder).output(), ['No payment without a reply was found']);
 
   // Behind a proxy that adds HTTPS, which is the network here. The program does not listen with HTTPS then.
   const origin = `https://127.0.0.1:${PRACTICE_HTTPS_PORT}`, env = { ...behindAnother.env, PORT: plain, SHOP_ORIGIN: origin };

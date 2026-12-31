@@ -55,6 +55,8 @@ export class X402Credits {
   #request;
   #insertRequest;
   #finishRequest;
+  #payer;
+  #insertPayer;
 
   /** For `acceptOldPrices`. */
   sent;
@@ -69,11 +71,14 @@ export class X402Credits {
         credit TEXT NOT NULL REFERENCES credits, id TEXT NOT NULL, signed TEXT NOT NULL, at INTEGER NOT NULL,
         status INTEGER, type TEXT, body BLOB, PRIMARY KEY (credit, id)
       ) STRICT, WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS payers (credit TEXT PRIMARY KEY, payer TEXT NOT NULL) STRICT, WITHOUT ROWID;
     `);
     this.#database = database;
     this.sent = new SentPayments(database, 'SELECT id FROM credits WHERE true');
     this.#credit = database.prepare('SELECT key, granted, used FROM credits WHERE id = ?');
     this.#insertCredit = database.prepare('INSERT INTO credits (id, key, granted) VALUES (?, ?, ?) ON CONFLICT DO NOTHING');
+    this.#payer = database.prepare('SELECT payer FROM payers WHERE credit = ?');
+    this.#insertPayer = database.prepare('INSERT INTO payers (credit, payer) VALUES (?, ?) ON CONFLICT DO NOTHING');
     this.#end = database.prepare('UPDATE credits SET granted = used WHERE id = ?');
     this.#charge = database.prepare('UPDATE credits SET used = used + 1 WHERE id = ? AND used < granted');
     this.#request = database.prepare('SELECT signed, status, type, body FROM requests WHERE credit = ? AND id = ?');
@@ -86,11 +91,14 @@ export class X402Credits {
   /** Check this before the payment. Nobody could use a credit for a malformed key. */
   static isKey(key) { return typeof key === 'string' && KEY.test(key); }
 
-  /** Opens the credit that a settled payment bought. The same payment always gets the same one. */
-  open({ transaction, key, requests }) {
-    this.#insertCredit.run(transaction, key, requests);
-    const { granted, used } = this.#credit.get(transaction);
-    return { credit: transaction, requests: granted, left: granted - used };
+  /** Opens the credit that a settled payment bought. The same payment always gets the same one. With `payer`, the `handler` of `serve` learns who has paid. */
+  open({ transaction, key, requests, payer }) {
+    return inTransaction(this.#database, () => {
+      this.#insertCredit.run(transaction, key, requests);
+      if (payer !== undefined) this.#insertPayer.run(transaction, payer);
+      const { granted, used } = this.#credit.get(transaction);
+      return { credit: transaction, requests: granted, left: granted - used };
+    });
   }
 
   /** Whether a payment has opened its credit. */
@@ -111,7 +119,8 @@ export class X402Credits {
 
   /**
    * Serves one request. `handler` returns `{ status, type, body }` and runs for new requests
-   * only, or again if the first attempt failed. Such a repeated request costs nothing.
+   * only, or again if the first attempt failed. Such a repeated request costs nothing. It gets `{ transaction, payer }` of the
+   * payment for the credit, and `payer` is missing if `open` did not have it.
    *
    * If the `body` comes in parts, so does the reply, and it is kept when it is complete. That goes on if the buyer
    * is gone. Until then, the same request gets all parts from the first one on.
@@ -151,7 +160,7 @@ export class X402Credits {
   }
 
   async #run(credit, request, handler) {
-    const { status = 200, type = TYPE, body } = await handler();
+    const { status = 200, type = TYPE, body } = await handler({ transaction: credit, payer: this.#payer.get(credit)?.payer });
     const keep = whole => status >= 500 || this.#finishRequest.run(status, type, whole, credit, request).changes === 1;
     if (isInParts(body)) return { status, type, body: keepParts(body, keep) };
     const reply = { status, type, body: Buffer.from(body) };
