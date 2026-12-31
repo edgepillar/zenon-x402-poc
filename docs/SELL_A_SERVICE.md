@@ -87,11 +87,11 @@ after that, each request goes through at once.
 ```text
 "100 requests=0.05"
 "GET /report=credit"
-"POST /translate=credit The text in English"
+"POST /translate=5credits The text in English"
 "GET /files/*=0.0005"
 ```
 
-The first line is the price of the credit, and `credit` stands in the place of a price where one request of it is enough. Other addresses can still have a price of
+The first line is the price of the credit, and `credit` stands in the place of a price where one request of it is enough. With `5credits`, a larger one costs five of them at once. Other addresses can still have a price of
 their own. In the practice network above, this sells such credits:
 
 ```sh
@@ -108,7 +108,9 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node ../node_modules/zenon-x402-poc/examples/cr
   [proxy for other languages](OFFICIAL_X402_CLIENT.md#from-other-languages) and [`createFetchWithCredits`](CREDITS.md#for-any-shop) find it by themselves. A client that only
   knows x402 cannot use a credit, so give important addresses a price of their own too, for example `/single/report`.
 - **How many at once.** On a busy laptop, about 250 small requests with a credit went through in a second.
-- **What counts.** Each new request costs one, also if your service answers with a status from 400 on. If it fails with one from 500 on, the same request is
+- **What is left.** If fewer requests are left than an address costs, the buyer has to buy the next credit for it. The rest is still good for smaller requests, but the buyers of this
+  repository do not go back to it. So sell a number of requests that your costs divide, such as 100 with 5 and 10.
+- **What counts.** Each new request costs what you say, also if your service answers with a status from 400 on. If it fails with one from 500 on, the same request is
   good for another try and costs nothing more. An answer that got lost comes again for nothing.
 - **Another price.** You can change the number of requests and the price at any time. Credits that buyers have already stay as they are. A buyer who has paid before and lost the reply gets what that
   price has bought then.
@@ -158,7 +160,7 @@ console.log(choices[0].message.content);
 
 - **Each word at once.** With `stream`, the buyer gets each part as soon as your model has it.
 - **One price for each request.** It is the same for a short answer and for a long one, and the buyer chooses the model and the length. So offer only models that you want to sell, and
-  set limits in the program that runs them.
+  set limits in the program that runs them. With `"POST /v1/chat/completions=10credits" "POST /v1/embeddings=credit"`, an answer costs ten times as much as a small question.
 - **Time.** An answer without `stream` has to be there after five minutes. With it, only the first part has to, and the rest can take longer.
 
 This was tried on 31 December 2026 with Ollama 0.40, its model `smollm2:135m` and the packages of OpenAI for Python and JavaScript, on a synthetic network. With a credit, the first

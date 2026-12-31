@@ -90,7 +90,7 @@ export class X402Credits {
     this.#payer = database.prepare('SELECT payer FROM payers WHERE credit = ?');
     this.#insertPayer = database.prepare('INSERT INTO payers (credit, payer) VALUES (?, ?) ON CONFLICT DO NOTHING');
     this.#end = database.prepare('UPDATE credits SET granted = used WHERE id = ?');
-    this.#charge = database.prepare('UPDATE credits SET used = used + 1 WHERE id = ? AND used < granted');
+    this.#charge = database.prepare('UPDATE credits SET used = used + ?2 WHERE id = ?1 AND used + ?2 <= granted');
     this.#request = database.prepare('SELECT signed, status, type, body FROM requests WHERE credit = ? AND id = ?');
     this.#insertRequest = database.prepare('INSERT INTO requests (credit, id, signed, at) VALUES (?, ?, ?, ?)');
     this.#finishRequest = database.prepare(`
@@ -152,10 +152,12 @@ export class X402Credits {
    * only, or again if the first attempt failed. Such a repeated request costs nothing. It gets `{ transaction, payer }` of the
    * payment for the credit, and `payer` is missing if `open` did not have it.
    *
+   * An expensive request can use `cost` requests of the credit at once. If fewer are left, it gets 402 like a used-up credit, and the rest stays for smaller ones.
+   *
    * If the `body` comes in parts, so does the reply, and it is kept when it is complete. That goes on if the buyer
    * is gone. Until then, the same request gets all parts from the first one on.
    */
-  async serve({ authorization, method, url, body = '' }, handler) {
+  async serve({ authorization, method, url, body = '', cost = 1 }, handler) {
     const [, credit, request, signature] = AUTHORIZATION.exec(authorization) ?? [];
     const account = credit === undefined ? undefined : this.#credit.get(credit);
     // One that ended before it was opened has no key.
@@ -167,7 +169,7 @@ export class X402Credits {
     if (!verify(null, bytes, key, Buffer.from(signature, 'base64url'))) return refuse(401, 'invalid_signature');
 
     const signed = createHash('sha256').update(bytes).digest('hex'), id = `${credit}.${request}`;
-    const known = this.#begin(credit, request, signed);
+    const known = this.#begin(credit, request, signed, cost);
     if (known === null) return refuse(402, 'no_requests_left');
     if (known.signed !== signed) return refuse(409, 'request_id_already_used');
     if (known.status !== null && known.body === null) return refuse(410, 'reply_expired');
@@ -179,10 +181,10 @@ export class X402Credits {
   }
 
   /** Charges a new request. Returns null if the credit is used up. */
-  #begin(credit, request, signed) {
+  #begin(credit, request, signed, cost) {
     return inTransaction(this.#database, () => {
       let known = this.#request.get(credit, request) ?? null;
-      if (known === null && this.#charge.run(credit).changes === 1) {
+      if (known === null && this.#charge.run(credit, cost).changes === 1) {
         this.#insertRequest.run(credit, request, signed, Date.now());
         known = { signed, status: null };
       }

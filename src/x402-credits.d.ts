@@ -42,6 +42,9 @@ export interface CreditOwner { transaction: string; payer?: string }
 /** A credit with requests that its buyer has paid for and not used. `payer` is missing if `open` did not have it. */
 export interface UnusedCredit { transaction: string; requests: number; left: number; payer?: string }
 
+/** A request as it arrived. An expensive one can use `cost` requests of the credit at once, 1 by default. */
+export interface ArrivedRequest { authorization: string | undefined; method: string; url: string; body?: string | Uint8Array; cost?: number }
+
 export class X402Credits {
   constructor(path: string);
   /** For `acceptOldPrices`. */
@@ -60,12 +63,12 @@ export class X402Credits {
   /** Ends the credit of a payment that goes back to its buyer. Do it before the money goes. Returns how many requests were left. */
   cancel(transaction: string): number;
   serve(
-    request: { authorization: string | undefined; method: string; url: string; body?: string | Uint8Array },
+    request: ArrivedRequest,
     handler: (credit: CreditOwner) => Promise<HandlerReply>,
   ): Promise<KeptReply>;
   /** In parts for the first request, and for the same one until the reply is complete. After that, it is a whole one. */
   serve(
-    request: { authorization: string | undefined; method: string; url: string; body?: string | Uint8Array },
+    request: ArrivedRequest,
     handler: (credit: CreditOwner) => Promise<HandlerParts>,
   ): Promise<KeptReply | KeptParts>;
   /** Forgets the replies to requests before this time in milliseconds, or only the `most` oldest of them. Returns how many it has forgotten. */

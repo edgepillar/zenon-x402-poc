@@ -1024,3 +1024,5 @@ a client behind `credit-proxy.mjs` waits only once. A buyer of [credits](CREDITS
 
 **A payment buys what it was for.** A buyer pays for 100 requests, and the reply gets lost. Then the shop takes ten times as much. If the buyer came back, the [selling proxy](SELL_A_SERVICE.md#one-payment-for-many-requests) gave a credit for 10 requests, and our other
 shops gave what they sell today. They now remember what each price has bought.
+
+**Large requests can cost more of a credit.** Each request used one part of a [credit](SELL_A_SERVICE.md#one-payment-for-many-requests), whether it was a small question or the long answer of an AI model. With `"POST /v1/chat/completions=10credits"`, it uses ten at once.
