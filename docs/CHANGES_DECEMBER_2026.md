@@ -1046,3 +1046,6 @@ that never works. Nothing was paid twice. They get the next credit again.
 
 **Many questions at once.** A new game lets buyers of [credits](CREDITS.md) ask an honest shop many questions at the same moment, over a bad connection. In 1,000 rounds with 13,504 questions, each one got its answer and was charged once, and no credit was left behind that was still
 good for something. Before that, the game found two more cases in which a buyer took a used-up credit for one that never works: if the reply that had used it got lost, and if two programs share its file.
+
+**The same game for buyers of any shop.** The buyer that [finds credits by itself](CREDITS.md#for-any-shop) now plays the game with many questions at once too, in a shop that sells single answers and credits and changes its mind about them. It found one fault: if a shop had just
+given an address a price of its own, and another question bought a credit at the same moment, the buyer got the 402 back, although its own question had cost nothing yet. After the repair, 2,500 rounds of both kinds passed.
