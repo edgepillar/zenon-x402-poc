@@ -81,8 +81,8 @@ export function routeOf(routes, method, path) {
 }
 
 /**
- * How many requests a payment buys. After a new price, somebody can come back with a payment of before. That one gets what its money is worth today, so
- * nobody has a large credit for the price of a small one.
+ * How many requests a payment for a price buys that the shop does not remember. It gets what its money is worth today, so nobody has a large
+ * credit for the price of a small one.
  */
 export function requestsFor({ requests, amount }, asset, paid) {
   return paid.asset === asset && paid.amount !== amount ? Math.max(1, Number(BigInt(requests) * BigInt(paid.amount) / BigInt(amount))) : requests;

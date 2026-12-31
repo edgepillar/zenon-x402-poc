@@ -78,6 +78,9 @@ export class X402Credits {
         status INTEGER, type TEXT, body BLOB, PRIMARY KEY (credit, id)
       ) STRICT, WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS kept_requests ON requests (at) WHERE body IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS terms (
+        asset TEXT NOT NULL, amount TEXT NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY (asset, amount)
+      ) STRICT, WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS payers (credit TEXT PRIMARY KEY, payer TEXT NOT NULL) STRICT, WITHOUT ROWID;
     `);
     this.#database = database;
@@ -97,6 +100,19 @@ export class X402Credits {
 
   /** Check this before the payment. Nobody could use a credit for a malformed key. */
   static isKey(key) { return typeof key === 'string' && KEY.test(key); }
+
+  /** Notes that this price buys so many requests from now on. Call it at each start of the shop. */
+  sell({ amount, asset, requests }) {
+    this.#database.prepare('INSERT INTO terms (asset, amount, requests) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET requests = excluded.requests').run(asset, amount, requests);
+  }
+
+  /**
+   * How many requests this price has bought, the last time that the shop had it, or undefined. After a new price, a buyer can come back with a payment
+   * of before, for example if the reply got lost. That one bought what `sell` has noted then, and not what it would buy today.
+   */
+  soldFor({ amount, asset }) {
+    return this.#database.prepare('SELECT requests FROM terms WHERE asset = ? AND amount = ?').get(asset, amount)?.requests;
+  }
 
   /** Opens the credit that a settled payment bought. The same payment always gets the same one. With `payer`, the `handler` of `serve` learns who has paid. */
   open({ transaction, key, requests, payer }) {

@@ -46,6 +46,7 @@ const facilitator = env.FACILITATOR_PORT === undefined ? createZenonFacilitator(
 mkdirSync('.runtime', { recursive: true, mode: 0o700 });
 const replies = new PaidReplies('.runtime/replies.sqlite'), credit = routes.find(({ requests }) => requests !== undefined);
 const credits = credit === undefined ? undefined : new X402Credits('.runtime/credits.sqlite');
+credits?.sell({ amount: credit.amount, asset, requests: credit.requests });
 const shop = new x402HTTPResourceServer(
   acceptOldPrices(new x402ResourceServer(acceptUsedPayments(facilitator)).register(network, new ExactZenonServerScheme()), replies),
   Object.fromEntries(routes.filter(({ isCredit }) => !isCredit).map(({ method, path, amount, description }) => [`${method} ${comparablePath(path)}`, {
@@ -85,7 +86,7 @@ const listener = createListener(origin, async (request, url) => {
   const { settlement, reply } = await takePayment(shop, request, url);
   if (reply) return reply;
   const { transaction, headers } = settlement;
-  if (route === credit && credit !== undefined) return { status: 200, headers, body: credits.open({ transaction, key, requests: requestsFor(credit, asset, settlement.requirements), payer: settlement.payer }) };
+  if (route === credit && credit !== undefined) return { status: 200, headers, body: credits.open({ transaction, key, requests: credits.soldFor(settlement.requirements) ?? requestsFor(credit, asset, settlement.requirements), payer: settlement.payer }) };
   const work = () => askService({ service, authorization, request, url, body, settlement });
   try { return { ...await replies.serve(transaction, work, nameOfBody(body)), headers }; } catch (error) { return { ...giveNothing(error, transaction), headers }; }
 });

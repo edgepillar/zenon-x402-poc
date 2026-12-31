@@ -110,7 +110,8 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node ../node_modules/zenon-x402-poc/examples/cr
 - **How many at once.** On a busy laptop, about 250 small requests with a credit went through in a second.
 - **What counts.** Each new request costs one, also if your service answers with a status from 400 on. If it fails with one from 500 on, the same request is
   good for another try and costs nothing more. An answer that got lost comes again for nothing.
-- **Another price.** You can change the number of requests and the price at any time. Credits that buyers have already stay as they are.
+- **Another price.** You can change the number of requests and the price at any time. Credits that buyers have already stay as they are. A buyer who has paid before and lost the reply gets what that
+  price has bought then.
 - **Your service** gets the address of the buyer as `X-Paid-By`, as with any payment. `X-Paid-With` is the payment for the credit, so it is the same one for all its
   requests. The `Authorization` of the buyer belongs to the credit, so your service never sees it.
 

@@ -308,12 +308,15 @@ import { acceptOldPrices, acceptUsedPayments } from 'zenon-x402-poc/paid-replies
 import { z } from 'zod';
 
 const SHOP = 'https://shop.example', CALLS = 100;
+const PRICE = { amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' };
 
 // The same payment always opens the same credit, so it may come again, also after a new price.
 const payments = new x402ResourceServer(acceptUsedPayments(createZenonFacilitator()))
   .register('zenon:testnet', new ExactZenonServerScheme());
 const credits = new X402Credits('.runtime/credits.sqlite');
 acceptOldPrices(payments, credits);
+// After a new price, a payment of before still buys what it was for.
+credits.sell({ ...PRICE, requests: CALLS });
 
 /** `isPaid` is true only for the one call that a credit has paid for. */
 function createServer(isPaid) {
@@ -344,14 +347,13 @@ app.post('/credits', (request, response, next) => (X402Credits.isKey(request.que
 app.use(paymentMiddleware({
   'POST /credits': {
     accepts: {
-      scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60,
-      price: { amount: '100000', asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
+      scheme: 'exact', network: 'zenon:testnet', payTo: 'z1...', maxTimeoutSeconds: 60, price: PRICE,
     },
   },
 }, payments));
 app.post('/credits', (request, response) => {
-  const { payload } = decodePaymentSignatureHeader(request.get('PAYMENT-SIGNATURE'));
-  response.json(credits.open({ transaction: payload.transaction.hash, key: request.query.key, requests: CALLS }));
+  const { payload, accepted } = decodePaymentSignatureHeader(request.get('PAYMENT-SIGNATURE'));
+  response.json(credits.open({ transaction: payload.transaction.hash, key: request.query.key, requests: credits.soldFor(accepted) ?? CALLS }));
 });
 app.post('/mcp', express.text({ type: 'application/json' }), async (request, response) => {
   const { body } = request, authorization = request.get('Authorization');
@@ -513,6 +515,8 @@ const priceOf = amount => ({
   scheme: 'exact', network: 'zenon:testnet', payTo: PAY_TO, maxTimeoutSeconds: 60,
   price: { amount: String(amount), asset: 'zts1znnxxxxxxxxxxxxx9z4ulx' },
 });
+// After a new price, a payment of before still buys what it was for.
+credits.sell({ ...priceOf(CREDIT.amount).price, requests: CREDIT.calls });
 
 const tools = new Map();
 for (const [name, amount] of Object.entries(PRICES)) {
@@ -572,8 +576,8 @@ app.set('trust proxy', ['loopback', 'uniquelocal']);
 app.post('/credits', (request, response, next) => (X402Credits.isKey(request.query.key) ? next() : response.sendStatus(400)));
 app.use(paymentMiddleware({ 'POST /credits': { accepts: priceOf(CREDIT.amount), description: `${CREDIT.calls} calls` } }, payments));
 app.post('/credits', (request, response) => {
-  const { payload: { transaction } } = decodePaymentSignatureHeader(request.get('PAYMENT-SIGNATURE'));
-  response.json(credits.open({ transaction: transaction.hash, payer: transaction.address, key: request.query.key, requests: CREDIT.calls }));
+  const { payload: { transaction }, accepted } = decodePaymentSignatureHeader(request.get('PAYMENT-SIGNATURE')), requests = credits.soldFor(accepted) ?? CREDIT.calls;
+  response.json(credits.open({ transaction: transaction.hash, payer: transaction.address, key: request.query.key, requests }));
 });
 app.post('/mcp', express.text({ type: 'application/json' }), async (request, response) => {
   const { body } = request, authorization = request.get('Authorization');

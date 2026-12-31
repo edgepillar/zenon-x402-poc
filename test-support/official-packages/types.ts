@@ -84,8 +84,9 @@ const forgotten: number = replies.forget(Date.now(), 50) + credits.forgetReplies
 
 // Credits, on both sides.
 const { privateKey } = generateKeyPairSync('ed25519'), key: string | null = new URL('https://seller.example').searchParams.get('key');
+credits.sell({ amount: '100000', asset: ZNN, requests: 100 });
 if (X402Credits.isKey(key)) {
-  const { credit, left }: { credit: string; left: number } = credits.open({ transaction: 'a', key, requests: 100, payer: 'z1q' });
+  const { credit, left }: { credit: string; left: number } = credits.open({ transaction: 'a', key, requests: credits.soldFor({ amount: '100000', asset: ZNN }) ?? 100, payer: 'z1q' });
   const authorization = authorizeCreditRequest(privateKey, { credit, request: '1', url: 'https://seller.example/report' });
   const { status } = await credits.serve({ authorization, method: 'GET', url: 'https://seller.example/report' }, async ({ transaction, payer = 'somebody' }) => ({ body: `${left} ${transaction.length} ${payer.length}` }));
   const answer: Response = await createCreditFetch({ privateKey, credit })('https://seller.example/report', { request: '1' });

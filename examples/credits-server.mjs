@@ -24,7 +24,9 @@ const { env } = process, network = 'zenon:testnet', port = envInt('PORT', 8402),
 const requests = envInt('CREDIT_REQUESTS', 100);
 
 mkdirSync('.runtime', { recursive: true, mode: 0o700 });
-const credits = new X402Credits('.runtime/credits.sqlite');
+const credits = new X402Credits('.runtime/credits.sqlite'), price = { amount: env.ZENON_AMOUNT ?? '1', asset: await resolveZenonAsset(env.ZENON_ASSET || 'ZNN') };
+// A payment of before a new price still buys what it was for.
+credits.sell({ ...price, requests });
 // The facilitator waits this long for a momentum. If it is another program, its answer
 // needs a little more.
 const maxTimeoutSeconds = envInt('ZENON_MAX_TIMEOUT_SECONDS', 60);
@@ -38,8 +40,7 @@ const shop = new x402HTTPResourceServer(
   {
     'POST /credits': {
       accepts: {
-        scheme: 'exact', network, payTo: readPayTo(env), maxTimeoutSeconds,
-        price: { amount: env.ZENON_AMOUNT ?? '1', asset: await resolveZenonAsset(env.ZENON_ASSET || 'ZNN') },
+        scheme: 'exact', network, payTo: readPayTo(env), maxTimeoutSeconds, price,
       },
       description: `${requests} requests to /report`,
       mimeType: 'application/json',
@@ -64,8 +65,8 @@ const server = createServer(tls, createListener(origin, async (request, url) => 
   if (url.pathname === '/credits' && !X402Credits.isKey(key)) return { status: 400, body: { error: 'key_missing' } };
   const { settlement, reply } = await takePayment(shop, request, url);
   if (reply) return reply;
-  const { transaction, headers } = settlement;
-  return { status: 200, headers, body: credits.open({ transaction, key, requests }) };
+  const { transaction, headers, requirements } = settlement;
+  return { status: 200, headers, body: credits.open({ transaction, key, requests: credits.soldFor(requirements) ?? requests }) };
 }));
 server.listen(port, '127.0.0.1', () => console.log(`Selling ${origin}/credits`));
 for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => server.close(() => credits.close()));
