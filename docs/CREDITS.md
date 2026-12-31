@@ -119,7 +119,7 @@ Other programs can sign their requests with `createCreditFetch({ privateKey, cre
 ## In your own server
 
 [`X402Credits`](../src/x402-credits.js) does all of this with one SQLite file. The
-[example](../examples/credits-server.mjs) shows the complete code. Seven things matter:
+[example](../examples/credits-server.mjs) shows the complete code. Eight things matter:
 
 - Check the key with `X402Credits.isKey` before you ask for the payment.
 - Say where you sell credits. For a request without the header `Authorization`, send `creditNeeded('https://seller.example/credits')`, from the same module. It is
@@ -128,8 +128,10 @@ Other programs can sign their requests with `createCreditFetch({ privateKey, cre
   `{ transaction, payer }`, the payment for this credit and who has made it.
 - Wrap the facilitator client in [`acceptUsedPayments`](../src/x402-paid-replies.js), but
   only for the address of the credits. Then a buyer whose purchase got no reply can send
-  the same payment again. With `acceptOldPrices(server, credits)`, that also works after you have changed the price. Such a payment gets a
-  credit of today. So if you sell more requests for more money, use another address, such as `/large-credits`.
+  the same payment again. With `acceptOldPrices(server, credits)`, that also works after you have changed the price.
+- Remember what each price buys. Call `credits.sell({ amount, asset, requests })` at each start, and give `credits.open` the number from `credits.soldFor(accepted)`, with
+  what the payment has accepted. Otherwise somebody could come back with a small payment of before and get a large credit of today, or the other way round. If you
+  only change the number and not the price, such a payment gets the number of today.
 - [One command](OFFICIAL_X402_SERVER.md#what-your-buyers-can-still-ask-for) lists the credits with requests that your buyers have not made yet.
 - If you [give the money back](OFFICIAL_X402_SERVER.md#give-money-back), the credit has to end before. The command for that does it, or
   `credits.cancel(transaction)`.

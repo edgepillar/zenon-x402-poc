@@ -1021,3 +1021,6 @@ buyers have paid for them.
 
 **Many calls for one payment, for tools that exist already.** The [program in front of an MCP server](PAID_MCP_TOOLS.md#sell-the-tools-of-a-server-that-exists-already) sold each call for a payment of its own, which takes ten seconds. It now sells credits too, and
 a client behind `credit-proxy.mjs` waits only once. A buyer of [credits](CREDITS.md) counted its requests itself, also those for which the seller had charged nothing, and then bought the next credit too early. Now only the seller counts.
+
+**A payment buys what it was for.** A buyer pays for 100 requests, and the reply gets lost. Then the shop takes ten times as much. If the buyer came back, the [selling proxy](SELL_A_SERVICE.md#one-payment-for-many-requests) gave a credit for 10 requests, and our other
+shops gave what they sell today. They now remember what each price has bought.

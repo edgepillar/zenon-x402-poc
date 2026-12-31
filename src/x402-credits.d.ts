@@ -47,6 +47,10 @@ export class X402Credits {
   /** For `acceptOldPrices`. */
   readonly sent: SentPayments;
   static isKey(key: unknown): key is string;
+  /** Notes that this price buys so many requests from now on. Call it at each start of the shop. */
+  sell(terms: { amount: string; asset: string; requests: number }): void;
+  /** How many requests this price has bought, the last time that the shop had it. */
+  soldFor(price: { amount: string; asset: string }): number | undefined;
   /** With `payer`, the `handler` of `serve` learns who has paid. */
   open(credit: { transaction: string; key: string; requests: number; payer?: string }): CreditState;
   /** Whether a payment has opened its credit. */

@@ -5,6 +5,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { request } from 'node:https';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { text } from 'node:stream/consumers';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -300,13 +301,23 @@ test('one payment buys many requests, and each of them is charged once', options
   assert.match((await shop.start('examples/sales.mjs', ['credits', '.runtime/facilitator', 'nowhere.sqlite']).failure()), /^There are no credits at nowhere\.sqlite$/m);
 });
 
-test('a payment of before a new price gets what its money is worth now', options, async t => {
+test('a payment of before a new price gets what it was sold for, or what its money is worth now', options, async t => {
   const shop = await openShop(t, ['100 requests=0.05', 'GET /*=credit']), key = creditKey(generateKeyPairSync('ed25519').privateKey);
   const { again, reply } = await shop.buy(`/credits?key=${key}`, { method: 'POST' });
   assert.equal(JSON.parse(reply.body).requests, 100);
-  // As after a stop between the payment and the credit: the shop knows the payment and has no credit for it.
+  // As after a stop between the payment and the credit: the shop knows the payment and has no credit for it. It remembers what this price has bought.
+  const folder = join(shop.directory, '.runtime');
+  for (const [list, requests] of [[['1000 requests=0.5'], 100], [['100 requests=0.02'], 100], [['7 requests=1'], 100], [['10 requests=0.05'], 10], [['1000 requests=0.5'], 10]]) {
+    await shop.restart([...list, 'GET /*=credit'], () => {
+      const database = new DatabaseSync(join(folder, 'credits.sqlite'));
+      database.exec('DELETE FROM credits');
+      database.close();
+    });
+    assert.deepEqual(JSON.parse((await again()).body).requests, requests, list[0]);
+  }
+  // Without this memory, only the money says something.
   for (const [list, requests] of [[['1000 requests=0.5'], 100], [['100 requests=0.02'], 250], [['3 requests=1'], 1], [['10 requests=0.05'], 10]]) {
-    await shop.restart([...list, 'GET /*=credit'], () => { for (const end of ['', '-wal', '-shm']) rmSync(join(shop.directory, '.runtime', `credits.sqlite${end}`), { force: true }); });
+    await shop.restart([...list, 'GET /*=credit'], () => { for (const end of ['', '-wal', '-shm']) rmSync(join(folder, `credits.sqlite${end}`), { force: true }); });
     assert.deepEqual(JSON.parse((await again()).body).requests, requests, list[0]);
   }
   assert.equal(shop.paid(), 1);
