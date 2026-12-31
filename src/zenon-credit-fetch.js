@@ -1,10 +1,12 @@
-import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { createHash, createPrivateKey, generateKeyPairSync } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { CreditRequests } from './credit-requests.js';
 import { plainText } from './plain-text.js';
 import { saveFile } from './saved-file.js';
 import { inTurn } from './turn-file.js';
+import { discard } from './watched-reply.js';
 import { creditKey } from './x402-credits.js';
 import { createFetchFor, readReceipt } from './zenon-fetch.js';
 import { openZenonWallet } from './zenon-wallet.js';
@@ -44,10 +46,13 @@ export function createZenonCreditFetch({ credits, file, ...options }) {
   return createCreditFetchFor(openZenonWallet(options), { credits, file, limits: options.limits });
 }
 
-/** The same for a wallet that is open already. */
-export function createCreditFetchFor(wallet, { credits, file, limits }) {
+/** The same for a wallet that is open already. `onPayment` hears of each payment before the seller gets it. */
+export function createCreditFetchFor(wallet, { credits, file, limits, onPayment = () => {} }) {
   let used;
-  const pay = createFetchFor(wallet, limits, payment => { used = payment.payload.transaction.hash; });
+  const pay = createFetchFor(wallet, limits, payment => {
+    used = payment.payload.transaction.hash;
+    onPayment();
+  });
   const requests = new CreditRequests();
   const save = content => saveFile(file, JSON.stringify(content));
   /** `left` is how many requests this program can make at most. A credit that others have used too `works` already. */
@@ -122,6 +127,11 @@ export function createCreditFetchFor(wallet, { credits, file, limits }) {
         const reply = await requests.send(credit, url, init);
         isLost = credit.works && await isUnknown(reply);
         // If a new credit does not work, another purchase would not help.
+        // With an offer, the shop wants a payment for this request. It has not used the credit, and the next one would not help.
+        if (reply.status === 402 && reply.headers.has('PAYMENT-REQUIRED')) {
+          credit.left += 1;
+          return reply;
+        }
         if (!isLost && (reply.status !== 402 || !credit.works)) {
           credit.works ||= ![401, 402].includes(reply.status);
           return reply;
@@ -131,5 +141,68 @@ export function createCreditFetchFor(wallet, { credits, file, limits }) {
       // Requests at the same time share the next credit.
       if (current === purchase) current = next(credit.credit, isLost);
     }
+  };
+}
+
+const BUY = /(?:^|,)\s*Credits\s+buy="([^"\s]+)"/i;
+
+/** Where the shop of this reply sells the credit that it asks for, or null. A shop only names an address of its own. */
+function readCreditOffer({ status, headers, url }) {
+  const [, buy] = (status === 401 && BUY.exec(headers.get('WWW-Authenticate'))) || [];
+  if (buy === undefined || !URL.canParse(buy, url)) return null;
+  const { href, origin } = new URL(buy, url);
+  return origin === new URL(url).origin ? href : null;
+}
+
+/** Without the part after `#`, which no shop sees. */
+const addressOf = url => url.split('#')[0];
+
+/**
+ * Like `createZenonFetch`, and it also buys credits. If a shop answers 401 and says where it sells the credit for this address, this
+ * buys one within the `limits` and uses it for all requests that need it. A shop says so with `creditNeeded`.
+ *
+ * The keys of the credits stay in `creditFolder`, one file for each shop.
+ *
+ * No request costs two payments. A shop that takes one and then asks for another kind gets nothing more for this request, and its reply comes back.
+ */
+export function createFetchWithCredits({ creditFolder, ...options }) {
+  return createFetchWithCreditsFor(openZenonWallet(options), { creditFolder, limits: options.limits });
+}
+
+/** The same for a wallet that is open already. */
+export function createFetchWithCreditsFor(wallet, { creditFolder = '.runtime/credits', limits }) {
+  const shops = new Map(), places = new Map();
+
+  /** One for each address where somebody sells credits, so requests at the same time share a purchase. `payments` counts what went there. */
+  function shopAt(credits) {
+    if (!shops.has(credits)) {
+      mkdirSync(creditFolder, { recursive: true, mode: 0o700 });
+      const file = join(creditFolder, `${createHash('sha256').update(credits).digest('hex').slice(0, 32)}.json`);
+      const shop = { payments: 0, ask: createCreditFetchFor(wallet, { credits, file, limits, onPayment: () => { shop.payments += 1; } }) };
+      shops.set(credits, shop);
+    }
+    return shops.get(credits);
+  }
+
+  return async (input, init) => {
+    const request = new Request(input, init), { method, url, headers } = request, signal = init?.signal ?? input.signal ?? request.signal;
+    const body = request.body === null ? undefined : new Uint8Array(await request.arrayBuffer()), content = { ...init, method, headers, body, signal, redirect: request.redirect };
+    const { origin, pathname } = new URL(url), place = `${method} ${origin}${pathname}`;
+    let hasPaid = false;
+    const pay = createFetchFor(wallet, limits, () => { hasPaid = true; });
+    if (!places.has(place)) {
+      const reply = await pay(url, content), credits = readCreditOffer(reply);
+      // Nobody pays for a HEAD. A credit is good for the address that its owner has signed, so another site cannot send on such a request.
+      if (credits === null || hasPaid || method === 'HEAD' || addressOf(reply.url) !== addressOf(url)) return reply;
+      discard(reply);
+      places.set(place, credits);
+    }
+    const shop = shopAt(places.get(place)), { payments } = shop, reply = await shop.ask(url, content);
+    if (reply.status !== 402 || !reply.headers.has('PAYMENT-REQUIRED')) return reply;
+    // The shop now has a price for each request at this address.
+    places.delete(place);
+    if (shop.payments !== payments) return reply;
+    discard(reply);
+    return pay(url, content);
   };
 }

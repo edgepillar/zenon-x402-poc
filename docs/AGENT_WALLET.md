@@ -16,7 +16,8 @@ Save it there as `agent-wallet.mjs`:
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { readPurchases } from 'zenon-x402-poc/purchases';
-import { createZenonFetch, explainFailure, readReceipt } from 'zenon-x402-poc/fetch';
+import { createFetchWithCredits } from 'zenon-x402-poc/credit-fetch';
+import { explainFailure, readReceipt } from 'zenon-x402-poc/fetch';
 import { z } from 'zod';
 
 // The standard output belongs to the protocol.
@@ -26,7 +27,7 @@ process.chdir(import.meta.dirname);
 
 // At most 0.001 ZNN for one payment, and 0.01 ZNN in 24 hours.
 const limits = { zts1znnxxxxxxxxxxxxx9z4ulx: { payment: '100000', day: '1000000' } };
-const fetchWithPayment = createZenonFetch({ limits });
+const fetchWithPayment = createFetchWithCredits({ limits });
 const show = text => ({ content: [{ type: 'text', text }] });
 
 const server = new McpServer({ name: 'zenon-wallet', version: '1.0.0' });
@@ -154,6 +155,8 @@ program, so the limit for an attacker is what the wallet contains.
   your own network. Do not run it where that matters.
 - **Prices above the limit.** The agent gets the reason, for example that one payment may cost at
   most 0.001 ZNN, and nothing is paid.
+- **Many requests.** Some shops sell [credits](CREDITS.md): one payment for many requests. If the limit for one payment allows it, the wallet buys such a credit, and the
+  requests after that take no time. The list of purchases shows it.
 - **Time.** A payment takes ten seconds or more. If the agent gives up earlier, its next request to
   the same address uses the same payment.
 - **A closed network.** An agent often runs where only a proxy leads to the internet. Add `NODE_USE_ENV_PROXY=1` and

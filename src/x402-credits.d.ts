@@ -33,6 +33,9 @@ export function createCreditFetch(credit: { privateKey: KeyObject; credit: strin
 export function creditKey(privateKey: KeyObject): string;
 
 /** Credits: one payment for many signed requests, in a SQLite file. */
+/** The reply to a request without a credit. `buy` is the address where the shop sells them. */
+export function creditNeeded(buy: string): { status: 401; headers: { 'WWW-Authenticate': string }; body: { error: 'credit_needed'; buy: string } };
+
 /** The payment that has bought a credit. `payer` is missing if `open` did not have it. */
 export interface CreditOwner { transaction: string; payer?: string }
 

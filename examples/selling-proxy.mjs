@@ -21,7 +21,7 @@ import { envInt, loadDotEnv } from '../src/env.js';
 import { explainFailures } from '../src/explain-failure.js';
 import { plainText } from '../src/plain-text.js';
 import { NothingSold, askService, comparablePath, isClearPath, isThere, nameOfBody, readBody, readRoutes, requestsFor, routeOf } from '../src/sold-service.js';
-import { X402Credits } from '../src/x402-credits.js';
+import { X402Credits, creditNeeded } from '../src/x402-credits.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { createListener, takePayment } from '../src/x402-node-http.js';
 import { PaidReplies, acceptOldPrices, acceptUsedPayments } from '../src/x402-paid-replies.js';
@@ -65,7 +65,7 @@ function giveNothing(error, transaction) {
 /** One request of a credit. Its header `Authorization` belongs to the credit, and not to the service. */
 async function serveCredit(request, url) {
   const { authorization: header, ...headers } = request.headers, [, transaction] = /^Credits ([0-9a-f]{64})\./.exec(header) ?? [];
-  if (transaction === undefined) return { status: 401, body: { error: 'credit_needed', buy: `POST ${origin}${credit.path}?key=<your public key>` } };
+  if (transaction === undefined) return creditNeeded(`${origin}${credit.path}`);
   const body = await readBody(request, most);
   if (body === null) return tooLarge;
   const work = settlement => askService({ service, authorization, request: { method: request.method, headers }, url, body, settlement });

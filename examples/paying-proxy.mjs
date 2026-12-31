@@ -4,7 +4,7 @@
 //   node examples/paying-proxy.mjs <limit for one payment> <limit for 24 hours>
 //
 // The limits are in atomic units: 100000 is 0.001 ZNN. The settings and the wallet are those of
-// `npm run buyer`. The proxy writes its address into `.runtime/paying-proxy.txt`. Put it in
+// `npm run buyer`. If a shop asks for a credit, the proxy buys one. It writes its address into `.runtime/paying-proxy.txt`. Put it in
 // front of the address of the seller. It listens only for programs of this computer, unless
 // `PAYING_PROXY_HOST` names another address. See docs/OFFICIAL_X402_CLIENT.md.
 import { randomBytes } from 'node:crypto';
@@ -17,8 +17,8 @@ import { pipeline } from 'node:stream/promises';
 import { envInt, loadDotEnv } from '../src/env.js';
 import { explainFailure, explainFailures } from '../src/explain-failure.js';
 import { plainText } from '../src/plain-text.js';
+import { createFetchWithCredits } from '../src/zenon-credit-fetch.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
-import { createZenonFetch } from '../src/zenon-fetch.js';
 
 const FILE = '.runtime/paying-proxy.txt';
 // These belong to one connection. `fetch` also asks for its own compression and undoes it.
@@ -32,7 +32,7 @@ if (![payment, day].every(limit => /^\d+$/.test(limit))) {
   console.error('Usage: node examples/paying-proxy.mjs <limit for one payment> <limit for 24 hours>');
   process.exit(1);
 }
-const pay = createZenonFetch({ limits: { [await resolveZenonAsset(process.env.ZENON_ASSET || 'ZNN')]: { payment, day } } });
+const pay = createFetchWithCredits({ limits: { [await resolveZenonAsset(process.env.ZENON_ASSET || 'ZNN')]: { payment, day } } });
 
 // Whoever knows the address can spend, up to the limits. Pages in a browser can also reach this
 // computer, so they must not be able to guess it. It stays the same after a restart.

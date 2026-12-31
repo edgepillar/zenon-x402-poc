@@ -104,8 +104,9 @@ And this buys one and uses it. Start it again, and the report comes at once, wit
 NODE_EXTRA_CA_CERTS=tls-cert.pem node ../node_modules/zenon-x402-poc/examples/credits-client.mjs https://127.0.0.1:8402/credits https://127.0.0.1:8402/report 5000000
 ```
 
-- **Where buyers get it.** They pay at `/credits` of your shop, so this address belongs to the program and not to your service. Buyers need
-  [a program for credits](CREDITS.md#in-your-own-program). A client that only knows x402 cannot use them, so tell your buyers.
+- **Where buyers get it.** They pay at `/credits` of your shop, so this address belongs to the program and not to your service. The [wallet of an agent](AGENT_WALLET.md), the
+  [proxy for other languages](OFFICIAL_X402_CLIENT.md#from-other-languages) and [`createFetchWithCredits`](CREDITS.md#for-any-shop) find it by themselves. A client that only
+  knows x402 cannot use a credit, so give important addresses a price of their own too, for example `/single/report`.
 - **What counts.** Each new request costs one, also if your service answers with a status from 400 on. If it fails with one from 500 on, the same request is
   good for another try and costs nothing more. An answer that got lost comes again for nothing.
 - **Another price.** You can change the number of requests and the price at any time. Credits that buyers have already stay as they are.
