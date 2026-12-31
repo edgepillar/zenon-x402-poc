@@ -39,6 +39,9 @@ export function creditNeeded(buy: string): { status: 401; headers: { 'WWW-Authen
 /** The payment that has bought a credit. `payer` is missing if `open` did not have it. */
 export interface CreditOwner { transaction: string; payer?: string }
 
+/** A credit with requests that its buyer has paid for and not used. `payer` is missing if `open` did not have it. */
+export interface UnusedCredit { transaction: string; requests: number; left: number; payer?: string }
+
 export class X402Credits {
   constructor(path: string);
   /** For `acceptOldPrices`. */
@@ -48,6 +51,8 @@ export class X402Credits {
   open(credit: { transaction: string; key: string; requests: number; payer?: string }): CreditState;
   /** Whether a payment has opened its credit. */
   has(transaction: string): boolean;
+  /** The credits that still have requests. */
+  unused(): UnusedCredit[];
   /** Ends the credit of a payment that goes back to its buyer. Do it before the money goes. Returns how many requests were left. */
   cancel(transaction: string): number;
   serve(

@@ -15,7 +15,7 @@ import { COINS } from '../src/amounts.js';
 import { startPracticeNetwork } from '../src/practice-network.js';
 import { readUndelivered } from '../src/sales.js';
 import { NothingSold, askService, comparablePath, isClearPath, readRoutes, routeOf } from '../src/sold-service.js';
-import { authorizeCreditRequest, creditKey } from '../src/x402-credits.js';
+import { X402Credits, authorizeCreditRequest, creditKey } from '../src/x402-credits.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
@@ -284,6 +284,20 @@ test('one payment buys many requests, and each of them is charged once', options
   assert.equal((await use('/report?more')).status, 402);
   answers.delete('/inner/report?bad');
   assert.deepEqual([(await use('/report?bad', { request: lost })).status, (await use('/report?bad', { request: lost })).status, asked.length, shop.paid()], [200, 200, 4, 1]);
+
+  // The seller sees what buyers can still ask for, and what they have paid for that.
+  const listed = async () => (await shop.start('examples/sales.mjs', ['credits']).output());
+  assert.deepEqual(await listed(), ['No credit has requests left']);
+  const { reply: other, payment: second } = await shop.buy(`/credits?key=${creditKey(generateKeyPairSync('ed25519').privateKey)}`, { method: 'POST' }), { transaction: { hash, address } } = second.payload;
+  const [line, link, sum, ...more] = await listed();
+  assert.match(line, new RegExp(`^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d  3 of 3 requests left for ${address}$`));
+  assert.deepEqual([link.endsWith(`/${hash}`), sum, more, JSON.parse(other.body).left], [true, 'Sum: 3 requests left, for which the buyers have paid 0.05 ZNN', [], 3]);
+  const store = new X402Credits(join(shop.directory, '.runtime', 'credits.sqlite'));
+  store.open({ transaction: 'b'.repeat(64), key: 'A'.repeat(43), requests: 1 });
+  store.close();
+  // Another program has opened this one. The facilitator of this shop does not know it.
+  assert.deepEqual([(await listed())[0], (await listed()).at(-1)], ['At an unknown time  1 of 1 request left for a buyer whom this file does not name', 'Sum: 4 requests left, for which the buyers have paid 0.05 ZNN']);
+  assert.match((await shop.start('examples/sales.mjs', ['credits', '.runtime/facilitator', 'nowhere.sqlite']).failure()), /^There are no credits at nowhere\.sqlite$/m);
 });
 
 test('a payment of before a new price gets what its money is worth now', options, async t => {

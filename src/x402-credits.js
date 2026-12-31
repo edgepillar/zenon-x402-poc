@@ -111,6 +111,13 @@ export class X402Credits {
   /** Whether a payment has opened its credit. */
   has(transaction) { return Boolean(this.#credit.get(transaction)?.key); }
 
+  /** The credits that still have requests, with the payment and, if `open` had it, who has made it. */
+  unused() {
+    return this.#database.prepare(`
+      SELECT id AS "transaction", granted AS requests, granted - used AS "left", payer FROM credits LEFT JOIN payers ON credit = id WHERE used < granted ORDER BY id
+    `).all().map(({ payer, ...credit }) => ({ ...credit, ...payer === null ? {} : { payer } }));
+  }
+
   /**
    * Ends the credit of a payment that goes back to its buyer, also if the payment has not opened one yet. Returns how many
    * requests were left. A request that was served before still gets its reply again.

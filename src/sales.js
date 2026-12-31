@@ -102,3 +102,17 @@ export async function readUndelivered({
     return sales.filter(sale => sale.isClosed || (sale.refund === undefined && (!sale.delivered || (timeOf(sale) >= begin && !isKept(sale)))));
   } finally { for (const record of records) record.close(); }
 }
+
+/**
+ * The credits whose buyers can still ask for something, the oldest first: the `requests` of each and how many are `left`, together with its sale as `readSales` has it. If the
+ * facilitator keeps its files elsewhere, only the `transaction` and perhaps the `payer` are known. `credits` is the file of `X402Credits`.
+ */
+export async function readUnusedCredits({ folder, credits = resolve('.runtime', 'credits.sqlite'), onBroken } = {}) {
+  if (!existsSync(credits)) return [];
+  const sales = readSent(folder, onBroken), placeOf = new Map(sales.map(({ transaction }, index) => [transaction, index]));
+  const store = new (await import('./x402-credits.js')).X402Credits(credits);
+  try {
+    const order = ({ transaction }) => placeOf.get(transaction) ?? -1;
+    return store.unused().map(credit => ({ ...sales[order(credit)], ...credit })).sort((a, b) => order(a) - order(b));
+  } finally { store.close(); }
+}

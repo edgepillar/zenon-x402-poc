@@ -529,6 +529,23 @@ On Zenon, money waits until its recipient receives it. `examples/wallet.mjs` doe
 the words of the wallet that your shop is paid to, and shows its balance. The shop itself never
 needs these words.
 
+### What your buyers can still ask for
+
+If you sell [credits](CREDITS.md), your buyers have paid for requests that they have not made yet. Look at this before you close a shop or move it:
+
+```sh
+node node_modules/zenon-x402-poc/examples/sales.mjs credits
+```
+
+```text
+2026-12-31 08:15:46  37 of 100 requests left for z1qr...
+  https://explorer.testnet.zenon.info/transaction/2569d0cf...
+Sum: 37 requests left, for which the buyers have paid 0.0185 ZNN
+```
+
+It reads the credits in `.runtime/credits.sqlite`. If yours are elsewhere, name the folder of the facilitator and then the file: `credits .runtime/facilitator other/credits.sqlite`. A
+program gets the list from `readUnusedCredits()` of `zenon-x402-poc/sales`.
+
 ### What you have not delivered
 
 The work of your shop can fail after a payment. If your shop [keeps its replies](#settings) in `.runtime/replies.sqlite`, or
