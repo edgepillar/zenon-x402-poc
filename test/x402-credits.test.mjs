@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey } from '../src/x402-credits.js';
 import { createListener } from '../src/x402-node-http.js';
@@ -91,7 +92,11 @@ test('requests at the same time never use more than the credit', async t => {
 
 test('old replies can be forgotten while a credit is in use, and nobody gets one of them for nothing', async t => {
   const { ask, forget, left, served, restart } = openShop(t, 5), soon = Date.now() + 60_000, gone = [410, '{"error":"reply_expired"}'];
-  for (const name of ['one', 'two', 'three']) await ask(name);
+  for (const name of ['one', 'two', 'three']) {
+    await ask(name);
+    // Two of them in the same millisecond are equally old.
+    await sleep(5);
+  }
   await assert.rejects(ask('four', { run: async () => { throw new Error('no data'); } }));
   assert.deepEqual([forget(0), forget(soon, 2)], [0, 2]);
   // The oldest go first. The same request is neither charged nor served again.
