@@ -23,14 +23,22 @@ export const WORDS = [
 /**
  * Nobody waits really. Both clocks go on as far as somebody wants to sleep, and files do not wait for the disk. These games are not about a power failure, and on
  * macOS, waiting for the disk took most of their time.
+ *
+ * Programs that take turns see from the clock whether another one is silent. With `isReal`, the clocks are the real ones, and only the pauses are short.
  */
-export function skipPauses(t) {
+export function skipPauses(t, { isReal = false } = {}) {
   const { setTimeout: sleep } = timers, { now: date } = Date, { fsyncSync } = fs;
   let passed = 0;
   const start = performance.now();
-  t.mock.method(performance, 'now', () => start + passed);
-  t.mock.method(Date, 'now', () => date() + passed);
-  timers.setTimeout = async ms => { passed += ms; };
+  if (!isReal) {
+    t.mock.method(performance, 'now', () => start + passed);
+    t.mock.method(Date, 'now', () => date() + passed);
+  }
+  timers.setTimeout = async ms => {
+    passed += ms;
+    // Whoever waits for another part of the same program has to let it work.
+    await new Promise(setImmediate);
+  };
   fs.fsyncSync = () => {};
   syncBuiltinESMExports();
   t.after(() => {
