@@ -1038,3 +1038,6 @@ it names that transaction too.
 
 **Killed tool shops lose no call.** A new test kills the [program in front of an MCP server](PAID_MCP_TOOLS.md#sell-the-tools-of-a-server-that-exists-already), that server and the proxy of a buyer at any moment. In a long game with 180 kills, all 440 calls got their
 answers, and 112 payments bought them, where 111 were the least possible. Once, a buyer with a credit read that a payment is needed, because the server came back between two questions of the shop. Now the buyer hears that the server is away.
+
+**Several requests at once with a new credit.** For a few hours on 31 December, a buyer of [credits](CREDITS.md) could get 402 with `no_requests_left` in place of an answer: if more requests than a new credit has started at the same moment, the ones that came too late took it for a credit
+that never works. Nothing was paid twice. They get the next credit again.

@@ -212,3 +212,41 @@ test('a lost reply needs no new credit, also if it was the last one of its credi
   assert.deepEqual([await other.text(), node.published.length], ['reply 4', 3]);
   assert.deepEqual([await ask('c'), await ask('d')], [['reply 5', 4], ['reply 6', 5]]);
 });
+
+test('requests at the same time with a new credit all get their answers', { timeout: 60_000 }, async t => {
+  const { settle, node, directory, settings } = await openShop(t), { fetch } = globalThis, credits = new X402Credits(join(directory, 'credits.sqlite'));
+  t.after(() => credits.close());
+  node.setBalance(1_000n);
+  let granted = 2;
+  // A refusal is faster than any work, so it arrives before the first answer.
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const { url, headers, method } = new Request(input, init), payment = headers.get('PAYMENT-SIGNATURE');
+    if (!url.startsWith('https://shop.example/')) return fetch(input, init);
+    const reply = async () => {
+      if (url.includes('/report')) {
+        const { status, body } = await credits.serve({ authorization: headers.get('Authorization'), method, url, cost: url.includes('size=large') ? 4 : 1 }, async () => {
+          await new Promise(resolve => { setTimeout(resolve, 200); });
+          return { body: `about ${new URL(url).searchParams.get('about')}` };
+        });
+        return new Response(body, { status });
+      }
+      if (payment === null) return new Response(null, { status: 402, headers: { 'PAYMENT-REQUIRED': encodeB64Json({ ...offerFor(), resource: { url } }) } });
+      const receipt = await settle(decodeB64Json(payment));
+      return Response.json(credits.open({ transaction: receipt.transaction, key: new URL(url).searchParams.get('key'), requests: granted }), { headers: { 'PAYMENT-RESPONSE': encodeB64Json(receipt) } });
+    };
+    return Object.defineProperty(await reply(), 'url', { value: url });
+  });
+  const start = name => createZenonCreditFetch({
+    credits: 'https://shop.example/credits', file: join(directory, `${name}.json`), folder: join(directory, 'buyer'), limits: { [asset]: { day: '99' } },
+    environment: { ...settings, ZENON_MNEMONIC: mnemonic },
+  });
+  const askAll = async (ask, size, topics) => {
+    const replies = await Promise.all(topics.map(async about => (await ask(`https://shop.example/report?about=${about}&size=${size}`)).text()));
+    assert.deepEqual(replies, topics.map(about => `about ${about}`));
+    return node.published.length;
+  };
+  assert.equal(await askAll(start('small'), 'small', ['a', 'b', 'c', 'd', 'e']), 3);
+  // Two of these use up a credit for ten requests. The buyer does not know what they cost, only that there are fewer than ten of them.
+  granted = 10;
+  assert.equal(await askAll(start('large'), 'large', ['f', 'g', 'h', 'i', 'j']), 3 + 3);
+});
