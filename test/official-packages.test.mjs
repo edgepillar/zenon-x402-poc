@@ -524,6 +524,11 @@ test('the wallet of an agent can be locked into its folder', { ...options, skip:
   assert(project.node.published[0].difficulty > 0);
   const [purchase] = readPurchases(join(folder, '.runtime', 'payments'));
   assert.deepEqual([purchase.outcome, purchase.transaction, readFileSync(secret, 'utf8')], ['paid', project.node.published[0].hash, 'a key']);
+  // This shop asks for a credit. The agent only knows the address of the report, and the second one needs no payment.
+  const other = String(await freePort());
+  await project.start('node_modules/zenon-x402-poc/examples/credits-server.mjs', { ...project.server, PORT: other }).ready('Selling ');
+  for (const about of ['one', 'two']) assert.match(await call('fetch_and_pay', { url: `https://127.0.0.1:${other}/report?about=${about}` }), new RegExp(`^Status 200\n\n\\{"about":"${about}"`));
+  assert.equal(project.node.published.length, 2);
 });
 
 test('a buyer gets each part of a reply at once', options, async t => {
@@ -774,7 +779,7 @@ test('an ordinary MCP client pays through the proxy until the limit of the day',
 });
 
 // Other modules of this repository use these. No page names them.
-const INTERNAL = ['createCreditFetchFor', 'createFetchFor', 'findPaid', 'isPaid', 'isSentOn', 'keepPurchase', 'refuseSentOn'];
+const INTERNAL = ['createCreditFetchFor', 'createFetchFor', 'createFetchWithCreditsFor', 'findPaid', 'isPaid', 'isSentOn', 'keepPurchase', 'refuseSentOn'];
 
 test('TypeScript programs can use the same modules', options, async t => {
   const { exports } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')), program = readFileSync(TYPES, 'utf8');

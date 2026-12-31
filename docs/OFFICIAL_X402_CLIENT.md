@@ -111,7 +111,8 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
   time, give each program an account of its own with `accountIndex`, or let them share [several
   accounts](#pay-at-the-same-time) in the same folder.
 - **Many requests.** Paying for every single request is slow. If the seller offers
-  [credits](CREDITS.md), one payment buys many requests.
+  [credits](CREDITS.md), one payment buys many requests. [`createFetchWithCredits`](CREDITS.md#for-any-shop) takes the place of `createZenonFetch` and buys them where
+  a shop asks for one.
 - **Next.js.** The build of Next.js has to [leave this repository
   out](OFFICIAL_X402_SERVER.md#with-nextjs). It has no wallet, so call `createZenonFetch` only
   inside of a route. Keep what it returns for the next request: `pay ??= createZenonFetch({ limits })`.
@@ -204,6 +205,8 @@ back with the receipt in its `PAYMENT-RESPONSE` header. If the proxy cannot pay,
   with `NODE_EXTRA_CA_CERTS=tls-cert.pem`. Your program needs no certificate.
 - **Time.** A payment can take a minute or more. If your program gives up earlier, the payment
   waits for its next request to the same address.
+- **Many requests.** If a shop sells [credits](CREDITS.md) and asks for one, the proxy buys it within the limits. The requests after that need no payment, and your
+  program notices nothing of it.
 - **Containers.** The proxy listens on 127.0.0.1, which another container cannot reach. `PAYING_PROXY_HOST`
   changes that. [The part below](#from-another-container) shows it.
 - **Secret.** Whoever knows the address of the proxy can spend up to the limits. The random part

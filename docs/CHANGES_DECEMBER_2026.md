@@ -989,3 +989,7 @@ the setting `ZENON_SELLERS`, a wallet pays only the shops or the Zenon addresses
 **Credits for a service that exists already.** The [selling proxy](SELL_A_SERVICE.md#one-payment-for-many-requests) can now sell many requests for one payment, with `"100 requests=0.05"` and `"GET /report=credit"`. The
 requests after the payment do not wait for the network. Three faults came to light on the way: an address for sale with a slash at its end, such as `/report/`, answered 404 to everybody; two prices for `/report` and `/Report` were no mistake at the
 start; and a buyer repeated a request for 15 seconds if the service had sent it on to another address.
+
+**Buyers find credits by themselves.** Until now, a buyer had to know that a shop sells [credits](CREDITS.md#for-any-shop), and where. A shop can now say that with its 401, and `createFetchWithCredits` buys one within the limits. The
+[proxy for other languages](OFFICIAL_X402_CLIENT.md#from-other-languages) and the [wallet of an agent](AGENT_WALLET.md) use it, so programs in any language and agents make many requests for one payment. A buyer of credits also buys no
+new one any more if a shop has gone back to a price for each request.

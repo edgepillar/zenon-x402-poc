@@ -11,7 +11,7 @@ import { HTTPFacilitatorClient, x402HTTPResourceServer, x402ResourceServer } fro
 import { readPayTo } from '../src/config.js';
 import { envInt, loadDotEnv } from '../src/env.js';
 import { explainFailures } from '../src/explain-failure.js';
-import { X402Credits } from '../src/x402-credits.js';
+import { X402Credits, creditNeeded } from '../src/x402-credits.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { createListener, takePayment } from '../src/x402-node-http.js';
 import { acceptOldPrices, acceptUsedPayments } from '../src/x402-paid-replies.js';
@@ -57,6 +57,7 @@ const tls = { cert: readFileSync(env.TLS_CERT_FILE), key: readFileSync(env.TLS_K
 const server = createServer(tls, createListener(origin, async (request, url) => {
   if (url.pathname === '/report' && request.method === 'GET') {
     const { authorization } = request.headers;
+    if (authorization === undefined) return creditNeeded(`${origin}/credits`);
     return credits.serve({ authorization, method: 'GET', url: url.href }, () => report(url));
   }
   const key = url.searchParams.get('key');

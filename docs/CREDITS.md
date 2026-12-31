@@ -63,6 +63,23 @@ It works like `fetch`. It buys a credit, signs each request with it, and buys th
 when this one is used up. The limits hold for all purchases together. The wallet and its
 settings are those of the [page for buyers](OFFICIAL_X402_CLIENT.md).
 
+### For any shop
+
+An agent does not know before which shop sells credits, and where. `createFetchWithCredits` finds that out:
+
+```js
+import { createFetchWithCredits } from 'zenon-x402-poc/credit-fetch';
+
+const fetchWithPayment = createFetchWithCredits({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: { payment: '100000', day: '1000000' } } });
+```
+
+It pays for single requests like [`createZenonFetch`](OFFICIAL_X402_CLIENT.md#in-your-own-program). If a shop asks for a credit instead, and
+[says where it sells them](#in-your-own-server), it buys one within the limits, and uses it for everything that needs one there. The keys stay in `.runtime/credits`, one file for
+each shop. The [proxy for other languages](OFFICIAL_X402_CLIENT.md#from-other-languages) and the [wallet of an agent](AGENT_WALLET.md) work like this too.
+
+A credit costs more than the one request that you asked for. So the limit for one payment has to allow it, or nothing is bought. The place where a shop sells
+credits has to be at the shop itself, or nobody pays there. And no request costs two payments: a shop that takes one and then asks for a credit gets nothing more for it.
+
 The tools of an MCP server can be sold [in the same way](PAID_MCP_TOOLS.md#many-calls-for-one-payment).
 
 ## How it works
@@ -102,9 +119,11 @@ Other programs can sign their requests with `createCreditFetch({ privateKey, cre
 ## In your own server
 
 [`X402Credits`](../src/x402-credits.js) does all of this with one SQLite file. The
-[example](../examples/credits-server.mjs) shows the complete code. Five things matter:
+[example](../examples/credits-server.mjs) shows the complete code. Six things matter:
 
 - Check the key with `X402Credits.isKey` before you ask for the payment.
+- Say where you sell credits. For a request without the header `Authorization`, send `creditNeeded('https://seller.example/credits')`, from the same module. It is
+  a 401 with `WWW-Authenticate: Credits buy="https://seller.example/credits"`, and [buyers who do not know your shop](#for-any-shop) understand that.
 - To learn who asks, give `credits.open` the address of the buyer as `payer`. The handler of `credits.serve` then gets
   `{ transaction, payer }`, the payment for this credit and who has made it.
 - Wrap the facilitator client in [`acceptUsedPayments`](../src/x402-paid-replies.js), but

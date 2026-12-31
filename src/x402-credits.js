@@ -34,6 +34,12 @@ export function creditKey(privateKey) {
 }
 
 /**
+ * The reply to a request without a credit. `buy` is the address where the shop sells them. A buyer with `createFetchWithCredits` then buys one
+ * without knowing this shop.
+ */
+export const creditNeeded = buy => ({ status: 401, headers: { 'WWW-Authenticate': `Credits buy="${buy}"` }, body: { error: 'credit_needed', buy } });
+
+/**
  * Credits: a buyer pays once and then makes many requests without waiting for the network.
  *
  * The buyer pays for a resource whose address contains a public key. The payment signs this

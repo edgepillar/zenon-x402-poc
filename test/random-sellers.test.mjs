@@ -10,8 +10,9 @@ import test from 'node:test';
 import { SeveralAccounts, folderOf } from '../src/several-accounts.js';
 import { StoredZenonPayments } from '../src/stored-zenon-payments.js';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
-import { createCreditFetchFor } from '../src/zenon-credit-fetch.js';
+import { createCreditFetchFor, createFetchWithCreditsFor } from '../src/zenon-credit-fetch.js';
 import { createFetchFor } from '../src/zenon-fetch.js';
+import { creditNeeded } from '../src/x402-credits.js';
 import { asset, network } from '../test-support/command-lab.mjs';
 import { WORDS, createNetwork, offerAt, skipPauses } from '../test-support/quick-network.mjs';
 import { createDice } from '../test-support/strange.mjs';
@@ -97,6 +98,29 @@ function createCreditSeller(dice, chain) {
 test('no seller of credits gets more than one payment for a call', { timeout: 300_000 }, t => (
   buyFromMany(t, createCreditSeller, (wallet, folder) => {
     const ask = createCreditFetchFor(wallet, { credits: CREDITS, file: join(folder, '..', `${basename(folder)}.credit`), limits: { [asset]: {} } });
+    return async page => {
+      const reply = await ask(page);
+      await reply.text();
+      return reply;
+    };
+  })
+));
+
+/** It wants a payment for each request, or a credit, and changes its mind at any moment, also after it has the money. */
+function createMovingSeller(dice, chain) {
+  const { roll, pick } = dice, sell = createSeller(dice, chain), sellCredit = createCreditSeller(dice, chain);
+  return async (input, init) => {
+    const { url, headers } = new Request(input, init), way = url.startsWith(CREDITS) || (headers.has('Authorization') && roll() < 0.7) ? 'credit' : pick(['price', 'price', 'need']);
+    const reply = way === 'credit' ? await sellCredit(input, init) : await sell(input, init);
+    if (way !== 'need') return Object.defineProperty(reply, 'url', { value: url });
+    const { status, headers: more, body } = creditNeeded(pick([CREDITS, CREDITS, `${CREDITS}?large`])), receipt = reply.headers.get('PAYMENT-RESPONSE');
+    return Object.defineProperty(Response.json(body, { status, headers: { ...more, ...receipt === null ? {} : { 'PAYMENT-RESPONSE': receipt } } }), 'url', { value: url });
+  };
+}
+
+test('no seller gets a payment for a request and one for a credit in the same call', { timeout: 300_000 }, t => (
+  buyFromMany(t, createMovingSeller, (wallet, folder) => {
+    const ask = createFetchWithCreditsFor(wallet, { creditFolder: join(folder, '..', `${basename(folder)}.credits`), limits: { [asset]: {} } });
     return async page => {
       const reply = await ask(page);
       await reply.text();

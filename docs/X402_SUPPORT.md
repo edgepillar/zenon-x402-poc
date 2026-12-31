@@ -88,7 +88,7 @@ Each part has a name and types for TypeScript:
 | Name | For | What it gives |
 | --- | --- | --- |
 | `zenon-x402-poc/fetch` | Buyers | `createZenonFetch`, a `fetch` that pays, and `explainFailure`, which says why something failed |
-| `zenon-x402-poc/credit-fetch` | Buyers | `createZenonCreditFetch`, a `fetch` that buys [credits](CREDITS.md) |
+| `zenon-x402-poc/credit-fetch` | Buyers | `createZenonCreditFetch`, a `fetch` that buys [credits](CREDITS.md), and `createFetchWithCredits` for shops that nobody knows before |
 | `zenon-x402-poc/wallet` | Buyers | `openZenonWallet`, a wallet with limits for the official client |
 | `zenon-x402-poc/exact/client` | Buyers | `ExactZenonScheme` for the official client |
 | `zenon-x402-poc/offers` | Buyers | `onlyOwnOffers` for the official `fetch` wrapper, and `leaveUnanswered` and `onceMoreAfterFailure` for the official MCP client |
