@@ -107,11 +107,61 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node ../node_modules/zenon-x402-poc/examples/cr
 - **Where buyers get it.** They pay at `/credits` of your shop, so this address belongs to the program and not to your service. The [wallet of an agent](AGENT_WALLET.md), the
   [proxy for other languages](OFFICIAL_X402_CLIENT.md#from-other-languages) and [`createFetchWithCredits`](CREDITS.md#for-any-shop) find it by themselves. A client that only
   knows x402 cannot use a credit, so give important addresses a price of their own too, for example `/single/report`.
+- **How many at once.** On a busy laptop, about 250 small requests with a credit went through in a second.
 - **What counts.** Each new request costs one, also if your service answers with a status from 400 on. If it fails with one from 500 on, the same request is
   good for another try and costs nothing more. An answer that got lost comes again for nothing.
 - **Another price.** You can change the number of requests and the price at any time. Credits that buyers have already stay as they are.
 - **Your service** gets the address of the buyer as `X-Paid-By`, as with any payment. `X-Paid-With` is the payment for the credit, so it is the same one for all its
   requests. The `Authorization` of the buyer belongs to the credit, so your service never sees it.
+
+## Sell the answers of your own AI model
+
+Ollama, vLLM, llama.cpp and others answer in the way of the API of OpenAI. So this proxy can sell a model that runs on your computer, here with
+[Ollama](https://ollama.com):
+
+```sh
+node ../node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://127.0.0.1:11434 "100 requests=0.05" "POST /v1/chat/completions=credit An answer of my model"
+```
+
+Your buyers keep the official package of OpenAI and change only the address. In Python, it comes with `pip install openai`. They start the
+[paying proxy](OFFICIAL_X402_CLIENT.md#from-other-languages), which has their wallet:
+
+```python
+from openai import OpenAI
+
+proxy = open('.runtime/paying-proxy.txt').read().strip()
+client = OpenAI(base_url=proxy + 'https://shop.example/v1', api_key='none')
+
+question = [{'role': 'user', 'content': 'Name three colours.'}]
+for part in client.chat.completions.create(model='smollm2:135m', messages=question, stream=True):
+    print(part.choices[0].delta.content or '', end='', flush=True)
+```
+
+In JavaScript, the wallet can be in the same program:
+
+```sh
+npm install openai
+```
+
+```js
+import OpenAI from 'openai';
+import { createFetchWithCredits } from 'zenon-x402-poc/credit-fetch';
+
+const fetch = createFetchWithCredits({ limits: { zts1znnxxxxxxxxxxxxx9z4ulx: { payment: '5000000', day: '10000000' } } });
+const client = new OpenAI({ baseURL: 'https://shop.example/v1', apiKey: 'none', fetch });
+
+const messages = [{ role: 'user', content: 'Name three colours.' }];
+const { choices } = await client.chat.completions.create({ model: 'smollm2:135m', messages });
+console.log(choices[0].message.content);
+```
+
+- **Each word at once.** With `stream`, the buyer gets each part as soon as your model has it.
+- **One price for each request.** It is the same for a short answer and for a long one, and the buyer chooses the model and the length. So offer only models that you want to sell, and
+  set limits in the program that runs them.
+- **Time.** An answer without `stream` has to be there after five minutes. With it, only the first part has to, and the rest can take longer.
+
+This was tried on 31 December 2026 with Ollama 0.40, its model `smollm2:135m` and the packages of OpenAI for Python and JavaScript, on a synthetic network. With a credit, the first
+word came after 0.05 seconds.
 
 ## What your service sees
 

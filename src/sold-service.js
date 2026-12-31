@@ -129,8 +129,16 @@ const failed = (error, reason, status = 502) => { throw new NothingSold({ status
 /**
  * Asks the service for a buyer who has paid. `service` is the address that comes before the path. The service hears who has paid
  * in `X-Paid-By` and `X-Paid-With`. Returns `{ status, type, body }`. Throws `NothingSold` if the service gives no goods.
+ *
+ * It has `patienceMs` for its answer. Only the first part of one that comes in parts has to be there by then: the text of a slow model can take
+ * much longer. Node.js itself ends a connection on which nothing comes for five minutes.
  */
-export async function askService({ service, authorization, request: { method, headers }, url: { pathname, search }, body, settlement: { payer, transaction } }) {
+export async function askService({ patienceMs = SERVICE_MS, ...question }) {
+  const patience = new AbortController(), timer = setTimeout(() => patience.abort(new Error('It took too long')), patienceMs);
+  try { return await answerTo(question, patience.signal); } finally { clearTimeout(timer); }
+}
+
+async function answerTo({ service, authorization, request: { method, headers }, url: { pathname, search }, body, settlement: { payer, transaction } }, signal) {
   const passed = new Headers(PASSED.filter(name => headers[name] !== undefined).map(name => [name, headers[name]]));
   if (authorization !== undefined) passed.set('Authorization', authorization);
   // A credit that another program has opened in the same file may not say it.
@@ -142,7 +150,7 @@ export async function askService({ service, authorization, request: { method, he
   let reply;
   try {
     reply = await fetch(`${service.origin}${base}${pathname}${search}`, {
-      method: way, headers: passed, redirect: 'manual', signal: AbortSignal.timeout(SERVICE_MS), body: way === 'GET' ? undefined : body,
+      method: way, headers: passed, redirect: 'manual', signal, body: way === 'GET' ? undefined : body,
     });
   } catch (error) { failed('service_failed', `The service gave no answer to ${method} ${pathname}: ${error.cause?.code ?? error.message}`); }
   const { status } = reply, type = reply.headers.get('Content-Type') ?? 'application/octet-stream';

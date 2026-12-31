@@ -7,13 +7,14 @@ import { request } from 'node:https';
 import { join } from 'node:path';
 import { text } from 'node:stream/consumers';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { x402HTTPResourceServer, x402ResourceServer } from '@x402/core/server';
 
 import { COINS } from '../src/amounts.js';
 import { startPracticeNetwork } from '../src/practice-network.js';
 import { readUndelivered } from '../src/sales.js';
-import { comparablePath, isClearPath, readRoutes, routeOf } from '../src/sold-service.js';
+import { NothingSold, askService, comparablePath, isClearPath, readRoutes, routeOf } from '../src/sold-service.js';
 import { authorizeCreditRequest, creditKey } from '../src/x402-credits.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
@@ -317,4 +318,24 @@ test('a shop has to keep its replies for an hour at least', options, async t => 
   for (const hours of ['0', '-5']) assert.match(await open(hours).failure(), /^Stopped: KEEP_REPLIES_HOURS has to be 1 or more$/m);
   assert.match(await open('a day').failure(), /KEEP_REPLIES_HOURS must be an integer/);
   await open('1').ready('Selling ');
+});
+
+test('a slow answer in parts may take its time, and one that never begins may not', options, async t => {
+  const { answers, port } = await openService(t), ask = path => askService({
+    service: new URL(`http://127.0.0.1:${port}`), request: { method: 'GET', headers: {} }, url: new URL(`https://shop.example${path}`), body: Buffer.alloc(0), settlement: { payer: PAYEE, transaction: 'a'.repeat(64) }, patienceMs: 300,
+  });
+  answers.set('/slow', async response => {
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    for (const word of ['once', 'upon', 'a', 'time']) {
+      response.write(word);
+      await sleep(200);
+    }
+    response.end();
+  });
+  assert.equal(await text((await ask('/slow')).body), 'onceuponatime');
+  answers.set('/never', () => {});
+  await assert.rejects(ask('/never'), error => error instanceof NothingSold && error.reply.status === 502 && /gave no answer to GET \/never: It took too long$/.test(error.message));
+  // Without parts, all of it has to be there.
+  answers.set('/half', response => response.writeHead(200, { 'Content-Length': '10' }).write('half'));
+  await assert.rejects(ask('/half'), error => error instanceof NothingSold && /broke off: It took too long$/.test(error.message));
 });
