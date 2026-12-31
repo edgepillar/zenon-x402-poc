@@ -1,5 +1,6 @@
 // A network of a few lines, for tests with thousands of purchases. It only knows who was first at each place of an
 // account, which decides what a seller can still use.
+import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import timers from 'node:timers/promises';
 
@@ -19,17 +20,22 @@ export const WORDS = [
   'invalid_exact_zenon_chain_state', 'unexpected_settle_error', 'price_changed', 'fetch failed',
 ];
 
-/** Nobody waits really. Both clocks go on as far as somebody wants to sleep. */
+/**
+ * Nobody waits really. Both clocks go on as far as somebody wants to sleep, and files do not wait for the disk. These games are not about a power failure, and on
+ * macOS, waiting for the disk took most of their time.
+ */
 export function skipPauses(t) {
-  const { setTimeout: sleep } = timers, { now: date } = Date;
+  const { setTimeout: sleep } = timers, { now: date } = Date, { fsyncSync } = fs;
   let passed = 0;
   const start = performance.now();
   t.mock.method(performance, 'now', () => start + passed);
   t.mock.method(Date, 'now', () => date() + passed);
   timers.setTimeout = async ms => { passed += ms; };
+  fs.fsyncSync = () => {};
   syncBuiltinESMExports();
   t.after(() => {
     timers.setTimeout = sleep;
+    fs.fsyncSync = fsyncSync;
     syncBuiltinESMExports();
   });
 }
