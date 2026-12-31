@@ -997,8 +997,8 @@ new one any more if a shop has gone back to a price for each request.
 **Two commands understand credits.** For an address that needs a [credit](CREDITS.md), `check-shop.mjs` said that the shop does not ask for a payment, as if that were a fault. It now looks at the place where the shop sells them.
 `official-client.mjs` names this place and the command that buys there.
 
-**The trial with coins has one more way.** Way 21 of `scripts/try-public-testnet.mjs` lets a program in Python get three reports for one payment, from a service in Python that knows nothing about payments. So far, it has run on a
-synthetic network only.
+**The trial with coins has two more ways.** Way 21 of `scripts/try-public-testnet.mjs` lets a program in Python get three reports for one payment, from a service in Python that knows nothing about payments. In way 22, one payment
+buys two calls of a tool whose server knows nothing about them either. So far, both have run on a synthetic network only.
 
 **A shop does not fill its disk any more.** Shops kept each reply for ever, and no program of this repository ever removed one. With credits, that can be thousands in an hour. `forgetOldReplies` forgets the content of old ones, every hour and in small
 steps. The [selling proxy](SELL_A_SERVICE.md#settings) and the [shop on a server](SHOP_ON_A_SERVER.md) do that after 30 days. The payments and requests stay used, so nobody gets something twice. Before, only the replies of used-up credits could be forgotten.

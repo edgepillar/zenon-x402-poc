@@ -28,7 +28,7 @@ import { publicTestnetSettings } from '../src/zenon/public-testnet-settings.js';
 import { ROOT, createProject, createStarter, programsOf } from '../test-support/command-lab.mjs';
 import { reasonOf } from '../test-support/reason.mjs';
 import { freePort } from '../test-support/workspace.mjs';
-import { LISTEN, SHOW, SHOW_PARTS, axiosBuyer, honoAndFastify, mcpClient } from '../test-support/programs.mjs';
+import { LISTEN, SHOW, SHOW_PARTS, TOOL_SERVER, axiosBuyer, honoAndFastify, mcpClient } from '../test-support/programs.mjs';
 
 const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/';
 const PRICE = '100000', ENOUGH_QSR = 1_200_000_000n; // The Plasma of one payment.
@@ -440,6 +440,22 @@ try {
       const child = spawn(python3, ['-c', program], { cwd: project, stdio: ['ignore', 'pipe', 'inherit'] });
       ends.push(() => child.kill('SIGKILL'));
       assert.equal(Buffer.concat(await child.stdout.toArray()).toString().trim(), `The report for ${buyer.address}`);
+    }
+    assert.equal(readPurchases(inProject('.runtime/payments')).length, 1);
+  });
+  await attempt('One payment buys two calls of a tool whose server knows nothing about payments', 'PAID_MCP_TOOLS.md', async () => {
+    const port = await freePort(), front = await startLocalHttps({ cert: readFileSync(TLS.TLS_CERT_FILE), key: readFileSync(TLS.TLS_KEY_FILE) }, port);
+    ends.push(() => front.close());
+    const address = `https://127.0.0.1:${front.address().port}`;
+    const page = pageOf('PAID_MCP_TOOLS.md', ["'https://shop.example'", `'${address}'`], ['3000', String(port)], ['amount: 5_000_000', `amount: ${PRICE}`]);
+    write('server.mjs', TOOL_SERVER);
+    write('tool-shop.mjs', page.find(text => text.includes('const PRICES = ')));
+    write('credit-proxy.mjs', page.find(text => text.includes("name: 'credit-proxy'")));
+    // The shop starts this server by itself.
+    await start(inProject('tool-shop.mjs'), [process.execPath, 'server.mjs'], {}).ready('Selling');
+    for (const about of ['Zenon', 'momentums']) {
+      write('ordinary.mjs', mcpClient(['credit-proxy.mjs', address], 'report', { about }));
+      assert((await start(inProject('ordinary.mjs'), [], { ...network, ...WALLET }).output()).includes(`All about ${about}`));
     }
     assert.equal(readPurchases(inProject('.runtime/payments')).length, 1);
   });
