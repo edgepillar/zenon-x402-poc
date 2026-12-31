@@ -84,6 +84,20 @@ if (isError) throw new Error(content[0].text);
 console.log(content[0].text);
 `;
 
+/** An MCP server that knows nothing about payments. */
+export const TOOL_SERVER = `
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
+
+const server = new McpServer({ name: 'reports', version: '1.0.0' });
+server.registerTool('report', { description: 'Writes a report.', inputSchema: { about: z.string() }, outputSchema: { text: z.string() } }, ({ about }) => {
+  const text = 'All about ' + about;
+  return { content: [{ type: 'text', text }], structuredContent: { text } };
+});
+await server.connect(new StdioServerTransport());
+`;
+
 /** A buyer who gets an offer, writes another `rate` into the file of the shop, and pays when the shop has a new offer. */
 export const lateBuyer = (url, rate) => `
 import { writeFileSync } from 'node:fs';
