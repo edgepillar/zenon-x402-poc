@@ -26,6 +26,13 @@ test('a client that does not look at the address gets no offer of another shop f
   }
 });
 
+test('nobody pays for a HEAD, which gets no content', async () => {
+  const headers = { 'PAYMENT-REQUIRED': encodeB64Json({ x402Version: 2, resource: { url: ADDRESS }, accepts: [{ network: 'zenon:testnet', asset: 'ZNN' }] }) };
+  const ask = onlyOwnOffers(async () => Object.defineProperty(new Response(null, { status: 402, headers }), 'url', { value: ADDRESS }));
+  for (const call of [[ADDRESS, { method: 'HEAD' }], [ADDRESS, { method: 'head' }], [new Request(ADDRESS, { method: 'HEAD' })]]) await assert.rejects(ask(...call), { code: 'no_content' });
+  for (const call of [[ADDRESS], [ADDRESS, {}], [ADDRESS, { method: 'POST' }], [new Request(ADDRESS)]]) assert.equal((await ask(...call)).status, 402);
+});
+
 test('an offer that nobody can read gets a sentence, and a strange address does not matter for another coin', async () => {
   const usd = { network: 'eip155:8453', asset: 'USDC' }, zenon = { network: 'zenon:testnet', asset: 'ZNN' };
   const ask = offer => {

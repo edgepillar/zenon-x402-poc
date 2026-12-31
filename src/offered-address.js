@@ -40,7 +40,7 @@ export function refuseSentOn(address, { url }) {
 /**
  * A `fetch` that fails if the reply offers something of another address for ZNN. Give it to a
  * client that does not look at the address, such as the official `wrapFetchWithPayment`. It also
- * fails if another site sent the request on to the shop.
+ * fails if another site sent the request on to the shop, and for a `HEAD`, which gets nothing for its money.
  *
  * With the `wallet` of `openZenonWallet`, it also notices when the content of a paid reply breaks
  * off, or that the seller got the money and answers with an error of its own. The next request to this address then uses
@@ -91,6 +91,9 @@ export function onlyOwnOffers(fetch, wallet) {
       const address = input instanceof Request ? input.url : input;
       if (isSentOn(address, reply)) refuseSentOn(address, reply);
       assertOfferFor(reply.url, offer.resource);
+      if (!isPaid(input, init) && String(init?.method ?? input.method).toUpperCase() === 'HEAD') {
+        throw Object.assign(new Error('A HEAD request gets no content, so nobody should pay for it. Ask with GET'), { code: 'no_content' });
+      }
       const old = wallet === undefined || isPaid(input, init) ? null : await askWithOld(offer, again, init);
       if (old !== null) {
         discard(reply);

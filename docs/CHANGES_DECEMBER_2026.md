@@ -976,3 +976,6 @@ also writes the names of a certificate, and the program then wanted it behind an
 
 **Nobody writes into your terminal.** A seller can put characters into a text with which a terminal removes a line, writes another one or fills the clipboard. Most of our commands showed such characters as question marks. The
 client for [credits](CREDITS.md), the goods that the example clients print, the log of a shop and errors without a sentence did not. They do now.
+
+**Nobody pays for a `HEAD`.** Since one of its last versions, the official server sells a `HEAD` like a `GET`. A program that only wants to know whether something is there paid for it, and got no content. The
+[buyers of this repository](OFFICIAL_X402_CLIENT.md#in-your-own-program) do not pay for that any more. The [selling proxy](SELL_A_SERVICE.md) keeps the whole content for such a payment of somebody else, so it is good for a `GET` later.

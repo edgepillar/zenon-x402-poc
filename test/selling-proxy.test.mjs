@@ -115,15 +115,23 @@ test('nobody gets anything for nothing or for another price', options, async t =
   const statusOf = async (path, more) => (await shop.send(path, more)).status;
   for (const path of ['/', '/admin', '/reportsx', '/inner/report', '/reports/../admin', '/reports/%2e%2e/admin']) assert.equal(await statusOf(path), 404, path);
   for (const path of ['//reports/big', '/reports//big', '/reports%2Fbig', '/reports/..%2fadmin', '/reports/big;x', '/reports/big%3Bx', '/reports/%62ig', '/reports/a%252fb']) assert.equal(await statusOf(path), 400, path);
-  for (const method of ['POST', 'HEAD', 'PUT', 'DELETE', 'OPTIONS']) assert.equal(await statusOf('/reports/big', { method }), 404, method);
+  for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS']) assert.equal(await statusOf('/reports/big', { method }), 404, method);
   // Many services read these as the same address, so they have the same price.
   for (const path of ['/reports/big', '/reports/BIG', '/reports/big/', '/reports/x;/../big']) assert.equal((await shop.send(path)).offer.accepts[0].amount, '100000000', path);
   assert.equal(asked.length, 0);
+  // Newer versions of the official server sell a HEAD like a GET. What the shop keeps for it has the content, which the buyer can get with the same payment.
+  const { status: head } = await shop.send('/reports/head', { method: 'HEAD' });
+  assert([402, 404].includes(head), String(head));
+  if (head === 402) {
+    const { again: ask, reply: empty } = await shop.buy('/reports/head', { method: 'HEAD' });
+    assert.deepEqual([empty.status, empty.body, (await ask({ method: 'GET' })).body], [200, '', 'GET /inner/reports/head  1']);
+  }
+  const asks = asked.length, payments = shop.paid();
   // A payment is only for its own address.
   const { again, reply } = await shop.buy('/reports/small');
   assert.equal(reply.status, 200);
   for (const path of ['/reports/other', '/reports/big', '/reports/small?more=1']) assert.equal((await again({ path })).status, 402, path);
-  assert.deepEqual([asked.length, shop.paid()], [1, 1]);
+  assert.deepEqual([asked.length - asks, shop.paid() - payments], [1, 1]);
 });
 
 test('a failure of the service costs no second payment, and the seller sees it', options, async t => {

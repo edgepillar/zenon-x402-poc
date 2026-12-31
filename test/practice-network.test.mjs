@@ -17,6 +17,7 @@ import { createLocalCertificate } from '../src/local-certificate.js';
 import { startLocalHttps } from '../src/local-https.js';
 import { startPracticeNetwork } from '../src/practice-network.js';
 import { readPurchases } from '../src/purchases.js';
+import { isThere } from '../src/sold-service.js';
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-profile.js';
@@ -149,6 +150,8 @@ test('a service in another language sells with the lines of the page, without a 
   writeFileSync(join(project, 'service.py'), service);
   const child = spawn(python, ['service.py'], { cwd: project, stdio: 'ignore' });
   t.after(() => child.kill('SIGKILL'));
+  // On a busy computer, that takes a moment, and nobody can buy before.
+  while (!await isThere(new URL(`http://127.0.0.1:${own}`))) await sleep(100, undefined, { signal: t.signal });
   // Each word of a command, and the ones between quotation marks as one.
   const commands = [...page.matchAll(/^((?:[A-Z_]+=\S+ )*)node (?:\.\.\/)?node_modules\/zenon-x402-poc\/examples\/(\S+) (.*)$/gm)].map(([, env, name, args]) => ({
     name, env: Object.fromEntries(env.trim().split(' ').filter(Boolean).map(pair => pair.split('='))),

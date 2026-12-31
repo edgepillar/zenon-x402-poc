@@ -100,10 +100,12 @@ export async function askService({ service, authorization, request: { method, he
   passed.set('X-Paid-By', payer);
   passed.set('X-Paid-With', transaction);
   const base = service.pathname.replace(/\/$/, '');
+  // Newer official servers sell a HEAD like a GET. The buyer then gets no content, but the same payment has to be good for that later.
+  const way = method === 'HEAD' ? 'GET' : method;
   let reply;
   try {
     reply = await fetch(`${service.origin}${base}${pathname}${search}`, {
-      method, headers: passed, redirect: 'manual', signal: AbortSignal.timeout(SERVICE_MS), body: ['GET', 'HEAD'].includes(method) ? undefined : body,
+      method: way, headers: passed, redirect: 'manual', signal: AbortSignal.timeout(SERVICE_MS), body: way === 'GET' ? undefined : body,
     });
   } catch (error) { failed('service_failed', `The service gave no answer to ${method} ${pathname}: ${error.cause?.code ?? error.message}`); }
   const { status } = reply, type = reply.headers.get('Content-Type') ?? 'application/octet-stream';
