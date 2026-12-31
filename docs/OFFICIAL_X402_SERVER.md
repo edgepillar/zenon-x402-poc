@@ -387,7 +387,8 @@ shop is ready, [another page](SHOP_ON_A_SERVER.md) shows how to run it on a serv
   example therefore keeps each reply with
   [`PaidReplies`](../src/x402-paid-replies.js) in a SQLite file. With `acceptUsedPayments`
   around the facilitator, the same payment gets the same reply again. Your handler does not
-  run a second time. `forget(before)` removes old replies. Behind a middleware, the id of the
+  run a second time. The file grows with each reply, so `forgetOldReplies(30 * 24, { replies })`, from the same
+  module, forgets the content of those that are older than 30 days, and goes on with that every hour. Behind a middleware, the id of the
   payment is `paymentIdOf(header)`, with the `PAYMENT-SIGNATURE` header and the function from
   `zenon-x402-poc/exact/server`. For a payment in [another coin, such as USDC](#next-to-usdc), the id is null,
   and `PaidReplies` then only runs your handler.

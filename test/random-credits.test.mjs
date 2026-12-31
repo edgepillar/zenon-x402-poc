@@ -17,10 +17,10 @@ const { TRIAL_ROUNDS = '40' } = process.env, STEPS = 60, ORIGIN = 'https://shop.
 test('no buyer gets more than a credit is good for', { timeout: 600_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), 'random-credits-'));
   t.after(() => rmSync(directory, { recursive: true }));
-  const counts = { good: 0, refused: 0, failed: 0, repeated: 0 };
+  const counts = { good: 0, refused: 0, failed: 0, repeated: 0, forgotten: 0 };
   for (let round = 0; round < Number(TRIAL_ROUNDS); round += 1) {
     const seed = randomInt(2 ** 31), { roll, pick } = createDice(seed), path = join(directory, `${round}.sqlite`);
-    let copies = [new X402Credits(path), new X402Credits(path)], works = 0;
+    let copies = [new X402Credits(path), new X402Credits(path)], works = 0, forgets = false;
     const keys = Array.from({ length: 3 }, () => generateKeyPairSync('ed25519').privateKey), owners = new Map();
     /** The first payment decides who has a credit and how much it is good for. */
     const open = (transaction, key, requests) => {
@@ -31,7 +31,7 @@ test('no buyer gets more than a credit is good for', { timeout: 600_000 }, async
     };
     for (const [index, name] of ['a', 'b'].entries()) open(name.repeat(64), keys[index], pick([1, 2, 5]));
     // Everything that somebody has signed, so that a changed request can be told from those.
-    const sent = [], good = new Map(), signedRequests = new Set();
+    const sent = [], good = new Map(), gone = new Set(), signedRequests = new Set();
     const nameOf = ({ authorization, method, url, body }) => JSON.stringify([authorization, method, url, body]);
 
     /** What a buyer signs, and what they send with it. Usually both are the same. */
@@ -89,6 +89,10 @@ test('no buyer gets more than a credit is good for', { timeout: 600_000 }, async
         copies[1].close();
         copies = [new X402Credits(path), copies[0]];
       }
+      if (roll() < 0.05) {
+        forgets = true;
+        pick(copies).forgetReplies(Date.now() + 1_000, pick([-1, 1, 3]));
+      }
       const requests = Array.from({ length: pick([1, 1, 2, 4]) }, () => {
         const old = sent.length > 0 && roll() < 0.5 ? pick(sent) : createRequest();
         return sent.length > 0 && roll() < 0.3 ? change(old) : old;
@@ -100,7 +104,12 @@ test('no buyer gets more than a credit is good for', { timeout: 600_000 }, async
         if (!isChanged) sent.push(request);
         if (status >= 500) counts.failed += 1;
         else if (status >= 400) counts.refused += 1;
+        if (status === 410) {
+          counts.forgotten += 1;
+          gone.add(`${credit} ${id}`);
+        }
         if (status !== 200) continue;
+        assert(!gone.has(`${credit} ${id}`), `${where}: a forgotten request was served again`);
         assert.equal(isChanged, undefined, `${where}: a changed request got ${text}`);
         assert.equal(signer, owners.get(credit)?.key, `${where}: somebody else has used the credit`);
         const name = `${credit} ${id}`, content = `${request.method} ${request.url} ${request.body}`, known = good.get(name);
@@ -120,7 +129,8 @@ test('no buyer gets more than a credit is good for', { timeout: 600_000 }, async
       const signed = { credit, request, method, url, body }, authorization = authorizeCreditRequest(owners.get(credit).key, signed);
       const [one, two] = await Promise.all(copies.map(copy => copy.serve({ authorization, ...signed }, work)));
       assert.deepEqual([one.status, String(one.body)], [two.status, String(two.body)], `seed ${seed}: ${name}`);
-      assert.match(String(one.body), /^goods \d+$/, `seed ${seed}: ${name}`);
+      if (!forgets || one.status === 200) assert.match(String(one.body), /^goods \d+$/, `seed ${seed}: ${name}`);
+      else assert.match(String(one.body), /^\{"error":"(reply_expired|no_requests_left)"\}$/, `seed ${seed}: ${name}`);
     }
     for (const copy of copies) copy.close();
   }

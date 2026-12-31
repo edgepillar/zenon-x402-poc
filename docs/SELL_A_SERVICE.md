@@ -136,7 +136,7 @@ The buyer gets the status, the content and the `Content-Type` of the answer. An 
 
 - **Your service is away.** Then this program answers 503, and nobody can pay. It notices only whether some program listens at that port. On a Mac, for
   example, AirPlay listens at 5000 and 7000, so do not use these for your service.
-- **A lost reply.** The program keeps each answer in `.runtime/replies.sqlite`. The same payment gets the same one again, and your service works once.
+- **A lost reply.** The program keeps each answer for [30 days](#settings), in `.runtime/replies.sqlite`. The same payment gets the same one again, and your service works once.
 - **An error of your service.** The buyer has paid and gets the error. The program does not keep it, so the same payment is good for another try. After a status from
   500 on, the buyers of this repository do that by themselves. After one from 400 on, they show it to their user, and another request pays again. So sell only addresses that
   exist, and say in the description what a request needs.
@@ -209,6 +209,7 @@ ExecStart=/usr/bin/node node_modules/zenon-x402-poc/examples/selling-proxy.mjs h
 | `PORT`, `HOST` | Where it listens: `8402` and `127.0.0.1` by default |
 | `SHOP_ORIGIN` | The address that buyers use, without a path. The proxy in front of this program has the certificate for it. Without this setting, the program uses `TLS_CERT_FILE` and `TLS_KEY_FILE` and sells on this computer only |
 | `SERVICE_AUTHORIZATION` | The header `Authorization` for your service |
+| `KEEP_REPLIES_HOURS` | How long a buyer can come back for a lost answer, `720` by default, which is 30 days. After that, the program forgets its content, and the same payment or request gets 410. With many requests or large answers, less time keeps the files in `.runtime` small |
 | `MAX_BODY_BYTES` | The largest content of a request, `10000000` by default. A larger one gets 413 before anybody pays |
 | `ZENON_MAX_TIMEOUT_SECONDS` | How long a buyer waits for the network at most, `60` by default |
 

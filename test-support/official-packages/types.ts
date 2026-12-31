@@ -16,7 +16,7 @@ import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey, cred
 import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
 import { ExactZenonServerScheme, paymentIdOf } from 'zenon-x402-poc/exact/server';
 import { createListener, takePayment } from 'zenon-x402-poc/node-http';
-import { PaidReplies, acceptOldPrices, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
+import { PaidReplies, acceptOldPrices, acceptUsedPayments, forgetOldReplies } from 'zenon-x402-poc/paid-replies';
 import { zenonPaywall } from 'zenon-x402-poc/paywall';
 import { startPracticeNetwork, type PracticePayment } from 'zenon-x402-poc/practice';
 import { createFetchWithCredits, createZenonCreditFetch } from 'zenon-x402-poc/credit-fetch';
@@ -76,7 +76,9 @@ const inParts = await replies.serve('b', async () => ({ type: 'text/event-stream
 if (!Buffer.isBuffer(inParts.body)) for await (const part of inParts.body) console.log(part.length);
 const unreadable: BrokenSale[] = [];
 const today: Sale[] = readSales(undefined, sale => { unreadable.push(sale); }).filter(({ at, delivered }) => delivered && Date.now() - Date.parse(at) < 86_400_000);
-const forgotten: number = replies.forget(Date.now()) + credits.forgetReplies(Date.now());
+const stopForgetting: () => void = forgetOldReplies(720, { replies, credits });
+stopForgetting();
+const forgotten: number = replies.forget(Date.now(), 50) + credits.forgetReplies(Date.now(), 50);
 
 // Credits, on both sides.
 const { privateKey } = generateKeyPairSync('ed25519'), key: string | null = new URL('https://seller.example').searchParams.get('key');
