@@ -52,13 +52,13 @@ export function createZenonCreditFetch({ credits, file, ...options }) {
   return createCreditFetchFor(openZenonWallet(options), { credits, file, limits: options.limits });
 }
 
-/** The same for a wallet that is open already. `onPayment` hears of each payment before the seller gets it. */
-export function createCreditFetchFor(wallet, { credits, file, limits, onPayment = () => {} }) {
+/**
+ * The same for a wallet that is open already. The third value of its calls is an object that gets `hasBought` if this call, and no other one at the same time, has begun
+ * to buy a credit.
+ */
+export function createCreditFetchFor(wallet, { credits, file, limits }) {
   let used;
-  const pay = createFetchFor(wallet, limits, payment => {
-    used = payment.payload.transaction.hash;
-    onPayment();
-  });
+  const pay = createFetchFor(wallet, limits, payment => { used = payment.payload.transaction.hash; });
   const requests = new CreditRequests();
   const save = content => saveFile(file, JSON.stringify(content));
   /**
@@ -112,15 +112,19 @@ export function createCreditFetchFor(wallet, { credits, file, limits, onPayment 
   }
 
   /** The credit in the file, or a new one if that is `used` up. If the seller has lost it, its payment opens it again. */
-  const next = (used, isLost) => inTurn(`${file}.turn`, async () => {
+  const next = (call, used, isLost) => inTurn(`${file}.turn`, async () => {
     const kept = readKept();
-    if (!CREDIT.test(kept.credit)) return buy(kept.privateKey);
+    if (!CREDIT.test(kept.credit)) {
+      call.hasBought = true;
+      return buy(kept.privateKey);
+    }
     if (kept.credit !== used) {
       // The program that has bought this credit may not have used it yet. It has to know that it is not alone.
       if (!kept.isShared) save({ ...kept, isShared: true });
       // Nobody knows how many requests an earlier start or another program has left.
       return open(kept, Infinity, true);
     }
+    call.hasBought = true;
     return buy(isLost ? kept.privateKey : undefined);
   });
 
@@ -131,12 +135,12 @@ export function createCreditFetchFor(wallet, { credits, file, limits, onPayment 
   }
 
   let current;
-  return async (url, init) => {
+  return async (url, init, call = {}) => {
     const repeated = await requests.repeat(url, init);
     if (repeated !== null) return repeated;
     for (;;) {
       let isLost = false;
-      const purchase = current ??= next();
+      const purchase = current ??= next(call);
       const credit = await purchase.catch(error => {
         if (current === purchase) current = undefined;
         throw error;
@@ -161,7 +165,7 @@ export function createCreditFetchFor(wallet, { credits, file, limits, onPayment 
         credit.left = 0;
       }
       // Requests at the same time share the next credit.
-      if (current === purchase) current = next(credit.credit, isLost);
+      if (current === purchase) current = next(call, credit.credit, isLost);
     }
   };
 }
@@ -185,13 +189,12 @@ export function createFetchWithCredits({ creditFolder, ...options }) {
 export function createFetchWithCreditsFor(wallet, { creditFolder = '.runtime/credits', limits }) {
   const shops = new Map(), places = new Map();
 
-  /** One for each address where somebody sells credits, so requests at the same time share a purchase. `payments` counts what went there. */
+  /** One for each address where somebody sells credits, so requests at the same time share a purchase. */
   function shopAt(credits) {
     if (!shops.has(credits)) {
       mkdirSync(creditFolder, { recursive: true, mode: 0o700 });
       const file = join(creditFolder, `${createHash('sha256').update(credits).digest('hex').slice(0, 32)}.json`);
-      const shop = { payments: 0, ask: createCreditFetchFor(wallet, { credits, file, limits, onPayment: () => { shop.payments += 1; } }) };
-      shops.set(credits, shop);
+      shops.set(credits, createCreditFetchFor(wallet, { credits, file, limits }));
     }
     return shops.get(credits);
   }
@@ -209,11 +212,11 @@ export function createFetchWithCreditsFor(wallet, { creditFolder = '.runtime/cre
       discard(reply);
       places.set(place, credits);
     }
-    const shop = shopAt(places.get(place)), { payments } = shop, reply = await shop.ask(url, content);
+    const call = {}, reply = await shopAt(places.get(place))(url, content, call);
     if (reply.status !== 402 || !reply.headers.has('PAYMENT-REQUIRED')) return reply;
     // The shop now has a price for each request at this address.
     places.delete(place);
-    if (shop.payments !== payments) return reply;
+    if (call.hasBought) return reply;
     discard(reply);
     return pay(url, content);
   };

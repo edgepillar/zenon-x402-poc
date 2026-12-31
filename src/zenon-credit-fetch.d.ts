@@ -11,7 +11,7 @@ export interface ZenonCreditOptions extends ZenonWalletOptions {
 export function createZenonCreditFetch(options: ZenonCreditOptions): CreditFetch;
 
 /** The same for a wallet that is open already, with the limits of this wallet. */
-export function createCreditFetchFor(wallet: ZenonWallet, options: Pick<ZenonCreditOptions, 'credits' | 'file' | 'limits'> & { onPayment?: () => void }): CreditFetch;
+export function createCreditFetchFor(wallet: ZenonWallet, options: Pick<ZenonCreditOptions, 'credits' | 'file' | 'limits'>): CreditFetch;
 
 /** Works like `fetch`. Pass your own `request` id to repeat a request after a restart. */
 export type CreditFetch = (
