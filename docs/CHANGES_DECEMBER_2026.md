@@ -1041,3 +1041,5 @@ answers, and 112 payments bought them, where 111 were the least possible. Once, 
 
 **Several requests at once with a new credit.** For a few hours on 31 December, a buyer of [credits](CREDITS.md) could get 402 with `no_requests_left` in place of an answer: if more requests than a new credit has started at the same moment, the ones that came too late took it for a credit
 that never works. Nothing was paid twice. They get the next credit again.
+
+**The seller sees each sale.** The [selling proxy](SELL_A_SERVICE.md) said what it sells when it started, and nothing after that. It now writes a line for each sale.

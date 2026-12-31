@@ -66,6 +66,11 @@ function giveNothing(error, transaction) {
   return error.reply;
 }
 
+// If nobody reads these lines any more, the shop goes on.
+process.stdout.on('error', () => {});
+/** One line for each sale. What a buyer writes behind the `?` can be private, so it is not here. */
+function saySold(what, { payer, requirements }) { console.log(plainText(`Sold ${what} for ${showAmount(requirements.amount, requirements.asset)} to ${payer}`)); }
+
 /** One request of a credit. Its header `Authorization` belongs to the credit, and not to the service. */
 async function serveCredit(request, url, { cost }) {
   const { authorization: header, ...headers } = request.headers, [, transaction] = /^Credits ([0-9a-f]{64})\./.exec(header) ?? [];
@@ -95,8 +100,16 @@ const listener = createListener(origin, async (request, url) => {
   const { settlement, reply } = await takePayment(shop, request, url);
   if (reply) return reply;
   const { transaction, headers } = settlement;
-  if (route === credit) return { status: 200, headers, body: credits.open({ transaction, key, requests: credits.soldFor(settlement.requirements) ?? requestsFor(credit, asset, settlement.requirements), payer: settlement.payer }) };
-  const work = () => askService({ service, authorization, request, url, body, settlement });
+  if (route === credit) {
+    const isNew = !credits.has(transaction), opened = credits.open({ transaction, key, requests: credits.soldFor(settlement.requirements) ?? requestsFor(credit, asset, settlement.requirements), payer: settlement.payer });
+    if (isNew) saySold(`${opened.requests} requests`, settlement);
+    return { status: 200, headers, body: opened };
+  }
+  const work = async () => {
+    const answer = await askService({ service, authorization, request, url, body, settlement });
+    saySold(`${request.method} ${url.pathname}`, settlement);
+    return answer;
+  };
   try { return { ...await replies.serve(transaction, work, nameOfBody(body)), headers }; } catch (error) { return { ...giveNothing(error, transaction), headers }; }
 });
 const server = isSecure ? createSecureServer({ cert: readFileSync(env.TLS_CERT_FILE), key: readFileSync(env.TLS_KEY_FILE) }, listener) : createServer(listener);

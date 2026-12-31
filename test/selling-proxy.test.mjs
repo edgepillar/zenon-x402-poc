@@ -67,9 +67,11 @@ async function openShop(t, sold, env = {}, isTimed = false) {
   const lab = await createLab(t), practice = isTimed ? await startPracticeNetwork({ momentumSeconds: 0.5 }) : undefined, service = await openService(t), PORT = String(await freePort()), origin = `https://127.0.0.1:${PORT}`, ca = readFileSync(lab.certPath);
   lab.node.setBalance(1_000_000_000n);
   t.after(() => practice?.stop());
-  const lines = [], open = list => lab.start('examples/selling-proxy.mjs', [`http://127.0.0.1:${service.port}/inner/`, ...list], { PORT, ...lab.server, ...practice?.settings, ...env });
+  const said = [], open = list => lab.start('examples/selling-proxy.mjs', [`http://127.0.0.1:${service.port}/inner/`, ...list], { PORT, ...lab.server, ...practice?.settings, ...env });
   let program = open(sold);
-  for await (const line of program.lines) if (lines.push(line) === sold.length) break;
+  program.lines.on('line', line => said.push(line));
+  await lab.waitUntil(() => said.length === sold.length);
+  const lines = [...said];
   /** The shop stops, `change` happens to its files, and it sells something else. */
   const restart = async (list, change = () => {}) => {
     await program.stop();
@@ -96,7 +98,7 @@ async function openShop(t, sold, env = {}, isTimed = false) {
     return { reply, again, payment, price: payment.accepted.amount };
   };
   const paid = () => (practice === undefined ? lab.node.published : practice.payments()).length;
-  return { ...lab, ...service, origin, lines, send, buy, paid, restart, undelivered: () => readUndelivered({ folder: join(lab.directory, '.runtime', 'facilitator'), replies: join(lab.directory, '.runtime', 'replies.sqlite') }) };
+  return { ...lab, ...service, origin, lines, said, send, buy, paid, restart, undelivered: () => readUndelivered({ folder: join(lab.directory, '.runtime', 'facilitator'), replies: join(lab.directory, '.runtime', 'replies.sqlite') }) };
 }
 
 test('a service sells without a change, and sees who has paid', options, async t => {
@@ -122,6 +124,8 @@ test('a service sells without a change, and sees who has paid', options, async t
   assert.equal((await words.again({ body: 'three' })).status, 409);
   assert.equal(asked.length, 2);
   assert.equal(shop.paid(), 2);
+  // The seller sees each sale once, without the question of the buyer.
+  assert.deepEqual(shop.said.slice(2), [`Sold GET /report for 0.001 ZNN to ${address}`, `Sold POST /words for 0.002 ZNN to ${address}`]);
   // A person sees what it costs.
   assert.match((await shop.send('/report', { headers: { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0' } })).body, /<h1>The report of today<\/h1>[^]*0\.001 ZNN/);
 });
@@ -266,6 +270,7 @@ test('one payment buys many requests, and each of them is charged once', options
   const { reply, again, price, payment } = await shop.buy(`/credits?key=${key}`, { method: 'POST' }), { credit, ...counts } = JSON.parse(reply.body);
   assert.deepEqual([reply.status, counts, price], [200, { requests: 3, left: 3 }, '5000000']);
   assert.deepEqual([JSON.parse((await again()).body).credit, shop.paid(), asked.length], [credit, 1, 0]);
+  assert.deepEqual(shop.said.slice(4), [`Sold 3 requests for 0.05 ZNN to ${payment.payload.transaction.address}`]);
 
   const use = (path, { request = randomUUID(), method = 'GET', body, signed = {}, headers } = {}) => shop.send(path, {
     method, body, headers: { ...headers, Authorization: authorizeCreditRequest(privateKey, { credit, request, method, url: `${origin}${path}`, body, ...signed }) },
