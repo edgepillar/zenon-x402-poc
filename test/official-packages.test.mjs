@@ -473,6 +473,100 @@ test('a tool that fails after its payment gets one more try with the same one', 
   assert.deepEqual([await call('c'), await call('c'), await call('c')], [['failed', 3], ['failed', 3], ['failed', 4]]);
 });
 
+/** A server that knows nothing about payments, over HTTP with sessions if there is a port. It writes what it is asked into `seen.txt`. */
+const EXISTING = `
+import { randomUUID } from 'node:crypto';
+import { appendFileSync, existsSync } from 'node:fs';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import express from 'express';
+import { z } from 'zod';
+
+const [port] = process.argv.slice(2), sessions = new Map(), show = text => ({ content: [{ type: 'text', text }] });
+const note = (name, input, { _meta }) => appendFileSync('seen.txt', JSON.stringify([name, input, _meta === undefined, process.pid]) + '\\n');
+function createServer() {
+  const server = new McpServer({ name: 'existing', version: '1.0.0' });
+  server.registerTool('report', { description: 'Writes a report.', inputSchema: { about: z.string() }, outputSchema: { text: z.string() } }, async ({ about }, extra) => {
+    note('report', about, extra);
+    if (existsSync('broken')) return { ...show('the database is away'), isError: true };
+    return { ...show('All about ' + about), structuredContent: { text: 'All about ' + about } };
+  });
+  server.registerTool('about', {}, extra => { note('about', null, extra); return show('Sells reports'); });
+  server.registerTool('secret', {}, extra => { note('secret', null, extra); return show('Not for sale'); });
+  return server;
+}
+if (port === undefined) await createServer().connect(new StdioServerTransport());
+else {
+  const app = express();
+  app.all('/mcp', express.json(), async (request, response) => {
+    const known = sessions.get(request.get('mcp-session-id'));
+    if (known !== undefined) return known.handleRequest(request, response, request.body);
+    if (request.body?.method !== 'initialize') return response.sendStatus(404);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, onsessioninitialized: id => { sessions.set(id, transport); } });
+    await createServer().connect(transport);
+    return transport.handleRequest(request, response, request.body);
+  });
+  app.listen(Number(port), '127.0.0.1', () => console.log('Existing'));
+}
+`;
+
+test('an MCP server that exists already sells its tools without a change', options, async t => {
+  const { Client, StdioClientTransport } = await officialMcp(), project = await openProject(t), [port, own] = await Promise.all([freePort(), freePort()]);
+  const address = `${await startTlsProxy(t, project.tls, port)}/mcp`, programs = officialProgramsOf('PAID_MCP_TOOLS.md', [
+    ["'z1...'", `'${PAYEE}'`], ["'https://shop.example/mcp'", `'${address}'`], ['3000', String(port)],
+  ]);
+  project.write('tool-shop.mjs', programs.find(text => text.includes('const PRICES = ')).replace('{ report: 100_000 }', '{ report: 100_000, about: 0 }'), CHECK);
+  project.write('proxy.mjs', programs[2]);
+  project.write('server.mjs', EXISTING);
+  const openExisting = async () => {
+    const existing = project.start('server.mjs', {}, String(own));
+    await existing.ready('Existing');
+    return existing;
+  };
+  let existing = await openExisting(), shop = project.start('tool-shop.mjs', {}, `http://127.0.0.1:${own}/mcp`);
+  await shop.ready('Selling');
+  const client = new Client({ name: 'ordinary', version: '1.0.0' }), { published } = project.node, broken = join(project.folder, 'broken');
+  const seen = () => readFileSync(join(project.folder, 'seen.txt'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [join(project.folder, 'proxy.mjs'), address], stderr: 'ignore',
+    env: { ...project.settings, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath },
+  }));
+  const call = async (name, input = {}) => {
+    try {
+      const { content, isError = false } = await client.callTool({ name, arguments: input });
+      return [isError ? 'failed' : content[0].text, published.length];
+    } catch (error) { return [error.message, published.length]; }
+  };
+
+  // Only what has a price can be seen and used.
+  assert.deepEqual((await client.listTools()).tools.map(({ name, description }) => [name, description]), [['report', 'Writes a report. Costs 0.001 ZNN.'], ['about', undefined]]);
+  assert.match((await call('secret'))[0], /There is no tool secret/);
+  assert.deepEqual(await call('about'), ['Sells reports', 0]);
+  assert.deepEqual(await call('report', { about: 'Zenon' }), ['All about Zenon', 1]);
+  // The server does not see the payment.
+  assert.deepEqual(seen().map(([name, input, isClean]) => [name, input, isClean]), [['about', null, true], ['report', 'Zenon', true]]);
+  // A failure is no goods, so the same payment is good for another try.
+  writeFileSync(broken, '');
+  assert.deepEqual(await call('report', { about: 'QSR' }), ['failed', 2]);
+  rmSync(broken);
+  assert.deepEqual(await call('report', { about: 'QSR' }), ['All about QSR', 2]);
+  // Nobody pays while the server is away. It has forgotten its sessions after a new start, and the shop opens another one.
+  await existing.kill();
+  assert.deepEqual(await call('report', { about: 'momentums' }), ['MCP error -32603: MCP error -32603: The server of this tool is away. Nothing was paid', 2]);
+  existing = await openExisting();
+  assert.deepEqual(await call('report', { about: 'momentums' }), ['All about momentums', 3]);
+  await Promise.all([existing.kill(), shop.kill()]);
+
+  // The same with a server that the shop starts by itself, also after its end.
+  shop = project.start('tool-shop.mjs', {}, process.execPath, 'server.mjs');
+  await shop.ready('Selling');
+  assert.deepEqual(await call('report', { about: 'plasma' }), ['All about plasma', 4]);
+  process.kill(seen().at(-1)[3], 'SIGKILL');
+  assert.deepEqual(await call('report', { about: 'pillars' }), ['All about pillars', 5]);
+});
+
 test('no agent pays a server that passes on the offer of another one', options, async t => {
   const project = await openProject(t), port = await freePort(), address = `${await startTlsProxy(t, project.tls, port)}/mcp`;
   const [, agent, , shop] = officialProgramsOf('PAID_MCP_TOOLS.md', [["'z1...'", `'${PAYEE}'`], ['3000', String(port)]]);

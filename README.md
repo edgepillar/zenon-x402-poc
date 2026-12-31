@@ -88,7 +88,7 @@ A server that sells names a price for a route of Express, Hono, Fastify or Next.
 | sell the answers of your own AI model | [The same proxy](docs/SELL_A_SERVICE.md#sell-the-answers-of-your-own-ai-model) in front of Ollama or another server of this kind |
 | know whether buyers can pay in your shop | [One command](docs/OFFICIAL_X402_SERVER.md#check-your-shop) looks at a shop in any language as a buyer does, or at [an MCP tool](docs/PAID_MCP_TOOLS.md#sell-it-from-your-server), and needs no coins |
 | give an AI agent a wallet | [An MCP server](docs/AGENT_WALLET.md) with which it buys from any shop, within limits that you set |
-| sell tools to AI agents, or buy them | [Paid MCP tools](docs/PAID_MCP_TOOLS.md), also [from your server](docs/PAID_MCP_TOOLS.md#sell-it-from-your-server), with a proxy for clients that cannot pay, and [paid tasks](docs/PAID_AGENTS.md) between agents over A2A |
+| sell tools to AI agents, or buy them | [Paid MCP tools](docs/PAID_MCP_TOOLS.md), also [from your server](docs/PAID_MCP_TOOLS.md#sell-it-from-your-server) or from [one that exists already](docs/PAID_MCP_TOOLS.md#sell-the-tools-of-a-server-that-exists-already), with a proxy for clients that cannot pay, and [paid tasks](docs/PAID_AGENTS.md) between agents over A2A |
 | sell many requests for one payment | [Credits](docs/CREDITS.md), which renew themselves, also for a [service in any language](docs/SELL_A_SERVICE.md#one-payment-for-many-requests) and for [MCP tools](docs/PAID_MCP_TOOLS.md#many-calls-for-one-payment) |
 | sell to one buyer with a complete record | [A prepaid provider](docs/PREPAID_PROVIDER.md) and [its buyer](docs/PREPAID_BUYER.md) |
 | know which parts of x402 work | [The list](docs/X402_SUPPORT.md) of what is tested and what is missing |
