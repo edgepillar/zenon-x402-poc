@@ -138,8 +138,8 @@ Other programs can sign their requests with `createCreditFetch({ privateKey, cre
   node node_modules/zenon-x402-poc/examples/check-shop.mjs "https://seller.example/credits?key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" POST
   ```
 
-- Keep the file. It knows every credit. `forgetReplies(before)` removes only old replies of
-  used-up credits. [Several copies](OFFICIAL_X402_SERVER.md#several-servers) of your server on one
+- Keep the file. It knows every credit. It also grows with each reply: 1,000 replies of 20 kB need about 20 MB. `forgetOldReplies(24, { credits })` from `zenon-x402-poc/paid-replies` forgets
+  the content of those that are older than a day, and goes on with that every hour. Their requests stay used. A buyer who sends one of them again gets 410 with `reply_expired`. [Several copies](OFFICIAL_X402_SERVER.md#several-servers) of your server on one
   computer can share it.
 
 ### Answers that come in parts

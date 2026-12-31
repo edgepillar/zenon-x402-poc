@@ -4,6 +4,7 @@ import { openSharedDatabase } from './shared-database.js';
 import { endAfter, isInParts, keepParts } from './shared-parts.js';
 
 export { acceptOldPrices } from './old-prices.js';
+export { forgetOldReplies } from './old-replies.js';
 
 const TYPE = 'application/json';
 
@@ -58,6 +59,7 @@ export class PaidReplies {
         payment TEXT PRIMARY KEY, request TEXT NOT NULL, at INTEGER NOT NULL, status INTEGER NOT NULL, type TEXT NOT NULL,
         body BLOB
       ) STRICT, WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS kept_replies ON paid_replies (at) WHERE body IS NOT NULL;
     `);
     this.#database = database;
     this.sent = new SentPayments(database, 'SELECT payment FROM paid_replies WHERE true');
@@ -104,9 +106,11 @@ export class PaidReplies {
     return this.serve(payment, handler, request);
   }
 
-  /** Forgets the content of replies before this time in milliseconds. Their payments stay used. */
-  forget(before) {
-    return Number(this.#database.prepare('UPDATE paid_replies SET body = NULL WHERE at < ? AND body IS NOT NULL').run(before).changes);
+  /** Forgets the content of replies before this time in milliseconds, or only of the `most` oldest ones. Returns of how many. Their payments stay used. */
+  forget(before, most = -1) {
+    return Number(this.#database.prepare(`
+      UPDATE paid_replies SET body = NULL WHERE payment IN (SELECT payment FROM paid_replies WHERE at < ? AND body IS NOT NULL ORDER BY at LIMIT ?)
+    `).run(before, most).changes);
   }
 
   close() { this.#database.close(); }

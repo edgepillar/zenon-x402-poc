@@ -30,7 +30,7 @@ function openShop(t, requests) {
   }
   return {
     ask, left: () => credits.open({ transaction, key, requests }).left, served: () => served,
-    forget: before => credits.forgetReplies(before),
+    forget: (...values) => credits.forgetReplies(...values),
     restart() {
       credits.close();
       credits = new X402Credits(path);
@@ -89,10 +89,26 @@ test('requests at the same time never use more than the credit', async t => {
   assert.equal(served(), 3);
 });
 
+test('old replies can be forgotten while a credit is in use, and nobody gets one of them for nothing', async t => {
+  const { ask, forget, left, served, restart } = openShop(t, 5), soon = Date.now() + 60_000, gone = [410, '{"error":"reply_expired"}'];
+  for (const name of ['one', 'two', 'three']) await ask(name);
+  await assert.rejects(ask('four', { run: async () => { throw new Error('no data'); } }));
+  assert.deepEqual([forget(0), forget(soon, 2)], [0, 2]);
+  // The oldest go first. The same request is neither charged nor served again.
+  assert.deepEqual([await ask('one'), await ask('two'), await ask('three')], [gone, gone, [200, 'reply 3']]);
+  assert.deepEqual([forget(soon, 2), forget(soon, 2), left(), served()], [1, 0, 1, 3]);
+  restart();
+  assert.deepEqual([await ask('three'), left()], [gone, 1]);
+  // One without a reply is still good, and after the last one nobody can use the credit for anything.
+  assert.deepEqual([await ask('four'), await ask('five')], [[200, 'reply 4'], [200, 'reply 5']]);
+  assert.equal(forget(soon), 2);
+  for (const name of ['one', 'five', 'six']) assert.deepEqual(await ask(name), [402, '{"error":"no_requests_left"}'], name);
+  assert.equal(served(), 5);
+});
+
 test('old replies of a used-up credit can be forgotten, but not the credit', async t => {
   const { ask, forget, left } = openShop(t, 2), soon = Date.now() + 60_000;
   await ask('one');
-  assert.equal(forget(soon), 0);
   await assert.rejects(ask('two', { run: async () => { throw new Error('no data'); } }));
   // The buyer has paid for the second request, but has no reply yet.
   assert.equal(forget(0), 0);

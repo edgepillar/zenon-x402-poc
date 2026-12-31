@@ -311,3 +311,10 @@ test('a buyer of credits pays once, also if the service itself says 402', option
   await ask('/report?a=4');
   assert.equal(shop.paid(), 2);
 });
+
+test('a shop has to keep its replies for an hour at least', options, async t => {
+  const lab = await createLab(t), open = hours => lab.start('examples/selling-proxy.mjs', ['http://127.0.0.1:9', 'GET /a=1'], { ...lab.server, PORT: '0', KEEP_REPLIES_HOURS: hours });
+  for (const hours of ['0', '-5']) assert.match(await open(hours).failure(), /^Stopped: KEEP_REPLIES_HOURS has to be 1 or more$/m);
+  assert.match(await open('a day').failure(), /KEEP_REPLIES_HOURS must be an integer/);
+  await open('1').ready('Selling ');
+});

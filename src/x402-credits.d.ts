@@ -59,7 +59,7 @@ export class X402Credits {
     request: { authorization: string | undefined; method: string; url: string; body?: string | Uint8Array },
     handler: (credit: CreditOwner) => Promise<HandlerParts>,
   ): Promise<KeptReply | KeptParts>;
-  /** Forgets the replies of used-up credits to requests before this time in milliseconds. */
-  forgetReplies(before: number): number;
+  /** Forgets the replies to requests before this time in milliseconds, or only the `most` oldest of them. Returns how many it has forgotten. */
+  forgetReplies(before: number, most?: number): number;
   close(): void;
 }

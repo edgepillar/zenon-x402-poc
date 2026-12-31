@@ -24,7 +24,7 @@ import { NothingSold, askService, comparablePath, isClearPath, isThere, nameOfBo
 import { X402Credits, creditNeeded } from '../src/x402-credits.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { createListener, takePayment } from '../src/x402-node-http.js';
-import { PaidReplies, acceptOldPrices, acceptUsedPayments } from '../src/x402-paid-replies.js';
+import { PaidReplies, acceptOldPrices, acceptUsedPayments, forgetOldReplies } from '../src/x402-paid-replies.js';
 import { zenonPaywall } from '../src/x402-paywall.js';
 import { createZenonFacilitator } from '../src/zenon-facilitator.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
@@ -38,7 +38,8 @@ const service = new URL(address), asset = await resolveZenonAsset(env.ZENON_ASSE
 const origin = env.SHOP_ORIGIN || (isSecure ? `https://127.0.0.1:${port}` : '');
 if (!/^https:\/\/[^/?#\s]+$/.test(origin)) refuse('SHOP_ORIGIN has to be the address that buyers use, for example https://shop.example');
 
-const maxTimeoutSeconds = envInt('ZENON_MAX_TIMEOUT_SECONDS', 60), most = envInt('MAX_BODY_BYTES', 10_000_000);
+const maxTimeoutSeconds = envInt('ZENON_MAX_TIMEOUT_SECONDS', 60), most = envInt('MAX_BODY_BYTES', 10_000_000), hours = envInt('KEEP_REPLIES_HOURS', 30 * 24);
+if (hours < 1) refuse('KEEP_REPLIES_HOURS has to be 1 or more');
 const facilitator = env.FACILITATOR_PORT === undefined ? createZenonFacilitator() : new HTTPFacilitatorClient({
   url: `http://127.0.0.1:${env.FACILITATOR_PORT}`, timeoutMs: (maxTimeoutSeconds + 30) * 1000,
 });
@@ -89,6 +90,7 @@ const listener = createListener(origin, async (request, url) => {
   try { return { ...await replies.serve(transaction, work, nameOfBody(body)), headers }; } catch (error) { return { ...giveNothing(error, transaction), headers }; }
 });
 const server = isSecure ? createSecureServer({ cert: readFileSync(env.TLS_CERT_FILE), key: readFileSync(env.TLS_KEY_FILE) }, listener) : createServer(listener);
+const stopForgetting = forgetOldReplies(hours, { replies, credits });
 server.listen(port, host, () => {
   for (const { method, path, amount, requests } of routes) {
     const price = amount === undefined ? 'one request of a credit' : showAmount(amount, asset);
@@ -96,6 +98,7 @@ server.listen(port, host, () => {
   }
 });
 for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => server.close(() => {
+  stopForgetting();
   replies.close();
   credits?.close();
 }));

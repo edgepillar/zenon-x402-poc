@@ -68,7 +68,15 @@ export class PaidReplies {
   serve(payment: string | null, handler: () => Promise<HandlerReply>, request?: string): Promise<KeptReply>;
   /** In parts for the first request, and for others until the reply is complete. After that, it is a whole one. */
   serve(payment: string | null, handler: () => Promise<HandlerParts>, request?: string): Promise<KeptReply | KeptParts>;
-  /** Forgets the content of replies before this time in milliseconds. Returns their number. */
-  forget(before: number): number;
+  /** Forgets the content of replies before this time in milliseconds, or only of the `most` oldest ones. Returns their number. */
+  forget(before: number, most?: number): number;
   close(): void;
 }
+
+/**
+ * Forgets what a shop has answered more than so many `hours` ago, now and every hour after that, in small steps. Payments and requests stay used.
+ * `credits` are the `X402Credits` of the shop. Returns a function that ends it.
+ */
+export function forgetOldReplies(hours: number, stores: {
+  replies?: PaidReplies; credits?: { forgetReplies(before: number, most?: number): number };
+}): () => void;

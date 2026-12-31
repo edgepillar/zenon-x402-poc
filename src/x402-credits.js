@@ -77,6 +77,7 @@ export class X402Credits {
         credit TEXT NOT NULL REFERENCES credits, id TEXT NOT NULL, signed TEXT NOT NULL, at INTEGER NOT NULL,
         status INTEGER, type TEXT, body BLOB, PRIMARY KEY (credit, id)
       ) STRICT, WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS kept_requests ON requests (at) WHERE body IS NOT NULL;
       CREATE TABLE IF NOT EXISTS payers (credit TEXT PRIMARY KEY, payer TEXT NOT NULL) STRICT, WITHOUT ROWID;
     `);
     this.#database = database;
@@ -146,6 +147,7 @@ export class X402Credits {
     const known = this.#begin(credit, request, signed);
     if (known === null) return refuse(402, 'no_requests_left');
     if (known.signed !== signed) return refuse(409, 'request_id_already_used');
+    if (known.status !== null && known.body === null) return refuse(410, 'reply_expired');
     if (known.status !== null) return { status: known.status, type: known.type, body: Buffer.from(known.body) };
     if (!this.#running.has(id)) {
       this.#running.set(id, endAfter(this.#run(credit, request, handler), () => this.#running.delete(id)));
@@ -173,15 +175,22 @@ export class X402Credits {
     if (keep(reply.body)) return reply;
     // Another process was faster.
     const first = this.#request.get(credit, request) ?? reply;
-    return { status: first.status, type: first.type, body: Buffer.from(first.body) };
+    return { status: first.status, type: first.type, body: Buffer.from(first.body ?? reply.body) };
   }
 
-  /** Forgets the replies of used-up credits to requests before this time in milliseconds. */
-  forgetReplies(before) {
-    return Number(this.#database.prepare(`
-      DELETE FROM requests WHERE at < ? AND status IS NOT NULL
-        AND credit IN (SELECT id FROM credits WHERE used = granted)
-    `).run(before).changes);
+  /**
+   * Forgets the replies to requests before this time in milliseconds, or only the `most` oldest of them. Returns how many it has forgotten. A request
+   * stays used: while its credit is good for others, the same one gets 410, and it is neither charged nor served again.
+   */
+  forgetReplies(before, most = -1) {
+    const { changes } = this.#database.prepare(`
+      UPDATE requests SET body = NULL WHERE (credit, id) IN (SELECT credit, id FROM requests WHERE at < ? AND body IS NOT NULL ORDER BY at LIMIT ?)
+    `).run(before, most);
+    // Nobody can use a new number with these credits, so nobody has to know the old ones.
+    this.#database.exec(`
+      DELETE FROM requests WHERE body IS NULL AND status IS NOT NULL AND credit IN (SELECT id FROM credits WHERE used = granted)
+    `);
+    return Number(changes);
   }
 
   close() { this.#database.close(); }

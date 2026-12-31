@@ -999,3 +999,6 @@ new one any more if a shop has gone back to a price for each request.
 
 **The trial with coins has one more way.** Way 21 of `scripts/try-public-testnet.mjs` lets a program in Python get three reports for one payment, from a service in Python that knows nothing about payments. So far, it has run on a
 synthetic network only.
+
+**A shop does not fill its disk any more.** Shops kept each reply for ever, and no program of this repository ever removed one. With credits, that can be thousands in an hour. `forgetOldReplies` forgets the content of old ones, every hour and in small
+steps. The [selling proxy](SELL_A_SERVICE.md#settings) and the [shop on a server](SHOP_ON_A_SERVER.md) do that after 30 days. The payments and requests stay used, so nobody gets something twice. Before, only the replies of used-up credits could be forgotten.

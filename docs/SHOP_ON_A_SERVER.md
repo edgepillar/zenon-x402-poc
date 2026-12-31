@@ -33,7 +33,7 @@ import { paymentMiddleware } from '@x402/express';
 import express from 'express';
 import { ExactZenonServerScheme, paymentIdOf } from 'zenon-x402-poc/exact/server';
 import { createZenonFacilitator } from 'zenon-x402-poc/facilitator';
-import { PaidReplies, acceptOldPrices, acceptUsedPayments } from 'zenon-x402-poc/paid-replies';
+import { PaidReplies, acceptOldPrices, acceptUsedPayments, forgetOldReplies } from 'zenon-x402-poc/paid-replies';
 import { zenonPaywall } from 'zenon-x402-poc/paywall';
 
 const server = new x402ResourceServer(acceptUsedPayments(createZenonFacilitator()))
@@ -41,6 +41,8 @@ const server = new x402ResourceServer(acceptUsedPayments(createZenonFacilitator(
 // The same payment gets the same reply, also after a new start of the shop or a new price.
 const replies = new PaidReplies('.runtime/replies.sqlite');
 acceptOldPrices(server, replies);
+// After 30 days, only the payment stays known, so the file does not grow for ever.
+forgetOldReplies(30 * 24, { replies });
 
 const app = express();
 // Caddy says for which address a buyer has asked. Only a proxy on this computer or in its own network may do that.
@@ -294,7 +296,8 @@ replies in the volume `replies`.
 - **Used payments**, in `facilitator`. Without them, the facilitator refuses a payment that is already on the network. So nobody gets
   anything for free, but the list of your sales starts again. A buyer who comes back for a lost reply or a lost credit gets nothing.
 - **Replies**, in `replies.sqlite`. If only they are lost, the shop does not know any more that it has delivered. Each old payment is
-  then good for one more reply, and the work for it is done again.
+  then good for one more reply, and the work for it is done again. After 30 days, the shop above forgets the content of a reply by itself. The payment stays
+  used, so a buyer who comes back even later gets 410 and nothing is sold twice.
 - **[Credits](CREDITS.md)**, in `credits.sqlite`. If only they are lost, each old payment opens its credit again, with all of its requests, also
   if they were used up. The buyers of this repository do that by themselves. If the used payments are lost too, your buyers lose what they have paid for.
 
