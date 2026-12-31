@@ -11,6 +11,11 @@ export interface SpendingLimit {
 export interface ZenonWalletOptions {
   /** One entry for each token that the wallet may use, by its token standard (`zts1...`). */
   limits: Record<string, SpendingLimit>;
+  /**
+   * Who can get money: the addresses of shops without a path, such as `https://shop.example`, and Zenon addresses. By default the ones in
+   * `ZENON_SELLERS`, with spaces or commas between them. Without both, everybody can, within the limits.
+   */
+  sellers?: string[];
   /** The settings of the network, and the words of the wallet in `ZENON_MNEMONIC`. `process.env` by default. */
   environment?: Record<string, string | undefined>;
   accountIndex?: number;

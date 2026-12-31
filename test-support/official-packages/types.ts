@@ -85,7 +85,7 @@ if (X402Credits.isKey(key)) {
   const authorization = authorizeCreditRequest(privateKey, { credit, request: '1', url: 'https://seller.example/report' });
   const { status } = await credits.serve({ authorization, method: 'GET', url: 'https://seller.example/report' }, async () => ({ body: `${left}` }));
   const answer: Response = await createCreditFetch({ privateKey, credit })('https://seller.example/report', { request: '1' });
-  const ask = createZenonCreditFetch({ credits: 'https://seller.example/credits', file: 'credit.json', limits: { [ZNN]: { day: '1000000' } } });
+  const ask = createZenonCreditFetch({ credits: 'https://seller.example/credits', file: 'credit.json', limits: { [ZNN]: { day: '1000000' } }, sellers: ['https://seller.example'] });
   const report: Response = await ask('https://seller.example/report', { headers: new Headers({ Accept: 'application/json' }) });
   console.log(creditKey(privateKey), reason, status, answer.ok, reply.ok, report.ok, payToo, forgotten);
 }

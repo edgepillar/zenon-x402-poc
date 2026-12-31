@@ -144,7 +144,10 @@ program, so the limit for an attacker is what the wallet contains.
 ## What to know
 
 - **The model decides what it buys.** A web page or a message can talk it into a purchase. The
-  limits in the program are what protects you. Start with small ones.
+  limits in the program say how much that can cost. Start with small ones.
+- **You decide who gets money.** If the agent needs only some shops, name them in `network.env`, for example with the line
+  `ZENON_SELLERS=https://shop.example https://other.example`. The wallet then pays nobody else, whatever the agent has read. The agent gets the
+  reason, and can still look at every address.
 - **The wallet stays yours.** The model sees the replies of the shops and the list of purchases. It
   never sees the words of the wallet.
 - **Your own network.** The tool reaches every https address that this computer reaches, also in

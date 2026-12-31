@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync } 
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { allowOnly } from './allowed-sellers.js';
 import { paymentIntentDigest, sha256Hex } from './canonical.js';
 import { isWithoutAnswer } from './live-runtime.js';
 import { findPaid, isPaid, keepPurchase } from './purchases.js';
@@ -59,6 +60,7 @@ export class StoredZenonPayments {
   #folder;
   #refunds;
   #limits;
+  #allow;
   #onPaid;
   #turn = Promise.resolve();
   // Payments of requests that have no answer yet, with the time at which they started.
@@ -76,12 +78,13 @@ export class StoredZenonPayments {
   #unwritten = new Map();
 
   constructor(client, {
-    folder = resolve('.runtime', 'payments'), limits, spending = join(folder, 'spending.sqlite'), refunds = folder, onPaid = () => {},
+    folder = resolve('.runtime', 'payments'), limits, spending = join(folder, 'spending.sqlite'), refunds = folder, sellers, onPaid = () => {},
   } = {}) {
     this.#client = client;
     this.#folder = folder;
     this.#refunds = refunds;
     this.#onPaid = onPaid;
+    this.#allow = allowOnly(sellers);
     if (limits !== undefined) this.#limits = new SpendingLimits(limits, spending);
     const capabilities = Object.getOwnPropertyDescriptor(client, 'paymentCapabilities');
     if (capabilities) Object.defineProperty(this, 'paymentCapabilities', capabilities);
@@ -282,6 +285,8 @@ export class StoredZenonPayments {
   }
 
   async #sign(path, paymentRequired, accepted) {
+    // A payment that the wallet has made before is still good for its seller.
+    this.#allow(paymentRequired.resource, accepted);
     const reservation = await this.#limits?.reserve(accepted) ?? null;
     try {
       const payment = await this.#client.createPaymentPayload(paymentRequired, accepted);
