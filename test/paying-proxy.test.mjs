@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { request } from 'node:http';
+import { createServer as createHttpServer, request } from 'node:http';
 import { createServer } from 'node:https';
 import { join } from 'node:path';
 import { buffer, json } from 'node:stream/consumers';
@@ -12,6 +12,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
+import { readPurchases } from '../src/purchases.js';
 import { createLab, mnemonic, programsOf } from '../test-support/command-lab.mjs';
 import { freePort, isPrivate } from '../test-support/workspace.mjs';
 
@@ -94,4 +95,37 @@ test('programs in any language pay through the proxy', { timeout: 120_000 }, asy
   const refused = await ask(address + shop);
   assert.equal(refused.statusCode, 502);
   assert.match((await json(refused)).error, /^The price is 0\.00000001 ZNN, and 0\.00000002 ZNN of the 0\.00000002 ZNN for 24 hours are already spent or reserved/);
+});
+
+test('a program that leaves after the last part has got everything', { timeout: 120_000 }, async t => {
+  const { directory, server, certPath, start, waitUntil } = await createLab(t), [PORT, PAYING_PROXY_PORT, port] = (await Promise.all([freePort(), freePort(), freePort()])).map(String);
+  // Like a server for AI models. The official client for Python closes the connection at "[DONE]", and does not wait for the end.
+  const left = [], service = createHttpServer((incoming, response) => {
+    response.once('close', () => left.push([incoming.url, response.writableFinished]));
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' }).write('data: one\n\n');
+    if (incoming.url === '/story') setTimeout(() => response.write('data: [DONE]\n\n', () => setTimeout(() => response.end(), 300)), 100);
+  });
+  await new Promise(resolve => { service.listen(Number(port), '127.0.0.1', resolve); });
+  t.after(() => {
+    service.close();
+    service.closeAllConnections();
+  });
+  await start('examples/selling-proxy.mjs', [`http://127.0.0.1:${port}`, 'GET /story=0.00000001', 'GET /endless=0.00000001'], { ...server, PORT }).ready('Selling ');
+  await start('examples/paying-proxy.mjs', ['1', '9'], { PAYING_PROXY_PORT, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath }).ready('Paying at ');
+  const address = readFileSync(join(directory, '.runtime', 'paying-proxy.txt'), 'utf8').trim(), purchases = () => readPurchases(join(directory, '.runtime', 'payments'));
+  /** Reads until this word and then closes the connection. */
+  const readUntil = async (path, word) => {
+    const reply = await ask(`${address}https://127.0.0.1:${PORT}${path}`);
+    let text = '';
+    for await (const part of reply) if ((text += part).includes(word)) break;
+    return text;
+  };
+  assert.equal(await readUntil('/story', '[DONE]'), 'data: one\n\ndata: [DONE]\n\n');
+  await waitUntil(() => left.length === 1);
+  await sleep(500);
+  assert.deepEqual([left, purchases().map(({ isOwed = false }) => isOwed)], [[['/story', true]], [false]]);
+  // Here the program has not got everything, and the next request asks for it.
+  assert.equal(await readUntil('/endless', 'one'), 'data: one\n\n');
+  await waitUntil(() => purchases().some(({ isOwed }) => isOwed));
+  assert.deepEqual(purchases().filter(({ isOwed }) => isOwed).map(({ url }) => new URL(url).pathname), ['/endless']);
 });

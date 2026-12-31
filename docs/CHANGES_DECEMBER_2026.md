@@ -1002,3 +1002,6 @@ synthetic network only.
 
 **A shop does not fill its disk any more.** Shops kept each reply for ever, and no program of this repository ever removed one. With credits, that can be thousands in an hour. `forgetOldReplies` forgets the content of old ones, every hour and in small
 steps. The [selling proxy](SELL_A_SERVICE.md#settings) and the [shop on a server](SHOP_ON_A_SERVER.md) do that after 30 days. The payments and requests stay used, so nobody gets something twice. Before, only the replies of used-up credits could be forgotten.
+
+**Sell the answers of your own AI model.** The [selling proxy](SELL_A_SERVICE.md#sell-the-answers-of-your-own-ai-model) sold a model of Ollama to the official packages of OpenAI, with each word at once. Two faults came to light: an answer in parts was
+cut off after five minutes, also if it still went on; and the [paying proxy](OFFICIAL_X402_CLIENT.md#from-other-languages) took a purchase for incomplete if the program left right after the last part, as the package for Python does.

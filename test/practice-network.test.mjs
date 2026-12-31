@@ -13,11 +13,12 @@ import { pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
 import { WebSocket } from 'ws';
 
+import { COINS } from '../src/amounts.js';
 import { createLocalCertificate } from '../src/local-certificate.js';
 import { startLocalHttps } from '../src/local-https.js';
 import { startPracticeNetwork } from '../src/practice-network.js';
 import { readPurchases } from '../src/purchases.js';
-import { isThere } from '../src/sold-service.js';
+import { isThere, readRoutes } from '../src/sold-service.js';
 import { ZenonTestWallet } from '../src/zenon-test-wallet.js';
 import { selectOperatorTrustedExecutionPolicy } from '../src/zenon/operator-trusted-execution-policy-selector.js';
 import { PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-profile.js';
@@ -157,8 +158,9 @@ test('a service in another language sells with the lines of the page, without a 
     name, env: Object.fromEntries(env.trim().split(' ').filter(Boolean).map(pair => pair.split('='))),
     args: [...args.matchAll(/"([^"]+)"|(\S+)/g)].map(([, quoted, word]) => (quoted ?? word).replace(':5001', `:${own}`).replaceAll('8402', PORT)),
   }));
-  assert.deepEqual(commands.map(({ name }) => name), ['practice-network.mjs', 'selling-proxy.mjs', 'official-client.mjs', 'selling-proxy.mjs', 'credits-client.mjs', 'settings.mjs', 'selling-proxy.mjs']);
-  const [network, proxy, buyer, credits, creditBuyer, , behindAnother] = commands, sell = ({ args }, env) => start('selling-proxy.mjs', args, env, folder);
+  assert.deepEqual(commands.map(({ name }) => name), ['practice-network.mjs', 'selling-proxy.mjs', 'official-client.mjs', 'selling-proxy.mjs', 'credits-client.mjs', 'selling-proxy.mjs', 'settings.mjs', 'selling-proxy.mjs']);
+  // The third but last one needs Ollama. This only looks at what it sells.
+  const [network, proxy, buyer, credits, creditBuyer, model, , behindAnother] = commands, sell = ({ args }, env) => start('selling-proxy.mjs', args, env, folder);
   await start(network.name, [...network.args, plain], { PRACTICE_NETWORK_PORT, PRACTICE_HTTPS_PORT }).ready('A network for practice runs');
   const shop = sell(proxy, { PORT });
   await shop.ready('Selling GET ');
@@ -175,6 +177,8 @@ test('a service in another language sells with the lines of the page, without a 
   for (const _ of [1, 2]) assert.equal((await start(creditBuyer.name, creditBuyer.args, creditBuyer.env, folder).output())[0], `200 The report for ${payer}`);
   assert.match((await start('sales.mjs', [], {}, folder).output()).at(-1), /^Sum: 0\.051 ZNN from 2 payments of 1 buyer$/);
   assert.deepEqual(await start('sales.mjs', ['undelivered'], {}, folder).output(), ['No payment without a reply was found']);
+
+  assert.deepEqual(readRoutes(model.args.slice(1), COINS.ZNN).map(({ path, isCredit = false }) => [path, isCredit]), [['/v1/chat/completions', true], ['/credits', false]]);
 
   // Behind a proxy that adds HTTPS, which is the network here. The program does not listen with HTTPS then.
   const origin = `https://127.0.0.1:${PRACTICE_HTTPS_PORT}`, env = { ...behindAnother.env, PORT: plain, SHOP_ORIGIN: origin };
