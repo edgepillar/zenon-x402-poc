@@ -119,7 +119,7 @@ const SENTENCES = new Map([...UNREACHABLE, ...byCode([
   [({ path }) => `The file ${path} is missing`, ['ENOENT']],
   [({ path }) => `The file ${path} exists already`, ['EEXIST']],
   // The last one has the address that the shop wrote into its offer.
-  [({ message }) => plainText(message), ['spending_limit', 'no_offer', 'offer_for_other_address', 'route_invalid', 'no_content']],
+  [({ message }) => plainText(message), ['spending_limit', 'no_offer', 'offer_for_other_address', 'route_invalid', 'no_content', 'seller_not_allowed', 'seller_invalid']],
   ['The shop asks for a payment, but not in the way of version 2 of x402', ['Invalid payment required response']],
   // Node.js takes 16 KB for all of them together. The offer of a shop is one, with the examples of its extensions.
   ['The headers of that answer are too large for this program. A shop can shorten the examples in its offer', ['UND_ERR_HEADERS_OVERFLOW']],

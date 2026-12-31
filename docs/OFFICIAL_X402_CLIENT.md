@@ -47,6 +47,10 @@ NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
   `.runtime/payments` below this folder. Without these files, for example in a new container without a
   volume, the limits start again. The 24 hours are those of the clock of your computer. If somebody corrects a slow clock, what was
   paid before that can count for less than a day.
+- **Only some sellers.** `sellers: ['https://shop.example']` next to `limits` lets the wallet pay only this shop. So does the setting
+  `ZENON_SELLERS`, with spaces between several of them. A Zenon address such as `z1...` works too, and is the only way for a tool of an MCP server. For
+  everybody else, the call fails with the code `seller_not_allowed`, and nothing is signed. With an official client, use
+  [`onlyOwnOffers`](#with-the-official-x402-client) too, because a seller writes the address into the offer.
 - **Too few coins.** The call then fails with the code `insufficient_payer_balance`, before the
   wallet signs anything.
 - **Several offers.** If a shop also takes other coins, such as USDC, the wallet chooses the

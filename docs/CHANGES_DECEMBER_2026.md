@@ -982,3 +982,6 @@ client for [credits](CREDITS.md), the goods that the example clients print, the 
 
 **Another port for the service in the example.** The page for [a service that exists already](SELL_A_SERVICE.md) used the port 5000. On a Mac, AirPlay listens there. When I followed the page and stopped the service, a buyer paid, and
 AirPlay answered 403. The example has the port 5001 now.
+
+**Name the shops that a wallet may pay.** Until now, only limits protected the owner of a [wallet for an AI agent](AGENT_WALLET.md#what-to-know): a text that the agent reads can talk it into a purchase from somebody else. With `sellers`, or
+the setting `ZENON_SELLERS`, a wallet pays only the shops or the Zenon addresses that its owner has named. It works for each way to pay with our wallet, also through the proxy for other languages and with credits.
