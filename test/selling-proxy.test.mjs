@@ -213,11 +213,17 @@ test('a reply in parts reaches the buyer part by part, and too much content is r
 test('credits need a price and something that they are good for', () => {
   assert.deepEqual(readRoutes(['100 requests=0.05', 'GET /report=credit The report', 'GET /big=1'], ZNN), [
     { method: 'POST', path: '/credits', amount: '5000000', requests: 100, description: '100 requests' },
-    { method: 'GET', path: '/report', isCredit: true, description: 'The report' }, { method: 'GET', path: '/big', amount: '100000000' },
+    { method: 'GET', path: '/report', isCredit: true, cost: 1, description: 'The report' }, { method: 'GET', path: '/big', amount: '100000000' },
   ]);
+  assert.deepEqual(readRoutes(['100 requests=0.05', 'GET /a=1credit', 'GET /b=100credits The largest'], ZNN).slice(1), [
+    { method: 'GET', path: '/a', isCredit: true, cost: 1 }, { method: 'GET', path: '/b', isCredit: true, cost: 100, description: 'The largest' },
+  ]);
+  // A price of ten ZNN and a description would be a bad surprise.
+  assert.throws(() => readRoutes(['100 requests=0.05', 'GET /c=10 credits for all'], ZNN), { message: '"GET /c=10 credits for all" has a space before "credits". Write "10credits"' });
   assert.equal(readRoutes(['100 requests=0.05 All of my reports', 'GET /*=credit'], ZNN)[0].description, 'All of my reports');
   for (const texts of [
     ['100 requests=0.05'], ['GET /a=credit'], ['100 requests=0.05', 'GET /a=1'], ['100 requests=0.05', '10 requests=0.01', 'GET /a=credit'], ['0 requests=0.05', 'GET /a=credit'], ['100 requests=0', 'GET /a=credit'],
+    ['100 requests=0.05', 'GET /a=101credits'], ['100 requests=0.05', 'GET /a=0credits'], ['100 requests=0.05', 'GET /a=1.5credits'], ['100 requests=0.05', 'GET /a=-1credits'],
     ['100 requests=credit', 'GET /a=credit'], ['1.5 requests=1', 'GET /a=credit'], ['100 requests=0.05', 'GET /a=credit', 'POST /*=1'], ['100 requests=0.05', 'POST /credits=credit'], ['100 requests=0.05', 'POST /Credits/=credit'],
   ]) assert.throws(() => readRoutes(texts, ZNN), { code: 'route_invalid' }, texts.join());
   // The official server cannot sell these, so nobody has to find that out after the start.
@@ -322,6 +328,21 @@ test('a payment of before a new price gets what it was sold for, or what its mon
     assert.deepEqual(JSON.parse((await again()).body).requests, requests, list[0]);
   }
   assert.equal(shop.paid(), 1);
+});
+
+test('a large request costs more of a credit than a small one', options, async t => {
+  const shop = await openShop(t, ['10 requests=0.05', 'GET /small=credit', 'GET /large=4credits']), { privateKey } = generateKeyPairSync('ed25519');
+  assert.equal(shop.lines.includes(`Selling GET ${shop.origin}/large for 4 requests of a credit`), true);
+  const buy = async () => JSON.parse((await shop.buy(`/credits?key=${creditKey(privateKey)}`, { method: 'POST' })).reply.body), { credit } = await buy();
+  const use = async (path, request = randomUUID()) => (await shop.send(path, { headers: { Authorization: authorizeCreditRequest(privateKey, { credit, request, url: `${shop.origin}${path}` }) } })).status;
+  assert.deepEqual([await use('/large', 'same'), await use('/large', 'same'), await use('/large'), await use('/small')], [200, 200, 200, 200]);
+  // One is left. That is too little for a large request, and still good for a small one.
+  assert.deepEqual([await use('/large'), await use('/small'), await use('/small')], [402, 200, 402]);
+  assert.deepEqual([shop.asked.length, shop.paid()], [4, 1]);
+  // The program of a buyer gets the next credit by itself.
+  const buyer = { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: shop.certPath }, ask = async path => (await shop.start('examples/credits-client.mjs', [`${shop.origin}/credits`, `${shop.origin}${path}`, '5000000'], buyer).output()).join('\n');
+  for (const _ of [1, 2, 3]) assert.match(await ask('/large'), /^200 GET \/inner\/large/m);
+  assert.equal(shop.paid(), 3);
 });
 
 test('a buyer of credits pays once, also if the service itself says 402', options, async t => {

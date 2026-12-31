@@ -8,7 +8,7 @@ import { COINS } from './amounts.js';
  * a buyer who has paid. `examples/selling-proxy.mjs` is such a shop.
  */
 
-const ROUTE = /^([A-Z]+) (\/[^\s=]*)=(\d+(?:\.\d+)?|credit)(?: (\S.*))?$/;
+const ROUTE = /^([A-Z]+) (\/[^\s=]*)=(\d+(?:\.\d+)?|(?:[1-9]\d{0,6})?credits?)(?: (\S.*))?$/;
 /** One payment for many requests, such as `100 requests=0.05`. */
 const CREDIT = /^([1-9]\d{0,6}) requests=(\d+(?:\.\d+)?)(?: (\S.*))?$/, CREDITS = '/credits';
 const DECIMALS = 8, CONNECT_MS = 3_000, SERVICE_MS = 5 * 60_000;
@@ -42,16 +42,18 @@ function readPrice(text, asset) {
  * price counts.
  *
  * `100 requests=0.05` sells a credit for so many requests, at `POST /credits`, and has the number as `requests`. `GET /report=credit` costs one of them, and is
- * `isCredit` in the place of an amount.
+ * `isCredit` in the place of an amount. `GET /large=10credits` costs ten of them, which is its `cost`.
  */
 export function readRoutes(texts, asset) {
   const routes = texts.map(text => {
     const [, requests, total, about] = CREDIT.exec(text) ?? [], [, method, path, price, description] = requests === undefined ? ROUTE.exec(text) ?? [] : [text, 'POST', CREDITS, total, about ?? `${requests} requests`];
-    const isCredit = price === 'credit', amount = price === undefined || isCredit ? 0n : readPrice(price, asset);
+    const isCredit = /credits?$/.test(price), cost = isCredit ? parseInt(price, 10) || 1 : undefined, amount = price === undefined || isCredit ? 0n : readPrice(price, asset);
     // The official server gives a meaning to stars and colons in other places too, and to brackets and spaces.
     const isClear = (isCredit || amount > 0n) && isClearPath(path) && !/[*:[\]\s\uFFFD]|%[89A-F]/i.test(comparablePath(path.replace(/\/\*$/, '')));
+    // That would be a price of ten ZNN with a description.
+    if (!isCredit && /^credits?\b/.test(description)) refuse(`"${text}" has a space before "${description.split(' ')[0]}". Write "${price}credits"`);
     if (!isClear) refuse(`"${text}" does not say what to sell. It has to look like "GET /report=0.001"`);
-    return { method, path, ...isCredit ? { isCredit } : { amount: String(amount) }, ...requests === undefined ? {} : { requests: Number(requests) }, ...description === undefined ? {} : { description } };
+    return { method, path, ...isCredit ? { isCredit, cost } : { amount: String(amount) }, ...requests === undefined ? {} : { requests: Number(requests) }, ...description === undefined ? {} : { description } };
   });
   const names = routes.map(({ method, path }) => `${method} ${comparablePath(path).toLowerCase()}`), twice = routes.find((_, index) => names.indexOf(names[index]) !== index);
   if (twice !== undefined) refuse(`${twice.method} ${twice.path} has two prices`);
@@ -59,6 +61,9 @@ export function readRoutes(texts, asset) {
   const hasCredit = routes.some(({ requests }) => requests !== undefined), needsCredit = routes.some(({ isCredit }) => isCredit);
   if (needsCredit && !hasCredit) refuse('Say what a credit costs too, for example "100 requests=0.05"');
   if (hasCredit && !needsCredit) refuse('Say what a credit is good for, for example "GET /report=credit"');
+  const { requests: whole } = routes.find(({ requests }) => requests !== undefined) ?? {}, tooDear = routes.find(({ cost }) => cost > whole);
+  // Somebody would buy a credit and could not use it.
+  if (tooDear !== undefined) refuse(`${tooDear.method} ${tooDear.path} costs more than a whole credit of ${whole} requests`);
   if (hasCredit && routes.some(route => route.requests === undefined && routeOf([route], 'POST', CREDITS) !== undefined)) refuse(`POST ${CREDITS} is where buyers get their credit`);
   return routes.sort((a, b) => a.path.endsWith('*') - b.path.endsWith('*') || b.path.length - a.path.length);
 }

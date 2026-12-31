@@ -13,6 +13,8 @@ import { X402Credits, authorizeCreditRequest, creditKey } from '../src/x402-cred
 import { createDice } from '../test-support/strange.mjs';
 
 const { TRIAL_ROUNDS = '40' } = process.env, STEPS = 60, ORIGIN = 'https://shop.example';
+/** What a request uses of its credit. */
+const costOf = url => (new URL(url).pathname === '/y' ? 2 : 1);
 
 test('no buyer gets more than a credit is good for', { timeout: 600_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), 'random-credits-'));
@@ -74,7 +76,7 @@ test('no buyer gets more than a credit is good for', { timeout: 600_000 }, async
     async function ask(request) {
       const { authorization, method, url, body } = request;
       try {
-        const reply = await pick(copies).serve({ authorization, method, url, body }, work);
+        const reply = await pick(copies).serve({ authorization, method, url, body, cost: costOf(url) }, work);
         let text = '';
         if (Buffer.isBuffer(reply.body)) text = reply.body.toString();
         else for await (const part of reply.body) text += part;
@@ -119,15 +121,15 @@ test('no buyer gets more than a credit is good for', { timeout: 600_000 }, async
         assert.equal(good.get(name).content, content, `${where}: one id was good for two requests`);
       }
       for (const [credit, { requests: granted }] of owners) {
-        const used = [...good.keys()].filter(name => name.startsWith(credit));
-        assert(used.length <= granted, `${where}: ${used.length} of ${granted} requests`);
+        const used = [...good].filter(([name]) => name.startsWith(credit)).reduce((sum, [, { content }]) => sum + costOf(content.split(' ')[1]), 0);
+        assert(used <= granted, `${where}: ${used} of ${granted} requests`);
       }
     }
     // Two copies can do the same work at the same moment. Afterwards, every request has one reply.
     for (const [name, { content }] of good) {
       const [credit, request] = name.split(' '), [method, url, body] = content.split(' ');
       const signed = { credit, request, method, url, body }, authorization = authorizeCreditRequest(owners.get(credit).key, signed);
-      const [one, two] = await Promise.all(copies.map(copy => copy.serve({ authorization, ...signed }, work)));
+      const [one, two] = await Promise.all(copies.map(copy => copy.serve({ authorization, ...signed, cost: costOf(url) }, work)));
       assert.deepEqual([one.status, String(one.body)], [two.status, String(two.body)], `seed ${seed}: ${name}`);
       if (!forgets || one.status === 200) assert.match(String(one.body), /^goods \d+$/, `seed ${seed}: ${name}`);
       else assert.match(String(one.body), /^\{"error":"(reply_expired|no_requests_left)"\}$/, `seed ${seed}: ${name}`);

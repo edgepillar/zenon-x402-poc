@@ -7,6 +7,7 @@
 // description. Nothing else of the service can be reached through this program. The settings are those of `npm run server`.
 //
 // One payment can also buy many requests: "100 requests=0.05" sells such a credit, and "GET /report=credit" costs one request of it.
+// "GET /large=10credits" costs ten of them.
 //
 // `SHOP_ORIGIN` is the address that buyers use, for example https://shop.example, with a proxy in front that adds HTTPS. Without it,
 // this program sells on this computer only, with the certificate in `TLS_CERT_FILE` and `TLS_KEY_FILE`. See docs/SELL_A_SERVICE.md.
@@ -65,13 +66,13 @@ function giveNothing(error, transaction) {
 }
 
 /** One request of a credit. Its header `Authorization` belongs to the credit, and not to the service. */
-async function serveCredit(request, url) {
+async function serveCredit(request, url, { cost }) {
   const { authorization: header, ...headers } = request.headers, [, transaction] = /^Credits ([0-9a-f]{64})\./.exec(header) ?? [];
   if (transaction === undefined) return creditNeeded(`${origin}${credit.path}`);
   const body = await readBody(request, most);
   if (body === null) return tooLarge;
   const work = settlement => askService({ service, authorization, request: { method: request.method, headers }, url, body, settlement });
-  try { return await credits.serve({ authorization: header, method: request.method, url: url.href, body }, work); } catch (error) { return giveNothing(error, transaction); }
+  try { return await credits.serve({ authorization: header, method: request.method, url: url.href, body, cost }, work); } catch (error) { return giveNothing(error, transaction); }
 }
 
 const listener = createListener(origin, async (request, url) => {
@@ -79,7 +80,7 @@ const listener = createListener(origin, async (request, url) => {
   if (!await isThere(service)) return { status: 503, body: { error: 'service_away' } };
   const isHead = request.method === 'HEAD', route = routeOf(routes, isHead ? 'GET' : request.method, url.pathname), key = url.searchParams.get('key');
   // Without this, a HEAD could get the price of a star, and its payment is good for the content later.
-  if (route?.isCredit) return isHead ? { status: 404, body: { error: 'not_found' } } : serveCredit(request, url);
+  if (route?.isCredit) return isHead ? { status: 404, body: { error: 'not_found' } } : serveCredit(request, url, route);
   if (route !== undefined && route === credit && !X402Credits.isKey(key)) return { status: 400, body: { error: 'key_missing' } };
   const hasPayment = request.headers['payment-signature'] !== undefined, body = hasPayment ? await readBody(request, most) : null;
   if (hasPayment && body === null) return tooLarge;
@@ -93,8 +94,8 @@ const listener = createListener(origin, async (request, url) => {
 const server = isSecure ? createSecureServer({ cert: readFileSync(env.TLS_CERT_FILE), key: readFileSync(env.TLS_KEY_FILE) }, listener) : createServer(listener);
 const stopForgetting = forgetOldReplies(hours, { replies, credits });
 server.listen(port, host, () => {
-  for (const { method, path, amount, requests } of routes) {
-    const price = amount === undefined ? 'one request of a credit' : showAmount(amount, asset);
+  for (const { method, path, amount, requests, cost } of routes) {
+    const price = amount === undefined ? `${cost === 1 ? 'one request' : `${cost} requests`} of a credit` : showAmount(amount, asset);
     console.log(`Selling ${requests === undefined ? '' : `${requests} requests at `}${method} ${origin}${path} for ${price}`);
   }
 });

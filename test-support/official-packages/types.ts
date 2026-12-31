@@ -88,7 +88,7 @@ credits.sell({ amount: '100000', asset: ZNN, requests: 100 });
 if (X402Credits.isKey(key)) {
   const { credit, left }: { credit: string; left: number } = credits.open({ transaction: 'a', key, requests: credits.soldFor({ amount: '100000', asset: ZNN }) ?? 100, payer: 'z1q' });
   const authorization = authorizeCreditRequest(privateKey, { credit, request: '1', url: 'https://seller.example/report' });
-  const { status } = await credits.serve({ authorization, method: 'GET', url: 'https://seller.example/report' }, async ({ transaction, payer = 'somebody' }) => ({ body: `${left} ${transaction.length} ${payer.length}` }));
+  const { status } = await credits.serve({ authorization, method: 'GET', url: 'https://seller.example/report', cost: 2 }, async ({ transaction, payer = 'somebody' }) => ({ body: `${left} ${transaction.length} ${payer.length}` }));
   const answer: Response = await createCreditFetch({ privateKey, credit })('https://seller.example/report', { request: '1' });
   const needed: { status: 401; headers: HeadersInit } = creditNeeded('https://seller.example/credits');
   const any: typeof fetch = createFetchWithCredits({ limits: { [ZNN]: { day: '1000000' } }, creditFolder: 'credits' });
