@@ -11,7 +11,7 @@ import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { createFetchWithCredits } from '../src/zenon-credit-fetch.js';
 import { asset, createLab, mnemonic } from '../test-support/command-lab.mjs';
 import { offerFor, openShop } from '../test-support/in-process-shop.mjs';
-import { freePort, isPrivate } from '../test-support/workspace.mjs';
+import { PAYEE, freePort, isPrivate } from '../test-support/workspace.mjs';
 
 const SHOP = 'https://shop.example';
 
@@ -123,6 +123,11 @@ test('a service in any language sells credits to programs in any language', { ti
   await new Promise(resolve => { service.listen(0, '127.0.0.1', resolve); });
   t.after(() => service.close());
   await lab.start('examples/selling-proxy.mjs', [`http://127.0.0.1:${service.address().port}`, '3 requests=0.00000002', 'GET /report=credit', 'POST /words=credit', 'GET /single=0.00000001'], { PORT, ...lab.server }).ready('Selling 3 requests at POST ');
+  // Without a wallet, the seller sees that buyers can pay. The simple client says where the credit is.
+  const trust = { NODE_EXTRA_CA_CERTS: lab.certPath }, [place, price, ...more] = await lab.start('examples/check-shop.mjs', [`${origin}/report`], trust).output();
+  assert.deepEqual([place, price, more.length], [`This needs a credit. Buyers get one at ${origin}/credits`, `Price: 0.00000002 ZNN, paid to ${PAYEE}`, 1]);
+  assert.match(await lab.start('examples/official-client.mjs', [`${origin}/report`], { ...trust, ZENON_MNEMONIC: mnemonic }).failure(), new RegExp(`^Stopped: ${origin}/report needs a credit, which ${origin}/credits sells\\. Start examples/credits-client\\.mjs with both addresses$`, 'm'));
+  assert.deepEqual([seen.length, lab.node.published.length], [0, 0]);
   await lab.start('examples/paying-proxy.mjs', ['2', '9'], { PAYING_PROXY_PORT, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: lab.certPath }).ready('Paying at ');
   const address = readFileSync(join(lab.directory, '.runtime', 'paying-proxy.txt'), 'utf8').trim(), ask = async (path, init) => (await fetch(`${address}${origin}${path}`, init)).text();
   assert.equal(await ask('/report?a=1'), 'GET /report?a=1 ');

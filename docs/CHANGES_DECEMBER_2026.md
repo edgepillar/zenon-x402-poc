@@ -993,3 +993,6 @@ start; and a buyer repeated a request for 15 seconds if the service had sent it 
 **Buyers find credits by themselves.** Until now, a buyer had to know that a shop sells [credits](CREDITS.md#for-any-shop), and where. A shop can now say that with its 401, and `createFetchWithCredits` buys one within the limits. The
 [proxy for other languages](OFFICIAL_X402_CLIENT.md#from-other-languages) and the [wallet of an agent](AGENT_WALLET.md) use it, so programs in any language and agents make many requests for one payment. A buyer of credits also buys no
 new one any more if a shop has gone back to a price for each request.
+
+**Two commands understand credits.** For an address that needs a [credit](CREDITS.md), `check-shop.mjs` said that the shop does not ask for a payment, as if that were a fault. It now looks at the place where the shop sells them.
+`official-client.mjs` names this place and the command that buys there.

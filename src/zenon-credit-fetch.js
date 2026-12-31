@@ -2,6 +2,7 @@ import { createHash, createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { readCreditOffer } from './credit-offer.js';
 import { CreditRequests } from './credit-requests.js';
 import { plainText } from './plain-text.js';
 import { saveFile } from './saved-file.js';
@@ -142,16 +143,6 @@ export function createCreditFetchFor(wallet, { credits, file, limits, onPayment 
       if (current === purchase) current = next(credit.credit, isLost);
     }
   };
-}
-
-const BUY = /(?:^|,)\s*Credits\s+buy="([^"\s]+)"/i;
-
-/** Where the shop of this reply sells the credit that it asks for, or null. A shop only names an address of its own. */
-function readCreditOffer({ status, headers, url }) {
-  const [, buy] = (status === 401 && BUY.exec(headers.get('WWW-Authenticate'))) || [];
-  if (buy === undefined || !URL.canParse(buy, url)) return null;
-  const { href, origin } = new URL(buy, url);
-  return origin === new URL(url).origin ? href : null;
 }
 
 /** Without the part after `#`, which no shop sees. */
