@@ -256,7 +256,7 @@ testOnServer('the shop in Go of the page runs in containers', async t => {
 }, 600_000);
 
 /** The service in Python of the page for people who have one already, with the report that a buyer of these tests expects. `host` is where it listens. */
-const serviceOf = (host, port = '5000') => programsOf('SELL_A_SERVICE.md', [['("127.0.0.1", 5000)', `("${host}", ${port})`]], 'python')[0]
+const serviceOf = (host, port = '5001') => programsOf('SELL_A_SERVICE.md', [['("127.0.0.1", 5001)', `("${host}", ${port})`]], 'python')[0]
   .replace(/self\.wfile\.write\(.*\)/, `self.wfile.write(('{"report": "...", "id": "' + __import__("uuid").uuid4().hex + '", "payer": "' + self.headers["X-Paid-By"] + '"}').encode())`);
 /** What `examples/settings.mjs .env z1...` adds to the settings. */
 const SELLER = { ZENON_PAY_TO: PAYEE, TLS_CERT_FILE: 'tls-cert.pem', TLS_KEY_FILE: 'tls-key.pem' };
@@ -315,7 +315,7 @@ testOnServer('the shop of the page runs as a service', async t => {
     await assert.rejects(repeat());
 
     // Another page sells a service that exists already. It changes two lines, and the settings have an address for the money.
-    const port = String(await freePort()), [lines] = programsOf('SELL_A_SERVICE.md', [['https://shop.example', `https://${name}`], ['127.0.0.1:5000', `127.0.0.1:${port}`]], 'ini');
+    const port = String(await freePort()), [lines] = programsOf('SELL_A_SERVICE.md', [['https://shop.example', `https://${name}`], ['127.0.0.1:5001', `127.0.0.1:${port}`]], 'ini');
     writeFileSync(join(lab.directory, 'service.py'), serviceOf('127.0.0.1', port));
     const service = spawn('python3', [join(lab.directory, 'service.py')], { stdio: 'ignore' });
     t.after(() => service.kill());
