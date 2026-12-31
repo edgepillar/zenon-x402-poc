@@ -28,9 +28,9 @@ async function isUnknown(reply) {
   } catch { return false; }
 }
 
-/** Waits until one of the other requests with this credit gets something for it. False if none does. */
+/** Waits until one of the other requests with this credit gets something for it. False if none does. One whose reply got lost may have used the credit. */
 const worksForOthers = ({ running }) => Promise.any([...running].map(async other => {
-  if ([401, 402].includes((await other).status)) throw new Error('This one got nothing either');
+  if ([401, 402].includes(await other.then(({ status }) => status, () => undefined))) throw new Error('This one got nothing either');
 })).then(() => true, () => false);
 
 /**
@@ -103,9 +103,9 @@ export function createCreditFetchFor(wallet, { credits, file, limits, onPayment 
     if (!existsSync(file)) return {};
     const text = readFileSync(file, 'utf8');
     try {
-      const { privateKey, credit } = JSON.parse(text);
+      const { privateKey, credit, isShared } = JSON.parse(text);
       if (privateKey !== undefined) createPrivateKey(privateKey);
-      return { privateKey, credit };
+      return { privateKey, credit, isShared };
     } catch (error) {
       throw Object.assign(new Error(`The file ${file} is broken, so nobody can use its credit any more. Delete it to buy a new one`, { cause: error }), { code: 'credit_file_broken' });
     }
@@ -115,10 +115,20 @@ export function createCreditFetchFor(wallet, { credits, file, limits, onPayment 
   const next = (used, isLost) => inTurn(`${file}.turn`, async () => {
     const kept = readKept();
     if (!CREDIT.test(kept.credit)) return buy(kept.privateKey);
-    // Nobody knows how many requests an earlier start or another program has left.
-    if (kept.credit !== used) return open(kept, Infinity, true);
+    if (kept.credit !== used) {
+      // The program that has bought this credit may not have used it yet. It has to know that it is not alone.
+      if (!kept.isShared) save({ ...kept, isShared: true });
+      // Nobody knows how many requests an earlier start or another program has left.
+      return open(kept, Infinity, true);
+    }
     return buy(isLost ? kept.privateKey : undefined);
   });
+
+  /** Whether another program uses this credit too, or has bought the next one already. */
+  function isShared({ credit }) {
+    const kept = readKept();
+    return kept.isShared === true || kept.credit !== credit;
+  }
 
   let current;
   return async (url, init) => {
@@ -134,12 +144,16 @@ export function createCreditFetchFor(wallet, { credits, file, limits, onPayment 
       if (credit.left > 0) {
         const running = requests.send(credit, url, init);
         credit.running.add(running);
-        const reply = await running.finally(() => credit.running.delete(running));
+        const reply = await running.catch(error => {
+          // The seller may have got it.
+          credit.works = true;
+          throw error;
+        }).finally(() => credit.running.delete(running));
         isLost = credit.works && await isUnknown(reply);
         // With an offer, the shop wants a payment for this request. It has not used the credit, and the next one would not help.
         if (reply.status === 402 && reply.headers.has('PAYMENT-REQUIRED')) return reply;
         // If a new credit does not work, another purchase would not help. But several requests at once can use it up before the first of them has its answer.
-        const isUsedUp = reply.status === 402 && (credit.works || await worksForOthers(credit));
+        const isUsedUp = reply.status === 402 && (credit.works || await worksForOthers(credit) || isShared(credit));
         if (!isLost && !isUsedUp) {
           credit.works ||= ![401, 402].includes(reply.status);
           return reply;

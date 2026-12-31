@@ -1043,3 +1043,6 @@ answers, and 112 payments bought them, where 111 were the least possible. Once, 
 that never works. Nothing was paid twice. They get the next credit again.
 
 **The seller sees each sale.** The [selling proxy](SELL_A_SERVICE.md) said what it sells when it started, and nothing after that. It now writes a line for each sale.
+
+**Many questions at once.** A new game lets buyers of [credits](CREDITS.md) ask an honest shop many questions at the same moment, over a bad connection. In 1,000 rounds with 13,504 questions, each one got its answer and was charged once, and no credit was left behind that was still
+good for something. Before that, the game found two more cases in which a buyer took a used-up credit for one that never works: if the reply that had used it got lost, and if two programs share its file.
