@@ -110,6 +110,7 @@ jobs:
         shell: bash
         run: >-
           node --test --test-concurrency=2 --test-timeout=600000
+          test/allowed-sellers.test.mjs
           test/ask-ahead.test.mjs
           test/broken-payments.test.mjs
           test/changed-momentum.test.mjs
@@ -118,12 +119,16 @@ jobs:
           test/everything-at-once.test.mjs
           test/explain-failure.test.mjs
           test/facilitator-token.test.mjs
+          test/fetch-with-credits.test.mjs
           test/files-of-older-versions.test.mjs
+          test/killed-credits.test.mjs
           test/local-certificate.test.mjs
+          test/lost-files.test.mjs
           test/network-reset.test.mjs
           test/offered-address.test.mjs
           test/official-packages.test.mjs
           test/old-prices.test.mjs
+          test/old-replies.test.mjs
           test/package-names.test.mjs
           test/paying-proxy.test.mjs
           test/payment-journals.test.mjs
@@ -202,11 +207,15 @@ jobs:
         run: >-
           node --test --test-concurrency=2 --test-timeout=600000
           --test-skip-pattern="the first payment needs only coins"
+          test/allowed-sellers.test.mjs
+          test/fetch-with-credits.test.mjs
+          test/killed-credits.test.mjs
           test/official-packages.test.mjs
           test/other-tokens.test.mjs
           test/paying-proxy.test.mjs
           test/practice-network.test.mjs
           test/redirected-offers.test.mjs
+          test/selling-proxy.test.mjs
           test/several-copies.test.mjs
           test/shared-wallet.test.mjs
           test/simple-commands.test.mjs
