@@ -30,7 +30,7 @@ async function open(t, { day = '9' } = {}) {
         const receipt = await settle(decodeB64Json(payment));
         return Response.json(credits.open({ transaction: receipt.transaction, key: new URL(url).searchParams.get('key'), requests: 2 }), { headers: { 'PAYMENT-RESPONSE': encodeB64Json(receipt) } });
       }
-      if (rules.isPriced) {
+      if (rules.isPriced || rules.priced === new URL(url).pathname) {
         if (payment === null) return price(url);
         return new Response('paid for this one', { headers: { 'PAYMENT-RESPONSE': encodeB64Json(await settle(decodeB64Json(payment))) } });
       }
@@ -81,6 +81,19 @@ test('a shop that goes back to a price for each request gets no money for anothe
   rules.isPriced = false;
   assert.equal((await ask(`${SHOP}/report`)).status, 200);
   assert.equal(node.published.length, 2);
+});
+
+test('a request pays for itself, also if another one has just bought a credit', { timeout: 60_000 }, async t => {
+  const { node, asked, rules, start } = await open(t), ask = start();
+  // The buyer learns that both addresses need a credit, and uses it up. Then one of them gets a price of its own.
+  for (const path of ['/report', '/other']) assert.equal((await ask(`${SHOP}${path}`)).status, 200);
+  rules.priced = '/other';
+  asked.length = 0;
+  const report = ask(`${SHOP}/report?a=2`);
+  while (!asked.includes('POST /credits')) await new Promise(setImmediate);
+  // This one waits for the credit that the other one buys. It has not paid for anything itself.
+  const other = await ask(`${SHOP}/other`);
+  assert.deepEqual([other.status, await other.text(), (await report).status, node.published.length], [200, 'paid for this one', 200, 3]);
 });
 
 test('nobody buys a credit for a strange answer', { timeout: 60_000 }, async t => {
