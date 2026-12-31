@@ -28,6 +28,11 @@ async function isUnknown(reply) {
   } catch { return false; }
 }
 
+/** Waits until one of the other requests with this credit gets something for it. False if none does. */
+const worksForOthers = ({ running }) => Promise.any([...running].map(async other => {
+  if ([401, 402].includes((await other).status)) throw new Error('This one got nothing either');
+})).then(() => true, () => false);
+
 /**
  * A `fetch` for a seller of credits. It buys a credit with one payment, uses it for many
  * requests at full speed, and buys the next one when it is used up.
@@ -56,9 +61,12 @@ export function createCreditFetchFor(wallet, { credits, file, limits, onPayment 
   });
   const requests = new CreditRequests();
   const save = content => saveFile(file, JSON.stringify(content));
-  /** With nothing `left`, it needs no question. Otherwise only the seller knows what is left, because some requests cost nothing. A credit that others have used too `works` already. */
+  /**
+   * With nothing `left`, it needs no question. Otherwise only the seller knows what is left, because some requests cost nothing, and others more than one. `running` has
+   * the requests that wait for their answers. A credit that others have used too `works` already.
+   */
   const open = ({ privateKey, credit }, left, works = false) => (
-    { credit, left, works, privateKey: createPrivateKey(privateKey) }
+    { credit, left, works, running: new Set(), privateKey: createPrivateKey(privateKey) }
   );
 
   /** `known` is the key of a purchase that an earlier start has begun. */
@@ -124,12 +132,15 @@ export function createCreditFetchFor(wallet, { credits, file, limits, onPayment 
         throw error;
       });
       if (credit.left > 0) {
-        const reply = await requests.send(credit, url, init);
+        const running = requests.send(credit, url, init);
+        credit.running.add(running);
+        const reply = await running.finally(() => credit.running.delete(running));
         isLost = credit.works && await isUnknown(reply);
-        // If a new credit does not work, another purchase would not help.
         // With an offer, the shop wants a payment for this request. It has not used the credit, and the next one would not help.
         if (reply.status === 402 && reply.headers.has('PAYMENT-REQUIRED')) return reply;
-        if (!isLost && (reply.status !== 402 || !credit.works)) {
+        // If a new credit does not work, another purchase would not help. But several requests at once can use it up before the first of them has its answer.
+        const isUsedUp = reply.status === 402 && (credit.works || await worksForOthers(credit));
+        if (!isLost && !isUsedUp) {
           credit.works ||= ![401, 402].includes(reply.status);
           return reply;
         }
