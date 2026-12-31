@@ -1008,3 +1008,6 @@ cut off after five minutes, also if it still went on; and the [paying proxy](OFF
 
 **Killed programs lose no credit.** A new test kills a shop that sells [credits](CREDITS.md) and the proxy of a buyer at any moment. In a long game with 240 kills, 627 questions got their own answers, and 128 payments bought them, where 127 were
 the least possible. On the way, buyers sometimes only read "fetch failed". A connection that breaks now has a sentence, and so has an address where something else than HTTP or HTTPS answers.
+
+**An agent that comes back at the wrong moment.** A [buying agent](PAID_AGENTS.md) that starts again after its payment shows the same payment once more. If the seller finished the work just then, the agent stopped with an error, and got the report only
+at its next start. It now takes the report at once.

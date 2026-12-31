@@ -712,12 +712,14 @@ test('an agent that stops after its payment goes on with the same task', options
   const [seller, buyer] = officialProgramsOf('PAID_AGENTS.md', [['https://agent.example', `https://127.0.0.1:${PORT}`], ['z1...', PAYEE]]);
   project.write('seller.mjs', seller, CHECK, LISTEN);
   project.write('buyer.mjs', buyer);
+  // The seller finishes the work of the first start just before this one shows its payment.
+  project.write('unlucky.mjs', buyer.replace('  for (let tries = 1; ;', '  while ((await seller.getTask({ id: task.id })).artifacts.length === 0) await sleep(100);\n  for (let tries = 1; ;'));
   const open = async () => {
     const shop = project.start('seller.mjs', { PORT, ...project.server });
     await shop.ready('Selling');
     return shop;
   };
-  const start = () => project.start('buyer.mjs', { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath });
+  const start = (name = 'buyer.mjs') => project.start(name, { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath });
   /** The buyer stops while the network has its payment. */
   const stopAfterPayment = async count => {
     project.node.hold(true);
@@ -734,13 +736,20 @@ test('an agent that stops after its payment goes on with the same task', options
     assert.equal((await start().output()).at(-1), 'payment-completed All about Zenon');
     assert.equal(project.node.published.length, index + 1);
   }
-  // This seller keeps its tasks only in memory. After its new start, the buyer hears that, and does not pay once more.
   await stopAfterPayment(3);
+  const unlucky = start('unlucky.mjs').output();
+  // It has seen the task without a report by then.
+  await sleep(4_000);
+  project.node.hold(false);
+  assert.equal((await unlucky).at(-1), 'payment-completed All about Zenon');
+  assert.equal(project.node.published.length, 3);
+  // This seller keeps its tasks only in memory. After its new start, the buyer hears that, and does not pay once more.
+  await stopAfterPayment(4);
   await shop.kill();
   project.node.hold(false);
   await open();
   assert.match(await start().failure(), /Task not found/);
-  assert.equal(project.node.published.length, 3);
+  assert.equal(project.node.published.length, 4);
 });
 
 test('an ordinary MCP client pays through the proxy until the limit of the day', options, async t => {

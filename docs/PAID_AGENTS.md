@@ -165,7 +165,12 @@ if (offer !== undefined) {
   if (new URL(offer.resource.url).origin !== new URL(AGENT).origin) throw new Error(`The offer is for ${offer.resource.url}`);
   payment = await payer.createPaymentPayload(offer);
   for (let tries = 1; ; tries += 1) {
-    task = await say('Here is the payment.', task, { 'x402.payment.status': 'payment-submitted', 'x402.payment.payload': payment });
+    task = await say('Here is the payment.', task, { 'x402.payment.status': 'payment-submitted', 'x402.payment.payload': payment }).catch(async error => {
+      // The seller may just have finished with this payment, from before a stop of this program. Nobody can write to such a task any more.
+      const finished = await seller.getTask({ id: task.id });
+      if (finished.artifacts.length === 0) throw error;
+      return finished;
+    });
     answer = task.status.message?.metadata ?? {};
     // The network needs more time, or the work of the seller has failed. The same payment is good for both.
     if (!['settlement_pending', 'work_failed'].includes(answer['x402.payment.required']?.error) || tries === 100) break;
