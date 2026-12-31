@@ -10,6 +10,7 @@ import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { loadDotEnv } from '../src/env.js';
 import { explainFailures } from '../src/explain-failure.js';
 import { assertOfferFor } from '../src/offered-address.js';
+import { plainLines } from '../src/plain-text.js';
 import { ExactZenonScheme } from '../src/x402-exact-zenon-client-scheme.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
@@ -55,5 +56,5 @@ while (settleResponse?.errorReason === 'settlement_pending') {
 }
 console.log('HTTP status:', reply.status);
 console.log('Receipt:', JSON.stringify(settleResponse));
-console.log('Resource:', resource);
+console.log('Resource:', plainLines(resource));
 if (wallet.unfinished(payment)) console.log('This payment is not finished. The same command sends it again.');

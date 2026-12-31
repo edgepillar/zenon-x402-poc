@@ -16,6 +16,7 @@ import { pipeline } from 'node:stream/promises';
 
 import { envInt, loadDotEnv } from '../src/env.js';
 import { explainFailure, explainFailures } from '../src/explain-failure.js';
+import { plainText } from '../src/plain-text.js';
 import { resolveZenonAsset } from '../src/zenon-payment.js';
 import { createZenonFetch } from '../src/zenon-fetch.js';
 
@@ -58,7 +59,7 @@ const server = createServer(async (request, response) => {
   } catch (error) {
     if (response.headersSent || gone.signal.aborted) return response.destroy();
     const message = explainFailure(error) ?? error.message;
-    console.error(`${url.slice(path.length)}: ${message}`);
+    console.error(plainText(`${url.slice(path.length)}: ${message}`));
     return answer(response, 502, message);
   }
 });

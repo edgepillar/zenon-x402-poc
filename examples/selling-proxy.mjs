@@ -17,6 +17,7 @@ import { showAmount } from '../src/amounts.js';
 import { readPayTo } from '../src/config.js';
 import { envInt, loadDotEnv } from '../src/env.js';
 import { explainFailures } from '../src/explain-failure.js';
+import { plainText } from '../src/plain-text.js';
 import { NothingSold, askService, isClearPath, isThere, nameOfBody, readBody, readRoutes } from '../src/sold-service.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { createListener, takePayment } from '../src/x402-node-http.js';
@@ -63,7 +64,7 @@ const listener = createListener(origin, async (request, url) => {
   } catch (error) {
     if (!(error instanceof NothingSold)) throw error;
     // The buyer has paid and has nothing for it. The same payment is good for another try, and `examples/sales.mjs undelivered` shows it.
-    console.error(`${error.message}. The payment is ${transaction}`);
+    console.error(`${plainText(error.message)}. The payment is ${transaction}`);
     return { ...error.reply, headers };
   }
 });
