@@ -492,6 +492,7 @@ function createServer() {
     if (existsSync('broken')) return { ...show('the database is away'), isError: true };
     return { ...show('All about ' + about), structuredContent: { text: 'All about ' + about } };
   });
+  server.registerTool('large', {}, extra => { note('large', null, extra); return show('A large report'); });
   server.registerTool('about', {}, extra => { note('about', null, extra); return show('Sells reports'); });
   server.registerTool('secret', {}, extra => { note('secret', null, extra); return show('Not for sale'); });
   return server;
@@ -517,7 +518,7 @@ test('an MCP server that exists already sells its tools without a change', optio
     ["'z1...'", `'${PAYEE}'`], ["'https://shop.example'", `'${origin}'`], ['3000', String(port)], ['calls: 100, amount: 5_000_000', 'calls: 3, amount: 100_000'],
   ]);
   project.write('credit-proxy.mjs', programs.find(text => text.includes("name: 'credit-proxy'")));
-  project.write('tool-shop.mjs', programs.find(text => text.includes('const PRICES = ')).replace('{ report: 100_000 }', '{ report: 100_000, about: 0 }'), CHECK);
+  project.write('tool-shop.mjs', programs.find(text => text.includes('const PRICES = ')).replace('{ report: 100_000 }', '{ report: 100_000, about: 0, large: 200_000 }'), CHECK);
   project.write('proxy.mjs', programs[2]);
   project.write('server.mjs', EXISTING);
   const openExisting = async () => {
@@ -548,7 +549,7 @@ test('an MCP server that exists already sells its tools without a change', optio
   };
 
   // Only what has a price can be seen and used.
-  assert.deepEqual((await client.listTools()).tools.map(({ name, description }) => [name, description]), [['report', 'Writes a report. Costs 0.001 ZNN.'], ['about', undefined]]);
+  assert.deepEqual((await client.listTools()).tools.map(({ name, description }) => [name, description]), [['report', 'Writes a report. Costs 0.001 ZNN.'], ['large', 'Costs 0.002 ZNN.'], ['about', undefined]]);
   assert.match((await call('secret'))[0], /There is no tool secret/);
   assert.deepEqual(await call('about'), ['Sells reports', 0]);
   assert.deepEqual(await call('report', { about: 'Zenon' }), ['All about Zenon', 1]);
@@ -573,7 +574,7 @@ test('an MCP server that exists already sells its tools without a change', optio
   process.kill(seen().at(-1)[3], 'SIGKILL');
   assert.deepEqual(await call('report', { about: 'pillars' }), ['All about pillars', 5]);
 
-  // One payment for three calls, of a free tool too if somebody asks for it like this. While the server is away, no call counts.
+  // One payment for three calls. A free tool costs nothing of them. While the server is away, no call counts.
   await shop.kill();
   existing = await openExisting();
   shop = project.start('tool-shop.mjs', {}, `http://127.0.0.1:${own}/mcp`);
@@ -585,13 +586,16 @@ test('an MCP server that exists already sells its tools without a change', optio
   existing = await openExisting();
   assert.deepEqual([await call('report', { about: 'c' }), await call('report', { about: 'd' })], [['All about c', 6], ['All about d', 7]]);
   assert.match((await call('secret'))[0], /There is no tool secret/);
+  assert.deepEqual([await call('about'), await call('about')], [['Sells reports', 7], ['Sells reports', 7]]);
+  // This tool has twice the price, so it uses two calls. After that, nothing is left of the credit.
+  assert.deepEqual([await call('large'), await call('report', { about: 'e' })], [['A large report', 7], ['All about e', 8]]);
   assert(seen().every(([name, , isClean]) => name !== 'secret' && isClean));
   // Nobody uses a credit without its key, or many calls as one.
   const message = id => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'report', arguments: { about: 'nothing' } } }), bad = `Credits ${published.at(-1).hash}.1.${'a'.repeat(86)}`;
   for (const [body, headers] of [[message(1)], [[message(1), message(2)]], [message(1), { Authorization: bad }], [[message(1)], { Authorization: bad }]]) {
     assert.doesNotMatch(await askShop(project.tls, address, JSON.stringify(body), headers), /All about/);
   }
-  assert.equal(published.length, 7);
+  assert.equal(published.length, 8);
 });
 
 test('no agent pays a server that passes on the offer of another one', options, async t => {

@@ -1026,3 +1026,6 @@ a client behind `credit-proxy.mjs` waits only once. A buyer of [credits](CREDITS
 shops gave what they sell today. They now remember what each price has bought.
 
 **Large requests can cost more of a credit.** Each request used one part of a [credit](SELL_A_SERVICE.md#one-payment-for-many-requests), whether it was a small question or the long answer of an AI model. With `"POST /v1/chat/completions=10credits"`, it uses ten at once.
+
+**An expensive tool uses more of a credit.** In the [program in front of an MCP server](PAID_MCP_TOOLS.md#sell-the-tools-of-a-server-that-exists-already), each tool used one call of a credit. So somebody with a credit got the most expensive tool for the
+price of the cheapest one. Now a tool uses as many calls as its price says, and a free one uses none.
