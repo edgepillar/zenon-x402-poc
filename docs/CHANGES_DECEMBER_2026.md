@@ -1032,3 +1032,6 @@ price of the cheapest one. Now a tool uses as many calls as its price says, and 
 
 **The wallet of an agent says when it buys a credit.** The [tool of this wallet](AGENT_WALLET.md) named the transaction of each payment for a single request. If it bought a [credit](CREDITS.md) for many, it said nothing, and only the list of purchases showed the payment. Now
 it names that transaction too.
+
+**A shop says what it sells.** Whoever only knew the address of a shop got 404 there, and could not find out what it sells. The [selling proxy](SELL_A_SERVICE.md#what-you-sell) now makes a list of its goods and prices, in words at `/llms.txt` and for programs at
+`/openapi.json`. An independent program has checked that this is valid OpenAPI 3.1.

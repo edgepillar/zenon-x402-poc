@@ -386,3 +386,26 @@ test('a slow answer in parts may take its time, and one that never begins may no
   answers.set('/half', response => response.writeHead(200, { 'Content-Length': '10' }).write('half'));
   await assert.rejects(ask('/half'), error => error instanceof NothingSold && /broke off: It took too long$/.test(error.message));
 });
+
+test('a shop says what it sells, to programs and to AI agents', options, async t => {
+  const shop = await openShop(t, ['100 requests=0.05', 'GET /report=0.001 The report of today', 'POST /words=5credits', 'GET /files/*=credit']), { origin, asked } = shop, { host } = new URL(origin);
+  const { status, headers, body } = await shop.send('/llms.txt');
+  assert.deepEqual([status, headers['content-type'], body.split('\n').filter(line => line.startsWith('- ')).sort()], [200, 'text/plain; charset=utf-8', [
+    `- GET ${origin}/files/*: Costs 1 request of a credit`, `- GET ${origin}/report: The report of today. Costs 0.001 ZNN`, `- POST ${origin}/credits: 100 requests. Costs 0.05 ZNN`, `- POST ${origin}/words: Costs 5 requests of a credit`,
+  ]]);
+  const { openapi, info, servers, paths, components } = JSON.parse((await shop.send('/openapi.json')).body), { get: report } = paths['/report'], { post: words } = paths['/words'], { post: credit } = paths['/credits'];
+  assert.deepEqual([openapi, info.title, servers, Object.keys(paths).sort()], ['3.1.0', host, [{ url: origin }], ['/credits', '/files/{rest}', '/report', '/words']]);
+  assert.deepEqual([report.summary, report['x-payment-info'], Object.keys(report.responses), report.security], ['The report of today', { protocols: ['x402'], price: { mode: 'fixed', currency: 'ZNN', amount: '0.001' } }, ['200', '402'], undefined]);
+  assert.deepEqual([words.security, Object.keys(words.responses), words['x-payment-info'], components.securitySchemes.credit.scheme], [[{ credit: [] }], ['200', '401'], undefined, 'Credits']);
+  assert.deepEqual([credit.parameters[0].name, credit['x-payment-info'].price.amount, paths['/files/{rest}'].get.parameters[0].name], ['key', '0.05', 'rest']);
+  // Whoever asks for something else learns where the list is. It stays there while the service is away.
+  assert.deepEqual([JSON.parse((await shop.send('/')).body), (await shop.send('/openapi.json', { method: 'POST' })).status], [{ error: 'not_found', list: `${origin}/llms.txt` }, 404]);
+  await shop.close();
+  assert.equal((await shop.send('/llms.txt')).status, 200);
+  assert.deepEqual([asked.length, shop.paid()], [0, 0]);
+});
+
+test('a service that sells its own list keeps it', options, async t => {
+  const shop = await openShop(t, ['GET /openapi.json=0.001', 'GET /llms.txt=0.002']);
+  assert.deepEqual([(await shop.send('/openapi.json')).offer.accepts[0].amount, (await shop.send('/llms.txt')).status, JSON.parse((await shop.send('/other')).body)], ['100000', 402, { error: 'not_found' }]);
+});

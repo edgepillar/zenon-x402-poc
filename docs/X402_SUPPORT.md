@@ -34,6 +34,7 @@ worked on the network before, [three days earlier](evidence/public-testnet-2026-
 | Payments of one wallet at the same time | [Yes](OFFICIAL_X402_CLIENT.md#pay-at-the-same-time), with several accounts | Test |
 | Payments for an earlier price | [Yes](OFFICIAL_X402_SERVER.md#changing-prices), if the shop has sent them to the network before | Test |
 | A check of a shop or an MCP tool | Not a part of x402. [One command](OFFICIAL_X402_SERVER.md#check-your-shop) needs no coins | Test |
+| A list of what a shop sells | Not a part of x402. The [proxy for services](SELL_A_SERVICE.md#what-you-sell) makes `/openapi.json` and `/llms.txt`, which indexes and AI agents read | Test |
 | Refunds | Not a part of x402. [One command](OFFICIAL_X402_SERVER.md#give-money-back) sends a payment back | Test |
 | Your own facilitator | [Yes](OFFICIAL_X402_SERVER.md#the-facilitator), in the shop or as a program of its own | Test, paid ([in the shop](evidence/public-testnet-2026-12-26.json#L277), [on its own](evidence/public-testnet-2026-12-26.json#L959)) |
 | Other tokens of the network, also with 18 decimals | [Yes](OFFICIAL_X402_SERVER.md#settings) | Test |

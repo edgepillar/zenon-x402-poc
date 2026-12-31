@@ -72,6 +72,8 @@ ZNN, and a description if you like.
 
 - **Only these.** Every other address answers 404, so nothing of your service goes out for nothing by mistake. Pages that are free have to be
   reachable in another way.
+- **A list for your buyers.** `https://shop.example/llms.txt` says in words what you sell and for how much, and `/openapi.json` says the same for programs. The program makes both by itself, and a 404
+  names the first one. So an AI agent that only knows the address of your shop finds out what it can buy. If you sell one of these two addresses yourself, yours counts.
 - **A star** at the end stands for everything below this path. If a path also has a price of its own, that one counts.
 - **The same address.** Capital letters and a slash at the end make no difference for the price, so `/report`, `/Report` and `/report/` are one thing to sell.
 - **Methods and content.** A payment is for one method. It also is for one content of the request: the same payment with another one gets 409.
