@@ -73,10 +73,44 @@ ZNN, and a description if you like.
 - **Only these.** Every other address answers 404, so nothing of your service goes out for nothing by mistake. Pages that are free have to be
   reachable in another way.
 - **A star** at the end stands for everything below this path. If a path also has a price of its own, that one counts.
+- **The same address.** Capital letters and a slash at the end make no difference for the price, so `/report`, `/Report` and `/report/` are one thing to sell.
 - **Methods and content.** A payment is for one method. It also is for one content of the request: the same payment with another one gets 409.
 - **Unclear addresses** answer 400, for example with an escaped slash, two slashes or a semicolon. Your service could read them in another way
   than this program, and somebody would get an expensive thing for the price of a cheap one.
 - **Another token.** With `ZENON_ASSET` in the settings, you sell for that one. QSR has decimals like ZNN. The price of any other token is a number of its smallest units.
+
+## One payment for many requests
+
+A payment takes about ten seconds, which is too long for each request to an API. So you can sell a [credit](CREDITS.md): the buyer pays once, and
+after that, each request goes through at once.
+
+```text
+"100 requests=0.05"
+"GET /report=credit"
+"POST /translate=credit The text in English"
+"GET /files/*=0.0005"
+```
+
+The first line is the price of the credit, and `credit` stands in the place of a price where one request of it is enough. Other addresses can still have a price of
+their own. In the practice network above, this sells such credits:
+
+```sh
+node ../node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://127.0.0.1:5001 "100 requests=0.05" "GET /report=credit"
+```
+
+And this buys one and uses it. Start it again, and the report comes at once, without a payment:
+
+```sh
+NODE_EXTRA_CA_CERTS=tls-cert.pem node ../node_modules/zenon-x402-poc/examples/credits-client.mjs https://127.0.0.1:8402/credits https://127.0.0.1:8402/report 5000000
+```
+
+- **Where buyers get it.** They pay at `/credits` of your shop, so this address belongs to the program and not to your service. Buyers need
+  [a program for credits](CREDITS.md#in-your-own-program). A client that only knows x402 cannot use them, so tell your buyers.
+- **What counts.** Each new request costs one, also if your service answers with a status from 400 on. If it fails with one from 500 on, the same request is
+  good for another try and costs nothing more. An answer that got lost comes again for nothing.
+- **Another price.** You can change the number of requests and the price at any time. Credits that buyers have already stay as they are.
+- **Your service** gets the address of the buyer as `X-Paid-By`, as with any payment. `X-Paid-With` is the payment for the credit, so it is the same one for all its
+  requests. The `Authorization` of the buyer belongs to the credit, so your service never sees it.
 
 ## What your service sees
 
@@ -85,7 +119,7 @@ It gets the method, the path with the query and the content of the request, and 
 | Header | Content |
 | --- | --- |
 | `X-Paid-By` | The Zenon address of the buyer |
-| `X-Paid-With` | The hash of the payment. It is another one for each purchase |
+| `X-Paid-With` | The hash of the payment. It is another one for each purchase, and the same one for all requests of a [credit](#one-payment-for-many-requests) |
 | `Accept`, `Accept-Language`, `Authorization`, `Content-Type`, `User-Agent` | As the buyer sent them |
 
 No other header of a buyer reaches it, because some of them can change what a service does. If your service needs a key that only you know,
@@ -105,6 +139,7 @@ The buyer gets the status, the content and the `Content-Type` of the answer. An 
 - **An error of your service.** The buyer has paid and gets the error. The program does not keep it, so the same payment is good for another try. After a status from
   500 on, the buyers of this repository do that by themselves. After one from 400 on, they show it to their user, and another request pays again. So sell only addresses that
   exist, and say in the description what a request needs.
+- **A status that no buyer can use.** If your service sends a request on to another address, or wants money itself with a 402, the buyer gets 500. The program writes the reason into its log.
 - **What you owe.** [This list](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows each payment without an answer, and
   [one command](OFFICIAL_X402_SERVER.md#give-money-back) gives the money back.
 

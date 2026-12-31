@@ -81,9 +81,9 @@ const forgotten: number = replies.forget(Date.now()) + credits.forgetReplies(Dat
 // Credits, on both sides.
 const { privateKey } = generateKeyPairSync('ed25519'), key: string | null = new URL('https://seller.example').searchParams.get('key');
 if (X402Credits.isKey(key)) {
-  const { credit, left }: { credit: string; left: number } = credits.open({ transaction: 'a', key, requests: 100 });
+  const { credit, left }: { credit: string; left: number } = credits.open({ transaction: 'a', key, requests: 100, payer: 'z1q' });
   const authorization = authorizeCreditRequest(privateKey, { credit, request: '1', url: 'https://seller.example/report' });
-  const { status } = await credits.serve({ authorization, method: 'GET', url: 'https://seller.example/report' }, async () => ({ body: `${left}` }));
+  const { status } = await credits.serve({ authorization, method: 'GET', url: 'https://seller.example/report' }, async ({ transaction, payer = 'somebody' }) => ({ body: `${left} ${transaction.length} ${payer.length}` }));
   const answer: Response = await createCreditFetch({ privateKey, credit })('https://seller.example/report', { request: '1' });
   const ask = createZenonCreditFetch({ credits: 'https://seller.example/credits', file: 'credit.json', limits: { [ZNN]: { day: '1000000' } }, sellers: ['https://seller.example'] });
   const report: Response = await ask('https://seller.example/report', { headers: new Headers({ Accept: 'application/json' }) });

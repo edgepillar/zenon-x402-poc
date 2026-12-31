@@ -985,3 +985,7 @@ AirPlay answered 403. The example has the port 5001 now.
 
 **Name the shops that a wallet may pay.** Until now, only limits protected the owner of a [wallet for an AI agent](AGENT_WALLET.md#what-to-know): a text that the agent reads can talk it into a purchase from somebody else. With `sellers`, or
 the setting `ZENON_SELLERS`, a wallet pays only the shops or the Zenon addresses that its owner has named. It works for each way to pay with our wallet, also through the proxy for other languages and with credits.
+
+**Credits for a service that exists already.** The [selling proxy](SELL_A_SERVICE.md#one-payment-for-many-requests) can now sell many requests for one payment, with `"100 requests=0.05"` and `"GET /report=credit"`. The
+requests after the payment do not wait for the network. Three faults came to light on the way: an address for sale with a slash at its end, such as `/report/`, answered 404 to everybody; two prices for `/report` and `/Report` were no mistake at the
+start; and a buyer repeated a request for 15 seconds if the service had sent it on to another address.

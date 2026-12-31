@@ -6,6 +6,8 @@
 // The first value is the address of the service. Each of the others is something to sell, with its price in ZNN and, if you like, a
 // description. Nothing else of the service can be reached through this program. The settings are those of `npm run server`.
 //
+// One payment can also buy many requests: "100 requests=0.05" sells such a credit, and "GET /report=credit" costs one request of it.
+//
 // `SHOP_ORIGIN` is the address that buyers use, for example https://shop.example, with a proxy in front that adds HTTPS. Without it,
 // this program sells on this computer only, with the certificate in `TLS_CERT_FILE` and `TLS_KEY_FILE`. See docs/SELL_A_SERVICE.md.
 import { mkdirSync, readFileSync } from 'node:fs';
@@ -18,7 +20,8 @@ import { readPayTo } from '../src/config.js';
 import { envInt, loadDotEnv } from '../src/env.js';
 import { explainFailures } from '../src/explain-failure.js';
 import { plainText } from '../src/plain-text.js';
-import { NothingSold, askService, isClearPath, isThere, nameOfBody, readBody, readRoutes } from '../src/sold-service.js';
+import { NothingSold, askService, comparablePath, isClearPath, isThere, nameOfBody, readBody, readRoutes, requestsFor, routeOf } from '../src/sold-service.js';
+import { X402Credits } from '../src/x402-credits.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
 import { createListener, takePayment } from '../src/x402-node-http.js';
 import { PaidReplies, acceptOldPrices, acceptUsedPayments } from '../src/x402-paid-replies.js';
@@ -40,36 +43,59 @@ const facilitator = env.FACILITATOR_PORT === undefined ? createZenonFacilitator(
   url: `http://127.0.0.1:${env.FACILITATOR_PORT}`, timeoutMs: (maxTimeoutSeconds + 30) * 1000,
 });
 mkdirSync('.runtime', { recursive: true, mode: 0o700 });
-const replies = new PaidReplies('.runtime/replies.sqlite');
+const replies = new PaidReplies('.runtime/replies.sqlite'), credit = routes.find(({ requests }) => requests !== undefined);
+const credits = credit === undefined ? undefined : new X402Credits('.runtime/credits.sqlite');
 const shop = new x402HTTPResourceServer(
   acceptOldPrices(new x402ResourceServer(acceptUsedPayments(facilitator)).register(network, new ExactZenonServerScheme()), replies),
-  Object.fromEntries(routes.map(({ method, path, amount, description }) => [`${method} ${path}`, {
+  Object.fromEntries(routes.filter(({ isCredit }) => !isCredit).map(({ method, path, amount, description }) => [`${method} ${comparablePath(path)}`, {
     accepts: { scheme: 'exact', network, payTo: readPayTo(env), maxTimeoutSeconds, price: { amount, asset } }, ...description === undefined ? {} : { description },
   }])),
 );
 shop.registerPaywallProvider(zenonPaywall);
 await shop.initialize();
 
+const authorization = env.SERVICE_AUTHORIZATION || undefined, tooLarge = { status: 413, body: { error: 'content_too_large' } };
+/** The buyer has paid and has nothing for it. The same payment or request is good for another try, and `examples/sales.mjs undelivered` shows such a payment. */
+function giveNothing(error, transaction) {
+  if (!(error instanceof NothingSold)) throw error;
+  console.error(`${plainText(error.message)}. The payment is ${transaction}`);
+  return error.reply;
+}
+
+/** One request of a credit. Its header `Authorization` belongs to the credit, and not to the service. */
+async function serveCredit(request, url) {
+  const { authorization: header, ...headers } = request.headers, [, transaction] = /^Credits ([0-9a-f]{64})\./.exec(header) ?? [];
+  if (transaction === undefined) return { status: 401, body: { error: 'credit_needed', buy: `POST ${origin}${credit.path}?key=<your public key>` } };
+  const body = await readBody(request, most);
+  if (body === null) return tooLarge;
+  const work = settlement => askService({ service, authorization, request: { method: request.method, headers }, url, body, settlement });
+  try { return await credits.serve({ authorization: header, method: request.method, url: url.href, body }, work); } catch (error) { return giveNothing(error, transaction); }
+}
+
 const listener = createListener(origin, async (request, url) => {
   if (!isClearPath(url.pathname)) return { status: 400, body: { error: 'unclear_address' } };
   if (!await isThere(service)) return { status: 503, body: { error: 'service_away' } };
+  const isHead = request.method === 'HEAD', route = routeOf(routes, isHead ? 'GET' : request.method, url.pathname), key = url.searchParams.get('key');
+  // Without this, a HEAD could get the price of a star, and its payment is good for the content later.
+  if (route?.isCredit) return isHead ? { status: 404, body: { error: 'not_found' } } : serveCredit(request, url);
+  if (route !== undefined && route === credit && !X402Credits.isKey(key)) return { status: 400, body: { error: 'key_missing' } };
   const hasPayment = request.headers['payment-signature'] !== undefined, body = hasPayment ? await readBody(request, most) : null;
-  if (hasPayment && body === null) return { status: 413, body: { error: 'content_too_large' } };
+  if (hasPayment && body === null) return tooLarge;
   const { settlement, reply } = await takePayment(shop, request, url);
   if (reply) return reply;
   const { transaction, headers } = settlement;
-  try {
-    const work = () => askService({ service, authorization: env.SERVICE_AUTHORIZATION || undefined, request, url, body, settlement });
-    return { ...await replies.serve(transaction, work, nameOfBody(body)), headers };
-  } catch (error) {
-    if (!(error instanceof NothingSold)) throw error;
-    // The buyer has paid and has nothing for it. The same payment is good for another try, and `examples/sales.mjs undelivered` shows it.
-    console.error(`${plainText(error.message)}. The payment is ${transaction}`);
-    return { ...error.reply, headers };
-  }
+  if (route === credit && credit !== undefined) return { status: 200, headers, body: credits.open({ transaction, key, requests: requestsFor(credit, asset, settlement.requirements), payer: settlement.payer }) };
+  const work = () => askService({ service, authorization, request, url, body, settlement });
+  try { return { ...await replies.serve(transaction, work, nameOfBody(body)), headers }; } catch (error) { return { ...giveNothing(error, transaction), headers }; }
 });
 const server = isSecure ? createSecureServer({ cert: readFileSync(env.TLS_CERT_FILE), key: readFileSync(env.TLS_KEY_FILE) }, listener) : createServer(listener);
 server.listen(port, host, () => {
-  for (const { method, path, amount } of routes) console.log(`Selling ${method} ${origin}${path} for ${showAmount(amount, asset)}`);
+  for (const { method, path, amount, requests } of routes) {
+    const price = amount === undefined ? 'one request of a credit' : showAmount(amount, asset);
+    console.log(`Selling ${requests === undefined ? '' : `${requests} requests at `}${method} ${origin}${path} for ${price}`);
+  }
 });
-for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => server.close(() => replies.close()));
+for (const name of ['SIGINT', 'SIGTERM']) process.once(name, () => server.close(() => {
+  replies.close();
+  credits?.close();
+}));
