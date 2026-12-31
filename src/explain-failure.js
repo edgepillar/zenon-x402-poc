@@ -95,6 +95,9 @@ const SENTENCES = new Map([...UNREACHABLE, ...byCode([
   ]],
   [BEHIND, ['node_behind_payment', 'node_not_synchronized']],
   ['The network is busy, and its price for Plasma has just risen. Try again in a minute', ['insufficient_plasma']],
+  ['The connection ended before the whole answer was there. The other side may have stopped or started again. Try again', ['ECONNRESET', 'UND_ERR_SOCKET']],
+  ['Nothing came from that address for five minutes. Try again later', ['UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']],
+  ['That address does not answer with HTTPS. Perhaps it begins with http, or another program listens there', ['ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_PACKET_LENGTH_TOO_LONG']],
   // The words are messages of SQLite.
   [DISK, ['ENOSPC', 'database or disk is full']],
   [FILES, ['EMFILE', 'ENFILE']],
@@ -145,6 +148,7 @@ export function explainFailure(error) {
   for (const cause of causesOf(error)) {
     const sentence = SENTENCES.get(cause.code) ?? SENTENCES.get(String(cause.message).replace(WRAPPED, ''))
       ?? OFFICIAL.find(([start]) => String(cause.message).startsWith(start))?.[1]
+      ?? (cause.name === 'HTTPParserError' ? 'That address does not answer with HTTP. Perhaps it begins with https, or another program listens there' : undefined)
       // The SDK gives this name to an answer of the node.
       ?? (cause.name === 'ZnnClientException' ? `The Zenon node refused a question: ${plainText(cause.message)}` : undefined);
     if (sentence !== undefined) return say(sentence, cause);

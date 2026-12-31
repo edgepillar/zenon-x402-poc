@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import { chmodSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:https';
+import { createServer as createNetServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -101,6 +102,31 @@ test('a connection that cannot open has a reason, also one to the node', { timeo
   const wallet = openZenonWallet({ limits: { [accepted.asset]: {} }, folder, environment });
   const failure = explainFailure(await wallet.createPaymentPayload(challenge).catch(error => error));
   assert.match(failure, /^The Zenon node did not answer\. The certificate of that address is not good for today/);
+});
+
+test('a connection that breaks has a sentence, and so has a program that speaks something else', async t => {
+  const tls = createLocalCertificate(), servers = {
+    closes: createNetServer(socket => socket.once('data', () => socket.destroy())), resets: createNetServer(socket => socket.once('data', () => socket.resetAndDestroy())),
+    chats: createNetServer(socket => socket.once('data', () => socket.end('220 mail\r\n\r\n'))),
+    stops: createHttpServer((_request, response) => {
+      response.writeHead(200, { 'Content-Length': 100 }).write('half');
+      setTimeout(() => response.destroy(), 20);
+    }),
+    secure: createServer(tls, (_request, response) => response.end()),
+  };
+  const reasonFor = async (name, scheme = 'http') => {
+    try { await (await fetch(`${scheme}://127.0.0.1:${servers[name].address().port}/`)).text(); } catch (error) { return explainFailure(error); }
+    return 'no failure';
+  };
+  for (const server of Object.values(servers)) {
+    server.on('connection', socket => socket.on('error', () => {})).listen(0, '127.0.0.1');
+    t.after(() => server.close());
+    await once(server, 'listening');
+  }
+  for (const name of ['closes', 'resets', 'stops', 'secure']) assert.match(await reasonFor(name), /^The connection ended before the whole answer was there\. /, name);
+  assert.match(await reasonFor('chats'), /^That address does not answer with HTTP\. Perhaps it begins with https/);
+  assert.match(await reasonFor('stops', 'https'), /^That address does not answer with HTTPS\. Perhaps it begins with http,/);
+  for (const code of ['UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']) assert.match(explainFailure(new TypeError('fetch failed', { cause: { code } })), /^Nothing came from that address for five minutes\. /);
 });
 
 test('an offer that is too large for Node.js has a sentence', async t => {
