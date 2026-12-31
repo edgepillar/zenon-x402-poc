@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 
 import { COINS } from './amounts.js';
 import { paymentIntentDigest } from './canonical.js';
+import { readCreditOffer } from './credit-offer.js';
 import { explainFailure } from './explain-failure.js';
 import { assertOfferFor, isSentOn, refuseSentOn } from './offered-address.js';
 import { PaymentIdentifier } from './payment-identifier.js';
@@ -67,6 +68,17 @@ function emptyPayment({ resource, x402Version }, accepted, sdk) {
 /** Something that keeps a buyer from paying, in a sentence for the seller. */
 class Problem extends Error {}
 
+/** The shop wants a credit here, and sells it at another address. */
+class CreditNeeded extends Error {
+  constructor(credits) {
+    super(`This address needs a credit, and so does ${credits}, where the shop sells them`);
+    this.credits = credits;
+  }
+}
+
+/** Any key will do. Nobody gets a credit for it. */
+const KEY = 'A'.repeat(43);
+
 /** What a shop says in its own words, if it is short. A page for people is not. */
 async function wordsOf(reply) {
   const text = /json|text\/plain/.test(reply.headers.get('Content-Type')) ? (await reply.text()).trim() : '';
@@ -91,6 +103,8 @@ function openAddress(address, { method, fetch }) {
       if (reply.ok) throw new Problem('The shop gives this away without a payment');
       if (status === 404 || status === 405) throw new Problem(`The shop does not know this address, or not with ${method} (${status})`);
       if (status >= 500) throw new Problem(`The shop fails with the status ${status}. Its log says why. Perhaps its facilitator does not run`);
+      const credits = readCreditOffer(reply);
+      if (credits !== null) throw new CreditNeeded(credits);
       if (status !== 402) throw new Problem(`The shop answers with the status ${status} and does not ask for a payment${await wordsOf(reply)}`);
       if (!headers.has('PAYMENT-REQUIRED')) throw new Problem('The shop asks for a payment without the header PAYMENT-REQUIRED. Perhaps a proxy in front of it removes that');
       size = headers.get('PAYMENT-REQUIRED').length;
@@ -194,6 +208,8 @@ function readRefusal({ isDelivered, hasFailed, reason, message = '' }) {
  * `offers` are the ones for a token of Zenon, `isPublic` says whether they are on the public testnet of today, and
  * `problems` has a sentence for everything that keeps a buyer from paying. `answers` is true if the shop has asked its node
  * about the payment. Without a problem, it is false if the shop does not tell.
+ *
+ * If the address needs a credit, `credits` is where the shop sells them, and all the rest is about that address.
  */
 export async function checkShop(address, { method = 'GET', tool, input = {}, fetch = globalThis.fetch } = {}) {
   const result = { offers: [], isPublic: false, answers: false, problems: [] };
@@ -202,7 +218,12 @@ export async function checkShop(address, { method = 'GET', tool, input = {}, fet
   if (new URL(address).protocol !== 'https:') return note('Buyers pay only at an address that starts with https');
   const shop = tool === undefined ? openAddress(address, { method, fetch }) : openTool(address, { tool, input, fetch });
   let offer;
-  try { offer = await shop.readOffer(); } catch (error) { return say(error); }
+  try { offer = await shop.readOffer(); } catch (error) {
+    if (!(error instanceof CreditNeeded) || new URL(address).searchParams.get('key') === KEY) return say(error);
+    const { credits } = error, place = new URL(credits);
+    place.searchParams.set('key', KEY);
+    return { ...await checkShop(place.href, { method: 'POST', fetch }), credits };
+  }
 
   result.offers = offer.accepts.filter(({ network }) => network.startsWith('zenon:'));
   if (result.offers.length === 0) return note('The shop does not take ZNN or another token of Zenon here');

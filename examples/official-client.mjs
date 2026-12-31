@@ -7,6 +7,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 
+import { readCreditOffer } from '../src/credit-offer.js';
 import { loadDotEnv } from '../src/env.js';
 import { explainFailures } from '../src/explain-failure.js';
 import { assertOfferFor } from '../src/offered-address.js';
@@ -30,6 +31,8 @@ const client = new x402HTTPClient(
 );
 
 const unpaid = await fetch(url);
+const credits = readCreditOffer(unpaid);
+if (credits !== null) throw Object.assign(new Error(`${url} needs a credit, which ${credits} sells. Start examples/credits-client.mjs with both addresses`), { code: 'no_offer' });
 if (unpaid.status !== 402) {
   throw Object.assign(new Error(`${url} asks for no payment. It answers with the status ${unpaid.status}`), { code: 'no_offer' });
 }

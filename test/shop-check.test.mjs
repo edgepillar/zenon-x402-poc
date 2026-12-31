@@ -5,6 +5,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 
 import { checkShop } from '../src/shop-check.js';
+import { creditNeeded } from '../src/x402-credits.js';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { PUBLIC_TESTNET_EPOCHS } from '../src/zenon/operator-trusted-testnet-profile.js';
 import { accepted, offerFor, openShop } from '../test-support/in-process-shop.mjs';
@@ -165,4 +166,22 @@ test('the seller of an MCP tool hears the same', async () => {
   for (const [answer, problem] of [
     [reply(405, {}, SERVER), /^This is no address of an MCP server, or it fails\. It answers with the status 405$/], [reply(200, { 'Content-Type': 'text/html' }, SERVER, '<p>A page'), /^The MCP server gives no result$/],
   ]) assert.match((await checkShop(SERVER, { tool: 'report', fetch: async () => answer })).problems.join('\n'), problem);
+});
+
+test('a shop that wants a credit is checked where it sells them', async () => {
+  const asked = [], needed = creditNeeded('https://shop.example/credits?of=reports'), shopOf = answer => async (input, init) => {
+    const { method, url } = new Request(input, init);
+    asked.push(`${method} ${url}`);
+    return url === ADDRESS ? reply(401, needed.headers) : answer(url);
+  };
+  const place = `https://shop.example/credits?of=reports&key=${'A'.repeat(43)}`;
+  assert.deepEqual(await checkShop(ADDRESS, { fetch: shopOf(url => reply(404, {}, url)) }), {
+    offers: [], isPublic: false, answers: false, problems: ['The shop does not know this address, or not with POST (404)'], credits: 'https://shop.example/credits?of=reports',
+  });
+  assert.deepEqual(asked, [`GET ${ADDRESS}`, `POST ${place}`]);
+  // One that wants a credit for a credit does not lead in a circle.
+  assert.deepEqual((await checkShop(ADDRESS, { fetch: shopOf(url => reply(401, needed.headers, url)) })).problems, ['This address needs a credit, and so does https://shop.example/credits?of=reports, where the shop sells them']);
+  assert.equal(asked.length, 4);
+  // The credits of another shop are no offer of this one.
+  assert.deepEqual((await checkShop(ADDRESS, { fetch: async () => reply(401, creditNeeded('https://other.example/credits').headers) })).problems, ['The shop answers with the status 401 and does not ask for a payment']);
 });

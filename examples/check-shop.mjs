@@ -20,7 +20,8 @@ if (!URL.canParse(address) || input === undefined) {
        node examples/check-shop.mjs https://shop.example/mcp <tool> ['{"about":"Zenon"}']`);
   process.exit(1);
 }
-const { offers, isPublic, answers, problems } = await checkShop(address, isMethod ? { method: name } : { tool: name, input });
+const { credits, offers, isPublic, answers, problems } = await checkShop(address, isMethod ? { method: name } : { tool: name, input });
+if (credits !== undefined) console.log(plainText(`This needs a credit. Buyers get one at ${credits}`));
 for (const { amount, asset, payTo } of offers) console.log(plainText(`Price: ${/^\d+$/.test(amount) ? showAmount(amount, asset) : amount}, paid to ${payTo}`));
 for (const problem of problems) console.log(`Problem: ${problem}`);
 // Node.js on Windows stops with an error of its own if a program calls `process.exit` right after a `fetch`.
