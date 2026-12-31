@@ -21,6 +21,7 @@ import { readPayTo } from '../src/config.js';
 import { envInt, loadDotEnv } from '../src/env.js';
 import { explainFailures } from '../src/explain-failure.js';
 import { plainText } from '../src/plain-text.js';
+import { openApiOf, plainListOf } from '../src/price-list.js';
 import { NothingSold, askService, comparablePath, isClearPath, isThere, nameOfBody, readBody, readRoutes, requestsFor, routeOf } from '../src/sold-service.js';
 import { X402Credits, creditNeeded } from '../src/x402-credits.js';
 import { ExactZenonServerScheme } from '../src/x402-exact-zenon-server-scheme.js';
@@ -75,19 +76,26 @@ async function serveCredit(request, url, { cost }) {
   try { return await credits.serve({ authorization: header, method: request.method, url: url.href, body, cost }, work); } catch (error) { return giveNothing(error, transaction); }
 }
 
+// What is for sale, for programs and AI agents. If the service sells one of these addresses itself, that one counts.
+const list = { origin, routes, asset }, lists = new Map([
+  ['/openapi.json', { status: 200, body: openApiOf(list) }], ['/llms.txt', { status: 200, type: 'text/plain; charset=utf-8', body: plainListOf(list) }],
+].filter(([path]) => routeOf(routes, 'GET', path) === undefined)), notFound = { status: 404, body: { error: 'not_found', ...lists.has('/llms.txt') ? { list: `${origin}/llms.txt` } : {} } };
+
 const listener = createListener(origin, async (request, url) => {
   if (!isClearPath(url.pathname)) return { status: 400, body: { error: 'unclear_address' } };
+  if (request.method === 'GET' && lists.has(url.pathname)) return lists.get(url.pathname);
   if (!await isThere(service)) return { status: 503, body: { error: 'service_away' } };
   const isHead = request.method === 'HEAD', route = routeOf(routes, isHead ? 'GET' : request.method, url.pathname), key = url.searchParams.get('key');
   // Without this, a HEAD could get the price of a star, and its payment is good for the content later.
-  if (route?.isCredit) return isHead ? { status: 404, body: { error: 'not_found' } } : serveCredit(request, url, route);
-  if (route !== undefined && route === credit && !X402Credits.isKey(key)) return { status: 400, body: { error: 'key_missing' } };
+  if (route === undefined) return notFound;
+  if (route.isCredit) return isHead ? notFound : serveCredit(request, url, route);
+  if (route === credit && !X402Credits.isKey(key)) return { status: 400, body: { error: 'key_missing' } };
   const hasPayment = request.headers['payment-signature'] !== undefined, body = hasPayment ? await readBody(request, most) : null;
   if (hasPayment && body === null) return tooLarge;
   const { settlement, reply } = await takePayment(shop, request, url);
   if (reply) return reply;
   const { transaction, headers } = settlement;
-  if (route === credit && credit !== undefined) return { status: 200, headers, body: credits.open({ transaction, key, requests: credits.soldFor(settlement.requirements) ?? requestsFor(credit, asset, settlement.requirements), payer: settlement.payer }) };
+  if (route === credit) return { status: 200, headers, body: credits.open({ transaction, key, requests: credits.soldFor(settlement.requirements) ?? requestsFor(credit, asset, settlement.requirements), payer: settlement.payer }) };
   const work = () => askService({ service, authorization, request, url, body, settlement });
   try { return { ...await replies.serve(transaction, work, nameOfBody(body)), headers }; } catch (error) { return { ...giveNothing(error, transaction), headers }; }
 });
