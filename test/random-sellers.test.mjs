@@ -17,7 +17,8 @@ import { asset, network } from '../test-support/command-lab.mjs';
 import { WORDS, createNetwork, offerAt, skipPauses } from '../test-support/quick-network.mjs';
 import { createDice } from '../test-support/strange.mjs';
 
-const ROUNDS = 400, CALLS = 4, ADDRESS = 'https://shop.example/goods', CREDITS = 'https://shop.example/credits', PAGES = [`${ADDRESS}?of=ZNN`, `${ADDRESS}?of=QSR`];
+// A long game has another value, for example TRIAL_ROUNDS=6000.
+const { TRIAL_ROUNDS = '400' } = process.env, ROUNDS = Number(TRIAL_ROUNDS), TIMEOUT_MS = 100_000 + ROUNDS * 1_000, CALLS = 4, ADDRESS = 'https://shop.example/goods', CREDITS = 'https://shop.example/credits', PAGES = [`${ADDRESS}?of=ZNN`, `${ADDRESS}?of=QSR`];
 
 /** `goodsFor` makes what the seller gives for a payment. */
 function createSeller({ roll, pick }, chain, goodsFor = () => 'goods') {
@@ -73,10 +74,10 @@ async function buyFromMany(t, sellerOf, buyerOf) {
     }
   }
   t.diagnostic(JSON.stringify(most));
-  assert(most[1] > 100, JSON.stringify(most));
+  assert(most[1] > ROUNDS / 4, JSON.stringify(most));
 }
 
-test('no seller gets more than one payment for a call', { timeout: 300_000 }, t => (
+test('no seller gets more than one payment for a call', { timeout: TIMEOUT_MS }, t => (
   buyFromMany(t, createSeller, wallet => createFetchFor(wallet, { [asset]: {} }))
 ));
 
@@ -95,7 +96,7 @@ function createCreditSeller(dice, chain) {
   };
 }
 
-test('no seller of credits gets more than one payment for a call', { timeout: 300_000 }, t => (
+test('no seller of credits gets more than one payment for a call', { timeout: TIMEOUT_MS }, t => (
   buyFromMany(t, createCreditSeller, (wallet, folder) => {
     const ask = createCreditFetchFor(wallet, { credits: CREDITS, file: join(folder, '..', `${basename(folder)}.credit`), limits: { [asset]: {} } });
     return async page => {
@@ -118,7 +119,7 @@ function createMovingSeller(dice, chain) {
   };
 }
 
-test('no seller gets a payment for a request and one for a credit in the same call', { timeout: 300_000 }, t => (
+test('no seller gets a payment for a request and one for a credit in the same call', { timeout: TIMEOUT_MS }, t => (
   buyFromMany(t, createMovingSeller, (wallet, folder) => {
     const ask = createFetchWithCreditsFor(wallet, { creditFolder: join(folder, '..', `${basename(folder)}.credits`), limits: { [asset]: {} } });
     return async page => {
