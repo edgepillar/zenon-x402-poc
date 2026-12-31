@@ -123,8 +123,8 @@ Ollama, vLLM, llama.cpp and others answer in the way of the API of OpenAI. So th
 node ../node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://127.0.0.1:11434 "100 requests=0.05" "POST /v1/chat/completions=credit An answer of my model"
 ```
 
-Your buyers keep the official package of OpenAI and change only the address. In Python, they start the [paying proxy](OFFICIAL_X402_CLIENT.md#from-other-languages), which has their
-wallet:
+Your buyers keep the official package of OpenAI and change only the address. In Python, it comes with `pip install openai`. They start the
+[paying proxy](OFFICIAL_X402_CLIENT.md#from-other-languages), which has their wallet:
 
 ```python
 from openai import OpenAI
@@ -138,6 +138,10 @@ for part in client.chat.completions.create(model='smollm2:135m', messages=questi
 ```
 
 In JavaScript, the wallet can be in the same program:
+
+```sh
+npm install openai
+```
 
 ```js
 import OpenAI from 'openai';
