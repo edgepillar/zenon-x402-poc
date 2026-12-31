@@ -1005,3 +1005,6 @@ steps. The [selling proxy](SELL_A_SERVICE.md#settings) and the [shop on a server
 
 **Sell the answers of your own AI model.** The [selling proxy](SELL_A_SERVICE.md#sell-the-answers-of-your-own-ai-model) sold a model of Ollama to the official packages of OpenAI, with each word at once. Two faults came to light: an answer in parts was
 cut off after five minutes, also if it still went on; and the [paying proxy](OFFICIAL_X402_CLIENT.md#from-other-languages) took a purchase for incomplete if the program left right after the last part, as the package for Python does.
+
+**Killed programs lose no credit.** A new test kills a shop that sells [credits](CREDITS.md) and the proxy of a buyer at any moment. In a long game with 240 kills, 627 questions got their own answers, and 128 payments bought them, where 127 were
+the least possible. On the way, buyers sometimes only read "fetch failed". A connection that breaks now has a sentence, and so has an address where something else than HTTP or HTTPS answers.
