@@ -40,3 +40,11 @@ export function readSales(folder?: string, onBroken?: (sale: BrokenSale) => void
 export function readUndelivered(files?: {
   folder?: string; replies?: string; credits?: string; onBroken?: (sale: BrokenSale) => void;
 }): Promise<Sale[]>;
+
+/** A credit whose buyer can still ask for something. Without the files of the facilitator, the parts of its sale are missing. */
+export type UnusedCreditSale = Partial<Sale> & { transaction: string; requests: number; left: number };
+
+/** The credits whose buyers can still ask for something, the oldest first. `credits` is the file of `X402Credits`, `.runtime/credits.sqlite` by default. */
+export function readUnusedCredits(files?: {
+  folder?: string; credits?: string; onBroken?: (sale: BrokenSale) => void;
+}): Promise<UnusedCreditSale[]>;

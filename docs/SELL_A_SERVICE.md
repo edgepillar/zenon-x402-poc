@@ -191,7 +191,7 @@ The buyer gets the status, the content and the `Content-Type` of the answer. An 
   500 on, the buyers of this repository do that by themselves. After one from 400 on, they show it to their user, and another request pays again. So sell only addresses that
   exist, and say in the description what a request needs.
 - **A status that no buyer can use.** If your service sends a request on to another address, or wants money itself with a 402, the buyer gets 500. The program writes the reason into its log.
-- **What you owe.** [This list](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows each payment without an answer, and
+- **What you owe.** If you sell credits, [one command](OFFICIAL_X402_SERVER.md#what-your-buyers-can-still-ask-for) shows the requests that your buyers have paid for and not made yet. [This list](OFFICIAL_X402_SERVER.md#what-you-have-not-delivered) shows each payment without an answer, and
   [one command](OFFICIAL_X402_SERVER.md#give-money-back) gives the money back.
 
 ## On the public testnet

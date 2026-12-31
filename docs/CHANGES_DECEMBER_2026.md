@@ -1015,3 +1015,6 @@ at its next start. It now takes the report at once.
 **Sell the tools of an MCP server that exists already.** Until now, a paid tool had to be written anew in JavaScript. [One program](PAID_MCP_TOOLS.md#sell-the-tools-of-a-server-that-exists-already) now stands in front of a server in any language, and
 sold the tools of four servers in Python and one of somebody else without a change. A tool with a schema for its output could not be sold before: the official client took the offer for a broken reply. The libraries for Python add
 such a schema by themselves.
+
+**What your buyers can still ask for.** With [credits](CREDITS.md), a shop has money for requests that nobody has made yet, and no list showed that. [`sales.mjs credits`](OFFICIAL_X402_SERVER.md#what-your-buyers-can-still-ask-for) now does, with what the
+buyers have paid for them.

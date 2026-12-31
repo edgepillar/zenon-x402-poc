@@ -11,7 +11,7 @@ import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
 import { x402MCPClient } from '@x402/mcp';
 import { assertOfferFor, isOfferFor, leaveUnanswered, onceMoreAfterFailure, onlyOwnOffers } from 'zenon-x402-poc/offers';
 import { readPurchases, type Purchase } from 'zenon-x402-poc/purchases';
-import { readSales, readUndelivered, type BrokenSale, type Sale } from 'zenon-x402-poc/sales';
+import { readSales, readUndelivered, readUnusedCredits, type BrokenSale, type Sale } from 'zenon-x402-poc/sales';
 import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey, creditNeeded } from 'zenon-x402-poc/credits';
 import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
 import { ExactZenonServerScheme, paymentIdOf } from 'zenon-x402-poc/exact/server';
@@ -75,6 +75,8 @@ const alsoUsdc = await replies.serve(paymentIdOf('a header'), async () => ({ bod
 const inParts = await replies.serve('b', async () => ({ type: 'text/event-stream', body: story() }));
 if (!Buffer.isBuffer(inParts.body)) for await (const part of inParts.body) console.log(part.length);
 const unreadable: BrokenSale[] = [];
+const [credit]: { left: number; payer?: string; amount?: string }[] = [...await readUnusedCredits({ credits: 'credits.sqlite' }), ...credits.unused()];
+console.log(credit.left, credit.payer);
 const today: Sale[] = readSales(undefined, sale => { unreadable.push(sale); }).filter(({ at, delivered }) => delivered && Date.now() - Date.parse(at) < 86_400_000);
 const stopForgetting: () => void = forgetOldReplies(720, { replies, credits });
 stopForgetting();
