@@ -36,13 +36,17 @@ server.tool('fetch_and_pay', 'Asks for a web address. If it costs something, thi
   method: z.enum(['GET', 'POST']).default('GET'),
   body: z.string().optional(),
 }, async ({ url, method, body }, { signal }) => {
+  const before = new Set(readPurchases().map(({ transaction }) => transaction));
   // If the agent gives up, its next request to this address uses the payment.
   const reply = await fetchWithPayment(url, { method, body, signal }).catch(error => {
     // The agent sees only this message.
     throw new Error(explainFailure(error) ?? error.message, { cause: error });
   });
   const receipt = readReceipt(reply);
-  const payment = receipt?.success ? `Paid with the transaction ${receipt.transaction}\n` : '';
+  // A credit for many requests has a payment of its own, at an address with the key of its owner.
+  const credit = readPurchases().find(({ transaction, url: paid }) => !before.has(transaction) && new URL(paid).searchParams.has('key'));
+  const payment = receipt?.success ? `Paid with the transaction ${receipt.transaction}\n`
+    : credit !== undefined ? `Paid for many requests at once with the transaction ${credit.transaction}\n` : '';
   // A long page would fill the memory of the agent.
   return show(`Status ${reply.status}\n${payment}\n${(await reply.text()).slice(0, 50_000)}`);
 });
@@ -156,7 +160,7 @@ program, so the limit for an attacker is what the wallet contains.
 - **Prices above the limit.** The agent gets the reason, for example that one payment may cost at
   most 0.001 ZNN, and nothing is paid.
 - **Many requests.** Some shops sell [credits](CREDITS.md): one payment for many requests. If the limit for one payment allows it, the wallet buys such a credit, and the
-  requests after that take no time. The list of purchases shows it.
+  requests after that take no time. The agent hears of this payment, as of any other.
 - **Time.** A payment takes ten seconds or more. If the agent gives up earlier, its next request to
   the same address uses the same payment.
 - **A closed network.** An agent often runs where only a proxy leads to the internet. Add `NODE_USE_ENV_PROXY=1` and
