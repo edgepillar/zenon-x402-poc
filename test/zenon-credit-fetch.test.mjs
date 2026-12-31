@@ -172,7 +172,7 @@ test('a dishonest seller of credits gets one payment, and a bad credit is not ke
 test('a lost reply needs no new credit, also if it was the last one of its credit', { timeout: 60_000 }, async t => {
   const { settle, node, directory, settings } = await openShop(t), { fetch } = globalThis, credits = new X402Credits(join(directory, 'credits.sqlite'));
   t.after(() => credits.close());
-  let served = 0, lose = true, isOpen = true;
+  let served = 0, lose = true, isOpen = true, granted = 1;
   t.mock.method(globalThis, 'fetch', async (input, init) => {
     const request = new Request(input, init), { url, headers, method } = request, payment = headers.get('PAYMENT-SIGNATURE');
     if (!url.startsWith('https://shop.example/')) return fetch(input, init);
@@ -184,7 +184,7 @@ test('a lost reply needs no new credit, also if it was the last one of its credi
       }
       if (payment === null) return new Response(null, { status: 402, headers: { 'PAYMENT-REQUIRED': encodeB64Json({ ...offerFor(), resource: { url } }) } });
       const receipt = await settle(decodeB64Json(payment));
-      const credit = credits.open({ transaction: receipt.transaction, key: new URL(url).searchParams.get('key'), requests: 1 });
+      const credit = credits.open({ transaction: receipt.transaction, key: new URL(url).searchParams.get('key'), requests: granted });
       return Response.json(credit, { headers: { 'PAYMENT-RESPONSE': encodeB64Json(receipt) } });
     };
     return Object.defineProperty(await reply(), 'url', { value: url });
@@ -200,12 +200,15 @@ test('a lost reply needs no new credit, also if it was the last one of its credi
   lose = false;
   // The credit was for one request. Another one needs the next credit, and the lost one does not.
   assert.deepEqual([await ask('b'), await ask('a')], [['reply 2', 2], ['reply 1', 2]]);
-  // This request never arrives, and another program uses the credit. So the next one for the same needs a new credit.
+  // This request never arrives, and another program uses what is left of the credit. So the next one for the same needs a new credit.
+  granted = 2;
+  assert.deepEqual(await ask('first'), ['reply 3', 3]);
+  granted = 1;
   isOpen = false;
   assert.equal(await ask('c'), 'fetch failed');
   isOpen = true;
   const { privateKey, credit } = JSON.parse(readFileSync(join(directory, 'credit.json'), 'utf8'));
   const other = await createCreditFetch({ privateKey: createPrivateKey(privateKey), credit })('https://shop.example/report?about=other');
-  assert.deepEqual([await other.text(), node.published.length], ['reply 3', 3]);
-  assert.deepEqual([await ask('c'), await ask('d')], [['reply 4', 4], ['reply 5', 5]]);
+  assert.deepEqual([await other.text(), node.published.length], ['reply 4', 3]);
+  assert.deepEqual([await ask('c'), await ask('d')], [['reply 5', 4], ['reply 6', 5]]);
 });

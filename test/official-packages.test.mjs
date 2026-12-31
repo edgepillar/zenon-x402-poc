@@ -513,9 +513,10 @@ else {
 
 test('an MCP server that exists already sells its tools without a change', options, async t => {
   const { Client, StdioClientTransport } = await officialMcp(), project = await openProject(t), [port, own] = await Promise.all([freePort(), freePort()]);
-  const address = `${await startTlsProxy(t, project.tls, port)}/mcp`, programs = officialProgramsOf('PAID_MCP_TOOLS.md', [
-    ["'z1...'", `'${PAYEE}'`], ["'https://shop.example/mcp'", `'${address}'`], ['3000', String(port)],
+  const origin = await startTlsProxy(t, project.tls, port), address = `${origin}/mcp`, programs = officialProgramsOf('PAID_MCP_TOOLS.md', [
+    ["'z1...'", `'${PAYEE}'`], ["'https://shop.example'", `'${origin}'`], ['3000', String(port)], ['calls: 100, amount: 5_000_000', 'calls: 3, amount: 100_000'],
   ]);
+  project.write('credit-proxy.mjs', programs.find(text => text.includes("name: 'credit-proxy'")));
   project.write('tool-shop.mjs', programs.find(text => text.includes('const PRICES = ')).replace('{ report: 100_000 }', '{ report: 100_000, about: 0 }'), CHECK);
   project.write('proxy.mjs', programs[2]);
   project.write('server.mjs', EXISTING);
@@ -526,13 +527,19 @@ test('an MCP server that exists already sells its tools without a change', optio
   };
   let existing = await openExisting(), shop = project.start('tool-shop.mjs', {}, `http://127.0.0.1:${own}/mcp`);
   await shop.ready('Selling');
-  const client = new Client({ name: 'ordinary', version: '1.0.0' }), { published } = project.node, broken = join(project.folder, 'broken');
+  const { published } = project.node, broken = join(project.folder, 'broken');
   const seen = () => readFileSync(join(project.folder, 'seen.txt'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  t.after(() => client.close());
-  await client.connect(new StdioClientTransport({
-    command: process.execPath, args: [join(project.folder, 'proxy.mjs'), address], stderr: 'ignore',
-    env: { ...project.settings, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath },
-  }));
+  /** An ordinary client that buys through one of the proxies. */
+  const openClient = async (...args) => {
+    const client = new Client({ name: 'ordinary', version: '1.0.0' });
+    t.after(() => client.close());
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [join(project.folder, args[0]), ...args.slice(1)], stderr: 'ignore',
+      env: { ...project.settings, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath },
+    }));
+    return client;
+  };
+  let client = await openClient('proxy.mjs', address);
   const call = async (name, input = {}) => {
     try {
       const { content, isError = false } = await client.callTool({ name, arguments: input });
@@ -565,6 +572,26 @@ test('an MCP server that exists already sells its tools without a change', optio
   assert.deepEqual(await call('report', { about: 'plasma' }), ['All about plasma', 4]);
   process.kill(seen().at(-1)[3], 'SIGKILL');
   assert.deepEqual(await call('report', { about: 'pillars' }), ['All about pillars', 5]);
+
+  // One payment for three calls, of a free tool too if somebody asks for it like this. While the server is away, no call counts.
+  await shop.kill();
+  existing = await openExisting();
+  shop = project.start('tool-shop.mjs', {}, `http://127.0.0.1:${own}/mcp`);
+  await shop.ready('Selling');
+  client = await openClient('credit-proxy.mjs', origin);
+  assert.deepEqual(await Promise.all(['a', 'b'].map(about => call('report', { about }))), [['All about a', 6], ['All about b', 6]]);
+  await existing.kill();
+  assert.match((await call('report', { about: 'c' }))[0], /The server of this tool is away\. Nothing was paid/);
+  existing = await openExisting();
+  assert.deepEqual([await call('report', { about: 'c' }), await call('report', { about: 'd' })], [['All about c', 6], ['All about d', 7]]);
+  assert.match((await call('secret'))[0], /There is no tool secret/);
+  assert(seen().every(([name, , isClean]) => name !== 'secret' && isClean));
+  // Nobody uses a credit without its key, or many calls as one.
+  const message = id => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'report', arguments: { about: 'nothing' } } }), bad = `Credits ${published.at(-1).hash}.1.${'a'.repeat(86)}`;
+  for (const [body, headers] of [[message(1)], [[message(1), message(2)]], [message(1), { Authorization: bad }], [[message(1)], { Authorization: bad }]]) {
+    assert.doesNotMatch(await askShop(project.tls, address, JSON.stringify(body), headers), /All about/);
+  }
+  assert.equal(published.length, 7);
 });
 
 test('no agent pays a server that passes on the offer of another one', options, async t => {

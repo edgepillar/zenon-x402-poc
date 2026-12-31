@@ -56,7 +56,7 @@ export function createCreditFetchFor(wallet, { credits, file, limits, onPayment 
   });
   const requests = new CreditRequests();
   const save = content => saveFile(file, JSON.stringify(content));
-  /** `left` is how many requests this program can make at most. A credit that others have used too `works` already. */
+  /** With nothing `left`, it needs no question. Otherwise only the seller knows what is left, because some requests cost nothing. A credit that others have used too `works` already. */
   const open = ({ privateKey, credit }, left, works = false) => (
     { credit, left, works, privateKey: createPrivateKey(privateKey) }
   );
@@ -124,15 +124,11 @@ export function createCreditFetchFor(wallet, { credits, file, limits, onPayment 
         throw error;
       });
       if (credit.left > 0) {
-        credit.left -= 1;
         const reply = await requests.send(credit, url, init);
         isLost = credit.works && await isUnknown(reply);
         // If a new credit does not work, another purchase would not help.
         // With an offer, the shop wants a payment for this request. It has not used the credit, and the next one would not help.
-        if (reply.status === 402 && reply.headers.has('PAYMENT-REQUIRED')) {
-          credit.left += 1;
-          return reply;
-        }
+        if (reply.status === 402 && reply.headers.has('PAYMENT-REQUIRED')) return reply;
         if (!isLost && (reply.status !== 402 || !credit.works)) {
           credit.works ||= ![401, 402].includes(reply.status);
           return reply;

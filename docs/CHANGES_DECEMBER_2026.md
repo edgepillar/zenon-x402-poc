@@ -1018,3 +1018,6 @@ such a schema by themselves.
 
 **What your buyers can still ask for.** With [credits](CREDITS.md), a shop has money for requests that nobody has made yet, and no list showed that. [`sales.mjs credits`](OFFICIAL_X402_SERVER.md#what-your-buyers-can-still-ask-for) now does, with what the
 buyers have paid for them.
+
+**Many calls for one payment, for tools that exist already.** The [program in front of an MCP server](PAID_MCP_TOOLS.md#sell-the-tools-of-a-server-that-exists-already) sold each call for a payment of its own, which takes ten seconds. It now sells credits too, and
+a client behind `credit-proxy.mjs` waits only once. A buyer of [credits](CREDITS.md) counted its requests itself, also those for which the seller had charged nothing, and then bought the next credit too early. Now only the seller counts.
