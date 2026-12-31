@@ -598,6 +598,66 @@ test('an MCP server that exists already sells its tools without a change', optio
   assert.equal(published.length, 8);
 });
 
+const { TOOL_KILLS = '6' } = process.env;
+test('a tool shop, its server and a buyer are killed at any moment, and no call is lost', { ...options, timeout: 120_000 + 20_000 * Number(TOOL_KILLS) }, async t => {
+  const { Client, StdioClientTransport } = await officialMcp(), project = await openProject(t), [port, own] = await Promise.all([freePort(), freePort()]), CALLS = 4, LANES = 2;
+  const origin = await startTlsProxy(t, project.tls, port), programs = officialProgramsOf('PAID_MCP_TOOLS.md', [
+    ["'z1...'", `'${PAYEE}'`], ["'https://shop.example'", `'${origin}'`], ['3000', String(port)], ['calls: 100, amount: 5_000_000', `calls: ${CALLS}, amount: 100_000`], ["day: '1000000'", "day: '100000000'"],
+  ]);
+  project.write('credit-proxy.mjs', programs.find(text => text.includes("name: 'credit-proxy'")));
+  project.write('tool-shop.mjs', programs.find(text => text.includes('const PRICES = ')));
+  project.write('server.mjs', EXISTING);
+  project.node.setBalance(10_000n * BigInt(PRICE));
+  const { published } = project.node, clock = setInterval(() => project.node.advance(1), 1_000), running = {}, kills = { shop: 0, server: 0, buyer: 0 }, reasons = {};
+  t.after(() => clearInterval(clock));
+  const starts = {
+    shop: async () => { await (running.shop = project.start('tool-shop.mjs', {}, `http://127.0.0.1:${own}/mcp`)).ready('Selling'); },
+    server: async () => { await (running.server = project.start('server.mjs', {}, String(own))).ready('Existing'); },
+    buyer: async () => {
+      const client = new Client({ name: 'ordinary', version: '1.0.0' }), transport = new StdioClientTransport({
+        command: process.execPath, args: [join(project.folder, 'credit-proxy.mjs'), origin], stderr: 'ignore', env: { ...project.settings, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath },
+      });
+      for (;;) try { await client.connect(transport); break; } catch (error) { return starts.buyer(await sleep(200)); }
+      running.buyer = { client, kill: () => { process.kill(transport.pid, 'SIGKILL'); } };
+    },
+  };
+  t.after(() => running.buyer.client.close());
+  await starts.server();
+  await starts.shop();
+  await starts.buyer();
+  let isEnding = false, asked = 0, answered = 0;
+  async function ask(about) {
+    for (;;) {
+      const text = await running.buyer.client.callTool({ name: 'report', arguments: { about } }, undefined, { timeout: 60_000 }).then(({ content, isError }) => (isError ? `failed ${content[0].text}` : content[0].text), error => error.message);
+      if (text === `All about ${about}`) return;
+      const reason = String(text).replace(/\d{4,}|[0-9a-f]{64}/g, '#').slice(0, 140);
+      reasons[reason] = (reasons[reason] ?? 0) + 1;
+      await sleep(200);
+    }
+  }
+  const lanes = Array.from({ length: LANES }, async () => {
+    while (!isEnding) {
+      await ask(`call ${asked += 1}`);
+      answered += 1;
+    }
+  });
+  for (let left = Number(TOOL_KILLS); left > 0; left -= 1) {
+    await sleep(Math.random() * 3_000);
+    const name = ['shop', 'server', 'buyer'][Math.floor(Math.random() * 3)];
+    kills[name] += 1;
+    await running[name].kill();
+    await starts[name]();
+  }
+  await sleep(2_000);
+  isEnding = true;
+  await Promise.all(lanes);
+  const facts = { asked, answered, payments: published.length, kills, reasons }, all = Object.values(kills).reduce((sum, count) => sum + count);
+  t.diagnostic(JSON.stringify(facts));
+  assert.equal(answered, asked);
+  // A call that was on its way during a kill can cost one more. The buyer cannot know whether it was served.
+  assert(published.length <= Math.ceil((asked + LANES * all) / CALLS), JSON.stringify(facts));
+});
+
 test('no agent pays a server that passes on the offer of another one', options, async t => {
   const project = await openProject(t), port = await freePort(), address = `${await startTlsProxy(t, project.tls, port)}/mcp`;
   const [, agent, , shop] = officialProgramsOf('PAID_MCP_TOOLS.md', [["'z1...'", `'${PAYEE}'`], ['3000', String(port)]]);

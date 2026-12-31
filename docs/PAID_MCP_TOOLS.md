@@ -504,7 +504,7 @@ async function connect() {
     return connection;
   }
 }
-const call = async (name, input) => (await connect()).callTool({ name, arguments: input }, undefined, WAIT);
+const call = async (name, input) => (await connect()).callTool({ name, arguments: input }, undefined, WAIT), AWAY = 'The server of this tool is away. Nothing was paid';
 
 const payments = new x402ResourceServer(acceptUsedPayments(createZenonFacilitator()))
   .register('zenon:testnet', new ExactZenonServerScheme());
@@ -555,7 +555,7 @@ function createServer(isPaid) {
     // Nobody pays while your server is away.
     await connect().catch(error => {
       console.error(error);
-      throw new Error('The server of this tool is away. Nothing was paid');
+      throw new Error(AWAY);
     });
     return isPaid ? call(name, input) : tools.get(name)(input, extra);
   });
@@ -582,14 +582,16 @@ app.post('/credits', (request, response) => {
   response.json(credits.open({ transaction: transaction.hash, payer: transaction.address, key: request.query.key, requests }));
 });
 app.post('/mcp', express.text({ type: 'application/json' }), async (request, response) => {
-  const { body } = request, authorization = request.get('Authorization'), { method, params } = JSON.parse(body);
-  // A free tool costs nothing of a credit, and while your server is away, no call does.
+  const { body } = request, authorization = request.get('Authorization'), { method, params, id } = JSON.parse(body);
+  // A free tool costs nothing of a credit.
   const cost = method === 'tools/call' ? callsFor(params?.name) : 0;
-  const isCreditCall = authorization?.startsWith('Credits ') && cost > 0 && await connect().then(() => true, () => false);
+  const isCreditCall = authorization?.startsWith('Credits ') && cost > 0;
+  // While your server is away, no call does.
+  if (isCreditCall && !await connect().then(() => true, () => false)) return response.json({ jsonrpc: '2.0', id, error: { code: ErrorCode.InternalError, message: AWAY } });
   const { status, type, body: reply } = isCreditCall
     ? await credits.serve({ authorization, method: 'POST', url: ADDRESS, body, cost }, () => answer(request, true))
     : await answer(request, false);
-  response.status(status).type(type).send(reply);
+  return response.status(status).type(type).send(reply);
 });
 app.all('/mcp', (request, response) => response.sendStatus(405));
 app.listen(3000, '127.0.0.1', () => console.log('Selling'));
