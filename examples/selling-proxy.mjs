@@ -89,7 +89,7 @@ const list = { origin, routes, asset }, lists = new Map([
 const listener = createListener(origin, async (request, url) => {
   if (!isClearPath(url.pathname)) return { status: 400, body: { error: 'unclear_address' } };
   if (request.method === 'GET' && lists.has(url.pathname)) return lists.get(url.pathname);
-  if (!await isThere(service)) return { status: 503, body: { error: 'service_away' } };
+  if (!await isThere(service)) return { status: 503, body: { error: 'service_away', message: 'The program behind this shop does not answer. Nothing was paid' } };
   const isHead = request.method === 'HEAD', route = routeOf(routes, isHead ? 'GET' : request.method, url.pathname), key = url.searchParams.get('key');
   // Without this, a HEAD could get the price of a star, and its payment is good for the content later.
   if (route === undefined) return notFound;

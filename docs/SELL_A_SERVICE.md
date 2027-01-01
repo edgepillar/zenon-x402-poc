@@ -209,10 +209,15 @@ node node_modules/zenon-x402-poc/examples/settings.mjs .env z1...
 ```
 
 A payment contains a secret, so buyers need an address with `https://`. A proxy such as Caddy or nginx adds that. Tell this program the address that
-your buyers use:
+your buyers use, and its own port, with two more lines in `.env`:
+
+```ini
+SHOP_ORIGIN=https://shop.example
+PORT=3000
+```
 
 ```sh
-SHOP_ORIGIN=https://shop.example PORT=3000 node node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://127.0.0.1:5001 "GET /report=0.001"
+node node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://127.0.0.1:5001 "GET /report=0.001"
 ```
 
 The page for [a shop on a server](SHOP_ON_A_SERVER.md) shows the rest: Caddy, containers and a service of Linux. This program takes the place of

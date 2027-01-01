@@ -102,7 +102,7 @@ function openAddress(address, { method, fetch }) {
       const reply = await ask(), { status, headers } = reply;
       if (reply.ok) throw new Problem('The shop gives this away without a payment');
       if (status === 404 || status === 405) throw new Problem(`The shop does not know this address, or not with ${method} (${status})`);
-      if (status >= 500) throw new Problem(`The shop fails with the status ${status}. Its log says why. Perhaps its facilitator does not run`);
+      if (status >= 500) throw new Problem(`The shop fails with the status ${status}${await wordsOf(reply)}. Its log says why. Perhaps its facilitator does not run`);
       const credits = readCreditOffer(reply);
       if (credits !== null) throw new CreditNeeded(credits);
       if (status !== 402) throw new Problem(`The shop answers with the status ${status} and does not ask for a payment${await wordsOf(reply)}`);

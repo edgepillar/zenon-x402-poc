@@ -23,7 +23,7 @@ With coins of the public testnet, it goes like this:
    first payment. Then pay with the official client.
 
    ```sh
-   NODE_EXTRA_CA_CERTS=tls-cert.pem node examples/official-client.mjs https://127.0.0.1:8402/paid
+   node examples/official-client.mjs https://127.0.0.1:8402/paid
    ```
 
    `npm run buyer -- https://127.0.0.1:8402/paid` works as well.

@@ -195,8 +195,8 @@ test('a service in another language sells with the lines of the page, without a 
   assert.deepEqual(readRoutes(model.args.slice(1), COINS.ZNN).map(({ path, isCredit = false }) => [path, isCredit]), [['/v1/chat/completions', true], ['/credits', false]]);
 
   // Behind a proxy that adds HTTPS, which is the network here. The program does not listen with HTTPS then.
-  const origin = `https://127.0.0.1:${PRACTICE_HTTPS_PORT}`, env = { ...behindAnother.env, PORT: plain, SHOP_ORIGIN: origin };
-  assert.deepEqual(Object.keys(behindAnother.env), ['SHOP_ORIGIN', 'PORT']);
+  const origin = `https://127.0.0.1:${PRACTICE_HTTPS_PORT}`, settings = parseEnv(/with two more lines in `\.env`:\n\n```ini\n([^]*?)```/.exec(page)[1]), env = { ...settings, PORT: plain, SHOP_ORIGIN: origin };
+  assert.deepEqual(settings, { SHOP_ORIGIN: 'https://shop.example', PORT: '3000' });
   await sell(behindAnother, env).ready(`Selling GET ${origin}/report for 0.001 ZNN`);
   assert.equal(await buy(`${origin}/report`), `Resource: The report for ${payer}`);
   // Without the address that buyers use, it says what is missing.
@@ -227,7 +227,7 @@ test('the wallet of an agent practices with the lines of its page', official, as
   }
   const url = `https://127.0.0.1:${PORT}${address}`;
   // The agent hears what is wrong, and not only that something is.
-  assert.match(await ask(url, { NODE_EXTRA_CA_CERTS: '' }), /^This computer does not trust the certificate of that address\. .*NODE_EXTRA_CA_CERTS/);
+  assert.match(await ask(url, { NODE_EXTRA_CA_CERTS: '', TLS_CERT_FILE: '' }), /^This computer does not trust the certificate of that address\. .*NODE_EXTRA_CA_CERTS/);
   assert.equal(await ask(`https://127.0.0.1:${nobody}/paid`), `Nothing answers at 127.0.0.1:${nobody}. Start that program first`);
   assert.match(await ask(url), /^Status 200\nPaid with the transaction [0-9a-f]{64}\n\n\{"message":"Paid with Zenon"/);
   // The real wallet of the page keeps its own list and its own limits.

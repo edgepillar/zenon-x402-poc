@@ -158,7 +158,7 @@ test('a failure of the service costs no second payment, and the seller sees it',
   const shop = await openShop(t, ['GET /*=0.001'], {}, true), { asked, answers } = shop;
   // Nobody pays while the service is away, and not even an offer goes out.
   await shop.close();
-  assert.deepEqual([(await shop.send('/a')).status, (await shop.send('/a')).body], [503, '{"error":"service_away"}']);
+  assert.deepEqual([(await shop.send('/a')).status, (await shop.send('/a')).body], [503, '{"error":"service_away","message":"The program behind this shop does not answer. Nothing was paid"}']);
   await shop.open();
   const failures = { '/inner/broken': [500, response => response.writeHead(500).end('no')], '/inner/unknown': [404, response => response.writeHead(404, { 'Content-Type': 'text/plain' }).end('unknown')],
     '/inner/moved': [500, response => response.writeHead(302, { Location: '/admin' }).end()], '/inner/gone': [502, response => response.destroy()],

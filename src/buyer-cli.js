@@ -90,8 +90,9 @@ export async function runBuyerCli({
   onOperatorTrustWarning = warning => process.stderr.write(`${warning}\n`),
   onOutput = (...args) => console.log(...args),
 } = {}) {
-  const { loadDotEnv } = await import('./env.js');
+  const { loadDotEnv } = await import('./env.js'), { trustExtraCertificates } = await import('./extra-certificates.js');
   loadDotEnv();
+  trustExtraCertificates();
   // The checks take only a plain object. In Deno, `process.env` is none.
   env ??= { ...process.env };
 

@@ -185,7 +185,7 @@ test('the commands explain the usual mistakes', { timeout: 120_000 }, async t =>
   assert.match(await shop({ TLS_CERT_FILE: 'other.pem' }), /^Stopped: The file (?:[A-Z]:\\.*\\)?other\.pem is missing$/);
   await start('examples/official-server.mjs', [], { PORT, FACILITATOR_PORT, ...server }).ready('Selling ');
   const other = path => fails('examples/official-client.mjs', [`https://127.0.0.1:${path}`], { ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: certPath });
-  assert.equal(await other(`${PORT}/nothing`), `Stopped: https://127.0.0.1:${PORT}/nothing asks for no payment. It answers with the status 404`);
+  assert.equal(await other(`${PORT}/nothing`), `Stopped: https://127.0.0.1:${PORT}/nothing asks for no payment. It answers with the status 404: {"error":"not_found"}`);
   // Version 1 of x402 has its offer in the content.
   const older = createServer(tls, (_request, response) => { response.writeHead(402).end('{"x402Version":1,"accepts":[]}'); }).listen(0, '127.0.0.1');
   t.after(() => older.close());
