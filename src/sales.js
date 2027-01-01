@@ -43,7 +43,12 @@ function readJournals(folder, onBroken) {
   });
   // One file after the other, because a journal is much larger than its line in this list.
   return paths.flatMap(path => {
-    const text = readFileSync(path, 'utf8');
+    let text;
+    try { text = readFileSync(path, 'utf8'); } catch (error) {
+      // `compactSales` has just made a line of it.
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
     try { return Object.values(JSON.parse(text).records).map(toSale); } catch {
       // Each payment has a folder with its name.
       onBroken({ path, transaction: basename(dirname(path)) });
@@ -54,7 +59,10 @@ function readJournals(folder, onBroken) {
 
 /** Every payment that a facilitator has sent, the oldest first. One that it has not seen in a momentum is `isUncertain`. */
 function readSent(folder = facilitatorFolder(), onBroken = warnOf) {
-  return existsSync(folder) ? listOf(folder, readCompacted(folder), readJournals(folder, onBroken)) : [];
+  if (!existsSync(folder)) return [];
+  // The folders come first. If one of them goes away meanwhile, its line is there already.
+  const journals = readJournals(folder, onBroken);
+  return listOf(folder, readCompacted(folder), journals);
 }
 
 /** Payments in the same momentum have the same time. Their order must not change when one of them becomes a line. */
@@ -159,7 +167,7 @@ export async function compactSales({ folder = facilitatorFolder(), replies, cred
   if (!existsSync(folder)) return { compacted: 0, kept: 0 };
   // A program that was stopped may have left these.
   for (const path of subfolders(folder, /^old-[0-9a-f]{64}$/)) rmSync(path, { recursive: true, force: true, maxRetries: 10 });
-  const end = Date.now() - days * DAY_MS, lines = readCompacted(folder), journals = readJournals(folder, onBroken), old = journals.filter(({ at }) => Date.parse(at) < end);
+  const end = Date.now() - days * DAY_MS, journals = readJournals(folder, onBroken), lines = readCompacted(folder), old = journals.filter(({ at }) => Date.parse(at) < end);
   const open = new Set([...await undeliveredOf(listOf(folder, lines, journals), { replies, credits }), ...await unusedOf(credits)].map(({ transaction }) => transaction));
   const hasLine = new Set(lines.map(({ transaction }) => transaction)), done = old.filter(({ transaction }) => !open.has(transaction));
   let compacted = 0;

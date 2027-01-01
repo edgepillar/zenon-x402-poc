@@ -2,9 +2,10 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import test from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -128,6 +129,28 @@ test('a compaction that was stopped loses no sale and counts none twice', async 
   // An empty line and one of somebody else do no harm.
   appendFileSync(join(folder, file), '\nhello\n');
   assert.deepEqual(await lists(), before);
+});
+
+test('whoever reads the list during a compaction finds every sale', async t => {
+  // The folders go away after somebody has listed them, or right before somebody reads the file in one of them.
+  for (const [name, isMoment] of [['readdirSync', path => path.endsWith(`${sep}aa`)], ['readFileSync', path => path.endsWith('settlement-journal.json')]]) {
+    const { folder, sell, folders, show } = openShop(t), read = fs[name];
+    await sell(hashOf('a'), 40);
+    await sell(hashOf('b'), 40);
+    const before = readSales(folder);
+    let times = 0;
+    fs[name] = (path, ...options) => {
+      const isNow = isMoment(String(path)) && (times += 1) === 1, listed = name === 'readdirSync' ? read(path, ...options) : undefined;
+      if (isNow) assert.match(show('compact', '30', join('.runtime', 'facilitator'), 'none').stdout, /^2 sales older/);
+      return listed ?? read(path, ...options);
+    };
+    syncBuiltinESMExports();
+    try { assert.deepEqual(readSales(folder), before, name); } finally {
+      fs[name] = read;
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual([times > 0, folders()], [true, []]);
+  }
 });
 
 test('a compaction can be killed at any moment', { timeout: 120_000 }, async t => {
