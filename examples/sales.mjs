@@ -9,6 +9,9 @@
 //   node examples/sales.mjs credits         the credits with requests that their buyers have paid for and not used
 //   node examples/sales.mjs credits <folder> <credits>
 //                                           the same for credits in this file
+//   node examples/sales.mjs compact <days>  makes one line of each sale that is older, in the place of its folder with three files
+//   node examples/sales.mjs compact <days> <folder> <replies>
+//                                           the same for a shop that keeps its replies in this file or folder, or keeps `none`
 //
 // It reads what the facilitator of the shop has kept in the folder where it started. It needs no
 // wallet and no network. `examples/wallet.mjs` shows and receives the money itself.
@@ -17,16 +20,27 @@ import { join } from 'node:path';
 
 import { explainFailures } from '../src/explain-failure.js';
 import { plainText } from '../src/plain-text.js';
-import { readSales, readUndelivered, readUnusedCredits } from '../src/sales.js';
+import { compactSales, readSales, readUndelivered, readUnusedCredits } from '../src/sales.js';
 import { showAmount } from '../src/zenon-test-wallet.js';
 
 explainFailures();
 const EXPLORER = 'https://explorer.testnet.zenon.info/transaction/';
-const args = process.argv.slice(2), isUndelivered = args[0] === 'undelivered', isAboutCredits = args[0] === 'credits';
+const args = process.argv.slice(2), isUndelivered = args[0] === 'undelivered', isAboutCredits = args[0] === 'credits', isCompact = args[0] === 'compact';
 const day = /^\d{4}-\d\d-\d\d$/.test(args[0]) ? args.shift() : undefined;
-if (isUndelivered || isAboutCredits) args.shift();
-const [folder, replies] = args;
-if (replies !== undefined && !existsSync(replies)) {
+if (isUndelivered || isAboutCredits || isCompact) args.shift();
+const days = isCompact ? args.shift() : undefined, [folder, replies] = args;
+if (isCompact && !/^[1-9]\d{0,4}$/.test(days)) {
+  console.error('Usage: node examples/sales.mjs compact <days>, for example 30');
+  process.exit(1);
+}
+const isKept = ['replies.sqlite', 'credits.sqlite'].some(name => existsSync(join('.runtime', name)));
+if (isCompact && !isKept && replies === undefined) {
+  console.error(`This folder has no kept replies, so nobody can say whether a buyer still waits for one. Name the file or the folder where your shop keeps them:
+  compact ${days} .runtime/facilitator <replies>
+If your shop keeps none, write "none" there`);
+  process.exit(1);
+}
+if (replies !== undefined && !existsSync(replies) && !(isCompact && replies === 'none')) {
   console.error(`There are no ${isAboutCredits ? 'credits' : 'replies'} at ${replies}`);
   process.exit(1);
 }
@@ -79,12 +93,19 @@ async function listSales() {
   }
   warnOfBroken();
   const when = day === undefined ? 'yet' : 'on this day';
-  const isKept = replies !== undefined || ['replies.sqlite', 'credits.sqlite'].some(name => existsSync(join('.runtime', name)));
-  if (isUndelivered && !isKept) console.log('This folder has no kept replies, so only a payment whose buyer has not come back can show here');
+  if (isUndelivered && !isKept && replies === undefined) console.log('This folder has no kept replies, so only a payment whose buyer has not come back can show here');
   if (isUndelivered && sales.length === 0) console.log('No payment without a reply was found');
   else console.log(sales.length === 0 ? `Nothing was sold ${when}` : `Sum: ${sum(sales)}`);
   if (isUndelivered && sales.some(({ isClosed }) => !isClosed)) console.log('The same payment is good for another try. To give the money back instead, use examples/wallet.mjs refund <transaction>');
 }
 
-if (isAboutCredits) await listCredits();
+async function compact() {
+  const { compacted, kept } = await compactSales({ folder, replies, days: Number(days), onBroken });
+  console.log(compacted === 0 ? `There is nothing to compact that is older than ${count(Number(days), 'day')}` : `${count(compacted, 'sale')} older than ${count(Number(days), 'day')} ${compacted === 1 ? 'is' : 'are'} one line each now. All lists still have them`);
+  if (kept > 0) console.log(`${count(kept, 'older sale')} ${kept === 1 ? 'keeps its folder' : 'keep their folders'}, because the buyer can still come back for something`);
+  warnOfBroken();
+}
+
+if (isCompact) await compact();
+else if (isAboutCredits) await listCredits();
 else await listSales();

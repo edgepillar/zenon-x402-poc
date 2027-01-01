@@ -7,6 +7,10 @@ says what works today.
 file `.env` of the folder. Node.js does not read it there, but a program that opens a wallet of this package now does. A folder of before gets the line at the next start of its network.
 For the public testnet, a buyer trusts the certificate that the shop in the same folder uses.
 
+**Old sales take little space.** A shop keeps a folder with three files for each payment. To remove old ones, our page had a line for the terminal that looked only at their age. So it also removed what you still owed: the sale was gone from the list of what you have not delivered,
+and a buyer who came back for it got nothing. In Windows, the line did something else. [`sales.mjs compact 30`](OFFICIAL_X402_SERVER.md#the-facilitator) now makes one line of each older sale and leaves those alone. All lists stay complete. With 20,000 sales, they took 7 MB in the place of 80, and the
+list of them came after 0.1 seconds in the place of 14. The test kills the command again and again, and no sale gets lost or counts twice.
+
 **A page on Windows, line by line.** Every line of [the page for services that exist already](SELL_A_SERVICE.md) ran in Windows PowerShell, each in its own terminal, except one: it had two settings in front of its command. They stand in `.env` now. A shop whose service is away
 answered only with the status 503. It now says so in words, and the commands of a buyer and of a seller show them.
 

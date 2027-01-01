@@ -36,6 +36,19 @@ export function saveFile(path, content) {
 /** Removes a file, if it is there. */
 export function removeFile(path) { untilFree(() => rmSync(path, { force: true })); }
 
+/**
+ * Removes a folder. For everybody else, it is complete until it is gone. If this program stops meanwhile, the folder is still at `aside`. Returns
+ * `false` if another program holds one of its files, which only Windows minds. The folder stays then.
+ */
+export function removeFolder(path, aside) {
+  try { untilFree(() => renameSync(path, aside)); } catch (error) {
+    if (isHeld(error)) return false;
+    if (error.code !== 'ENOENT') throw error;
+  }
+  rmSync(aside, { recursive: true, force: true, maxRetries: 10 });
+  return true;
+}
+
 /** True if the last line is incomplete, for example because the disk was full. */
 function isTorn(path) {
   const size = statSync(path, { throwIfNoEntry: false })?.size ?? 0, last = Buffer.alloc(1);

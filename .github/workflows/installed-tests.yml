@@ -133,6 +133,7 @@ jobs:
           test/package-names.test.mjs
           test/paying-proxy.test.mjs
           test/payment-journals.test.mjs
+          test/compact-sales.test.mjs
           test/practice-network.test.mjs
           test/proof-of-work.test.mjs
           test/random-buyers.test.mjs
