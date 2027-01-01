@@ -882,6 +882,21 @@ test('an agent with a wallet buys from a shop', options, async t => {
   const elsewhere = await openAgent(project.directory);
   assert.deepEqual(await elsewhere('fetch_and_pay', { url }), limit);
   assert.equal(JSON.parse((await elsewhere('list_purchases'))[0]).length, 10);
+  // A busy wallet: the list stays short, but it has the old purchase that a seller still owes.
+  const file = join(project.folder, '.runtime', 'payments', 'purchases.jsonl'), before = readFileSync(file, 'utf8'), known = JSON.parse(before.trim().split('\n').at(-1)), old = [];
+  for (let index = 0; index < 300; index += 1) {
+    const copy = structuredClone(known), receipt = index === 7 ? { ...known.receipt, success: false, errorReason: 'duplicate_settlement' } : known.receipt;
+    copy.payment.payload.transaction.hash = String(index).padStart(64, '0');
+    old.push(JSON.stringify({ ...copy, receipt, at: new Date(Date.UTC(2026, 0, 1) + index * 60_000).toISOString() }));
+  }
+  writeFileSync(file, `${old.join('\n')}\n${before}`);
+  const inList = async (input, size) => {
+    const [text] = await elsewhere('list_purchases', input), list = JSON.parse(text);
+    assert(text.length < size, String(text.length));
+    return [list.length, Number(list[0].transaction), list[0].isOwed, list.at(-1).transaction === published.at(-1).hash];
+  };
+  assert.deepEqual([await inList({}, 11_000), await inList({ last: 100 }, 50_000)], [[21, 7, true, true], [101, 7, true, true]]);
+  writeFileSync(file, before);
   assert.equal(existsSync(join(project.directory, '.runtime')), false);
   assert.equal((await call('fetch_and_pay', { url: url.replace('https', 'http') }))[1], true);
   assert.equal(project.node.published.length, 10);
