@@ -23,14 +23,14 @@ export class SentPayments {
       CREATE TABLE IF NOT EXISTS tried_payments (payment TEXT PRIMARY KEY) STRICT, WITHOUT ROWID;
     `);
     if (database.prepare('SELECT 1 FROM sent_payments LIMIT 1').get() === undefined) database.exec(`INSERT INTO sent_payments ${earlier} ON CONFLICT DO NOTHING`);
-    this.#find = database.prepare('SELECT 1 FROM sent_payments WHERE payment IN (?1, ?2) UNION ALL SELECT 1 FROM tried_payments WHERE payment = ?2');
+    this.#find = database.prepare('SELECT 1 FROM sent_payments WHERE payment IN (?, ?) UNION ALL SELECT 1 FROM tried_payments WHERE payment = ?');
     this.#try = database.prepare('INSERT INTO tried_payments (payment) VALUES (?) ON CONFLICT DO NOTHING');
     this.#keep = database.prepare('INSERT INTO sent_payments (payment) VALUES (?) ON CONFLICT DO NOTHING');
     this.#end = database.prepare('DELETE FROM tried_payments WHERE payment = ?');
   }
 
   /** Whether the network may have this payment. If the shop has stopped during the trial, nobody knows. */
-  has(hash, exact) { return this.#find.get(hash, exact) !== undefined; }
+  has(hash, exact) { return this.#find.get(hash, exact, exact) !== undefined; }
 
   /** Call this before the facilitator gets the payment. */
   begin(exact) { this.#try.run(exact); }

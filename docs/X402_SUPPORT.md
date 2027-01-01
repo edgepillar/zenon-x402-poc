@@ -52,6 +52,7 @@ worked on the network before, [three days earlier](evidence/public-testnet-2026-
 | Programs with Bun or Deno in the place of Node.js | [Yes](#with-bun-or-deno) | Test |
 | Programs in one file | [Yes](#in-one-file) | Test |
 | Linux and macOS | Yes | Test |
+| Node.js from 24.5 on | Yes | Test with 24.5, 24.19 and 26 |
 | Windows | Yes, but not the [prepaid provider](PREPAID_PROVIDER.md) | Test |
 
 [One command](PUBLIC_TESTNET_PAYMENT.md#pay-in-every-other-way) made these payments, and does the

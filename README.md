@@ -9,7 +9,7 @@ It is a research prototype. Everything here works only on the testnet, and nobod
 
 ## See it in one minute
 
-This shows a whole purchase on your own computer, without coins. You need Node.js 24 or 26, npm and Git:
+This shows a whole purchase on your own computer, without coins. You need Node.js 24.5 or later, npm and Git:
 
 ```sh
 git clone https://github.com/edgepillar/zenon-x402-poc.git

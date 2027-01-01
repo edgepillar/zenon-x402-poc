@@ -7,6 +7,9 @@ says what works today.
 file `.env` of the folder. Node.js does not read it there, but a program that opens a wallet of this package now does. A folder of before gets the line at the next start of its network.
 For the public testnet, a buyer trusts the certificate that the shop in the same folder uses.
 
+**Every payment failed with the first versions of Node.js 24.** Since 30 December, three questions to our databases used numbered parameters, which Node.js knows from 24.7 on. With an older one, a wallet stopped at each payment with `column index out of range`. Our tests always ran with new versions, so nobody
+noticed. The questions are plain again, and one of the jobs now runs with Node.js 24.5. That is the oldest version that our pages promise, because a certificate in `.env` needs it.
+
 **The list of a busy agent stays short.** The [wallet of an agent](AGENT_WALLET.md) gave its model the list of all purchases. After 1,000 purchases, that was 446 kB of text. The model now gets the last 20 of them, up to 100 if it asks, and everything that a seller still owes. It hears
 how many there are in all.
 

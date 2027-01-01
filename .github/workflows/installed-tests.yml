@@ -82,7 +82,8 @@ jobs:
       matrix:
         include:
           - { name: Windows, runner: windows-2025, node: 24.19.0 }
-          - { name: macOS, runner: macos-15, node: 24.19.0 }
+          # The oldest version that our pages promise.
+          - { name: macOS, runner: macos-15, node: 24.5.0 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:

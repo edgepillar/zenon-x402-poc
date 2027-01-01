@@ -82,7 +82,7 @@ export class SpendingLimits {
     return inTransaction(database, () => {
       database.prepare('DELETE FROM reservations WHERE until <= ?').run(now);
       // Nothing counts longer than a day from now, unless the clock was fast at the time of the payment, and somebody has corrected it since.
-      database.prepare('UPDATE reservations SET until = ?1 WHERE until > ?1 AND until <> ?2').run(now + DAY_MS, OPEN);
+      database.prepare('UPDATE reservations SET until = ? WHERE until > ? AND until <> ?').run(now + DAY_MS, now + DAY_MS, OPEN);
       if (day !== undefined) {
         const spent = database.prepare('SELECT amount FROM reservations WHERE asset = ?').all(asset)
           .reduce((sum, { amount }) => sum + BigInt(amount), 0n);
