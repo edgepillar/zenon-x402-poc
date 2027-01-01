@@ -447,7 +447,7 @@ Nobody keeps such a reply. If the connection breaks, the buyer has only what cam
 
 ## Flask on a server
 
-`flask run` is only for your own computer. A server needs another program, for example gunicorn:
+`flask run` is only for your own computer. A server needs another program, for example gunicorn, which runs on Linux and macOS:
 
 ```sh
 pip install gunicorn
