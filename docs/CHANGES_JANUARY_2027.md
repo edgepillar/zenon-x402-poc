@@ -8,7 +8,7 @@ file `.env` of the folder. Node.js does not read it there, but a program that op
 For the public testnet, a buyer trusts the certificate that the shop in the same folder uses.
 
 **A shop that only said that it sells.** If another program has the port 3000, Express calls the same function as after a good start. So the shops of our pages wrote `Selling` and ended without an error. They now stop with `EADDRINUSE`. The [shop for the tools of a server that exists already](PAID_MCP_TOOLS.md#sell-the-tools-of-a-server-that-exists-already)
-also ended if it started before that server. It waits for it now. A game that kills both again and again showed this on Windows, where it waited for ever.
+also ended if it started before that server. It waits for it now. A game that kills both again and again showed this once on Windows.
 
 **Old sales take little space.** A shop keeps a folder with three files for each payment. To remove old ones, our page had a line for the terminal that looked only at their age. So it also removed what you still owed: the sale was gone from the list of what you have not delivered,
 and a buyer who came back for it got nothing. In Windows, the line did something else. [`sales.mjs compact 30`](OFFICIAL_X402_SERVER.md#the-facilitator) now makes one line of each older sale and leaves those alone. All lists stay complete. With 20,000 sales, they took 7 MB in the place of 80, and the

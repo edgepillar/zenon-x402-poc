@@ -640,13 +640,15 @@ test('a tool shop, its server and a buyer are killed at any moment, and no call 
   project.node.setBalance(10_000n * BigInt(PRICE));
   const { published } = project.node, clock = setInterval(() => project.node.advance(1), 1_000), running = {}, kills = { shop: 0, server: 0, buyer: 0 }, reasons = {};
   t.after(() => clearInterval(clock));
-  /** The port of a program that was killed may not be free at once. */
+  /** Only this game may end a program. On 1 January 2027, the server was gone once on Windows, and nobody knows why. */
   async function open(name, line, ...args) {
-    for (let tries = 1; ; tries += 1) {
-      const program = running[name] = project.start(...args);
-      try { return await program.ready(line); } catch (error) { if (tries === 20) throw error; }
-      await sleep(200);
-    }
+    const program = project.start(...args), kill = async () => {
+      running[name] = undefined;
+      await program.kill();
+    };
+    await program.ready(line);
+    running[name] = { kill };
+    program.exit.then(code => { if (running[name]?.kill === kill && !t.signal.aborted) t.diagnostic(`The ${name} has ended by itself: ${code}`); });
   }
   const starts = {
     shop: () => open('shop', 'Selling', 'tool-shop.mjs', {}, `http://127.0.0.1:${own}/mcp`),
