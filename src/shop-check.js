@@ -175,7 +175,7 @@ function openTool(address, { tool, input, fetch }) {
       const result = await call(), offer = offerIn(result);
       if (offer !== null) return offer;
       if (result.isError !== true) throw new Problem('The server gives this tool away without a payment');
-      throw new Problem(`The tool fails and does not ask for a payment. If it needs arguments, give them as JSON: ${result.content?.[0]?.text ?? ''}`);
+      throw new Problem(`The tool fails and does not ask for a payment. If it needs arguments, give them too: ${result.content?.[0]?.text ?? ''}`);
     },
     assertOwn({ resource }) {
       if (resource?.url !== own) throw new Problem(`The offer is for ${resource?.url}. Agents pay only if it names this server and its tool: ${own}`);

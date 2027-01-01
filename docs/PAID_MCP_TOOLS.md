@@ -183,7 +183,7 @@ It ends with its client. Give your client this command instead of the one of the
 example in Claude Code:
 
 ```sh
-claude mcp add --scope user reports -- node --env-file="$PWD/network.env" --env-file="$PWD/wallet.env" "$PWD/paying-proxy.mjs" node --env-file="$PWD/network.env" "$PWD/tools.mjs"
+claude mcp add --scope user reports "--" node --env-file="$PWD/network.env" --env-file="$PWD/wallet.env" "$PWD/paying-proxy.mjs" node --env-file="$PWD/network.env" "$PWD/tools.mjs"
 ```
 
 Every file needs its whole path, because the client can start the proxy in any folder. For a server far away, its
@@ -271,7 +271,7 @@ node --env-file=network.env agent.mjs https://shop.example/mcp
   are arguments that it takes:
 
   ```sh
-  node node_modules/zenon-x402-poc/examples/check-shop.mjs https://shop.example/mcp report '{"about":"Zenon"}'
+  node node_modules/zenon-x402-poc/examples/check-shop.mjs https://shop.example/mcp report about=Zenon
   ```
 
 - **The address.** A payment names it, together with the tool. If all servers used `mcp://tool/report`, a dishonest one could
@@ -414,7 +414,7 @@ await proxy.connect(new StdioServerTransport());
 Your client gets this command, for example in Claude Code:
 
 ```sh
-claude mcp add --scope user reports -- node --env-file="$PWD/network.env" --env-file="$PWD/wallet.env" "$PWD/credit-proxy.mjs" https://shop.example
+claude mcp add --scope user reports "--" node --env-file="$PWD/network.env" --env-file="$PWD/wallet.env" "$PWD/credit-proxy.mjs" https://shop.example
 ```
 
 An agent of your own needs only the part with `StreamableHTTPClientTransport`.

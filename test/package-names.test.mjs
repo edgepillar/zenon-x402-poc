@@ -61,6 +61,23 @@ test('each command of the guides that installs this package works with npm 12', 
   assert(commands > 9);
 });
 
+// Windows PowerShell knows no `NAME=value` in front of a command and no `&&`. It removes double quotation marks within single ones, and takes a
+// `--` without quotation marks for itself. A server runs Linux.
+test('the commands of the guides work in each terminal', () => {
+  let commands = 0;
+  for (const page of readdirSync(join(ROOT, 'docs')).filter(file => file.endsWith('.md') && file !== 'SHOP_ON_A_SERVER.md')) {
+    const text = readFileSync(join(ROOT, 'docs', page), 'utf8');
+    if (!/^ *(?:npm install .*github:edgepillar|git clone .*edgepillar)/m.test(text)) continue;
+    for (const [, block] of text.matchAll(/^ *```sh\n([^]*?)^ *```$/gm)) {
+      for (const command of block.trimEnd().split('\n').map(line => line.trim())) {
+        commands += 1;
+        assert.doesNotMatch(command, /^\w+=\S* \S|^export |&&|\\$|'[^']*"[^']*'|^claude .* -- /, `${page}: ${command}`);
+      }
+    }
+  }
+  assert(commands > 60);
+});
+
 // The tests of the guides have every package already, so they do not notice a missing one.
 test('each guide installs every package that its programs use', () => {
   const nameOf = path => path.split('/').slice(0, path.startsWith('@') ? 2 : 1).join('/');

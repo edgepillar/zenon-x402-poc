@@ -186,7 +186,8 @@ A [practice network](PRACTICE_NETWORK.md) is a Zenon network on your computer, w
 repository and start the network:
 
 ```sh
-git clone https://github.com/edgepillar/zenon-x402-poc && cd zenon-x402-poc
+git clone https://github.com/edgepillar/zenon-x402-poc
+cd zenon-x402-poc
 npm ci --ignore-scripts
 node examples/practice-network.mjs practice
 ```
