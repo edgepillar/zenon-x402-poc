@@ -29,7 +29,7 @@ const JOURNAL = 'The facilitator cannot write its files. The disk may be full';
 const FILES = 'This program may not open any more files. Each connection counts too. A start with a higher limit helps, for example after ulimit -n 4096';
 const WALLET = 'ZENON_MNEMONIC has to contain the words of a test wallet';
 const CERTIFICATE = 'This computer does not trust the certificate of that address. '
-  + 'For a certificate of your own, start the command with NODE_EXTRA_CA_CERTS=tls-cert.pem';
+  + 'For a certificate of your own, start the command with NODE_EXTRA_CA_CERTS=tls-cert.pem. From Node.js 24.5 on, this can be a line in .env';
 const CLOCK = 'The certificate of that address is not good for today. Check the date and the time of this computer. '
   + 'If they are right, the certificate has expired and its owner has to renew it';
 

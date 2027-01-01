@@ -214,7 +214,7 @@ volumes:
 
 ## As a service of Linux
 
-This needs Node.js 24 or 26 as `/usr/bin/node`, and [Caddy](https://caddyserver.com/docs/install). Copy the folder
+This needs Node.js 24.5 or later as `/usr/bin/node`, and [Caddy](https://caddyserver.com/docs/install). Copy the folder
 to `/srv/shop`, without `node_modules`, and install the packages there with `npm ci --omit=dev --ignore-scripts`. The
 shop gets a user of its own, who can read the settings and only change one folder:
 
