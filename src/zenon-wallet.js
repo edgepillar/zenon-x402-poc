@@ -1,6 +1,7 @@
 import { join, resolve } from 'node:path';
 
 import { sellersIn } from './allowed-sellers.js';
+import { trustExtraCertificates } from './extra-certificates.js';
 import { prepareProofOfWork, useAllProcessors } from './proof-of-work.js';
 import { keepSdkQuiet } from './quiet-sdk.js';
 import { SeveralAccounts, folderOf } from './several-accounts.js';
@@ -31,6 +32,7 @@ export function openZenonWallet({
   if (!Number.isInteger(accounts) || accounts < 1 || accounts > MOST) throw new Error(`A wallet can pay with 1 to ${MOST} accounts`);
   const { policy, rpcUrl, warning } = readNetwork(environment);
   process.emitWarning(warning.replace(/^Warning: /, ''));
+  trustExtraCertificates(environment);
   useAllProcessors();
   // It is done long before the first connection.
   keepSdkQuiet();

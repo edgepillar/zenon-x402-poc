@@ -8,6 +8,8 @@
 // the shop can be in any language. It asks for the offer, and then sends one payment from a new account that has nothing. A shop
 // that works refuses it, and its facilitator has asked the node before. The exit status is 1 if there is a problem. For a
 // certificate of your own, start it with NODE_EXTRA_CA_CERTS=tls-cert.pem.
+import { loadDotEnv } from '../src/env.js';
+import { trustExtraCertificates } from '../src/extra-certificates.js';
 import { plainText } from '../src/plain-text.js';
 import { checkShop } from '../src/shop-check.js';
 import { showAmount } from '../src/amounts.js';
@@ -20,6 +22,8 @@ if (!URL.canParse(address) || input === undefined) {
        node examples/check-shop.mjs https://shop.example/mcp <tool> ['{"about":"Zenon"}']`);
   process.exit(1);
 }
+loadDotEnv();
+trustExtraCertificates();
 const { credits, offers, isPublic, answers, problems } = await checkShop(address, isMethod ? { method: name } : { tool: name, input });
 if (credits !== undefined) console.log(plainText(`This needs a credit. Buyers get one at ${credits}`));
 for (const { amount, asset, payTo } of offers) console.log(plainText(`Price: ${/^\d+$/.test(amount) ? showAmount(amount, asset) : amount}, paid to ${payTo}`));

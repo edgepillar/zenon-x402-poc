@@ -211,5 +211,5 @@ node --env-file=.env ../seller.mjs
 
 ```sh
 cd practice
-NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
+node --env-file=.env ../buyer.mjs
 ```

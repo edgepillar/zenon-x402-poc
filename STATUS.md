@@ -62,7 +62,7 @@ them worked. The [record](docs/evidence/public-testnet-2026-12-26.json) has ever
 - **Systems.** Buyers and shops run on Linux, macOS and Windows. The prepaid provider needs Linux or
   macOS.
 
-The [changes of December 2026](docs/CHANGES_DECEMBER_2026.md) explain how each part came to work
+The changes of [December 2026](docs/CHANGES_DECEMBER_2026.md) and [January 2027](docs/CHANGES_JANUARY_2027.md) explain how each part came to work
 and which faults were found on the way.
 
 ## Hosted runs and evidence

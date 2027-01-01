@@ -118,7 +118,7 @@ the agent in a third terminal, again from the folder of the program:
 
 ```sh
 cp agent-wallet.mjs practice
-claude mcp add --env NODE_EXTRA_CA_CERTS="$PWD/practice/tls-cert.pem" --scope user practice-wallet -- node --env-file="$PWD/practice/.env" "$PWD/practice/agent-wallet.mjs"
+claude mcp add --scope user practice-wallet -- node --env-file="$PWD/practice/.env" "$PWD/practice/agent-wallet.mjs"
 ```
 
 Now ask a new session of the agent "What does https://127.0.0.1:8402/paid say?" The first terminal shows the payment. This

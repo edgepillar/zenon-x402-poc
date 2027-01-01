@@ -1,7 +1,7 @@
 # Changes of December 2026
 
 These notes explain how the parts of this project came to work, and which faults were found on the
-way. The [status](../STATUS.md) says what works today.
+way. The [status](../STATUS.md) says what works today. The [notes of January 2027](CHANGES_JANUARY_2027.md) go on from here.
 
 **The issued provider runs natively from its first challenge to recovery.**
 The [native application test](../test/issued-provider-native-application.test.mjs)

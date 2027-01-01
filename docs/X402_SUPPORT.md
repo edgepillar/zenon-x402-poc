@@ -126,6 +126,8 @@ Deno cannot install a package from GitHub, so npm does that as [above](#the-part
 deno run -A --env-file=.env shop.mjs
 ```
 
+It trusts the certificate of a [practice network](PRACTICE_NETWORK.md) only if your terminal has `NODE_EXTRA_CA_CERTS=tls-cert.pem` before it starts.
+
 Both have a server of their own, which can run a shop with Hono. `Bun.serve` closes a connection after ten seconds
 without an answer, and a payment usually takes longer. The buyer has then paid and gets no reply, so give it more time:
 

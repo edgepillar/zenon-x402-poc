@@ -27,7 +27,7 @@ And this buys from it in a third one. The number is the most that it may pay, in
 
 ```sh
 cd practice
-NODE_EXTRA_CA_CERTS=tls-cert.pem node ../node_modules/zenon-x402-poc/examples/official-client.mjs https://127.0.0.1:8402/paid 100000
+node ../node_modules/zenon-x402-poc/examples/official-client.mjs https://127.0.0.1:8402/paid 100000
 ```
 
 The first terminal then shows the payment.
@@ -49,15 +49,16 @@ node --env-file=.env ../shop.mjs
 
 ```sh
 cd practice
-NODE_EXTRA_CA_CERTS=tls-cert.pem node --env-file=.env ../buyer.mjs
+node --env-file=.env ../buyer.mjs
 ```
 
 The shop at the port 3000 then has the address `https://127.0.0.1:8443`. `PRACTICE_HTTPS_PORT` changes that port.
 
 - **Settings.** The file `.env` in the folder has them. `ZENON_MNEMONIC` has the words of the wallet with the coins, and
   `ZENON_PAY_TO` is an address for your shop.
-- **Certificate.** `tls-cert.pem` in the folder is good only for this computer, and `tls-key.pem` is its key. A buyer
-  trusts it with `NODE_EXTRA_CA_CERTS=tls-cert.pem`.
+- **Certificate.** `tls-cert.pem` in the folder is good only for this computer, and `tls-key.pem` is its key. `NODE_EXTRA_CA_CERTS` in `.env` names it, and a
+  program that opens a wallet of this package trusts it then. Node.js itself does not read this setting from a file. So a program without such a wallet needs it from your terminal
+  before it starts, for example with `NODE_EXTRA_CA_CERTS=tls-cert.pem node my-test.mjs`.
 - **Files.** Programs keep their payments and limits in `.runtime` below the folder in which they start. So your
   practice does not count for the limits of your real wallet, and it is not in the list of what you have sold.
 - **Later.** The network stays in the folder, with all payments. The same command goes on with it. Remove the folder

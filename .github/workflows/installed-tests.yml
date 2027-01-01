@@ -118,6 +118,7 @@ jobs:
           test/early-answers.test.mjs
           test/everything-at-once.test.mjs
           test/explain-failure.test.mjs
+          test/extra-certificates.test.mjs
           test/facilitator-token.test.mjs
           test/fetch-with-credits.test.mjs
           test/files-of-older-versions.test.mjs

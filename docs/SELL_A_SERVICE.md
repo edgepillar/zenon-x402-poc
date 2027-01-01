@@ -56,7 +56,7 @@ And this buys it in a fourth one. The number is the most that it may pay, in ato
 
 ```sh
 cd practice
-NODE_EXTRA_CA_CERTS=tls-cert.pem node ../node_modules/zenon-x402-poc/examples/official-client.mjs https://127.0.0.1:8402/report 100000
+node ../node_modules/zenon-x402-poc/examples/official-client.mjs https://127.0.0.1:8402/report 100000
 ```
 
 ## What you sell
@@ -103,7 +103,7 @@ node ../node_modules/zenon-x402-poc/examples/selling-proxy.mjs http://127.0.0.1:
 And this buys one and uses it. Start it again, and the report comes at once, without a payment:
 
 ```sh
-NODE_EXTRA_CA_CERTS=tls-cert.pem node ../node_modules/zenon-x402-poc/examples/credits-client.mjs https://127.0.0.1:8402/credits https://127.0.0.1:8402/report 5000000
+node ../node_modules/zenon-x402-poc/examples/credits-client.mjs https://127.0.0.1:8402/credits https://127.0.0.1:8402/report 5000000
 ```
 
 - **Where buyers get it.** They pay at `/credits` of your shop, so this address belongs to the program and not to your service. The [wallet of an agent](AGENT_WALLET.md), the
