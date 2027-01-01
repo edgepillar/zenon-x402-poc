@@ -152,14 +152,14 @@ wallet with a little ZNN, for example the one from above.
    ```
 
    ```sh
-   NODE_EXTRA_CA_CERTS=tls-cert.pem npm run buyer -- https://127.0.0.1:8402/paid
+   npm run buyer -- https://127.0.0.1:8402/paid
    ```
 
    Or pay with the official x402 client. This prints the receipt with the
    transaction hash as well.
 
    ```sh
-   NODE_EXTRA_CA_CERTS=tls-cert.pem node examples/official-client.mjs https://127.0.0.1:8402/paid
+   node examples/official-client.mjs https://127.0.0.1:8402/paid
    ```
 
 `HTTP status: 200` means that the server's node showed the payment in a momentum

@@ -20,7 +20,7 @@ can come. This works only on the testnet.
    payment. Then ask for a report. The first request buys a credit.
 
    ```sh
-   NODE_EXTRA_CA_CERTS=tls-cert.pem node examples/credits-client.mjs https://127.0.0.1:8402/credits "https://127.0.0.1:8402/report?about=zenon"
+   node examples/credits-client.mjs https://127.0.0.1:8402/credits "https://127.0.0.1:8402/report?about=zenon"
    ```
 
    Ask again, and the reply comes at once, without a payment.

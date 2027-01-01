@@ -308,10 +308,10 @@ The wallet is the same one, with the same limits. The wrapper leaves more to you
 
 `npm run buyer` and the [example client](../examples/official-client.mjs) take the address
 and the most that this payment may cost, in atomic units. Without the second number, they
-pay at most 1. `ZENON_DAILY_LIMIT` limits 24 hours.
+pay at most 1. The line `ZENON_DAILY_LIMIT=1000000` in `.env` limits 24 hours.
 
 ```sh
-ZENON_DAILY_LIMIT=1000000 npm run buyer -- https://seller.example/report 100000
+npm run buyer -- https://seller.example/report 100000
 ```
 
 ## What the tests show

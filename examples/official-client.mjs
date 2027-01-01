@@ -34,7 +34,8 @@ const unpaid = await fetch(url);
 const credits = readCreditOffer(unpaid);
 if (credits !== null) throw Object.assign(new Error(`${url} needs a credit, which ${credits} sells. Start examples/credits-client.mjs with both addresses`), { code: 'no_offer' });
 if (unpaid.status !== 402) {
-  throw Object.assign(new Error(`${url} asks for no payment. It answers with the status ${unpaid.status}`), { code: 'no_offer' });
+  const words = (await unpaid.text()).trim();
+  throw Object.assign(new Error(`${url} asks for no payment. It answers with the status ${unpaid.status}${words.startsWith('{') && words.length < 300 ? `: ${words}` : ''}`), { code: 'no_offer' });
 }
 const challenge = client.getPaymentRequiredResponse(name => unpaid.headers.get(name));
 assertOfferFor(url, challenge.resource);

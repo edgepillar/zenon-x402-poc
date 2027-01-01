@@ -22,11 +22,12 @@ test('a program trusts the certificate that its settings name, and keeps all oth
   const file = join(directory, 'one.pem'), refused = 'DEPTH_ZERO_SELF_SIGNED_CERT', known = tls.getCACertificates('default').length;
   writeFileSync(file, certificate.cert);
   // Without the setting, or with a file that is not there, nothing changes.
-  for (const settings of [{}, { NODE_EXTRA_CA_CERTS: '' }, { NODE_EXTRA_CA_CERTS: join(directory, 'nothing.pem') }]) trustExtraCertificates(settings);
+  for (const settings of [{}, { NODE_EXTRA_CA_CERTS: '', TLS_CERT_FILE: '' }, { NODE_EXTRA_CA_CERTS: join(directory, 'nothing.pem'), TLS_CERT_FILE: join(directory, 'nothing.pem') }]) trustExtraCertificates(settings);
   assert.deepEqual(await Promise.all(urls.map(ask)), [refused, refused]);
-  trustExtraCertificates({ NODE_EXTRA_CA_CERTS: file });
+  // The certificate of a shop with the same settings is good too.
+  trustExtraCertificates({ TLS_CERT_FILE: file });
   assert.deepEqual(await Promise.all(urls.map(ask)), ['yes', refused]);
   // A second wallet in the same program adds nothing.
-  trustExtraCertificates({ NODE_EXTRA_CA_CERTS: file });
+  trustExtraCertificates({ NODE_EXTRA_CA_CERTS: file, TLS_CERT_FILE: file });
   assert.equal(tls.getCACertificates('default').length, known + 1);
 });
