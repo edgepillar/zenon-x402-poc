@@ -90,7 +90,7 @@ export class X402Credits {
     this.#payer = database.prepare('SELECT payer FROM payers WHERE credit = ?');
     this.#insertPayer = database.prepare('INSERT INTO payers (credit, payer) VALUES (?, ?) ON CONFLICT DO NOTHING');
     this.#end = database.prepare('UPDATE credits SET granted = used WHERE id = ?');
-    this.#charge = database.prepare('UPDATE credits SET used = used + ?2 WHERE id = ?1 AND used + ?2 <= granted');
+    this.#charge = database.prepare('UPDATE credits SET used = used + ? WHERE id = ? AND used + ? <= granted');
     this.#request = database.prepare('SELECT signed, status, type, body FROM requests WHERE credit = ? AND id = ?');
     this.#insertRequest = database.prepare('INSERT INTO requests (credit, id, signed, at) VALUES (?, ?, ?, ?)');
     this.#finishRequest = database.prepare(`
@@ -184,7 +184,7 @@ export class X402Credits {
   #begin(credit, request, signed, cost) {
     return inTransaction(this.#database, () => {
       let known = this.#request.get(credit, request) ?? null;
-      if (known === null && this.#charge.run(credit, cost).changes === 1) {
+      if (known === null && this.#charge.run(cost, credit, cost).changes === 1) {
         this.#insertRequest.run(credit, request, signed, Date.now());
         known = { signed, status: null };
       }
