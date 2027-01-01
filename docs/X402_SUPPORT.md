@@ -77,11 +77,15 @@ means and how you get a repaired version of one of them.
 
 The guides use npm. With pnpm 12, add this package with `pnpm add --ignore-scripts`, because pnpm otherwise ends with
 an error about scripts that nothing here needs. Yarn 4 has to know the repository first, and the commands of the
-guides need a folder `node_modules`:
+guides need a folder `node_modules`. Write both into the file `.yarnrc.yml` next to your `package.json`:
+
+```yaml
+nodeLinker: node-modules
+approvedGitRepositories:
+  - https://github.com/edgepillar/zenon-x402-poc.git
+```
 
 ```sh
-yarn config set nodeLinker node-modules
-yarn config set approvedGitRepositories --json '["https://github.com/edgepillar/zenon-x402-poc.git"]'
 yarn add zenon-x402-poc@github:edgepillar/zenon-x402-poc
 ```
 

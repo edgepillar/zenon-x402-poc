@@ -382,8 +382,9 @@ test('agents buy a tool from a server far away', options, async t => {
   const running = await open();
   // The seller looks at the tool first, without coins.
   const check = (tool, ...input) => project.start('node_modules/zenon-x402-poc/examples/check-shop.mjs', { NODE_EXTRA_CA_CERTS: project.certPath }, address, tool, ...input);
-  assert.deepEqual(await check('report', '{"about":"Zenon"}').output(), [`Price: 0.001 ZNN, paid to ${PAYEE}`, 'Only buyers on the same network can pay here. It is not the public testnet of today, but for example a practice network']);
-  for (const [values, problem] of [[['news'], /^Problem: The server has no tool "news"\. It has: report$/], [['report'], /^Problem: The tool fails and does not ask for a payment\. If it needs arguments, give them as JSON: .*about/]]) {
+  for (const input of ['about=Zenon', '{"about":"Zenon"}']) assert.deepEqual(await check('report', input).output(), [`Price: 0.001 ZNN, paid to ${PAYEE}`, 'Only buyers on the same network can pay here. It is not the public testnet of today, but for example a practice network']);
+  for (const input of ['Zenon', '{about:Zenon}']) assert.match(await check('report', input).failure(), /^Usage: /);
+  for (const [values, problem] of [[['news'], /^Problem: The server has no tool "news"\. It has: report$/], [['report'], /^Problem: The tool fails and does not ask for a payment\. If it needs arguments, give them too: .*about/]]) {
     const { lines, exit } = check(...values), [line] = await once(lines, 'line');
     assert.match(line, problem);
     assert.equal(await exit, 1);
@@ -692,7 +693,7 @@ test('the wallet of an agent can be locked into its folder', { ...options, skip:
   const secret = join(project.directory, 'secret');
   writeFileSync(secret, 'a key');
   // The packages of this test are links to other folders.
-  const [command] = /^claude mcp add .* -- node (--permission .*)$/m.exec(page).slice(1), readable = [ROOT, PACKAGES, project.folder].map(path => `--allow-fs-read=${path}`);
+  const [command] = /^claude mcp add .* "--" node (--permission .*)$/m.exec(page).slice(1), readable = [ROOT, PACKAGES, project.folder].map(path => `--allow-fs-read=${path}`);
   const flags = command.replaceAll('"', '').replaceAll('$PWD', folder).split(' ').filter(part => part.startsWith('--') && !part.startsWith('--env-file='));
   const client = new Client({ name: 'agent', version: '1.0.0' });
   t.after(() => client.close());
@@ -796,7 +797,7 @@ test('an agent with a wallet buys from a shop', options, async t => {
   project.write('agent-wallet.mjs', program);
   project.write('wallet.env', `ZENON_MNEMONIC=${mnemonic}`);
   // The page prints the settings for programs such as Claude Desktop.
-  const [, line] = /^ *node -p '(.*mcpServers.*)'$/m.exec(readFileSync(join(ROOT, 'docs', 'AGENT_WALLET.md'), 'utf8'));
+  const [, line] = /^ *node -p "(.*mcpServers.*)"$/m.exec(readFileSync(join(ROOT, 'docs', 'AGENT_WALLET.md'), 'utf8'));
   const { mcpServers: { 'zenon-wallet': settings } } = JSON.parse(spawnSync(process.execPath, ['-p', line], { cwd: project.folder, encoding: 'utf8' }).stdout);
   assert.deepEqual(Object.keys(settings), ['command', 'args']);
   const disturbances = [];

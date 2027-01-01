@@ -150,7 +150,7 @@ test('the seller of an MCP tool hears the same', async () => {
     [() => refused({ ...toolOffer, resource: { url: 'mcp://tool/report' } }), /^The offer is for mcp:\/\/tool\/report\. Agents pay only if it names this server and its tool: https:\/\/shop\.example\/mcp\/report$/],
     [() => refused({ ...withOffer({ amount: '0.001' }), resource: { url: OWN } }), /^The price "0\.001" is no whole number/],
     [() => ({ content: [{ type: 'text', text: 'All about Zenon' }] }), /^The server gives this tool away without a payment$/],
-    [() => ({ isError: true, content: [{ type: 'text', text: 'about is missing' }] }), /^The tool fails and does not ask for a payment\. If it needs arguments, give them as JSON: about is missing$/],
+    [() => ({ isError: true, content: [{ type: 'text', text: 'about is missing' }] }), /^The tool fails and does not ask for a payment\. If it needs arguments, give them too: about is missing$/],
     [() => new Error('Unknown method'), /^The MCP server gives no result: Unknown method$/],
     [payment => (payment === undefined ? good() : { content: [] }), /^The shop has delivered for a payment that is worth nothing/],
     [payment => refused(toolOffer, payment && 'Payment settlement failed: unexpected_settle_error'), /^The shop cannot check a payment\. Look at its log and at the one of its facilitator: unexpected_settle_error$/],

@@ -214,7 +214,7 @@ test('the wallet of an agent practices with the lines of its page', official, as
   await start('official-server.mjs', [], { PORT }, folder).ready('Selling ');
   assert.match(steps, /^cp agent-wallet\.mjs practice$/m);
   writeFileSync(join(folder, 'agent-wallet.mjs'), programsOf('AGENT_WALLET.md', [])[0]);
-  const [, command] = /^claude mcp add --scope user practice-wallet -- node (.*)$/m.exec(steps);
+  const [, command] = /^claude mcp add --scope user practice-wallet "--" node (.*)$/m.exec(steps);
   const inProject = text => text.replaceAll('"', '').replaceAll('$PWD', project), [, address] = /"What does https:\/\/127\.0\.0\.1:8402(\/\w+) say\?"/.exec(steps);
   const load = name => import(pathToFileURL(join(PACKAGES, '@modelcontextprotocol', 'sdk', 'dist', 'esm', 'client', name)));
   const [{ Client }, { StdioClientTransport }] = await Promise.all([load('index.js'), load('stdio.js')]);

@@ -80,14 +80,16 @@ await server.connect(new StdioServerTransport());
 3. Add the program to the agent, for example to Claude Code. It then has the wallet in every folder.
 
    ```sh
-   claude mcp add --scope user zenon-wallet -- node --env-file="$PWD/network.env" --env-file="$PWD/wallet.env" "$PWD/agent-wallet.mjs"
+   claude mcp add --scope user zenon-wallet "--" node --env-file="$PWD/network.env" --env-file="$PWD/wallet.env" "$PWD/agent-wallet.mjs"
    ```
+
+   Without the quotation marks around `--`, PowerShell keeps it for itself.
 
    Claude Desktop, Cursor and others have a settings file with `mcpServers`. This prints the lines for it, with the whole paths. Such a
    program starts its tools in a folder of its own, and often does not find Node.js by itself:
 
    ```sh
-   node -p 'JSON.stringify({ mcpServers: { "zenon-wallet": { command: process.execPath, args: [...["network.env", "wallet.env"].map(file => "--env-file=" + path.resolve(file)), path.resolve("agent-wallet.mjs")] } } }, null, 2)'
+   node -p "JSON.stringify({ mcpServers: { 'zenon-wallet': { command: process.execPath, args: [...['network.env', 'wallet.env'].map(file => '--env-file=' + path.resolve(file)), path.resolve('agent-wallet.mjs')] } } }, null, 2)"
    ```
 
    In Claude Desktop, "Edit Config" under Settings, Developer shows this file. If it has `mcpServers` already, add only the part
@@ -118,7 +120,7 @@ the agent in a third terminal, again from the folder of the program:
 
 ```sh
 cp agent-wallet.mjs practice
-claude mcp add --scope user practice-wallet -- node --env-file="$PWD/practice/.env" "$PWD/practice/agent-wallet.mjs"
+claude mcp add --scope user practice-wallet "--" node --env-file="$PWD/practice/.env" "$PWD/practice/agent-wallet.mjs"
 ```
 
 Now ask a new session of the agent "What does https://127.0.0.1:8402/paid say?" The first terminal shows the payment. This
@@ -138,7 +140,7 @@ mkdir -p .runtime
 ```
 
 ```sh
-claude mcp add --scope user zenon-wallet -- node --permission --allow-fs-read="$PWD" --allow-fs-write="$PWD/.runtime" --env-file="$PWD/network.env" --env-file="$PWD/wallet.env" "$PWD/agent-wallet.mjs"
+claude mcp add --scope user zenon-wallet "--" node --permission --allow-fs-read="$PWD" --allow-fs-write="$PWD/.runtime" --env-file="$PWD/network.env" --env-file="$PWD/wallet.env" "$PWD/agent-wallet.mjs"
 ```
 
 Node.js 26 also needs `--allow-net`, which Node.js 24 does not know. The [proof of

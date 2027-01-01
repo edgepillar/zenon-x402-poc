@@ -9,3 +9,7 @@ For the public testnet, a buyer trusts the certificate that the shop in the same
 
 **A page on Windows, line by line.** Every line of [the page for services that exist already](SELL_A_SERVICE.md) ran in Windows PowerShell, each in its own terminal, except one: it had two settings in front of its command. They stand in `.env` now. A shop whose service is away
 answered only with the status 503. It now says so in words, and the commands of a buyer and of a seller show them.
+
+**The wallet of an agent on Windows.** Two kinds of lines on [its page](AGENT_WALLET.md) failed in Windows PowerShell. It removes double quotation marks within single ones, so the line that prints the settings for Claude Desktop was no JavaScript any more. And it keeps a `--` for itself if `claude`
+comes from npm, so Claude Code refused the wallet. With other quotation marks, the lines are the same on each system, and the wallet bought something there. Six more lines on other pages had faults of this kind. The check of a paid tool now takes its arguments as `about=Zenon`.
+A test reads every command of the guides for such things.
