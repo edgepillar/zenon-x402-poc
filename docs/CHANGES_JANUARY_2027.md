@@ -7,6 +7,9 @@ says what works today.
 file `.env` of the folder. Node.js does not read it there, but a program that opens a wallet of this package now does. A folder of before gets the line at the next start of its network.
 For the public testnet, a buyer trusts the certificate that the shop in the same folder uses.
 
+**The list of a busy agent stays short.** The [wallet of an agent](AGENT_WALLET.md) gave its model the list of all purchases. After 1,000 purchases, that was 446 kB of text. The model now gets the last 20 of them, up to 100 if it asks, and everything that a seller still owes. It hears
+how many there are in all.
+
 **A shop that only said that it sells.** If another program has the port 3000, Express calls the same function as after a good start. So the shops of our pages wrote `Selling` and ended without an error. They now stop with `EADDRINUSE`. The [shop for the tools of a server that exists already](PAID_MCP_TOOLS.md#sell-the-tools-of-a-server-that-exists-already)
 also ended if it started before that server. It waits for it now. A game that kills both again and again showed this once on Windows.
 

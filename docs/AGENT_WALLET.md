@@ -50,9 +50,13 @@ server.tool('fetch_and_pay', 'Asks for a web address. If it costs something, thi
   // A long page would fill the memory of the agent.
   return show(`Status ${reply.status}\n${payment}\n${(await reply.text()).slice(0, 50_000)}`);
 });
-server.tool('list_purchases', 'Lists what this wallet has paid for, the oldest first. With isOwed, the seller has the money but did not deliver.', {}, () => (
-  show(JSON.stringify(readPurchases(), null, 2))
-));
+server.tool('list_purchases', 'Lists the last purchases of this wallet, the newest at the end. With isOwed, the seller has the money but did not deliver. Those are always in the list.', {
+  last: z.number().int().min(1).max(100).default(20),
+}, ({ last }) => {
+  // The whole list of a busy wallet would fill the memory of the agent too.
+  const all = readPurchases(), shown = all.filter(({ isOwed }, index) => isOwed || index >= all.length - last), { content } = show(JSON.stringify(shown, null, 2));
+  return shown.length === all.length ? { content } : { content: [...content, { type: 'text', text: `These are ${shown.length} of ${all.length} purchases` }] };
+});
 await server.connect(new StdioServerTransport());
 ```
 
@@ -172,8 +176,8 @@ program, so the limit for an attacker is what the wallet contains.
 - **Without Node.js.** [Bun](X402_SUPPORT.md#in-one-file) turns the program into one file that runs on its own.
 - **A new version.** `npm update --allow-git=root zenon-x402-poc` in the folder of the program brings it. The purchases and the
   limits [stay](SHOP_ON_A_SERVER.md#a-new-version-of-this-package). Start the agent again.
-- **What it bought.** Ask the agent, or run
-  `node node_modules/zenon-x402-poc/examples/wallet.mjs purchases` in the folder of the program.
+- **What it bought.** Ask the agent. It sees the last 20 purchases, or up to 100 if it asks for more, and everything that a seller still owes.
+  `node node_modules/zenon-x402-poc/examples/wallet.mjs purchases` in the folder of the program shows all of them.
 
 Tools that cost money themselves are another matter. [This page](PAID_MCP_TOOLS.md) shows how to
 sell and buy them.
