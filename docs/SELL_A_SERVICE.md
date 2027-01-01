@@ -16,7 +16,7 @@ If your shop is a new program in JavaScript, Python or Go, the pages for [JavaSc
 
 ## Try it without coins
 
-This service stands for yours. Save it as `service.py` and start it:
+This service stands for yours. Save it as `service.py` and start it. On Windows, the command is usually `python service.py`:
 
 ```python
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
