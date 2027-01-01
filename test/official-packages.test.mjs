@@ -509,9 +509,31 @@ else {
     await createServer().connect(transport);
     return transport.handleRequest(request, response, request.body);
   });
-  app.listen(Number(port), '127.0.0.1', () => console.log('Existing'));
+  app.listen(Number(port), '127.0.0.1', error => {
+    if (error) throw error;
+    console.log('Existing');
+  });
 }
 `;
+
+// Express calls the function behind `listen` also if it cannot listen. The program would say that it sells, and end without a word.
+test('each shop with Express says if another program has its port', options, async t => {
+  const project = await openProject(t), other = createServer();
+  await once(other.listen(0, '127.0.0.1'), 'listening');
+  t.after(() => other.close());
+  let shops = 0;
+  for (const page of readdirSync(join(ROOT, 'docs')).filter(name => name.endsWith('.md'))) {
+    for (const [start] of readFileSync(join(ROOT, 'docs', page), 'utf8').matchAll(/^.*\bapp\.listen\((?:.*\);|[^]*?^\}\);)$/gm)) {
+      shops += 1;
+      project.write('port.mjs', "import express from 'express';", `const app = express(), HOST = '127.0.0.1', PORT = '${other.address().port}';`, start.replace('3000', 'PORT'));
+      const program = project.start('port.mjs', {}), output = [];
+      program.lines.on('line', line => { output.push(line); });
+      assert.match(await program.failure(), /EADDRINUSE/, page);
+      assert.deepEqual(output, [], page);
+    }
+  }
+  assert.equal(shops, 6);
+});
 
 test('an MCP server that exists already sells its tools without a change', options, async t => {
   const { Client, StdioClientTransport } = await officialMcp(), project = await openProject(t), [port, own] = await Promise.all([freePort(), freePort()]);
@@ -567,6 +589,13 @@ test('an MCP server that exists already sells its tools without a change', optio
   existing = await openExisting();
   assert.deepEqual(await call('report', { about: 'momentums' }), ['All about momentums', 3]);
   await Promise.all([existing.kill(), shop.kill()]);
+  // The shop can start first.
+  shop = project.start('tool-shop.mjs', {}, `http://127.0.0.1:${own}/mcp`);
+  await shop.ready('Selling');
+  assert.match((await call('report', { about: 'plasma' }))[0], /The server of this tool is away\. Nothing was paid/);
+  existing = await openExisting();
+  assert.deepEqual(await call('about'), ['Sells reports', 3]);
+  await Promise.all([existing.kill(), shop.kill()]);
 
   // The same with a server that the shop starts by itself, also after its end.
   shop = project.start('tool-shop.mjs', {}, process.execPath, 'server.mjs');
@@ -611,9 +640,19 @@ test('a tool shop, its server and a buyer are killed at any moment, and no call 
   project.node.setBalance(10_000n * BigInt(PRICE));
   const { published } = project.node, clock = setInterval(() => project.node.advance(1), 1_000), running = {}, kills = { shop: 0, server: 0, buyer: 0 }, reasons = {};
   t.after(() => clearInterval(clock));
+  /** Only this game may end a program. On 1 January 2027, the server was gone once on Windows, and nobody knows why. */
+  async function open(name, line, ...args) {
+    const program = project.start(...args), kill = async () => {
+      running[name] = undefined;
+      await program.kill();
+    };
+    await program.ready(line);
+    running[name] = { kill };
+    program.exit.then(code => { if (running[name]?.kill === kill && !t.signal.aborted) t.diagnostic(`The ${name} has ended by itself: ${code}`); });
+  }
   const starts = {
-    shop: async () => { await (running.shop = project.start('tool-shop.mjs', {}, `http://127.0.0.1:${own}/mcp`)).ready('Selling'); },
-    server: async () => { await (running.server = project.start('server.mjs', {}, String(own))).ready('Existing'); },
+    shop: () => open('shop', 'Selling', 'tool-shop.mjs', {}, `http://127.0.0.1:${own}/mcp`),
+    server: () => open('server', 'Existing', 'server.mjs', {}, String(own)),
     buyer: async () => {
       const client = new Client({ name: 'ordinary', version: '1.0.0' }), transport = new StdioClientTransport({
         command: process.execPath, args: [join(project.folder, 'credit-proxy.mjs'), origin], stderr: 'ignore', env: { ...project.settings, ZENON_MNEMONIC: mnemonic, NODE_EXTRA_CA_CERTS: project.certPath },
@@ -628,7 +667,8 @@ test('a tool shop, its server and a buyer are killed at any moment, and no call 
   await starts.buyer();
   let isEnding = false, asked = 0, answered = 0;
   async function ask(about) {
-    for (;;) {
+    // After the time of this test, nobody must go on, or its process never ends.
+    for (; ; t.signal.throwIfAborted()) {
       const text = await running.buyer.client.callTool({ name: 'report', arguments: { about } }, undefined, { timeout: 60_000 }).then(({ content, isError }) => (isError ? `failed ${content[0].text}` : content[0].text), error => error.message);
       if (text === `All about ${about}`) return;
       const reason = String(text).replace(/\d{4,}|[0-9a-f]{64}/g, '#').slice(0, 140);

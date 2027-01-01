@@ -72,7 +72,11 @@ take it from your settings. These are the last lines:
 ```javascript
 // A payment needs HTTPS. A proxy in front of the shop adds it, and the shop believes what a proxy on this computer says.
 app.set('trust proxy', 'loopback');
-app.listen(3000, '127.0.0.1', () => console.log('Selling at the port 3000'));
+// Express also calls this if another program has the port.
+app.listen(3000, '127.0.0.1', error => {
+  if (error) throw error;
+  console.log('Selling at the port 3000');
+});
 ```
 
 Now try it without coins, on a [practice network](PRACTICE_NETWORK.md). It adds the HTTPS too:

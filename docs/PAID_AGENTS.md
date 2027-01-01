@@ -112,7 +112,11 @@ app.use(jsonRpcHandler({ requestHandler, userBuilder: UserBuilder.noAuthenticati
 These lines at its end start it, for a proxy that serves the address in `AGENT` over HTTPS:
 
 ```javascript
-app.listen(3000, '127.0.0.1', () => console.log('Selling at the port 3000'));
+// Express also calls this if another program has the port.
+app.listen(3000, '127.0.0.1', error => {
+  if (error) throw error;
+  console.log('Selling at the port 3000');
+});
 ```
 
 ```sh

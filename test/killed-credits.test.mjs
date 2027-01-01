@@ -39,7 +39,8 @@ test('killed programs lose no credit and no answer', { timeout: 120_000 + Number
   let isEnding = false, asked = 0, answered = 0;
   /** Asks one question until it has its answer. */
   async function ask(question) {
-    for (;;) {
+    // After the time of this test, nobody must go on, or its process never ends.
+    for (; ; t.signal.throwIfAborted()) {
       const outcome = await fetch(`${address}${origin}/ask?${question}`).then(async reply => [reply.status, await reply.text()], error => [error.cause?.code ?? error.message]);
       if (outcome[0] === 200) {
         assert.match(outcome[1], new RegExp(`^answer to /ask\\?${question} z1\\w{38}$`));
