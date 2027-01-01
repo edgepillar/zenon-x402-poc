@@ -211,7 +211,7 @@ node node_modules/zenon-x402-poc/examples/settings.mjs .env z1...
 A payment contains a secret, so buyers need an address with `https://`. A proxy such as Caddy or nginx adds that. Tell this program the address that
 your buyers use, and its own port, with two more lines in `.env`:
 
-```ini
+```text
 SHOP_ORIGIN=https://shop.example
 PORT=3000
 ```

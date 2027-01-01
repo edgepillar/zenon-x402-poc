@@ -195,7 +195,7 @@ test('a service in another language sells with the lines of the page, without a 
   assert.deepEqual(readRoutes(model.args.slice(1), COINS.ZNN).map(({ path, isCredit = false }) => [path, isCredit]), [['/v1/chat/completions', true], ['/credits', false]]);
 
   // Behind a proxy that adds HTTPS, which is the network here. The program does not listen with HTTPS then.
-  const origin = `https://127.0.0.1:${PRACTICE_HTTPS_PORT}`, settings = parseEnv(/with two more lines in `\.env`:\n\n```ini\n([^]*?)```/.exec(page)[1]), env = { ...settings, PORT: plain, SHOP_ORIGIN: origin };
+  const origin = `https://127.0.0.1:${PRACTICE_HTTPS_PORT}`, settings = { ...parseEnv(/with two more lines in `\.env`:\n\n```text\n([^]*?)```/.exec(page)[1]) }, env = { ...settings, PORT: plain, SHOP_ORIGIN: origin };
   assert.deepEqual(settings, { SHOP_ORIGIN: 'https://shop.example', PORT: '3000' });
   await sell(behindAnother, env).ready(`Selling GET ${origin}/report for 0.001 ZNN`);
   assert.equal(await buy(`${origin}/report`), `Resource: The report for ${payer}`);
