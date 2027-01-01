@@ -41,6 +41,14 @@ export function readUndelivered(files?: {
   folder?: string; replies?: string; credits?: string; onBroken?: (sale: BrokenSale) => void;
 }): Promise<Sale[]>;
 
+/**
+ * Makes one line of each sale that is older than so many `days`, and removes its folder. All lists still have it. A sale whose buyer can still come back for something
+ * keeps its folder. Choose more `days` than the shop keeps its replies, and name its files if they are elsewhere. The shop can go on meanwhile.
+ */
+export function compactSales(files: {
+  days: number; folder?: string; replies?: string; credits?: string; onBroken?: (sale: BrokenSale) => void;
+}): Promise<{ compacted: number; kept: number }>;
+
 /** A credit whose buyer can still ask for something. Without the files of the facilitator, the parts of its sale are missing. */
 export type UnusedCreditSale = Partial<Sale> & { transaction: string; requests: number; left: number };
 

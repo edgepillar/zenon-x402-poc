@@ -11,7 +11,7 @@ import { wrapFetchWithPayment, x402Client } from '@x402/fetch';
 import { x402MCPClient } from '@x402/mcp';
 import { assertOfferFor, isOfferFor, leaveUnanswered, onceMoreAfterFailure, onlyOwnOffers } from 'zenon-x402-poc/offers';
 import { readPurchases, type Purchase } from 'zenon-x402-poc/purchases';
-import { readSales, readUndelivered, readUnusedCredits, type BrokenSale, type Sale } from 'zenon-x402-poc/sales';
+import { compactSales, readSales, readUndelivered, readUnusedCredits, type BrokenSale, type Sale } from 'zenon-x402-poc/sales';
 import { X402Credits, authorizeCreditRequest, createCreditFetch, creditKey, creditNeeded } from 'zenon-x402-poc/credits';
 import { ExactZenonScheme } from 'zenon-x402-poc/exact/client';
 import { ExactZenonServerScheme, paymentIdOf } from 'zenon-x402-poc/exact/server';
@@ -63,6 +63,7 @@ const shop = new x402HTTPResourceServer(server, {
 shop.registerPaywallProvider(zenonPaywall);
 const replies = new PaidReplies('replies.sqlite'), credits = new X402Credits('credits.sqlite');
 const patient: x402ResourceServer = acceptOldPrices(acceptOldPrices(server, replies), credits);
+const { compacted, kept }: { compacted: number; kept: number } = await compactSales({ days: 30, replies: 'replies.sqlite' });
 const waiting: Sale[] = (await readUndelivered({ replies: 'replies.sqlite' })).filter(({ isUncertain, isClosed }) => isUncertain !== true && isClosed !== true);
 createServer(createListener('https://seller.example', async (request, url) => {
   const { settlement, reply: refusal } = await takePayment(shop, request, url);

@@ -1,9 +1,10 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
 import { readClosed, readRefunds } from './refunds.js';
+import { appendLine, removeFolder } from './saved-file.js';
 
-const PATIENCE_MS = 10_000;
+const PATIENCE_MS = 10_000, DAY_MS = 86_400_000, BATCH = 500;
 /** The clocks of a shop and of the network differ a little. */
 const CLOCK_MS = 60_000;
 
@@ -14,11 +15,20 @@ const subfolders = (folder, name) => (
 /** One broken file must not hide all other sales. */
 const warnOf = ({ path, transaction }) => process.emitWarning(`The file ${path} is broken, so the list does not show the payment ${transaction}`);
 
-/** Every payment that a facilitator has sent, the oldest first. One that it has not seen in a momentum is `isUncertain`. */
-function readSent(folder = resolve('.runtime', 'facilitator'), onBroken = warnOf) {
-  if (!existsSync(folder)) return [];
-  const refunds = readRefunds(folder), closed = readClosed(folder), paths = subfolders(folder, /^[0-9a-f]{2}$/).flatMap(part => subfolders(part, /^[0-9a-f]{64}$/))
-    .map(path => join(path, 'settlement-journal.json')).filter(existsSync);
+const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const facilitatorFolder = () => resolve('.runtime', 'facilitator');
+
+/** The sales that `compactSales` has made a line of, in a file for each month. A line that is not complete has its folder still. */
+function readCompacted(folder) {
+  const files = readdirSync(folder).filter(name => /^sales-\d{4}-\d\d\.jsonl$/.test(name));
+  return files.flatMap(name => readFileSync(join(folder, name), 'utf8').split('\n').flatMap(line => {
+    try { return line === '' ? [] : [JSON.parse(line)]; } catch { return []; }
+  }));
+}
+
+/** The sales that have a folder of their own. */
+function readJournals(folder, onBroken) {
+  const paths = subfolders(folder, /^[0-9a-f]{2}$/).flatMap(part => subfolders(part, /^[0-9a-f]{64}$/)).map(path => join(path, 'settlement-journal.json')).filter(existsSync);
   const toSale = ({ momentumEvidence: evidence, resourceIdentity, signedAccountBlock, ...record }) => ({
     at: evidence == null ? record.createdAt : new Date(evidence.confirmationDetail.momentumTimestamp * 1_000).toISOString(),
     delivered: record.deliveryState !== 'NONE',
@@ -29,7 +39,6 @@ function readSent(folder = resolve('.runtime', 'facilitator'), onBroken = warnOf
     payTo: signedAccountBlock.toAddress,
     payer: record.payer,
     transaction: record.transactionHash,
-    ...(refunds.has(record.transactionHash) ? { refund: refunds.get(record.transactionHash) } : closed.has(record.transactionHash) ? { isClosed: true } : {}),
     ...(evidence == null ? { isUncertain: true } : {}),
   });
   // One file after the other, because a journal is much larger than its line in this list.
@@ -40,8 +49,23 @@ function readSent(folder = resolve('.runtime', 'facilitator'), onBroken = warnOf
       onBroken({ path, transaction: basename(dirname(path)) });
       return [];
     }
-  })
-    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  });
+}
+
+/** Every payment that a facilitator has sent, the oldest first. One that it has not seen in a momentum is `isUncertain`. */
+function readSent(folder = facilitatorFolder(), onBroken = warnOf) {
+  return existsSync(folder) ? listOf(folder, readCompacted(folder), readJournals(folder, onBroken)) : [];
+}
+
+/** Payments in the same momentum have the same time. Their order must not change when one of them becomes a line. */
+function listOf(folder, compacted, journals) {
+  const refunds = readRefunds(folder), closed = readClosed(folder);
+  // If a program has stopped between both, a sale has a line and its folder. The line is from before, so the folder comes second.
+  const sales = new Map([...compacted, ...journals].map(sale => [sale.transaction, sale]));
+  const withRefund = sale => (
+    refunds.has(sale.transaction) ? { ...sale, refund: refunds.get(sale.transaction) } : closed.has(sale.transaction) ? { ...sale, isClosed: true } : sale
+  );
+  return [...sales.values()].map(withRefund).sort((a, b) => compare(a.at, b.at) || compare(a.transaction, b.transaction));
 }
 
 /**
@@ -89,10 +113,10 @@ async function openReplies(path) {
  * `replies` is the file or the folder with the replies, and `credits` the file of `X402Credits`. If neither of them exists,
  * only a payment whose buyer has not come back shows here. `onBroken` is that of `readSales`.
  */
-export async function readUndelivered({
-  folder, replies = resolve('.runtime', 'replies.sqlite'), credits = resolve('.runtime', 'credits.sqlite'), onBroken,
-} = {}) {
-  const sales = readSent(folder, onBroken), files = [replies, credits].filter(existsSync), records = [];
+export const readUndelivered = async ({ folder, replies, credits, onBroken } = {}) => undeliveredOf(readSent(folder, onBroken), { replies, credits });
+
+async function undeliveredOf(sales, { replies = resolve('.runtime', 'replies.sqlite'), credits = resolve('.runtime', 'credits.sqlite') }) {
+  const files = [replies, credits].filter(existsSync), records = [];
   if (files.length === 0) return sales.filter(({ delivered, refund, isClosed }) => isClosed || (!delivered && refund === undefined));
   try {
     if (files.includes(replies)) records.push(await openReplies(replies));
@@ -108,11 +132,44 @@ export async function readUndelivered({
  * facilitator keeps its files elsewhere, only the `transaction` and perhaps the `payer` are known. `credits` is the file of `X402Credits`.
  */
 export async function readUnusedCredits({ folder, credits = resolve('.runtime', 'credits.sqlite'), onBroken } = {}) {
-  if (!existsSync(credits)) return [];
+  const unused = await unusedOf(credits);
+  if (unused.length === 0) return [];
   const sales = readSent(folder, onBroken), placeOf = new Map(sales.map(({ transaction }, index) => [transaction, index]));
+  const order = ({ transaction }) => placeOf.get(transaction) ?? -1;
+  return unused.map(credit => ({ ...sales[order(credit)], ...credit })).sort((a, b) => order(a) - order(b));
+}
+
+async function unusedOf(credits) {
+  if (!existsSync(credits)) return [];
   const store = new (await import('./x402-credits.js')).X402Credits(credits);
-  try {
-    const order = ({ transaction }) => placeOf.get(transaction) ?? -1;
-    return store.unused().map(credit => ({ ...sales[order(credit)], ...credit })).sort((a, b) => order(a) - order(b));
-  } finally { store.close(); }
+  try { return store.unused(); } finally { store.close(); }
+}
+
+/**
+ * Makes one line of each sale that is older than so many `days`, and removes its folder with three files. All lists still have it. Nobody can use such
+ * a payment again, because the facilitator refuses one that is already on the network.
+ *
+ * A sale keeps its folder if its buyer can still come back for something: those of `readUndelivered` and those with a credit that has requests left. So name the files
+ * of the shop if they are elsewhere, and choose more `days` than the shop keeps its replies. A shop can go on meanwhile.
+ *
+ * Returns how many sales were `compacted`, and how many older ones have `kept` their folders.
+ */
+export async function compactSales({ folder = facilitatorFolder(), replies, credits = resolve('.runtime', 'credits.sqlite'), days, onBroken = warnOf } = {}) {
+  if (!Number.isSafeInteger(days) || days < 1) throw new TypeError('days has to be a whole number, 1 or more');
+  if (!existsSync(folder)) return { compacted: 0, kept: 0 };
+  // A program that was stopped may have left these.
+  for (const path of subfolders(folder, /^old-[0-9a-f]{64}$/)) rmSync(path, { recursive: true, force: true, maxRetries: 10 });
+  const end = Date.now() - days * DAY_MS, lines = readCompacted(folder), journals = readJournals(folder, onBroken), old = journals.filter(({ at }) => Date.parse(at) < end);
+  const open = new Set([...await undeliveredOf(listOf(folder, lines, journals), { replies, credits }), ...await unusedOf(credits)].map(({ transaction }) => transaction));
+  const hasLine = new Set(lines.map(({ transaction }) => transaction)), done = old.filter(({ transaction }) => !open.has(transaction));
+  let compacted = 0;
+  for (let index = 0; index < done.length; index += BATCH) {
+    const batch = done.slice(index, index + BATCH);
+    for (const [month, sales] of Map.groupBy(batch.filter(({ transaction }) => !hasLine.has(transaction)), ({ at }) => at.slice(0, 7))) {
+      appendLine(join(folder, `sales-${month}.jsonl`), sales.map(sale => JSON.stringify(sale)).join('\n'));
+    }
+    // The disk has the lines now.
+    for (const { transaction } of batch) if (removeFolder(join(folder, transaction.slice(0, 2), transaction), join(folder, `old-${transaction}`))) compacted += 1;
+  }
+  return { compacted, kept: old.length - compacted };
 }

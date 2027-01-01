@@ -9,7 +9,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import { readPurchases } from '../src/purchases.js';
-import { readSales } from '../src/sales.js';
+import { compactSales, readSales, readUndelivered } from '../src/sales.js';
 import { authorizeCreditRequest, creditKey } from '../src/x402-credits.js';
 import { decodeB64Json, encodeB64Json } from '../src/x402-wire.js';
 import { openZenonWallet } from '../src/zenon-wallet.js';
@@ -43,11 +43,11 @@ async function openShop(t, script) {
 }
 
 /** Pays once for an address. Returns the hash, and a function that shows the same payment again. */
-async function payOnce({ directory, settings, certPath }, url, method) {
+async function payOnce({ directory, settings, certPath }, url, method, payer = 'payer') {
   const ask = async (address, way, headers = {}) => new Promise((resolve, reject) => {
     request(address, { method: way, ca: readFileSync(certPath), agent: false, headers }, async reply => resolve({ reply, body: (await reply.toArray()).join('') })).once('error', reject).end();
   });
-  const wallet = openZenonWallet({ limits: { [asset]: {} }, environment: { ...settings, ZENON_MNEMONIC: mnemonic }, folder: join(directory, 'payer') });
+  const wallet = openZenonWallet({ limits: { [asset]: {} }, environment: { ...settings, ZENON_MNEMONIC: mnemonic }, folder: join(directory, payer) });
   const { reply: { headers } } = await ask(url, method), payment = await wallet.createPaymentPayload(decodeB64Json(headers['payment-required']));
   const show = async () => {
     const { reply, body } = await ask(url, method, { 'PAYMENT-SIGNATURE': encodeB64Json(payment) });
@@ -68,6 +68,20 @@ test('an old payment buys nothing from a shop that has lost the used ones, and o
   assert.notEqual(second.at, first.at);
   assert.deepEqual(await show(), second);
   assert.equal(shop.node.published.length, 1);
+});
+
+test('a used payment buys nothing after its folder became a line, also while the shop runs', options, async t => {
+  const shop = await openShop(t, 'examples/official-server.mjs'), old = await payOnce(shop, `${shop.origin}/paid`, 'GET'), first = await old.show();
+  const place = { folder: join(shop.files, 'facilitator'), replies: join(shop.files, 'replies.sqlite') }, before = readSales(place.folder);
+  // The momentums of this network are from long ago.
+  assert.deepEqual([await compactSales({ ...place, days: 99_999 }), await old.show()], [{ compacted: 0, kept: 0 }, first]);
+  assert.deepEqual(await compactSales({ ...place, days: 1 }), { compacted: 1, kept: 0 });
+  for (let times = 0; times < 2; times += 1) assert.equal(await old.show(), FORGOTTEN);
+  assert.deepEqual([readSales(place.folder), await readUndelivered(place)], [before, []]);
+  // The shop goes on selling, and has both sales in its list.
+  const next = await payOnce(shop, `${shop.origin}/paid`, 'GET', 'another');
+  assert.notEqual((await next.show()).at, first.at);
+  assert.deepEqual([readSales(place.folder).map(({ transaction }) => transaction), shop.node.published.length], [[old.hash, next.hash], 2]);
 });
 
 test('an old payment opens its credit again if only the credits are lost', options, async t => {

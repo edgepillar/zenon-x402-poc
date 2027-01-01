@@ -106,7 +106,7 @@ Each part has a name and types for TypeScript:
 | `zenon-x402-poc/practice` | Both | `startPracticeNetwork`, a [network for practice](PRACTICE_NETWORK.md) and for your own tests |
 | `zenon-x402-poc/paywall` | Shops | `zenonPaywall`, the page for people with a browser |
 | `zenon-x402-poc/node-http` | Shops | `createListener` and `takePayment`, for plain Node |
-| `zenon-x402-poc/sales` | Shops | `readUndelivered` and `readSales`, what a shop has sold |
+| `zenon-x402-poc/sales` | Shops | `readUndelivered` and `readSales`, what a shop has sold, and `compactSales` |
 
 The paths below `zenon-x402-poc/src/` still work for older programs. They can change at any time.
 

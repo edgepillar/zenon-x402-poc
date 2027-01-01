@@ -615,14 +615,17 @@ occupies a connection for a few seconds until it is refused. If your server is p
 
 Each payment succeeds once. After that, the facilitator answers `duplicate_settlement`. It
 remembers used payments in `.runtime/facilitator`, with one small folder for each. Their
-number does not matter. Keep the folders of recent payments. Without its folder, the
-facilitator refuses a payment that is already on the network. A million payments need about 6 GB and
-three million small files. This removes the folders that are older than 30 days, and the list of what you have
-sold then starts later:
+number does not matter, but a million payments need about 6 GB and three million small files. This makes one line of each sale that is older than
+30 days, and removes its folder. Start it now and then, also while the shop runs:
 
 ```sh
-find .runtime/facilitator -mindepth 2 -maxdepth 2 -type d -mtime +30 -exec rm -r {} +
+node node_modules/zenon-x402-poc/examples/sales.mjs compact 30
 ```
+
+All [lists of your sales](#what-you-have-sold) still have them. They read the lines from a file for each month, such as `.runtime/facilitator/sales-2026-12.jsonl`. Without its folder, the
+facilitator refuses a payment that is already on the network, so nobody can use it twice. A sale keeps its folder if its buyer can still come back for something: you have [not delivered](#what-you-have-not-delivered),
+or its credit has requests left. The command looks for your replies as that list does, so name them in the same way if they are elsewhere: `compact 30 .runtime/facilitator other/replies.sqlite`. Choose more days than your shop keeps its replies, because a buyer
+of the official middleware who comes back after that hears only that the payment is used. A program does the same with `compactSales({ days: 30 })` of `zenon-x402-poc/sales`.
 
 Problems have the names of the x402 specification where it has one, such as
 `insufficient_funds`. The others start with `invalid_exact_zenon_`. The message next

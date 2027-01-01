@@ -266,6 +266,8 @@ start it:
 cd /srv/shop && sudo -u shop node node_modules/zenon-x402-poc/examples/sales.mjs
 ```
 
+With `compact 30` behind it, this command makes [one line of each older sale](OFFICIAL_X402_SERVER.md#the-facilitator), so that many sales do not fill the disk.
+
 ## If you give money back
 
 The words of your wallet do not belong on the server, so this takes three steps:
@@ -294,7 +296,7 @@ The folder `.runtime`, which is the volume `payments` in containers, has everyth
 replies in the volume `replies`.
 
 - **Used payments**, in `facilitator`. Without them, the facilitator refuses a payment that is already on the network. So nobody gets
-  anything for free, but the list of your sales starts again. A buyer who comes back for a lost reply or a lost credit gets nothing.
+  anything for free, but the list of your sales starts again. A buyer who comes back for a lost reply or a lost credit gets nothing. `sales.mjs compact` keeps the list, and the payments of buyers who still wait.
 - **Replies**, in `replies.sqlite`. If only they are lost, the shop does not know any more that it has delivered. Each old payment is
   then good for one more reply, and the work for it is done again. After 30 days, the shop above forgets the content of a reply by itself. The payment stays
   used, so a buyer who comes back even later gets 410 and nothing is sold twice.
