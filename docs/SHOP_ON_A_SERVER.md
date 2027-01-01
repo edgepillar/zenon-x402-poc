@@ -63,7 +63,11 @@ app.get('/report', async (request, response) => {
 });
 
 const { HOST = '127.0.0.1', PORT = '3000' } = process.env;
-const listener = app.listen(Number(PORT), HOST, () => console.log('Selling'));
+// Express also calls this if another program has the port.
+const listener = app.listen(Number(PORT), HOST, error => {
+  if (error) throw error;
+  console.log('Selling');
+});
 // Whoever has paid still gets the reply before the shop stops.
 process.once('SIGTERM', () => listener.close(() => replies.close()));
 ```

@@ -251,7 +251,11 @@ app.post('/mcp', express.json(), async (request, response) => {
   await transport.handleRequest(request, response, request.body);
 });
 app.all('/mcp', (request, response) => response.sendStatus(405));
-app.listen(3000, '127.0.0.1', () => console.log('Selling'));
+// Express also calls this if another program has the port.
+app.listen(3000, '127.0.0.1', error => {
+  if (error) throw error;
+  console.log('Selling');
+});
 ```
 
 ```sh
@@ -364,7 +368,11 @@ app.post('/mcp', express.text({ type: 'application/json' }), async (request, res
   response.status(status).type(type).send(reply);
 });
 app.all('/mcp', (request, response) => response.sendStatus(405));
-app.listen(3000, '127.0.0.1', () => console.log('Selling'));
+// Express also calls this if another program has the port.
+app.listen(3000, '127.0.0.1', error => {
+  if (error) throw error;
+  console.log('Selling');
+});
 ```
 
 ```sh
@@ -488,6 +496,8 @@ async function open() {
   return client;
 }
 let connection = open();
+// This program also starts before your server, for example after a new start of the computer.
+connection.catch(error => { console.error('Your server is away, so nobody can pay yet:', error); });
 /** The connection to your server. If that has ended or started again meanwhile, this opens another one. */
 async function connect() {
   const known = connection, client = await known.catch(() => null);
@@ -594,7 +604,11 @@ app.post('/mcp', express.text({ type: 'application/json' }), async (request, res
   return response.status(status).type(type).send(reply);
 });
 app.all('/mcp', (request, response) => response.sendStatus(405));
-app.listen(3000, '127.0.0.1', () => console.log('Selling'));
+// Express also calls this if another program has the port.
+app.listen(3000, '127.0.0.1', error => {
+  if (error) throw error;
+  console.log('Selling');
+});
 ```
 
 Behind it stands the address of your server, or the command that starts it:
@@ -618,7 +632,7 @@ in Python that it started by its command, and `@modelcontextprotocol/server-ever
 - **Only tools.** Resources, prompts, reports about the progress and questions back to the agent do not go through.
 - **What a credit is good for.** A call of the cheapest tool uses one call of a credit, and a tool with ten times its price uses ten. That also goes for one that answers with an error, but not for a free
   tool, and not while your server is away.
-- **Your server is away.** Then nobody can pay. This program asks it before each call, and connects again after a new start. If your server ends during a call, the agent has paid and gets the error. Its next call uses the same payment.
+- **Your server is away.** Then nobody can pay. This program asks it before each call, and connects again after a new start. It does not matter which of them starts first. If your server ends during a call, the agent has paid and gets the error. Its next call uses the same payment.
 
 ## What the test shows
 
